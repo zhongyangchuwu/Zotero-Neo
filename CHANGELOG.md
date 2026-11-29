@@ -6,18 +6,19 @@
 
 ## [未发布]
 
+## [0.8.0] - 2026-11-29
+
 ### 变更
 
 - `[f` / `]f`、`[t` / `]t` 首次按全文文字筛选题注候选页，只在候选页读取绘图指令并在内存中计算目标，不为图表触发 Zotero 全文 SDT；后续跳转复用 Reader 会话结果。无题注或未识别的图表不会成为目标。
-- `<Space>rb` 仍默认为关闭，开启后只为当前可见 PDF 页按需准备 Neo Select 正文过滤；普通鼠标拖选、原生复制和高亮不变。句段扩展无可用内存结果时回退到原生段落或词元。
-- 正文选择现自动在空闲时准备当前可见的 1–2 页，不再提供 `<Space>rb` 开关；旧动作绑定会被忽略，改绑为其他有效动作的快捷键保留。PDF 正文拖选会应用到原生复制和选区浮层；按住 `Alt`、从非正文区域开始或页面尚未准备好时沿用原生选择。Reading Mode 的过滤仅用于 Neo Select。
+- PDF 正文选区默认跳过图表文字、图注和页边杂项，原生复制和高亮使用同一过滤结果。从非正文起手、按住 `Alt` 或页面尚未准备好时，保留原生选择。Reading Mode 只在 Neo Select 中过滤；普通鼠标拖选保持原生。旧 `<Space>rb` 开关及对应绑定被忽略。([#358])
+- 笔记与批注评论交回 Zotero 原生编辑器。`<Space>fn`、共享历史和笔记链接不变；Reader Normal 的 `i`／`Enter` 和 Select 的 `za`／`i` 直接聚焦原生评论框。旧未提交评论草稿会备份到本机配置目录，并提示备份位置。([#359])
 
 ### 移除
 
 - 移除 Reader 的翻译增强、选区翻译接入和线性 AI 问答。设置页不再提供 Extras；旧配置不影响启动和恢复。Neo 不会卸载已有翻译插件，也不会删除已保存的译文便签。
 - 移除文档准备、解析对照、图表筛选预览、对象摘录、章节笔记和章节内查找，以及 `<Space>ru`、`<Space>rd`、`<Space>rf`、`<Space>re`、`<Space>rn`、`<Space>rs`。移除 MinerU／OXR 云端解析、附件目录解析缓存、本地规则配置和纠错层，也移除 Neo 对原生标签框与补全的接管。
 - 旧解析偏好、已移除命令的绑定和旧备份中的相关字段会被忽略；不迁移或主动删除已有笔记、标签与缓存。
-- 笔记改用 Zotero 原生编辑，保留 Main／Reader 的 `<Space>fn`、共享历史和笔记链接。Reader 批注评论快捷键直接聚焦原生评论框；旧未提交评论草稿在升级时备份到本机 profile，并提示备份位置。
 
 ## [0.7.0] - 2026-11-27
 
@@ -133,7 +134,8 @@
 - 首批 Zotero Neo 键盘工作流，包括 PDF 阅读历史、链接跳转、Flash 文本选择，以及主窗口条目选择和标签工作区。
 - 提供主题感知界面和快捷键自定义，并支持 Unicode 与输入法文本输入。
 
-[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.7.0...main
+[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.8.0...main
+[0.8.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.8.0
 [0.7.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.7.0
 [0.6.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.6.0
 [0.5.3]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.5.3
@@ -148,3 +150,5 @@
 [#347]: https://github.com/zhongyangchuwu/Zotero-Neo/pull/347
 [#348]: https://github.com/zhongyangchuwu/Zotero-Neo/pull/348
 [#353]: https://github.com/zhongyangchuwu/Zotero-Neo/pull/353
+[#358]: https://github.com/zhongyangchuwu/Zotero-Neo/pull/358
+[#359]: https://github.com/zhongyangchuwu/Zotero-Neo/pull/359
