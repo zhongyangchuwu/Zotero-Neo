@@ -28,6 +28,14 @@ function fileIO(path: string): typeof IOUtils {
   return IOUtils;
 }
 
+export function confirmSettingsImport(window: Window, title: string, message: string): boolean {
+  return Services.prompt.confirm(
+    window as unknown as Parameters<typeof Services.prompt.confirm>[0],
+    title,
+    message,
+  );
+}
+
 export async function readSettingsJSONFile(
   window: Window,
   isCurrent: () => boolean,

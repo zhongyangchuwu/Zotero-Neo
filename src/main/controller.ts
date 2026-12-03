@@ -36,6 +36,8 @@ import { isDeadObject } from '../platform/cross-compartment';
 import { asElement, isEditableElement } from '../platform/dom';
 import { runActionsTagsAction } from '../platform/actions-tags';
 import { zoteroBasesApi, ZOTERO_BASES_PLUGIN_ID } from '../platform/zotero-bases';
+import { focusMovedSynchronously } from '../platform/window-focus';
+import { zoteroLocale } from '../platform/zotero-app';
 import { resolveActiveSurface } from './active-surface';
 import { MainWindowSession } from './session';
 import { MainNavigation } from './navigation';
@@ -1208,10 +1210,7 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private keyGuideLanguage(): KeyGuideLanguage {
-    return neoCommandLanguage(
-      this.#dependencies.preferences,
-      typeof Zotero === 'undefined' ? '' : (Zotero.locale ?? ''),
-    );
+    return neoCommandLanguage(this.#dependencies.preferences, zoteroLocale());
   }
 
   /** The only Neo key handling allowed in a native Note editor. */
@@ -1237,23 +1236,21 @@ class MainWindowController implements MainWindowControllerApi {
     const direction = focusDirectionForAction(this.bindings()[`${mode}:<C-${event.key}>`]);
     if (!direction) return;
 
-    const focus = typeof Services === 'undefined' ? undefined : Services.focus;
-    const elementBefore = window.document.activeElement;
-    const windowBefore = focus?.focusedWindow;
-    if (direction === 'left' && reader?.focus) {
-      try {
-        void Promise.resolve(reader.focus()).catch((error) => {
-          this.#dependencies.logger.debug(`focus reader error: ${String(error)}`);
-        });
-      } catch (error) {
-        this.#dependencies.logger.debug(`focus reader error: ${String(error)}`);
-      }
-    } else {
-      this.#navigation.focusDirection(window, session, direction);
-    }
     // Only synchronous focus movement can claim this native key event.
-    if (window.document.activeElement === elementBefore && focus?.focusedWindow === windowBefore)
-      return;
+    const moved = focusMovedSynchronously(window, () => {
+      if (direction === 'left' && reader?.focus) {
+        try {
+          void Promise.resolve(reader.focus()).catch((error) => {
+            this.#dependencies.logger.debug(`focus reader error: ${String(error)}`);
+          });
+        } catch (error) {
+          this.#dependencies.logger.debug(`focus reader error: ${String(error)}`);
+        }
+      } else {
+        this.#navigation.focusDirection(window, session, direction);
+      }
+    });
+    if (!moved) return;
     event.preventDefault();
     event.stopPropagation();
   }

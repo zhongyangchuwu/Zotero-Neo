@@ -1,4 +1,4 @@
-import { ZoteroPreferenceStore } from '../core/preference-store';
+import { ZoteroPreferenceStore } from '../platform/zotero-preference-store';
 import { ThemeManager, type ThemeRoot } from '../ui/theme';
 import { bindOpenNeoSettingsButton, type NeoSettingsRuntime } from './open-settings';
 

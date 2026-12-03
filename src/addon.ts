@@ -7,8 +7,6 @@ import type {
 } from './core/contracts';
 import { NEO_READER_API_CHANGED } from './core/contracts';
 import { CleanupFailure } from './core/cleanup';
-import { ZoteroLogger } from './core/logging';
-import { ZoteroPreferenceStore } from './core/preference-store';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
 import type { BuiltinModuleRuntime } from './core/module-runtime';
 import { createBuiltinModuleRuntime } from './modules/runtime';
@@ -19,6 +17,8 @@ import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
 import { nativeObjectIdentity } from './platform/cross-compartment';
+import { ZoteroLogger } from './platform/zotero-logger';
+import { ZoteroPreferenceStore } from './platform/zotero-preference-store';
 
 interface AddonContext {
   readonly id: string;

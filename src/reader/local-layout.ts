@@ -2,6 +2,7 @@ import type { DocumentRegion } from '../document-analysis/contracts';
 import { localVisibleRegions } from '../document-analysis/local-rules';
 import { createAbortController } from '../platform/abort-controller';
 import { scheduleAfterPaint } from '../platform/after-paint';
+import { zoteroMainWindow } from '../platform/zotero-app';
 import { openPdfSource, type PdfExtractionSource } from '../toolkit/pdf-source';
 import {
   readerPdfSource,
@@ -324,7 +325,7 @@ export class ReaderLocalLayout {
       () => {
         if (!this.isCurrent() || (!work.scan && !visible())) return false;
         if (work.foreground) return true;
-        const host = source.realm ?? Zotero.getMainWindow();
+        const host = source.realm ?? zoteroMainWindow();
         if (!host || host.closed) throw new Error('PDF layout host unavailable');
         return this.#yieldGeometry(host, work).then(
           () => this.isCurrent() && (work.scan || visible()),

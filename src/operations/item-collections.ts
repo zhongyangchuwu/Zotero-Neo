@@ -1,5 +1,6 @@
-import { reportDiagnosticError, ZoteroLogger } from '../core/logging';
+import { reportDiagnosticError } from '../core/logging';
 import type { BatchOutcome } from '../i18n/batch-result';
+import { ZoteroLogger } from '../platform/zotero-logger';
 import { executeCollectionTransaction } from '../toolkit/main/collection-transactions';
 
 export interface CollectionBatchOutcome extends BatchOutcome {

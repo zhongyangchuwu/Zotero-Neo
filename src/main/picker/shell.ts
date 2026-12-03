@@ -4,6 +4,7 @@ import type { Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
 import { PICKER_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { asElement } from '../../platform/dom';
+import { nativeFocusedWindow } from '../../platform/window-focus';
 import {
   bindCompositionState,
   compositionOwnsKey,
@@ -40,7 +41,7 @@ interface PickerFocusSnapshot {
 /** Read native focus without retaining a dead content-window wrapper. */
 function capturePickerFocus(document: Document): PickerFocusSnapshot | null {
   try {
-    const window = (Services.focus?.focusedWindow as unknown as Window | null) ?? null;
+    const window = nativeFocusedWindow() ?? null;
     if (window?.closed) return null;
     const focusedDocument = window?.document ?? document;
     if (focusedDocument.defaultView === null || focusedDocument.defaultView?.closed) return null;
@@ -412,7 +413,7 @@ export class FuzzyPicker {
           (currentFocus.element &&
             currentFocus.element !== currentFocus.document.body &&
             currentFocus.element !== currentFocus.document.documentElement));
-      const focusedWindow = Services.focus?.focusedWindow as unknown as Window | null;
+      const focusedWindow = nativeFocusedWindow();
       const destinationWindowFocused =
         reason === 'confirm' &&
         focusedWindow &&

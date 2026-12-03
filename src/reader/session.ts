@@ -30,6 +30,8 @@ import { copyToClipboard } from '../platform/clipboard';
 import { cloneInto, isDeadObject } from '../platform/cross-compartment';
 import { asElement, asKeyboardEvent, isEditableElement } from '../platform/dom';
 import { mountNativeReactView } from '../platform/native-ui';
+import { zoteroLocale } from '../platform/zotero-app';
+import { zoteroItem } from '../platform/zotero-items';
 import { compositionOwnsKey } from '../input/composition';
 import { advanceInput, inputWouldConsume } from '../input/engine';
 import { InputRuntime, type InputTimerHost } from '../input/runtime';
@@ -124,12 +126,6 @@ import {
 } from './types';
 import type { AnnotationSelectionParams, ReaderTimer } from '../toolkit/reader';
 
-interface ZoteroRuntime {
-  readonly Items: {
-    get(id: number): ItemRuntime | null | false;
-  };
-}
-
 interface SessionSelectionBridge {
   readonly registered: (
     context: ReaderSelectionContext,
@@ -147,10 +143,6 @@ interface SessionDependencies {
   readonly release: () => void;
   readonly jumpHost: ReaderJumpHostAdapter;
   readonly selection?: SessionSelectionBridge;
-}
-
-function zoteroRuntime(): ZoteroRuntime {
-  return Zotero as unknown as ZoteroRuntime;
 }
 
 function annotationText(value: string): string {
@@ -1493,10 +1485,7 @@ export class ReaderSession {
   }
 
   private keyGuideLanguage(): KeyGuideLanguage {
-    return neoCommandLanguage(
-      this.#dependencies.host.preferences,
-      typeof Zotero === 'undefined' ? '' : (Zotero.locale ?? ''),
-    );
+    return neoCommandLanguage(this.#dependencies.host.preferences, zoteroLocale());
   }
 
   private liveIndicatorRoot(document?: Document): HTMLElement | null {
@@ -1782,7 +1771,7 @@ export class ReaderSession {
 
   private itemForReader(reader: ReaderRuntime): ItemRuntime | null {
     if (reader.itemID === undefined) return null;
-    return zoteroRuntime().Items.get(reader.itemID) || null;
+    return (zoteroItem(reader.itemID) as ItemRuntime | undefined) ?? null;
   }
 
   private schedule(delay: number, task: () => void): ReaderTimer {

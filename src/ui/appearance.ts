@@ -5,9 +5,9 @@ import {
   appearanceCustomCss,
   appearancePreset,
 } from '../core/appearance-preferences';
-import { ZoteroLogger } from '../core/logging';
 import { readAppearanceProfileCss } from '../platform/appearance-profile-css';
 import { isDeadObject } from '../platform/cross-compartment';
+import { ZoteroLogger } from '../platform/zotero-logger';
 import { NEO_APPEARANCE_CSS, NEO_APPEARANCE_ROOT, NEO_CUSTOM_STYLE_ID } from './appearance-styles';
 import type { ThemePreferenceSource, ThemeRoot } from './theme';
 

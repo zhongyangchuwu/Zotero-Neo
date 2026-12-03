@@ -1,6 +1,7 @@
 import { checkParseCurrent, documentRect, record } from '../document-analysis/contracts';
 import { mayContainDocumentCaption } from '../document-analysis/local-rules/caption-identity';
 import { cloneInto } from '../platform/cross-compartment';
+import { zoteroMainWindow } from '../platform/zotero-app';
 import type { LocalFigurePage } from '../document-analysis/local-rules';
 import { pdfFigureGeometry } from './pdf-figure-geometry';
 
@@ -52,7 +53,7 @@ function* pdfTextChunks(content: unknown): Iterable<string> {
 export async function openPdfSource(
   read: () => Promise<Uint8Array>,
   signal: AbortSignal,
-  window: Window | undefined = Zotero.getMainWindow(),
+  window: Window | undefined = zoteroMainWindow(),
 ): Promise<PdfExtractionSource> {
   checkParseCurrent(signal);
   if (!window || window.closed) throw new Error('PDF extraction host unavailable');

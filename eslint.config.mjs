@@ -8,43 +8,6 @@ import tseslint from 'typescript-eslint';
 export const legacyAllowlist = {
   // 1. Raw host globals: move each caller to a named adapter.
   globals: {
-    'src/core/logging.ts': [
-      '2e50963016a52c8b',
-      '5f89b9b430cc4309',
-      '3a03a803c8256a5f',
-      '4ba34e963cb1b105',
-      'f1d872ebccc4dfc9',
-      '65d3c19b4be99ca2',
-      '43c20b282fd479cc',
-      'df2c2bfc992f746f',
-      'ebedb2a93f2d318f',
-    ],
-    'src/core/preference-store.ts': [
-      'd1c442bd2572b7cd',
-      'dea0e979dc25fa88',
-      '92545e40c6657c9b',
-      '244136990f674d9c',
-      'aec774416a5498b7',
-      '82d7cb90fd17d24c',
-      '15a94198cfc16485',
-      '5fa3ed3034176857',
-      '4b9f9da80bcca144',
-      'd540af7c130102ea',
-      '148efef4b3a9850d',
-    ],
-    'src/main/controller.ts': [
-      '41dc53072c53c434',
-      '41dc53072c53c434',
-      '4fbec5f4d8d7ecdf',
-      '4fbec5f4d8d7ecdf',
-    ],
-    'src/main/picker/shell.ts': ['a218460d80c4856f', '851dd1c90138483e'],
-    'src/main/settings-center.ts': [
-      '41dc53072c53c434',
-      '41dc53072c53c434',
-      '3e9368561129386c',
-      '0ea2851931937fb7',
-    ],
     'src/modules/collections/actions.ts': [
       'dbadc5fc9d45e144',
       '8db9bfcc1e4ae173',
@@ -77,8 +40,6 @@ export const legacyAllowlist = {
     ],
     'src/modules/reader-annotations/index.ts': ['b4dee1519ee49ff4'],
     'src/modules/tags/actions.ts': ['d7f7e325212945a5', 'd7f7e325212945a5', '2ef663ed57e17771'],
-    'src/reader/local-layout.ts': ['f14224e120f38983'],
-    'src/reader/session.ts': ['f32b96f2915450fb', '41dc53072c53c434', '41dc53072c53c434'],
   },
   // 2. Private properties and dead-wrapper checks.
   internals: {},
