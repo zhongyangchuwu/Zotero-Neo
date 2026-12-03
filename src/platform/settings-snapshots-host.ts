@@ -6,11 +6,6 @@ import type {
 import { SettingsSnapshotError } from '../settings-snapshots/contracts';
 import { assertSettingsCurrent, sameSettingState } from '../settings-snapshots/document';
 import {
-  readReferenceKey,
-  readSettledReferenceKey,
-  changeReferenceKey,
-} from './reference-credentials';
-import {
   nativeResourceField,
   normalizeTransferFieldState,
 } from '../settings-snapshots/adapters/fields';
@@ -238,22 +233,6 @@ export function writeTransferPreference(
   if (storage && (!usesDefault || hadStorageOverride))
     Services.prefs.setBoolPref('extensions.zotero.sync.storage.verified', false);
   return usesDefault ? 'default' : 'exact';
-}
-export function readTransferCredential(key: string): string {
-  if (key === 'secret:semantic-scholar') return readReferenceKey();
-  throw new SettingsSnapshotError('invalid-field', 'Unknown credential');
-}
-export async function readSettledTransferCredential(key: string): Promise<string> {
-  if (key === 'secret:semantic-scholar') return readSettledReferenceKey();
-  return readTransferCredential(key);
-}
-export function writeTransferCredential(
-  key: string,
-  value: string,
-  admit: () => void,
-): Promise<void> {
-  if (key === 'secret:semantic-scholar') return changeReferenceKey(value || null, admit);
-  return Promise.reject(new SettingsSnapshotError('invalid-field', 'Unknown credential'));
 }
 export function nativeLibraryKeys(): readonly { identity: string; id: number }[] {
   const host = native();

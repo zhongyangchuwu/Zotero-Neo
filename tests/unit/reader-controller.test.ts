@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createScholarlyMetadataService } from '../../src/scholarly';
 
 import type {
   CommandPaletteContext,
@@ -186,7 +185,6 @@ function createReaderRegistryHarness(
   const preferences = readerPreferences(initial);
   const logger = { debug: () => {}, diagnostic: () => {} };
   const dependencies: ReaderControllerDependencies = {
-    scholarly: createScholarlyMetadataService(),
     preferences,
     logger,
     modules: new BuiltinModuleRuntime(preferences, logger),
@@ -623,7 +621,6 @@ describe('Reader event lifecycle', () => {
     const preferences = readerPreferences();
     const logger = { debug: () => {}, diagnostic: () => {} };
     const dependencies: ReaderControllerDependencies = {
-      scholarly: createScholarlyMetadataService(),
       preferences,
       logger,
       modules: new BuiltinModuleRuntime(preferences, logger),
@@ -635,7 +632,7 @@ describe('Reader event lifecycle', () => {
     controller.start('zotero-neo@zotero-neo');
     controller.rescan(window);
     expect(primaryView._onKeyDown).not.toBe(originalOnKeyDown);
-    expect(primaryView._textAnnotationFocused).not.toBe(originalTextFocused);
+    expect(primaryView._textAnnotationFocused).toBe(originalTextFocused);
 
     readerService._readers = [];
     controller.rescan(window);
@@ -760,7 +757,6 @@ describe('Reader event lifecycle', () => {
     const preferences = readerPreferences();
     const logger = { debug: () => {}, diagnostic: () => {} };
     const dependencies: ReaderControllerDependencies = {
-      scholarly: createScholarlyMetadataService(),
       preferences,
       logger,
       modules: new BuiltinModuleRuntime(preferences, logger),
@@ -953,7 +949,6 @@ function createHistorySession(
       leaveVisual: () => {},
       prepareQuickSearch: () => {},
       prepareIdentifierLookup: () => {},
-      reviewMetadata: () => null,
       choose: () => null,
       selectItem: unavailable,
       executeNavigation: unavailable,
@@ -1015,7 +1010,6 @@ function createHistorySession(
     }),
   );
   const controller = new ReaderController({
-    scholarly: createScholarlyMetadataService(),
     preferences,
     logger,
     modules,
@@ -5010,147 +5004,6 @@ describe('Reader category history execution', () => {
       }
     },
   );
-});
-
-describe('Reader local-reference history', () => {
-  function setupLocalReference() {
-    const execution = navigationHistoryPort();
-    const created = createUnstartedHistorySession(
-      {},
-      { navigationForReader: () => execution.port },
-    );
-    attachNativeReaderHistory(created);
-    const source = {
-      id: 42,
-      libraryID: 1,
-      key: 'SOURCE',
-      deleted: false,
-      isAttachment: () => true,
-      isPDFAttachment: () => true,
-      getField: () => 'Source PDF',
-    };
-    const target = {
-      id: 99,
-      libraryID: 1,
-      key: 'TARGET',
-      deleted: false,
-      isPDFAttachment: () => true,
-      getFilePathAsync: vi.fn(async () => '/local/target.pdf'),
-    };
-    const tabs = {
-      selectedID: 'reader-test-tab',
-      getTabInfo: (id: string) => ({
-        id,
-        type: 'reader',
-        data: { itemID: id === 'destination' ? 99 : 42 },
-      }),
-    };
-    const nativeOpen = vi.fn(async () => {
-      tabs.selectedID = 'destination';
-    });
-    Reflect.set(created.ownerWindow, 'Zotero_Tabs', tabs);
-    Reflect.set(created.ownerWindow, 'ZoteroPane', {
-      viewAttachment: nativeOpen,
-    });
-    const lookup = vi.fn(async () => target);
-    Reflect.set(globalThis, 'Zotero', {
-      Items: {
-        get: (id: number) => (id === 42 ? source : id === 99 ? target : false),
-        getAsync: lookup,
-      },
-      Reader: { getByTabID: (id: string) => (id === 'reader-test-tab' ? created.reader : null) },
-    });
-    // Exercise the existing session-owned navigation boundary without exporting it for tests.
-    const session = created.session as unknown as {
-      openReferenceAttachment(
-        window: PdfWindow,
-        itemID: number,
-        sourceCurrent: () => boolean,
-      ): Promise<boolean>;
-    };
-    const open = () =>
-      session.openReferenceAttachment(
-        created.pdfWindow,
-        99,
-        () => tabs.selectedID === 'reader-test-tab',
-      );
-    return { ...created, ...execution, target, tabs, nativeOpen, lookup, open };
-  }
-
-  it('records the initiating PDF and local PDF destination despite leaving the source tab', async () => {
-    const created = setupLocalReference();
-    try {
-      expect(await created.open()).toBe(true);
-      expect(created.nativeOpen).toHaveBeenCalledOnce();
-      expect(created.history.locations).toHaveLength(2);
-      expect(created.history.locations[0]).toMatchObject({
-        kind: 'reader',
-        tabID: 'reader-test-tab',
-        itemID: 42,
-        libraryID: 1,
-        position: { primary: true, pageIndex: 0, top: 500 },
-      });
-      expect(created.history.locations[1]).toMatchObject({
-        kind: 'reader',
-        tabID: 'destination',
-        itemID: 99,
-      });
-      expect(created.intents[0]?.cause).toEqual({
-        kind: 'event',
-        event: 'references.open-local',
-      });
-      expect(created.pdfWindow.focus).not.toHaveBeenCalled();
-    } finally {
-      created.session.dispose();
-    }
-  });
-
-  it('does not invoke an attachment host that could fetch a missing local file', async () => {
-    const created = setupLocalReference();
-    created.target.getFilePathAsync.mockResolvedValue('');
-    try {
-      expect(await created.open()).toBe(false);
-      expect(created.nativeOpen).not.toHaveBeenCalled();
-      expect(created.history.locations).toEqual([]);
-    } finally {
-      created.session.dispose();
-    }
-  });
-
-  it('rejects a replaced source document while an explicit target lookup is pending', async () => {
-    const created = setupLocalReference();
-    const pending = Promise.withResolvers<typeof created.target>();
-    created.lookup.mockReturnValue(pending.promise);
-    try {
-      const result = created.open();
-      await settleReaderMicrotasks();
-      Reflect.set(created.pdfWindow, 'document', {});
-      pending.resolve(created.target);
-      expect(await result).toBe(false);
-      expect(created.nativeOpen).not.toHaveBeenCalled();
-      expect(created.history.locations).toEqual([]);
-      expect(created.pdfWindow.focus).not.toHaveBeenCalled();
-    } finally {
-      created.session.dispose();
-    }
-  });
-
-  it('does not commit an unrelated selected tab after native opening completes late', async () => {
-    const created = setupLocalReference();
-    const pending = Promise.withResolvers<void>();
-    created.nativeOpen.mockImplementation(() => pending.promise);
-    try {
-      const result = created.open();
-      await settleReaderMicrotasks();
-      created.tabs.selectedID = 'unrelated';
-      pending.resolve();
-      expect(await result).toBe(false);
-      expect(created.history.locations).toEqual([]);
-      expect(created.pdfWindow.focus).not.toHaveBeenCalled();
-    } finally {
-      created.session.dispose();
-    }
-  });
 });
 
 describe('Reader mark history execution', () => {

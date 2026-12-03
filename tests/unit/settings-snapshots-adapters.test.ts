@@ -9,12 +9,10 @@ import type {
   SettingsValue,
 } from '../../src/settings-snapshots/contracts';
 import {
-  assertSettingsCurrent,
   parseSettingsDocument,
   serializeSettingsDocument,
 } from '../../src/settings-snapshots/document';
 import { SettingsSnapshotService, settingsChangeID } from '../../src/settings-snapshots/service';
-import { changeReferenceKey } from '../../src/platform/reference-credentials';
 import { settingsSnapshotHostFixture } from './settings-snapshots-host-fixture';
 
 const context = () => {
@@ -126,7 +124,7 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       'tags.separator': '',
       'keyGuide.delayMs': 0,
       'smoothScroll.stopOnRelease': false,
-      'modules.references.enabled': false,
+      'modules.reader-hints.enabled': false,
       'appearance.preset': 'terminal',
       bindings: '{"reader-normal:x":"scrollDown"}',
       'bindings.schemaVersion': BINDING_SCHEMA_VERSION,
@@ -149,7 +147,7 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     });
     expect(entries['tags.separator']).toEqual({ kind: 'set', value: '' });
     expect(entries['keyGuide.delayMs']).toEqual({ kind: 'set', value: 0 });
-    expect(entries['modules.references.enabled']).toEqual({ kind: 'set', value: false });
+    expect(entries['modules.reader-hints.enabled']).toEqual({ kind: 'set', value: false });
     expect(entries['appearance.preset']).toEqual({ kind: 'set', value: 'terminal' });
     expect(entries['tabEnhancements.side']).toBeUndefined();
     expect(entries['modules.tab-enhancements.enabled']).toBeUndefined();
@@ -307,8 +305,8 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     expect(t.user.get(verified)).toBe(true);
   });
 
-  it('rejects foreign keys and unsupported schemas without exposing their values', async () => {
-    settingsSnapshotHostFixture();
+  it('rejects foreign keys, retired Neo settings, and unsupported schemas without exposing their values', async () => {
+    const t = settingsSnapshotHostFixture();
     const [native, neo] = createSettingsAdapters(() => 'neo-target');
     const nativePlan = await native!.plan(
       section('zotero', [
@@ -323,13 +321,22 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     expect(JSON.stringify(nativePlan.issues)).not.toContain('sensitive-value');
     const neoPlan = await neo!.plan(
       section('zotero-neo', [
+        set('secret:semantic-scholar', 'sensitive-value'),
+        set('modules.references.enabled', false),
         set('bindings.schemaVersion', 99),
         set('bindings', { schemaVersion: BINDING_SCHEMA_VERSION + 1, overrides: '{}' }),
       ]),
       context(),
     );
     expect(neoPlan.changes).toEqual([]);
-    expect(neoPlan.issues.map(({ code }) => code)).toEqual(['foreign-field', 'invalid-field']);
+    expect(neoPlan.issues.map(({ code }) => code)).toEqual([
+      'foreign-field',
+      'foreign-field',
+      'foreign-field',
+      'invalid-field',
+    ]);
+    expect(t.mutations).toEqual([]);
+    expect(t.logins.findLogins).not.toHaveBeenCalled();
     await expect(
       native!.plan({ ...section('zotero', []), schemaVersion: 2 }, context()),
     ).rejects.toMatchObject({ code: 'unsupported-schema' });
@@ -429,73 +436,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
         (receipt) => receipt.status === 'cancelled',
       ),
     ).toBe(true);
-  });
-
-  it('transfers only Semantic Scholar credentials with explicit secret capture, without touching a legacy MinerU login', async () => {
-    const t = settingsSnapshotHostFixture();
-    const legacyLogin = {
-      hostname: 'chrome://zotero-neo',
-      httpRealm: 'MinerU API',
-      username: 'mineru',
-      password: 'source-mineru',
-    } as nsILoginInfo;
-    t.records.push(legacyLogin);
-    await changeReferenceKey('source-reference');
-    const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
-    const excluded = await adapter.capture(captureContext());
-    expect(excluded.section.entries.some((entry) => entry.key.startsWith('secret:'))).toBe(false);
-    const included = await adapter.capture({ ...captureContext(), includeSecrets: true });
-    expect(included.section.entries.filter((entry) => entry.key.startsWith('secret:'))).toEqual([
-      set('secret:semantic-scholar', 'source-reference'),
-    ]);
-    await changeReferenceKey(null);
-    const plan = await adapter.plan(
-      section(adapter.id, [reset('secret:mineru'), ...included.section.entries]),
-      context(),
-    );
-    expect(plan.issues).toEqual([
-      expect.objectContaining({ adapterID: adapter.id, code: 'foreign-field' }),
-    ]);
-    const secretChanges = plan.changes.filter((change) => change.secret);
-    const receipts = await adapter.apply(selected(secretChanges), context());
-    expect(receipts.every((receipt) => receipt.status === 'applied')).toBe(true);
-    expect(
-      JSON.stringify({
-        labels: secretChanges.map(({ label, category, blocked }) => ({ label, category, blocked })),
-        issues: plan.issues,
-        receipts,
-      }),
-    ).not.toMatch(/source-mineru|source-reference/);
-    expect(t.records[0]).toBe(legacyLogin);
-    expect(t.logins.findLogins).not.toHaveBeenCalledWith('chrome://zotero-neo', null, 'MinerU API');
-    expect(t.records.map((login) => login.password)).toEqual(['source-mineru', 'source-reference']);
-    const repeated = await adapter.plan(included.section, context());
-    expect(
-      (
-        await adapter.apply(selected(repeated.changes.filter((change) => change.secret)), context())
-      ).every((receipt) => receipt.status === 'unchanged'),
-    ).toBe(true);
-  });
-
-  it('checks cancellation and stale values inside queued credential admission, preserving normal writer semantics', async () => {
-    const t = settingsSnapshotHostFixture();
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const original = t.logins.addLoginAsync.getMockImplementation()!;
-    t.logins.addLoginAsync.mockImplementationOnce(async (login) => {
-      await pending;
-      await original(login);
-    });
-    const first = changeReferenceKey('admitted-first');
-    const c = context();
-    const cancelled = changeReferenceKey('must-not-be-written', () => assertSettingsCurrent(c));
-    c.controller.abort();
-    release();
-    await first;
-    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
-    expect(t.records.map((login) => login.password)).toEqual(['admitted-first']);
   });
 
   it('guards DB-backed library settings at transaction admission and binds them to account/library identity', async () => {
@@ -666,6 +606,8 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       username: 'dav-user',
       password: 'encrypted:dav-secret',
     });
+    const excluded = await adapter.capture(captureContext());
+    expect(excluded.section.entries.some((entry) => entry.key === key)).toBe(false);
     const captured = await adapter.capture({ ...captureContext(), includeSecrets: true });
     expect(captured.section.entries.find((entry) => entry.key === key)!.state).toEqual({
       kind: 'set',
@@ -690,29 +632,28 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
 
   it('stops remaining writes after a partial failure without disabling the owning module', async () => {
     const t = settingsSnapshotHostFixture();
+    const modulePref = 'extensions.zotero-neo.modules.reader-hints.enabled';
+    t.user.set(modulePref, true);
     const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
     const plan = await adapter.plan(
       section('zotero-neo', [
-        set('modules.references.enabled', false),
+        set('modules.reader-hints.enabled', false),
         set('language', 'en'),
         set('keyGuide.delayMs', 0),
-        set('secret:semantic-scholar', 'new-token'),
       ]),
       context(),
     );
-    t.logins.addLoginAsync.mockRejectedValueOnce(
-      new Error('secret-bearing-native-error-new-token'),
-    );
-    const receipts = await adapter.apply(selected(plan.changes), context());
-    expect(receipts.find((receipt) => receipt.key === 'secret:semantic-scholar')!.status).toBe(
-      'failed',
-    );
-    expect(receipts.find((receipt) => receipt.key === 'modules.references.enabled')).toMatchObject({
-      status: 'skipped',
+    vi.spyOn(Services.prefs, 'setIntPref').mockImplementationOnce(() => {
+      throw new Error('Native integer write failed');
     });
-    expect(t.user.has('extensions.zotero-neo.modules.references.enabled')).toBe(false);
-    expect(t.mutations).not.toContain('extensions.zotero-neo.modules.references.enabled');
-    expect(JSON.stringify(receipts)).not.toContain('new-token');
+    const receipts = await adapter.apply(selected(plan.changes), context());
+    expect(receipts).toMatchObject([
+      { key: 'language', status: 'applied' },
+      { key: 'keyGuide.delayMs', status: 'failed' },
+      { key: 'modules.reader-hints.enabled', status: 'skipped' },
+    ]);
+    expect(t.user.get(modulePref)).toBe(true);
+    expect(t.mutations).not.toContain(modulePref);
     expect(t.user.get('extensions.zotero-neo.language')).toBe('en');
   });
 
@@ -1041,7 +982,7 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
         section('zotero-neo', [
           set('language', 'en'),
           set('keyGuide.delayMs', 0),
-          set('modules.references.enabled', false),
+          set('modules.reader-hints.enabled', false),
         ]),
         c,
       );

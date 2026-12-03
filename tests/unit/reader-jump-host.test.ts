@@ -687,8 +687,8 @@ describe('duplicate PDF shared-history roundtrip', () => {
   it.each([
     { destination: 'note', primary: true },
     { destination: 'note', primary: false },
-    { destination: 'local PDF', primary: true },
-    { destination: 'local PDF', primary: false },
+    { destination: 'PDF', primary: true },
+    { destination: 'PDF', primary: false },
   ] as const)(
     'returns from $destination to the original duplicate and exact pane (primary=$primary)',
     async ({ destination, primary }) => {
@@ -707,13 +707,13 @@ describe('duplicate PDF shared-history roundtrip', () => {
       Reflect.set(reader._internalReader!, '_lastView', origin.view);
       Reflect.set(reader._internalReader!, '_lastViewPrimary', primary);
       const savedPosition = { ...origin.location };
-      const local = createPdfView({ pageIndex: 8, top: 100, left: 12 });
-      const destinationID = destination === 'note' ? 'note-target' : 'reader-local';
+      const destinationPdf = createPdfView({ pageIndex: 8, top: 100, left: 12 });
+      const destinationID = destination === 'note' ? 'note-target' : 'reader-target';
       if (destination === 'note')
         fixture.tabs.push({ id: destinationID, type: 'note', data: { itemID: 90 } });
       else {
         addItem(fixture, 90);
-        addReader(fixture, 90, destinationID, { primary: local });
+        addReader(fixture, 90, destinationID, { primary: destinationPdf });
       }
       fixture.setSelectedID('reader-B');
 
@@ -728,7 +728,7 @@ describe('duplicate PDF shared-history roundtrip', () => {
         afterTabSwitch: vi.fn(),
       } as unknown as MainNavigation;
       const unexpectedLibraryOperation = (): never => {
-        throw new Error('Unexpected Library operation in a Reader/Note roundtrip');
+        throw new Error('Unexpected Library operation in a tab roundtrip');
       };
       const views: MainViewOperations = {
         state: unexpectedLibraryOperation,
@@ -752,10 +752,7 @@ describe('duplicate PDF shared-history roundtrip', () => {
       const source = fixture.adapter.captureReader(reader, 'reader-B', origin.view)!;
       const departing = history.port(fixture.ownerWindow, session).execute(
         {
-          cause:
-            destination === 'note'
-              ? { kind: 'action', action: 'switchTab' }
-              : { kind: 'event', event: 'references.open-local' },
+          cause: { kind: 'action', action: 'switchTab' },
           surface: 'reader',
         },
         {
@@ -803,14 +800,14 @@ describe('duplicate PDF shared-history roundtrip', () => {
         expect(untouched.navigate).not.toHaveBeenCalled();
         const otherPane = primary ? originalSecondary : originalPrimary;
         expect(otherPane.navigate).not.toHaveBeenCalled();
-        if (destination === 'local PDF') {
-          local.location.pageNumber = 14;
-          local.location.top = 800;
+        if (destination === 'PDF') {
+          destinationPdf.location.pageNumber = 14;
+          destinationPdf.location.top = 800;
         }
         await traverse(1);
         expect(fixture.selectedID()).toBe(destinationID);
-        if (destination === 'local PDF')
-          expect(local.location).toEqual({ pageNumber: 9, top: 100, left: 12 });
+        if (destination === 'PDF')
+          expect(destinationPdf.location).toEqual({ pageNumber: 9, top: 100, left: 12 });
       }
       expect(origin.navigate).toHaveBeenCalledTimes(2);
       expect(state.locations).toHaveLength(2);

@@ -5,7 +5,7 @@ import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-typ
 import { isDeadObject } from '../../platform/cross-compartment';
 import { readerPresentationViews } from './presentation';
 
-type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup' | 'createViewContextMenu';
+type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup';
 export type ReaderEventListener = (event: ReaderEventRuntime) => void;
 
 interface ReaderService {

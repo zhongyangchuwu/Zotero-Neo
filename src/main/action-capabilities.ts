@@ -19,8 +19,6 @@ export const MAIN_NORMAL_ACTIONS = Object.freeze([
   'openZoteroBases',
   'openNeoSettings',
   'openSettingsSnapshots',
-  'inspectMetadata',
-  'inspectCollectionMetadata',
   'manageSelection',
   'navigateBack',
   'navigateForward',

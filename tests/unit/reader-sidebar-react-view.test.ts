@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountReaderSidebarReactView } from '../../src/ui/react/surfaces/reader-sidebar';
-import { mountReferenceControlsReactView } from '../../src/ui/react/surfaces/references';
 import type { ReaderSidebarViewModel } from '../../src/modules/reader-navigation/react-model';
 
 afterEach(() => document.body.replaceChildren());
@@ -61,23 +60,6 @@ describe('Reader sidebar React surfaces', () => {
     expect(document.activeElement).toBe(button);
     button.click();
     expect(dispatch).toHaveBeenCalledWith({ type: 'caption', index: 3 });
-    view.dispose();
-  });
-
-  it('exposes localized reference actions without bubbling into the native preview', () => {
-    const root = document.createElement('span');
-    const preview = document.createElement('div');
-    preview.append(root);
-    document.body.append(preview);
-    const dispatch = vi.fn();
-    const nativeClick = vi.fn();
-    preview.addEventListener('click', nativeClick);
-    const view = mountReferenceControlsReactView(root, { chinese: true }, dispatch);
-    const button = root.querySelector<HTMLButtonElement>('button:nth-child(2)')!;
-    expect(button.textContent).toBe('本地副本');
-    button.click();
-    expect(dispatch).toHaveBeenCalledWith({ type: 'local' });
-    expect(nativeClick).not.toHaveBeenCalled();
     view.dispose();
   });
 });

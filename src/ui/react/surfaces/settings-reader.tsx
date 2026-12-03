@@ -3,11 +3,7 @@ import {
   READER_SCROLL_NUMBER_SPECS,
   type ReaderScrollNumberSetting,
 } from '../../../core/preferences';
-import type {
-  ReaderCredentialModel,
-  ReaderPageCommand,
-  ReaderPageModel,
-} from '../../../main/settings-reader-model';
+import type { ReaderPageCommand, ReaderPageModel } from '../../../main/settings-reader-model';
 
 const STEPS: Record<ReaderScrollNumberSetting, number> = {
   scrollStep: 10,
@@ -54,73 +50,6 @@ function NumberField({
         }}
       />
     </label>
-  );
-}
-
-function CredentialField({
-  model,
-  dispatch,
-}: {
-  model: ReaderCredentialModel;
-  dispatch: Dispatch;
-}) {
-  const input = React.useRef<HTMLInputElement>(null);
-  const composing = React.useRef(false);
-  React.useLayoutEffect(() => {
-    const element = input.current;
-    dispatch({ type: 'mountCredential' });
-    return () => {
-      if (element) element.value = '';
-    };
-  }, []);
-  return (
-    <section className="neo-reader-group">
-      <h3>{model.title}</h3>
-      <p>{model.hint}</p>
-      <label className="neo-reader-row">
-        <span>{model.inputLabel}</span>
-        <input
-          ref={input}
-          data-neo-ui-part="credential-semanticScholar"
-          type="password"
-          autoComplete="off"
-          onCompositionStart={() => {
-            composing.current = true;
-            dispatch({ type: 'credentialEditing' });
-          }}
-          onCompositionEnd={() => {
-            composing.current = false;
-            dispatch({ type: 'credentialInput' });
-          }}
-          onInput={(event) => {
-            if (composing.current || (event.nativeEvent as InputEvent).isComposing) return;
-            dispatch({ type: 'credentialInput' });
-          }}
-        />
-      </label>
-      <div className="neo-reader-actions">
-        <button
-          type="button"
-          disabled={model.checking}
-          onClick={() => {
-            if (composing.current) return;
-            dispatch({ type: 'verifyCredential' });
-          }}
-        >
-          {model.verifyLabel}
-        </button>
-        <a
-          href={model.helpURL}
-          onClick={(event) => {
-            event.preventDefault();
-            dispatch({ type: 'credentialHelp' });
-          }}
-        >
-          {model.helpLabel}
-        </a>
-      </div>
-      <small role={model.error ? 'alert' : 'status'}>{model.status}</small>
-    </section>
   );
 }
 
@@ -215,7 +144,6 @@ export function ReaderPage({ model, dispatch }: { model: ReaderPageModel; dispat
       <p role="status" aria-live="polite" className="neo-reader-error">
         {model.status}
       </p>
-      <CredentialField model={model.semanticScholar} dispatch={dispatch} />
     </div>
   );
 }

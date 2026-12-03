@@ -31,18 +31,16 @@ export type BuiltinModuleId =
   | 'reader-selection'
   | 'reader-annotations'
   | 'reader-hints'
-  | 'references'
   | 'notes'
   | 'workspace'
   | 'settings-snapshots'
   | 'extensions';
 
-export const OPTIONAL_MODULE_IDS = ['reader-hints', 'extensions', 'references'] as const;
+export const OPTIONAL_MODULE_IDS = ['reader-hints', 'extensions'] as const;
 export type OptionalModuleId = (typeof OPTIONAL_MODULE_IDS)[number];
 export const OPTIONAL_MODULE_DEFAULTS: Readonly<Record<OptionalModuleId, boolean>> = {
   'reader-hints': true,
   extensions: true,
-  references: true,
 };
 const OPTIONAL_MODULE_ID_SET = new Set<BuiltinModuleId>(OPTIONAL_MODULE_IDS);
 
@@ -87,8 +85,6 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
         actions: [
           ...itemFind,
           'mainAddByIdentifier',
-          'inspectMetadata',
-          'inspectCollectionMetadata',
           'mainYankCitekey',
           'mainOpenPDF',
           'mainActivate',
@@ -226,17 +222,6 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
     contributions: [{ host: 'reader', context: 'reader-normal', actions: READER_HINT_ACTIONS }],
     selectionActions: [],
     ui: ['Link hints', 'Copy hints'],
-  },
-  {
-    id: 'references',
-    names: { en: 'Reference Enhancements', 'zh-CN': '引用增强' },
-    hosts: ['reader'],
-    scopes: ['Reader session', 'Reader view'],
-    requires: [],
-    optional: [],
-    contributions: [{ host: 'reader', context: 'reader-normal', actions: ['openReferences'] }],
-    selectionActions: [],
-    ui: ['References'],
   },
   {
     id: 'settings-snapshots',

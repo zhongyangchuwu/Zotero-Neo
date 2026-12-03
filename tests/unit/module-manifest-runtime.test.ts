@@ -71,10 +71,12 @@ describe('module runtime lifecycle', () => {
     const factory = vi.fn();
     expect(main.activate('extensions', factory)).toBeNull();
     expect(main.state('extensions').status).toBe('disabled');
+    expect(main.available('main-normal', 'managePlugins')).toBe(false);
     values.set(modulePreferenceKey('extensions'), true);
     expect(runtime.requested().extensions).toBe(true);
     expect(runtime.applied.extensions).toBe(false);
     expect(main.activate('extensions', factory)).toBeNull();
+    expect(main.available('main-normal', 'managePlugins')).toBe(false);
     expect(factory).not.toHaveBeenCalled();
     expect(runtime.inspect(owner).find((state) => state.id === 'extensions')?.pendingRestart).toBe(
       true,

@@ -1,5 +1,4 @@
-import type * as CredentialChecks from '../../src/platform/credential-check';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PreferenceStore } from '../../src/core/preference-store';
 import {
   READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY as COLOR,
@@ -8,20 +7,6 @@ import {
   READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY as VISUAL,
 } from '../../src/core/preferences';
 import { SettingsReader } from '../../src/main/settings-reader';
-
-const credentials = vi.hoisted(() => ({
-  readKey: vi.fn(),
-  setKey: vi.fn(),
-}));
-vi.mock('../../src/platform/reference-credentials', () => ({
-  readSettledReferenceKey: credentials.readKey,
-  changeReferenceKey: credentials.setKey,
-}));
-vi.mock('../../src/platform/credential-check', async (importOriginal) => ({
-  ...(await importOriginal<typeof CredentialChecks>()),
-  checkSemanticScholarCredential: vi.fn(),
-  openSemanticScholarCredentialHelp: vi.fn(),
-}));
 
 class Preferences implements PreferenceStore {
   readonly values = new Map<string, boolean | number | string>();
@@ -55,16 +40,10 @@ class Preferences implements PreferenceStore {
   }
 }
 
-beforeEach(() => {
-  vi.resetAllMocks();
-  credentials.readKey.mockReturnValue('stored-s2-secret');
-  credentials.setKey.mockResolvedValue(undefined);
-});
-
 function mount() {
   const preferences = new Preferences();
   const changed = vi.fn();
-  const page = new SettingsReader({} as never, preferences, 'en', changed, () => null);
+  const page = new SettingsReader(preferences, 'en', changed);
   return { page, preferences, changed };
 }
 

@@ -105,8 +105,8 @@ describe('headless module settings', () => {
 
   it('reads external changes and restores the saved value after a write fails', () => {
     const test = mount();
-    test.preferences.set(modulePreferenceKey('references'), false);
-    expect(field(test.page, 'modules.request.references')).toMatchObject({ value: false });
+    test.preferences.set(modulePreferenceKey('reader-hints'), false);
+    expect(field(test.page, 'modules.request.reader-hints')).toMatchObject({ value: false });
     test.preferences.failSetKey = modulePreferenceKey('extensions');
     request(test.page, 'extensions', false);
     expect(test.modules.requested().extensions).toBe(true);
@@ -116,7 +116,7 @@ describe('headless module settings', () => {
     test.page.dispose();
   });
 
-  it('renders only the three supported optional switches without an extras fold', () => {
+  it('renders only the two supported optional switches without an extras fold', () => {
     const test = mount();
     const root = document.createElement('div');
     const model: SettingsReactModel = {
@@ -136,10 +136,9 @@ describe('headless module settings', () => {
     expect(fields.map(({ id }) => id).sort()).toEqual([
       'modules.request.extensions',
       'modules.request.reader-hints',
-      'modules.request.references',
       'modules.restore',
     ]);
-    request(test.page, 'references', false);
+    request(test.page, 'reader-hints', false);
     view.update({ ...model, page: { kind: 'form', model: test.page.model() } });
     expect(root.querySelector('.neo-settings-form > [role="status"]')?.textContent).toBe(
       'Some changes will take effect after restarting Zotero.',
@@ -211,6 +210,7 @@ describe('headless module settings', () => {
 
   it('ignores retired prefs and commands without writing or clearing their stored values', () => {
     const legacy = {
+      'modules.references.enabled': true,
       'modules.tab-enhancements.enabled': true,
       'tabEnhancements.side': 'right',
       'tabEnhancements.groups.v2': 'saved',
@@ -222,13 +222,15 @@ describe('headless module settings', () => {
     };
     const test = mount(legacy);
     test.page.dispatch({ type: 'value', id: 'modules.request.library', value: false });
-    test.page.dispatch({ type: 'value', id: 'modules.request.references', value: 'invalid' });
+    test.page.dispatch({ type: 'value', id: 'modules.request.references', value: false });
     test.page.dispatch({ type: 'value', id: 'modules.request.tab-enhancements', value: false });
     test.page.dispatch({ type: 'value', id: 'modules.request.ai-qa', value: false });
     test.page.dispatch({ type: 'value', id: 'modules.request.translation', value: false });
     test.page.dispatch({ type: 'action', id: 'tabs.restore' });
     expect(test.preferences.writes).toEqual([]);
-    expect(JSON.stringify(test.page.model())).not.toMatch(/tab-enhancements|ai-qa|translation/u);
+    expect(JSON.stringify(test.page.model())).not.toMatch(
+      /references|tab-enhancements|ai-qa|translation/u,
+    );
     test.page.dispatch({ type: 'action', id: 'modules.restore' });
     for (const [key, value] of Object.entries(legacy)) {
       expect(test.preferences.values.get(key)).toBe(value);
