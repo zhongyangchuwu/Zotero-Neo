@@ -12,7 +12,7 @@ npm ci
 
 如果 npm 12 以 `EALLOWGIT` 拒绝锁定的 Git 依赖，在同一根目录改用 `npm ci --allow-git=all --ignore-scripts`。这只影响本次共享依赖安装，不修改全局 npm 策略。
 
-两种 XPI 构建入口都会调用 `npm run verify`，依次检查 Prettier、严格 TypeScript、Vitest、包构建与 XPI 成员。
+两种 XPI 构建入口都会调用 `npm run verify`，依次检查 Prettier、架构边界、严格 TypeScript、Vitest、包构建与 XPI 成员。
 
 固定 PDF 的来源清单和历次核验记录见[解析质量评测](internal/QUALITY_EVALUATION.md)。其中旧解析器、云端、缓存及捕获命令是历史证据，不能据此推断当前实现或工具仍可运行。评测分别记录解析正确率和实际任务成功率；处理完成不能代替这两项结果。
 
@@ -179,6 +179,8 @@ XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 的 `NO
 交互模型与当前功能所有权见[架构](internal/ARCHITECTURE.md)。Neo 使用严格 TypeScript，通过打包生成 Gecko Bootstrap 运行时；内部 Toolkit 不新增运行时依赖。
 
 `src/toolkit/main/private-types.ts` 和 `src/toolkit/reader/private-types.ts` 将宿主结构类型限制在 Toolkit 内。`src/toolkit/index.ts` 汇总 Main/Reader 入口；Main 包含 Note-pane 能力，无单独 Note Toolkit。功能代码使用这些能力入口，原生结构类型和私有实现留在 Toolkit 内。没有等价公开 API 时，保留契约后必需的私有能力。
+
+`npm run lint` 检查宿主全局对象、私有属性、分层导入和类型绕过。新增宿主访问应放在具名 Platform 适配器或 Toolkit 能力中。`eslint.config.mjs` 的 `legacyAllowlist` 只冻结现有诊断，不对整文件豁免。收口存量时移除对应条目；运行 `npx eslint src` 可查看包括存量在内的原始诊断。
 
 Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负责目标选择、基数、确认与反馈；Toolkit 负责宿主查找、原生协议、DOM 接缝、跨 compartment 载荷和资源退休。公开 API 能保留行为时优先使用；必要的私有依赖即使经过包装，仍属于私有能力。公开条目 API 和 `src/platform/zotero-items.ts` 可以直接使用，无需逐个套一对一包装。
 
