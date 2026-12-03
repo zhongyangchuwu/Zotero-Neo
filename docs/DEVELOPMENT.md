@@ -182,6 +182,8 @@ XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 的 `NO
 
 `npm run lint` 检查宿主全局对象、私有属性、分层导入和类型绕过。新增宿主访问应放在具名 Platform 适配器或 Toolkit 能力中。反向分层导入没有豁免，`import type` 也受同一规则约束。共享契约应放在底层；功能策略由上层通过参数或具名端口提供。`eslint.config.mjs` 的 `legacyAllowlist` 只冻结其他规则的存量诊断，不对整文件豁免；运行 `npx eslint src` 可查看原始诊断。
 
+Core 保留日志与偏好存储契约，由 Platform 提供 Zotero 实现。Main 和 Reader 不直接读取宿主全局对象；通过 Platform 和 Toolkit 查询宿主状态或执行原生交互。
+
 Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负责目标选择、基数、确认与反馈；Toolkit 负责宿主查找、原生协议、DOM 接缝、跨 compartment 载荷和资源退休。公开 API 能保留行为时优先使用；必要的私有依赖即使经过包装，仍属于私有能力。公开条目 API 和 `src/platform/zotero-items.ts` 可以直接使用，无需逐个套一对一包装。
 
 按位置定位的标题和图表跳转显式采用原生 `behavior: 'instant'`：宿主 `navigate()` 的 Promise 不等待相邻页平滑滚动完成，不能据此认为已到达目标。连续 `j/k` 滚动仍沿用原有平滑滚动策略。

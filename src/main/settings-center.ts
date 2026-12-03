@@ -4,13 +4,15 @@ import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import { LANGUAGE_PREFERENCE_KEY } from '../core/preferences';
 import { CleanupFailure } from '../core/cleanup';
-import { ZoteroLogger } from '../core/logging';
+import { ZoteroLogger } from '../platform/zotero-logger';
 import { isDeadObject } from '../platform/cross-compartment';
 import { compositionOwnsKey } from '../input/composition';
 import { asElement } from '../platform/dom';
 import { mountNativeReactView } from '../platform/native-ui';
 import { openSettingsHelp } from '../platform/settings-help';
+import { zoteroLocale, zoteroVersion } from '../platform/zotero-app';
 import {
+  confirmSettingsImport,
   neoSettingsJSONPreferences,
   readSettingsJSONFile,
   writeSettingsJSONFile,
@@ -112,10 +114,7 @@ export class SettingsCenter {
     return !!target && !!this.#panel?.contains(target as Node);
   }
   #language(): SettingsLanguage {
-    return settingsLanguage(
-      this.#preferences,
-      typeof Zotero === 'undefined' ? '' : (Zotero.locale ?? ''),
-    );
+    return settingsLanguage(this.#preferences, zoteroLocale());
   }
 
   #panelIsCurrent(panel: HTMLElement): boolean {
@@ -421,7 +420,7 @@ export class SettingsCenter {
       this.#publish();
       if (type === 'export-json') {
         const json = exportSettingsJSON(
-          { neo: manifest.version, zotero: Zotero.version },
+          { neo: manifest.version, zotero: zoteroVersion() },
           neoSettingsJSONPreferences,
         );
         if (await writeSettingsJSONFile(this.#window, json, isCurrent)) status = 'exported';
@@ -430,8 +429,8 @@ export class SettingsCenter {
       const json = await readSettingsJSONFile(this.#window, isCurrent);
       if (json === null || !isCurrent()) return;
       const prepared = prepareSettingsImport(json);
-      const confirmed = Services.prompt.confirm(
-        this.#window as unknown as Parameters<typeof Services.prompt.confirm>[0],
+      const confirmed = confirmSettingsImport(
+        this.#window,
         text('import'),
         text('confirm')
           .replace('{count}', String(prepared.count))

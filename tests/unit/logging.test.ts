@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { reportDiagnosticError, ZoteroLogger } from '../../src/core/logging';
+import { reportDiagnosticError } from '../../src/core/logging';
+import { ZoteroLogger } from '../../src/platform/zotero-logger';
 
 function nativeLogHost(
   options: {

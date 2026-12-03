@@ -1,4 +1,5 @@
-import { reportDiagnosticError, ZoteroLogger } from '../../core/logging';
+import { reportDiagnosticError } from '../../core/logging';
+import { ZoteroLogger } from '../../platform/zotero-logger';
 
 type TransactionCallback = (transactionID: string) => unknown;
 type CallbackRegistrar = (this: unknown, type: string, callback: TransactionCallback) => unknown;

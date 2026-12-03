@@ -11,6 +11,7 @@ import {
   moveCollectionItems,
   setCollectionMembership,
 } from '../../src/operations/item-collections';
+import { ZoteroLogger } from '../../src/platform/zotero-logger';
 import { createCollectionTransactionDB } from '../fixtures/collection-transactions';
 
 afterEach(() => {
@@ -480,7 +481,7 @@ describe('collection structure operations', () => {
       expect(result).toEqual({ done: 1, collectionID: expect.any(Number) });
       const createdID = result.collectionID!;
       expect(report).toHaveBeenCalledWith(
-        expect.any(logging.ZoteroLogger),
+        expect.any(ZoteroLogger),
         'Collection SQL committed; native callback failed',
         failure,
       );
@@ -524,7 +525,7 @@ describe('collection structure operations', () => {
     expect(item.getCollections()).toEqual([10]);
     expect(item.reload).not.toHaveBeenCalled();
     expect(report).toHaveBeenCalledWith(
-      expect.any(logging.ZoteroLogger),
+      expect.any(ZoteroLogger),
       'Collection SQL committed; native callback failed',
       failure,
     );
@@ -557,12 +558,12 @@ describe('collection structure operations', () => {
     expect(h.persistedMemberships(1)).toEqual([10]);
     expect(item.reload).not.toHaveBeenCalled();
     expect(report).toHaveBeenCalledWith(
-      expect.any(logging.ZoteroLogger),
+      expect.any(ZoteroLogger),
       'Collection SQL committed; native callback failed',
       foreignFailure,
     );
     expect(report).toHaveBeenCalledWith(
-      expect.any(logging.ZoteroLogger),
+      expect.any(ZoteroLogger),
       'Collection owned commit callback failed',
       ownedFailure,
     );
@@ -632,7 +633,7 @@ describe('collection structure operations', () => {
       failed: 1,
     });
     expect(report).toHaveBeenCalledWith(
-      expect.any(logging.ZoteroLogger),
+      expect.any(ZoteroLogger),
       'Collection rollback state restoration failed',
       recoveryFailure,
     );
