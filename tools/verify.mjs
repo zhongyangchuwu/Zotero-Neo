@@ -7,6 +7,7 @@ const npmRunner = process.env.npm_execpath
   : [process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run']];
 const commands = [
   [npmRunner[0], [...npmRunner[1], 'format:check']],
+  [npmRunner[0], [...npmRunner[1], 'lint']],
   [npmRunner[0], [...npmRunner[1], 'typecheck']],
   [npmRunner[0], [...npmRunner[1], 'test']],
   [npmRunner[0], [...npmRunner[1], 'build']],

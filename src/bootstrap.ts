@@ -1,5 +1,3 @@
-/* global Zotero, Services, Components */
-
 interface BootstrapContext {
   readonly id: string;
   readonly version: string;
