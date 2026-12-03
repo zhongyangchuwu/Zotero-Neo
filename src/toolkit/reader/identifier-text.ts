@@ -1,7 +1,7 @@
 import type { ReaderTextRect } from './text-source';
 import { visibleWindow } from './visibility';
 
-export interface PdfIdentifierTextChunk {
+interface PdfIdentifierTextChunk {
   readonly text: string;
   rects(start: number, end: number): readonly ReaderTextRect[];
 }

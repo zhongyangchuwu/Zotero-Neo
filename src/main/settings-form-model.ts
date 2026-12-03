@@ -1,4 +1,4 @@
-export interface SettingsChoiceOption {
+interface SettingsChoiceOption {
   readonly value: string;
   readonly label: string;
 }

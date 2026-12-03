@@ -32,7 +32,7 @@ export function readerAnnotationWriteGuard(reader: ReaderRuntime): (key: string)
   return (key) => !readOnly.has(key);
 }
 
-export function setSelectedAnnotationIDs(reader: ReaderRuntime, keys: readonly string[]): void {
+function setSelectedAnnotationIDs(reader: ReaderRuntime, keys: readonly string[]): void {
   const window = readerWindow(reader);
   const internal = (reader as NativeReaderRuntime)._internalReader;
   if (window && internal?.setSelectedAnnotations)

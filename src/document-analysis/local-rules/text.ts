@@ -18,7 +18,7 @@ export function textScale(text: readonly LocalFigureText[], fallback: number): n
 }
 
 /** Aligned prose starts and sibling caption leads reveal gutters narrower than a cell-gap cutoff. */
-export function columnBoundaries(rows: readonly TextRow[], unit: number): number[] {
+function columnBoundaries(rows: readonly TextRow[], unit: number): number[] {
   const alignments: { x: number; count: number; rows: Set<number>; bottom: number; top: number }[] =
     [];
   const captionGutters: number[] = [];

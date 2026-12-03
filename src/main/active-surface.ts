@@ -6,7 +6,7 @@ import {
   selectedMainTabInfo,
 } from '../toolkit/main';
 
-export type ActiveSurface =
+type ActiveSurface =
   | { readonly kind: 'main' }
   | { readonly kind: 'note' }
   | { readonly kind: 'reader'; readonly tabID: string };

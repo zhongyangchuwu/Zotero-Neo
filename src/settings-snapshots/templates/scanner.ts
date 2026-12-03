@@ -1,7 +1,7 @@
 import type { SnapshotPluginTemplate, SnapshotTemplateField } from '../ports';
 import type { MainTemplatePlugin } from '../../toolkit/main';
 
-export interface TemplateDiscovery {
+interface TemplateDiscovery {
   preferenceType(key: string): SnapshotTemplateField['type'] | null;
   defaultPreferenceType?(key: string): SnapshotTemplateField['type'] | null;
   digest(text: string): string;

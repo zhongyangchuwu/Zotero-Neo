@@ -6,8 +6,8 @@ import type { ReaderRuntime } from './contracts';
 import type { NativeReaderRuntime } from './private-types';
 import { readerWindow } from './host';
 
-export type ReaderSidebarPane = 'outline' | 'annotations' | 'thumbnails';
-export interface ReaderSidebarState {
+type ReaderSidebarPane = 'outline' | 'annotations' | 'thumbnails';
+interface ReaderSidebarState {
   readonly sidebarOpen?: boolean;
   readonly sidebarView?: ReaderSidebarPane;
   readonly outline?: readonly ReaderNativeOutlineEntry[] | null;

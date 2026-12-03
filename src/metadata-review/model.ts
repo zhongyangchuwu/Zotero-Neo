@@ -2,7 +2,7 @@ import type { ScholarlyPaper, ScholarlyQuery } from '../scholarly/contracts';
 import { normalizeArxiv, normalizeDOI } from '../scholarly/identifiers';
 import { citationKey } from '../platform/better-bibtex';
 
-export const METADATA_FIELDS = [
+const METADATA_FIELDS = [
   'title',
   'creators',
   'date',
@@ -18,7 +18,7 @@ export const METADATA_FIELDS = [
   'citationKey',
 ] as const;
 export type MetadataField = (typeof METADATA_FIELDS)[number];
-export type MetadataCreators = _ZoteroTypes.Item.CreatorJSON[];
+type MetadataCreators = _ZoteroTypes.Item.CreatorJSON[];
 export type MetadataValue = string | MetadataCreators;
 export interface MetadataSnapshot {
   readonly itemID: number;
@@ -27,7 +27,7 @@ export interface MetadataSnapshot {
   readonly values: Readonly<Partial<Record<MetadataField, MetadataValue>>>;
   readonly query: ScholarlyQuery;
 }
-export interface MetadataChange {
+interface MetadataChange {
   readonly field: MetadataField;
   readonly before: MetadataValue;
   readonly after: MetadataValue;

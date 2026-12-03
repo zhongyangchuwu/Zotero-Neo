@@ -22,18 +22,18 @@ const H = 'http://www.w3.org/1999/xhtml';
 const DEFAULT_FOOTER =
   'j/k move · gg/G ends · x remove · c clear · Enter reveal · r refresh · q close';
 
-export type SelectionEntryState = 'visible' | 'hidden' | 'unavailable';
+type SelectionEntryState = 'visible' | 'hidden' | 'unavailable';
 
-export interface SelectionPanelEntry {
+interface SelectionPanelEntry {
   readonly ref: ItemRef;
   readonly title: string;
   readonly state: SelectionEntryState;
 }
 
-export interface SelectionPanelLogger {
+interface SelectionPanelLogger {
   debug(message: string): void;
 }
-export type SelectionPanelChangeListener = (window: MainWindow, session: PanelState) => void;
+type SelectionPanelChangeListener = (window: MainWindow, session: PanelState) => void;
 
 function itemForRef(ref: ItemRef): Zotero.Item | undefined {
   const item = mainItem(ref.itemID);

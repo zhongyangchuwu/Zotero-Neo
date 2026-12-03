@@ -158,10 +158,6 @@ export async function validateReaderSelection(window: Window): Promise<boolean> 
   );
 }
 
-export function readerTextAdmissionActive(window: Window): boolean {
-  return admissions.get(window)?.current() === true;
-}
-
 /** Keep a stale filtered intent distinguishable from a gesture that started unfiltered. */
 export function readerSelectionIsFiltered(window: Window): boolean {
   return selectFilters.has(window);

@@ -74,8 +74,6 @@ PDF 正文过滤后的文字批注按页保存：同一页或相邻两页可合�
 
 输入、输入法、换行、保存和 `Escape` 退出均遵循 Zotero 原生行为。
 
-升级时，Neo 会将旧编辑器尚未提交的本机草稿导出到当前 [Zotero 配置文件目录](https://www.zotero.org/support/kb/profile_directory)中的 `zotero-neo-annotation-comment-drafts-<unique>.json`。这是本地明文文件；导出并校验后，提示会显示完整路径，可用文件管理器打开。写入、校验或提示失败时旧草稿仍保留；只有与备份完全相同的旧草稿才会清理。没有旧草稿时不会提示。
-
 ## 复制 DOI、批注，或打开链接
 
 启用[链接与复制提示](SETTINGS_GUIDE.md)后，在 PDF 的 Normal 中按 `y`，可从当前窗格可见的 DOI、arXiv ID、网址、批注摘录和评论中选择要复制的内容；按 `f` 可打开可见链接或标识符。Select 中的 `y` 则复制选中文字。

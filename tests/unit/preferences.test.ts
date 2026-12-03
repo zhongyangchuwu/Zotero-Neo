@@ -300,10 +300,6 @@ describe('binding preferences', () => {
       'bindings.schemaVersion': version,
       bindings: JSON.stringify({
         ...retained,
-        'note-normal:x': 'noteDeleteLine',
-        'note-normal:j': null,
-        'note-insert:<C-x>': 'exitMode',
-        'note-insert:<Esc>': null,
         'reader-insert:x': 'exitMode',
         'reader-insert:<Esc>': null,
         'insert:y': 'exitMode',
@@ -339,15 +335,12 @@ describe('binding preferences', () => {
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
   });
 
-  it('silently ignores former editor shortcuts in a current-schema profile', () => {
+  it('ignores inactive Reader Insert shortcuts in a current-schema profile', () => {
     const preferences = new TestPreferences({
       'bindings.schemaVersion': BINDING_SCHEMA_VERSION,
       bindings: JSON.stringify({
         'reader-insert:x': 'exitMode',
         'insert:y': 'exitMode',
-        'note-normal:x': 'findNotes',
-        'note-insert:<C-x>': 'exitMode',
-        'main-normal:x': 'noteDeleteLine',
         'main-normal:<F12>': 'findNotes',
       }),
     });
@@ -988,38 +981,6 @@ describe('binding schema migrations', () => {
     expect(preferences.get('bindings', '')).toBe(persisted);
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
   });
-
-  it.each([20, BINDING_SCHEMA_VERSION])(
-    'drops both retired AI actions without losing custom bindings at schema %d',
-    (version) => {
-      const retained = {
-        'reader-normal:<Space>aa': 'scrollDown',
-        'reader-normal:gc': 'copyTarget',
-        'reader-normal:j': null,
-      };
-      const raw = JSON.stringify({
-        'reader-normal:aq': 'openReaderAI',
-        'reader-normal:ax': 'openAIQA',
-        ...retained,
-      });
-      const preferences = new TestPreferences({ 'bindings.schemaVersion': version, bindings: raw });
-      migrateBindingPreferences(preferences);
-      const effective = bindingsFromPreferences(preferences);
-      expect(effective['reader-normal:<Space>aa']).toBe('scrollDown');
-      expect(effective['reader-normal:gc']).toBe('copyTarget');
-      expect(effective['reader-normal:<Space>ai']).toBe('mainAddByIdentifier');
-      for (const key of ['reader-normal:aq', 'reader-normal:ax', 'reader-normal:j'])
-        expect(effective[key]).toBeUndefined();
-      expect(DEFAULT_BINDINGS).not.toHaveProperty('reader-normal:<Space>aa');
-      expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-      if (version === BINDING_SCHEMA_VERSION) {
-        expect(preferences.get('bindings', '')).toBe(raw);
-        expect(preferences.writes).toEqual([]);
-      } else {
-        expect(JSON.parse(preferences.get('bindings', ''))).toEqual(retained);
-      }
-    },
-  );
 
   it('rewrites schema-18 action IDs in place while preserving custom bindings and tombstones', () => {
     const raw = JSON.stringify({

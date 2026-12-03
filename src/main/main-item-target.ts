@@ -8,7 +8,7 @@ import {
   type MainSelectionSource,
 } from './action-targets';
 
-export interface MainItemTargetResolver {
+interface MainItemTargetResolver {
   readonly source: 'main';
   resolve(
     window: MainWindow,
@@ -17,7 +17,7 @@ export interface MainItemTargetResolver {
   ): ItemTargetSet<'main'>;
 }
 
-export function resolveMainItemTarget(
+function resolveMainItemTarget(
   window: MainWindow,
   selection: Pick<MainSelectionSource, 'values'> | null,
   currentTarget?: MainCurrentTarget | null,

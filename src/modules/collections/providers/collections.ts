@@ -4,7 +4,7 @@ import { fuzzyMatchScore } from '../../../ui/fuzzy';
 import type { PickerColumn, PickerItem } from '../../../main/picker/model';
 import type { PickerProvider } from '../../../main/picker/types';
 
-export interface CollectionCandidateOptions {
+interface CollectionCandidateOptions {
   readonly title?: string;
   readonly presentation?: 'compact';
   readonly help?: PickerProvider['help'];

@@ -31,7 +31,7 @@ import {
 import { metadataReviewPayload, readMetadataReviewPaper } from './artifacts';
 import type { MetadataReviewCommand, MetadataReviewModel } from './react-model';
 
-export interface MetadataReviewPresentation {
+interface MetadataReviewPresentation {
   readonly window: Window;
   readonly items: readonly Zotero.Item[];
   readonly language: () => KeyGuideLanguage;

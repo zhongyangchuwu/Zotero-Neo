@@ -4,10 +4,10 @@ import { EXTENSIONS_SURFACE_ACTIONS } from '../modules/extensions/capabilities';
 import { COLLECTION_MEMBERSHIP_ACTIONS } from '../modules/collections/capabilities';
 import { READER_HINT_ACTIONS } from '../modules/reader-hints/capabilities';
 
-export type ReaderCapabilityMode = 'normal' | 'visual';
+type ReaderCapabilityMode = 'normal' | 'visual';
 
 /** Actions implemented by the Reader Normal executor itself. */
-export const READER_LOCAL_NORMAL_ACTIONS = Object.freeze([
+const READER_LOCAL_NORMAL_ACTIONS = Object.freeze([
   'scrollDown',
   'scrollUp',
   'scrollLeft',
@@ -179,38 +179,22 @@ export const READER_NORMAL_ACTIONS = Object.freeze([
   'nextTab',
 ] as const satisfies readonly ActionId[]);
 
-export type ReaderLocalNormalAction = (typeof READER_LOCAL_NORMAL_ACTIONS)[number];
-export type ReaderLocalVisualAction = (typeof READER_LOCAL_VISUAL_ACTIONS)[number];
-export type ReaderNormalAction = (typeof READER_NORMAL_ACTIONS)[number];
-export type ReaderLocalAction = ReaderLocalNormalAction | ReaderLocalVisualAction;
+type ReaderLocalNormalAction = (typeof READER_LOCAL_NORMAL_ACTIONS)[number];
+type ReaderLocalVisualAction = (typeof READER_LOCAL_VISUAL_ACTIONS)[number];
+type ReaderNormalAction = (typeof READER_NORMAL_ACTIONS)[number];
+type ReaderLocalAction = ReaderLocalNormalAction | ReaderLocalVisualAction;
 export type ReaderAction = ReaderLocalAction | ReaderNormalAction;
-
-export type ReaderActionForMode<Mode extends ReaderCapabilityMode> = Mode extends 'normal'
-  ? ReaderNormalAction
-  : ReaderLocalVisualAction;
 
 function includesAction(actions: readonly string[], value: unknown): boolean {
   return typeof value === 'string' && actions.includes(value);
 }
 
-export function isReaderLocalNormalAction(value: unknown): value is ReaderLocalNormalAction {
-  return includesAction(READER_LOCAL_NORMAL_ACTIONS, value);
-}
-
-export function isReaderLocalVisualAction(value: unknown): value is ReaderLocalVisualAction {
+function isReaderLocalVisualAction(value: unknown): value is ReaderLocalVisualAction {
   return includesAction(READER_LOCAL_VISUAL_ACTIONS, value);
 }
 
-export function isReaderNormalAction(value: unknown): value is ReaderNormalAction {
+function isReaderNormalAction(value: unknown): value is ReaderNormalAction {
   return includesAction(READER_NORMAL_ACTIONS, value);
-}
-
-export function isReaderLocalAction(value: unknown): value is ReaderLocalAction {
-  return isReaderLocalNormalAction(value) || isReaderLocalVisualAction(value);
-}
-
-export function isReaderAction(value: unknown): value is ReaderAction {
-  return isReaderLocalAction(value) || isReaderNormalAction(value);
 }
 
 export function isReaderActionForMode(mode: 'normal', value: unknown): value is ReaderNormalAction;

@@ -5,7 +5,7 @@ import type { PickerProvider } from '../types';
 
 export type TagRecord = { readonly tag: string; readonly type?: number };
 
-export interface TagCandidateSourceOptions {
+interface TagCandidateSourceOptions {
   readonly title: string;
   readonly placeholder: string;
   readonly separator: string;

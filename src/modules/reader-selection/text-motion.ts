@@ -19,7 +19,7 @@ interface TextLineGeometry {
   readonly spans: TextSpanGeometry[];
 }
 
-export interface VerticalTextMotion {
+interface VerticalTextMotion {
   readonly pointer: Pointer;
   readonly preferredX: number;
 }

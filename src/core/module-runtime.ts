@@ -18,14 +18,14 @@ import { ModuleHost } from './module-host';
 import type { PreferenceReader } from './preferences';
 
 export type ModuleFlags = Readonly<Record<OptionalModuleId, boolean>>;
-export type ModuleStatus = 'enabled' | 'disabled' | 'blocked' | 'failed' | 'pending';
-export interface ModuleInstanceState {
+type ModuleStatus = 'enabled' | 'disabled' | 'blocked' | 'failed' | 'pending';
+interface ModuleInstanceState {
   readonly host: ModuleHostKind;
   readonly status: ModuleStatus;
   readonly dependencyIds: readonly BuiltinModuleId[];
   readonly failure: string | null;
 }
-export interface ModuleSettingsState {
+interface ModuleSettingsState {
   readonly id: BuiltinModuleId;
   readonly applied: boolean;
   readonly requested: boolean;

@@ -1,12 +1,6 @@
 import { BINDING_SCHEMA_VERSION, migrateBindingPreferences } from '../../core/preferences';
 import type { SettingState, SettingsValue } from '../contracts';
-import {
-  isRetiredAIShortcutAction,
-  isRetiredNoteBinding,
-  isRetiredDocumentShortcutAction,
-  migrateRetiredShortcutActions,
-  parseBindingOverrides,
-} from '../../input/bindings';
+import { migrateRetiredShortcutActions, parseBindingOverrides } from '../../input/bindings';
 import { SettingsSnapshotError } from '../contracts';
 
 export interface TransferField {
@@ -69,14 +63,8 @@ export function validBindings(value: SettingsValue): boolean {
       return false;
     if (Number(value.schemaVersion) < BINDING_SCHEMA_VERSION) return true;
     const canonical = parseBindingOverrides(value.overrides);
-    const retained = Object.entries(parsed).filter(
-      ([key, item]) =>
-        !isRetiredAIShortcutAction(item) &&
-        !isRetiredDocumentShortcutAction(item) &&
-        !isRetiredNoteBinding(key, item),
-    );
     return (
-      Object.keys(canonical).length === retained.length &&
+      Object.keys(canonical).length === Object.keys(parsed).length &&
       Object.values(canonical).every((action) => action === null || typeof action === 'string')
     );
   } catch {

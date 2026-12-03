@@ -18,7 +18,7 @@ interface NativePicker {
   appendFilter(label: string, pattern: string): void;
   show(): Promise<number>;
 }
-export interface SettingsFileChoice {
+interface SettingsFileChoice {
   readonly path: string;
   readonly replace: boolean;
 }

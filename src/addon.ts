@@ -37,11 +37,8 @@ import type {
   SettingsTemplateCatalogPort,
 } from './settings-snapshots/ports';
 import { nativeObjectIdentity } from './platform/cross-compartment';
-import { rescueAnnotationCommentDrafts } from './platform/annotation-comment-drafts';
-import { alertChromeAction } from './platform/chrome-windows';
-import { t } from './i18n';
 
-export interface AddonContext {
+interface AddonContext {
   readonly id: string;
   readonly version: string;
   readonly rootURI: string;
@@ -65,7 +62,7 @@ type ZoteroWithNeo = typeof Zotero & {
   Neo?: ZoteroNeoPublicApi;
 };
 
-export class ZoteroNeoAddon implements ZoteroNeoController {
+class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #logger = new ZoteroLogger();
   readonly #preferences: ZoteroPreferenceStore;
   readonly #modules: BuiltinModuleRuntime;
@@ -83,7 +80,6 @@ export class ZoteroNeoAddon implements ZoteroNeoController {
   #preferencesRegistered = false;
   #releaseNativeUI: (() => void) | null = null;
   #releaseMetadataReviewMenu: (() => void) | null = null;
-  #draftRescueStarted = false;
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
@@ -127,39 +123,17 @@ export class ZoteroNeoAddon implements ZoteroNeoController {
       this.#logger,
       moduleStartupFlags(this.#preferences),
     );
-    let main: MainWindowControllerApi | null = null;
     this.#reader = createReaderController({
       modules: this.#modules,
       scholarly: this.#scholarly,
       preferences: this.#preferences,
       logger: this.#logger,
-      main: {
-        openAddByIdentifier: (ownerWindow) => main?.openAddByIdentifier(ownerWindow),
-        openAllItemsPicker: (ownerWindow) => main?.openAllItemsPicker(ownerWindow),
-        openCollectionItemsPicker: (ownerWindow) => main?.openCollectionItemsPicker(ownerWindow),
-        openNotesPicker: (ownerWindow) => main?.openNotesPicker(ownerWindow),
-        openPluginManager: (ownerWindow) => main?.openPluginManager(ownerWindow),
-        openZoteroBasesFromReader: (ownerWindow, showStatus) =>
-          main?.openZoteroBasesFromReader(ownerWindow, showStatus),
-        openSettingsFromReader: (ownerWindow) => main?.openSettingsFromReader(ownerWindow),
-        navigateBackFromReader: (ownerWindow, count) =>
-          main?.navigateBackFromReader(ownerWindow, count),
-        navigateForwardFromReader: (ownerWindow, count) =>
-          main?.navigateForwardFromReader(ownerWindow, count),
-        navigationForReader: (ownerWindow) => main?.navigationForReader(ownerWindow) ?? null,
-        openTabPicker: (ownerWindow) => main?.openTabPicker(ownerWindow),
-        closeReaderTab: (ownerWindow) => main?.closeReaderTab(ownerWindow),
-        cycleReaderTab: (ownerWindow, direction) => main?.cycleReaderTab(ownerWindow, direction),
-        showReaderItemInLibrary: (ownerWindow, targets) =>
-          main?.showReaderItemInLibrary(ownerWindow, targets),
-        openReaderTagPicker: (ownerWindow, targets, present) =>
-          main?.openReaderTagPicker(ownerWindow, targets, present),
-        openReaderCollectionPicker: (ownerWindow, present, resolveTargets) =>
-          main?.openReaderCollectionPicker(ownerWindow, present, resolveTargets),
-        openCommandPalette: (window, context) => main?.openCommandPalette(window, context),
+      // Reader registers its callbacks after both controllers have been constructed.
+      get main(): MainWindowControllerApi {
+        return main;
       },
     });
-    this.#main = createMainWindowController({
+    const main = createMainWindowController({
       modules: this.#modules,
       metadataReview: this.#metadataReview,
       settingsSnapshots: this.#settingsSnapshots,
@@ -168,7 +142,7 @@ export class ZoteroNeoAddon implements ZoteroNeoController {
       reader: this.#reader,
       mayClaimInitialLibraryFocus: () => this.#context?.mayClaimInitialLibraryFocus === true,
     });
-    main = this.#main;
+    this.#main = main;
     this.api = {
       openSettings: (owner) => this.#main.openSettings(owner),
       reader: {
@@ -237,21 +211,6 @@ export class ZoteroNeoAddon implements ZoteroNeoController {
       releaseSnapshots: this.#managedSnapshots.start(owner),
     });
     this.#main.addWindow(owner);
-    if (!this.#draftRescueStarted) {
-      this.#draftRescueStarted = true;
-      void rescueAnnotationCommentDrafts(async (path) => {
-        await Zotero.initializationPromise;
-        const current = Zotero.getMainWindow();
-        if (!this.#context || !current || current.closed)
-          throw new Error('Main window unavailable');
-        const language = neoCommandLanguage(this.#preferences, Zotero.locale ?? '');
-        alertChromeAction(
-          current,
-          t('comment.rescue.title', language),
-          t('comment.rescue.message', language).replace('{path}', () => path),
-        );
-      }).catch(() => this.#logger.debug('Could not complete old annotation draft rescue'));
-    }
   }
 
   removeFromWindow(window: MainWindow): void {

@@ -2,7 +2,7 @@ import type { ReaderJumpLocation } from '../core/contracts';
 import type { ActionId } from '../input/actions';
 import type { ItemRef } from '../core/item-ref';
 
-export interface TabNavigationLocation {
+interface TabNavigationLocation {
   readonly kind: 'tab';
   readonly tabID: string;
 }
@@ -37,7 +37,7 @@ export type NavigationCause =
   | { readonly kind: 'action'; readonly action: ActionId }
   | { readonly kind: 'event'; readonly event: NavigationEventId };
 
-export type ReaderNavigationPath =
+type ReaderNavigationPath =
   | 'explicit-page'
   | 'search'
   | 'annotation'
@@ -48,7 +48,7 @@ export type ReaderNavigationPath =
   | 'scroll'
   | 'fallback-scroll';
 
-export interface NavigationContext {
+interface NavigationContext {
   readonly mainPanel?: 'collections' | 'items';
   readonly readerPath?: ReaderNavigationPath;
   /** Invocation/view ownership, independent of the window's history epoch. */

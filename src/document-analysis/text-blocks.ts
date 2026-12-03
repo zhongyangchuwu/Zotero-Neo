@@ -10,7 +10,7 @@ export function documentText(text: string): string {
     .trim();
 }
 
-export interface DocumentTextBlock {
+interface DocumentTextBlock {
   readonly id: string;
   readonly text: string;
   readonly regions: readonly DocumentRegion[];

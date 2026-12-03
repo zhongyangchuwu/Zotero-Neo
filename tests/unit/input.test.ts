@@ -5,7 +5,6 @@ import {
   DEFAULT_BINDINGS,
   bindingsForMode,
   encodeBindingOverrides,
-  isRetiredNoteBinding,
   migrateLegacyBindingOverrides,
   migrateBindingModeOverrides,
   migrateMainDirectPrefixOverrides,
@@ -104,39 +103,6 @@ describe('binding parsing and overrides', () => {
     for (const action of ['switchTab', 'closeCurrentTab', 'previousTab', 'nextTab']) {
       expect(isActionId(action)).toBe(true);
     }
-  });
-
-  it('retires document actions by ID without reserving their old keys', () => {
-    const retired = {
-      'reader-normal:<Space>rd': 'compareDocumentParsing',
-      'reader-normal:<Space>rf': 'openFigurePicker',
-      'reader-normal:<Space>rs': 'openChapterSearch',
-      'reader-normal:<Space>re': 'openObjectExcerpts',
-      'reader-normal:<Space>rn': 'organizeChapterNotes',
-      'reader-normal:<Space>ru': 'prepareDocuments',
-      'main-normal:<Space>ru': 'prepareDocuments',
-    };
-    const live = {
-      'reader-normal:<Space>rd': 'openReferences',
-      'main-normal:<Space>ru': 'openNeoSettings',
-      'reader-normal:<Space>rr': null,
-    };
-    for (const [key, action] of Object.entries(retired)) {
-      expect(isActionId(action)).toBe(false);
-      expect(resolveBindings('')[key]).toBeUndefined();
-    }
-    const legacy = JSON.stringify({
-      ...retired,
-      'reader-normal:<Space>rb': 'compareDocumentParsing',
-      ...live,
-    });
-    expect(JSON.parse(migrateRetiredShortcutActions(legacy))).toEqual(live);
-    expect(parseBindingOverrides(legacy)).toEqual(live);
-    expect(resolveBindings(legacy)).toMatchObject({
-      'reader-normal:<Space>rd': 'openReferences',
-      'main-normal:<Space>ru': 'openNeoSettings',
-    });
-    expect(resolveBindings(legacy)['reader-normal:<Space>rr']).toBeUndefined();
   });
 
   it('ignores the retired body selection action without reserving its old shortcut', () => {
@@ -393,29 +359,6 @@ describe('binding parsing and overrides', () => {
     expect(bindings['reader-normal:z0']).toBe('zoomOut');
     expect(bindings['reader-normal:=']).toBe('zoomIn');
   });
-  it('silently removes retired Note overrides without removing shared commands in other scopes', () => {
-    const kept = {
-      'main-normal:<Space>fn': 'findNotes',
-      'reader-normal:i': 'enterInsert',
-      'reader-select:v': 'exitMode',
-      'main-normal:<C-h>': null,
-    };
-    const raw = JSON.stringify({
-      ...kept,
-      'note-normal:<Space>fn': 'findNotes',
-      'note-normal:x': 'noteDeleteChar',
-      'note-insert:<Esc>': null,
-      'main-normal:x': 'noteDeleteLine',
-      'reader-normal:x': 'notePutAfter',
-    });
-
-    expect(JSON.parse(migrateRetiredShortcutActions(raw))).toEqual(kept);
-    expect(parseBindingOverrides(raw)).toEqual(kept);
-    expect(isActionId('noteDeleteLine')).toBe(false);
-    expect(isRetiredNoteBinding('note-normal:x', 'nextTab')).toBe(true);
-    expect(isRetiredNoteBinding('main-normal:x', 'noteUnknownAction')).toBe(false);
-  });
-
   it('migrates Main explicit unbindings to the v0.2 direct-prefix defaults', () => {
     const migrated = migrateMainDirectPrefixOverrides(
       JSON.stringify({

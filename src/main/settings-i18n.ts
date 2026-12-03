@@ -21,16 +21,6 @@ export function settingsText(language: SettingsLanguage, message: SettingsMessag
   return t(`settings.${message}`, language);
 }
 
-export function settingsToggleLabels(language: SettingsLanguage): {
-  readonly on: string;
-  readonly off: string;
-} {
-  return {
-    on: settingsText(language, 'On'),
-    off: settingsText(language, 'Off'),
-  };
-}
-
 const SCOPE_MESSAGES: Readonly<Record<string, SettingsMessage>> = {
   'Main window': 'Main window',
   'Reader session': 'Reader session',

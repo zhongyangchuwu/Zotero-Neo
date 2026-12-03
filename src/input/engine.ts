@@ -41,7 +41,7 @@ export type InputDecision =
       readonly count: number;
     };
 
-export type InputTransition = InputDecision;
+type InputTransition = InputDecision;
 
 function resetState(state: InputState): InputState {
   return { ...state, keyBuffer: '', countBuffer: '' };
@@ -49,16 +49,6 @@ function resetState(state: InputState): InputState {
 
 function countValue(buffer: string): number {
   return buffer ? Number.parseInt(buffer, 10) : 0;
-}
-
-export function bindingMatchesPrefix(
-  bindingKey: string,
-  mode: BindingContext,
-  buffer: string,
-): boolean {
-  const modePrefix = `${mode}:`;
-  if (!bindingKey.startsWith(modePrefix)) return false;
-  return bindingMatchesInputPrefix(bindingKey.slice(modePrefix.length), buffer);
 }
 
 interface MatchSummary {

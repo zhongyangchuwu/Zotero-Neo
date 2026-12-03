@@ -2274,16 +2274,26 @@ describe('Main tab picker routing', () => {
   });
 });
 
-describe('Reader to Main command palette integration', () => {
-  it('keeps Reader ownership, active split execution, and picker chaining end to end', async () => {
+describe('Reader to Main integration', () => {
+  it('preserves counted history, active split ownership, and picker chaining', async () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     vi.stubGlobal('Components', { utils: { isDeadWrapper: () => false } });
     const owner = pickerMainWindow();
     const other = pickerMainWindow();
-    Reflect.set(owner.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'reader-tab', title: 'Reader', type: 'reader' }],
-      selectedID: 'reader-tab',
-    });
+    const tabs = {
+      _tabs: [
+        { id: 'first-tab', title: 'First' },
+        { id: 'second-tab', title: 'Second' },
+        { id: 'reader-tab', title: 'Reader', type: 'reader' },
+        { id: 'fourth-tab', title: 'Fourth' },
+        { id: 'fifth-tab', title: 'Fifth' },
+      ],
+      selectedID: 'first-tab',
+      select(id: string) {
+        this.selectedID = id;
+      },
+    };
+    Reflect.set(owner.window, 'Zotero_Tabs', tabs);
     Reflect.set(other.window, 'Zotero_Tabs', {
       _tabs: [{ id: 'other-tab', title: 'Other', type: 'library' }],
       selectedID: 'other-tab',
@@ -2343,38 +2353,17 @@ describe('Reader to Main command palette integration', () => {
       locale: 'en-US',
     });
 
-    let main: MainWindowControllerApi | null = null;
     const modules = new BuiltinModuleRuntime(preferences, logger);
     const readerController = createReaderController({
       scholarly: createScholarlyMetadataService(),
       modules,
       preferences,
       logger,
-      main: {
-        openAddByIdentifier: (ownerWindow) => main?.openAddByIdentifier(ownerWindow),
-        openAllItemsPicker: (ownerWindow) => main?.openAllItemsPicker(ownerWindow),
-        openCollectionItemsPicker: (ownerWindow) => main?.openCollectionItemsPicker(ownerWindow),
-        openNotesPicker: (ownerWindow) => main?.openNotesPicker(ownerWindow),
-        openPluginManager: (ownerWindow) => main?.openPluginManager(ownerWindow),
-        openZoteroBasesFromReader: (ownerWindow, showStatus) =>
-          main?.openZoteroBasesFromReader(ownerWindow, showStatus),
-        openSettingsFromReader: (ownerWindow) => main?.openSettingsFromReader(ownerWindow),
-        navigateBackFromReader: (ownerWindow) => main?.navigateBackFromReader(ownerWindow),
-        navigateForwardFromReader: (ownerWindow) => main?.navigateForwardFromReader(ownerWindow),
-        navigationForReader: (ownerWindow) => main?.navigationForReader(ownerWindow) ?? null,
-        openTabPicker: (ownerWindow) => main?.openTabPicker(ownerWindow),
-        closeReaderTab: (ownerWindow) => main?.closeReaderTab(ownerWindow),
-        cycleReaderTab: (ownerWindow, direction) => main?.cycleReaderTab(ownerWindow, direction),
-        showReaderItemInLibrary: (ownerWindow, targets) =>
-          main?.showReaderItemInLibrary(ownerWindow, targets),
-        openReaderTagPicker: (ownerWindow, targets, present) =>
-          main?.openReaderTagPicker(ownerWindow, targets, present),
-        openReaderCollectionPicker: (ownerWindow, present, resolveTargets) =>
-          main?.openReaderCollectionPicker(ownerWindow, present, resolveTargets),
-        openCommandPalette: (window, context) => main?.openCommandPalette(window, context),
+      get main(): MainWindowControllerApi {
+        return main;
       },
     });
-    main = createController({ preferences, logger, reader: readerController }, modules);
+    const main = createController({ preferences, logger, reader: readerController }, modules);
     readerController.start('zotero-neo@zotero-neo');
     main.addWindow(owner.window);
     main.addWindow(other.window);
@@ -2393,11 +2382,16 @@ describe('Reader to Main command palette integration', () => {
         model: view.model as PickerReactModel,
       };
     };
-    const key = (value: string, target: EventTarget | null = null): KeyboardEvent =>
+    const key = (
+      value: string,
+      target: EventTarget | null = null,
+      ctrlKey = false,
+    ): KeyboardEvent =>
       ({
         key: value,
         target,
-        ctrlKey: false,
+        ctrlKey,
+        shiftKey: value === 'L',
         metaKey: false,
         altKey: false,
         preventDefault: vi.fn(),
@@ -2423,6 +2417,23 @@ describe('Reader to Main command palette integration', () => {
       expect(pickerParts(owner).model.previewTitle).toBe(title);
       return parts.results;
     };
+
+    const traverse = (direction: 'o' | 'i') => {
+      owner.keydown(key('2'));
+      owner.keydown(key(direction, null, true));
+    };
+    for (let index = 0; index < 4; index++) owner.keydown(key('L'));
+    expect(tabs.selectedID).toBe('fifth-tab');
+    traverse('o');
+    await vi.waitFor(() => expect(tabs.selectedID).toBe('reader-tab'));
+    traverse('i');
+    await vi.waitFor(() => expect(tabs.selectedID).toBe('fifth-tab'));
+    traverse('o');
+    await vi.waitFor(() => expect(tabs.selectedID).toBe('reader-tab'));
+    traverse('o');
+    await vi.waitFor(() => expect(tabs.selectedID).toBe('first-tab'));
+    traverse('i');
+    await vi.waitFor(() => expect(tabs.selectedID).toBe('reader-tab'));
 
     owner.keydown(key(':'));
     await vi.waitFor(() => expect(overlayFor(owner)).not.toBeNull());

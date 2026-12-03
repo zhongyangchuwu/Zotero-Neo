@@ -294,7 +294,7 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
   },
 ];
 
-export type OptionalModuleDescriptor = BuiltinModuleDescriptor & {
+type OptionalModuleDescriptor = BuiltinModuleDescriptor & {
   readonly id: OptionalModuleId;
 };
 

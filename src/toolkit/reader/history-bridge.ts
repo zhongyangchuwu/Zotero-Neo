@@ -136,7 +136,7 @@ export interface ReaderOwnedCompletion {
   readonly error: unknown;
 }
 
-export interface ReaderJumpHistoryBridgeDependencies {
+interface ReaderJumpHistoryBridgeDependencies {
   readonly reader: ReaderRuntime;
   readonly host: ReaderJumpHostAdapter;
   readonly navigation: () => NavigationPort | null;

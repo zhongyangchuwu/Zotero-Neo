@@ -70,7 +70,6 @@ export const MAIN_EXECUTABLE_ACTIONS = Object.freeze([
   ...MAIN_SELECT_ACTIONS,
 ] as const satisfies readonly ActionId[]);
 
-export type MainNormalAction = (typeof MAIN_NORMAL_ACTIONS)[number];
 export type MainExecutableAction = (typeof MAIN_EXECUTABLE_ACTIONS)[number];
 
 function includes(actions: readonly string[], value: unknown): boolean {

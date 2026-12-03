@@ -15,7 +15,7 @@ import type {
   NativeNavigationReceipt,
 } from './types';
 
-export interface NavigationCoordinatorHost {
+interface NavigationCoordinatorHost {
   capture(
     operation: NavigationOperation,
     phase: 'source' | 'destination',

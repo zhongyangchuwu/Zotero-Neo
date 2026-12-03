@@ -5,10 +5,7 @@ import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-typ
 import { isDeadObject } from '../../platform/cross-compartment';
 import { readerPresentationViews } from './presentation';
 
-export type ReaderEventName =
-  | 'renderToolbar'
-  | 'renderTextSelectionPopup'
-  | 'createViewContextMenu';
+type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup' | 'createViewContextMenu';
 export type ReaderEventListener = (event: ReaderEventRuntime) => void;
 
 interface ReaderService {
@@ -53,7 +50,7 @@ export function unregisterReaderEvent(name: ReaderEventName, listener: ReaderEve
   readerService().unregisterEventListener(name, listener);
 }
 
-export interface ReaderInventory {
+interface ReaderInventory {
   readonly readers: readonly ReaderRuntime[];
   /** Only the native array/map inventory authorizes retirement of absent readers. */
   readonly authoritative: boolean;

@@ -1,7 +1,7 @@
 import type { ScholarlyPaper, ScholarlyQuery } from '../scholarly/contracts';
 import type { MetadataField, MetadataPlan } from './model';
 
-export interface MetadataReviewPayload {
+interface MetadataReviewPayload {
   readonly version: 1;
   readonly stage: 'proposal' | 'applied';
   readonly query: ScholarlyQuery;

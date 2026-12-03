@@ -9,7 +9,7 @@ export interface BindingEditTarget {
   readonly previous: string | null;
 }
 
-export interface ShortcutConflict {
+interface ShortcutConflict {
   readonly sequence: string;
   readonly action: ActionId;
 }

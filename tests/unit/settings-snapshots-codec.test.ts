@@ -194,28 +194,10 @@ it('round-trips plaintext snapshots without a password or DOM worker and still v
 });
 
 it.each(['json', 'age'] as const)(
-  'opens old %s backups without carrying retired Neo settings into the workspace',
+  'opens old %s backups without carrying retired adapter sections into the workspace',
   async (container) => {
     const files = codec();
     const { context } = operation();
-    const definitions = [
-      JSON.stringify({
-        version: 1,
-        fields: [{ id: 'score', key: 'Research Score', label: 'Score', type: 'text' }],
-      }),
-      JSON.stringify({
-        version: 2,
-        fields: [
-          {
-            id: 'stage',
-            key: 'Research Stage',
-            label: 'Stage',
-            type: 'single-select',
-            options: [{ id: 'in-progress', label: 'In progress' }],
-          },
-        ],
-      }),
-    ];
     const open = async (fixture: unknown) => {
       const text = JSON.stringify(fixture);
       return container === 'age'
@@ -223,47 +205,13 @@ it.each(['json', 'age'] as const)(
         : files.open(text, '', context);
     };
     const neo = portableWorkspace.sections[0]!;
-    for (const value of definitions) {
-      const legacy = {
-        ...portableWorkspace,
-        sections: [
-          {
-            ...neo,
-            entries: [
-              ...neo.entries,
-              { key: 'itemAttributes.fields.v1', state: { kind: 'set', value } },
-              { key: 'modules.item-attributes.enabled', state: { kind: 'set', value: true } },
-            ],
-          },
-        ],
-      };
-      expect(await open(legacy)).toEqual(portableWorkspace);
-    }
-
     const unsupported = {
       ...portableWorkspace,
       itemAttributes: { version: 99, definitions: null },
       sections: [
         { adapterID: 'itemAttributes', schemaVersion: 99, entries: null },
         { adapterID: 'reader-ai', schemaVersion: 99, entries: null },
-        {
-          ...neo,
-          entries: [
-            ...neo.entries,
-            { key: 'itemAttributes.fields.v1', state: { kind: 'unknown-operation' } },
-            { key: 'extensions.zotero-neo.modules.translation.enabled', state: null },
-            { key: 'modules.reader-ai.enabled' },
-            { key: 'pdf-translate.mode', state: null },
-            { key: 'extensions.zotero-neo.reader-ai.provider', state: null },
-            { key: 'ai.configuration', state: { kind: 'unknown-operation' } },
-            { key: 'secret:ai:not-an-endpoint', state: { kind: 'unknown-operation' } },
-            { key: 'documentAnalysis.provider', state: { kind: 'unknown-operation' } },
-            { key: 'extensions.zotero-neo.documentAnalysis.local.rules', state: null },
-            { key: 'documentAnalysis.futureField' },
-            { key: 'secret:mineru', state: { kind: 'unknown-operation' } },
-            { key: 'extensions.zotero-neo.secret:mineru', state: null },
-          ],
-        },
+        ...portableWorkspace.sections,
       ],
     };
     expect(await open(unsupported)).toEqual(portableWorkspace);

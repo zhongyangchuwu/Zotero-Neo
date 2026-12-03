@@ -1,4 +1,4 @@
-export type CredentialCheckResult =
+type CredentialCheckResult =
   | 'valid'
   | 'invalid'
   | 'forbidden'

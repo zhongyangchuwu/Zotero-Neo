@@ -109,8 +109,6 @@
   "workflow.collections.createAndAddConfirmMessage": "Create “{name}” under {parent} and add eligible items from {target}? Other memberships are preserved.",
   "comment.unavailable": "The native annotation comment field is unavailable.",
   "comment.readOnly": "The selected annotation is read-only.",
-  "comment.rescue.title": "Zotero Neo: unsaved annotation comments",
-  "comment.rescue.message": "Neo backed up your old, unsaved annotation comment drafts. Open this file to recover the text and paste it into Zotero’s native comment field:\n\n{path}",
   "settings.Zotero Neo Settings": "Zotero Neo Settings",
   "settings.Close": "Close",
   "settings.Close Neo Settings": "Close Neo Settings",

@@ -9,7 +9,7 @@ import {
 } from './actions';
 import type { PickerProvider } from '../../main/picker/types';
 
-export interface CollectionsModuleHost extends Omit<CollectionActionHost, 'isCurrent' | 'choose'> {
+interface CollectionsModuleHost extends Omit<CollectionActionHost, 'isCurrent' | 'choose'> {
   readonly choose: (
     source: PickerProvider,
     confirm: CollectionConfirmation,

@@ -396,12 +396,3 @@ export function migrateLegacyKeySequence(sequence: string): string | null {
   const canonical = serializeBindingTokens(tokens);
   return canonical || null;
 }
-
-export function formatInputSequence(buffer: string): readonly string[] {
-  return inputBufferTokens(buffer) ?? [];
-}
-
-export function formatInputBuffer(buffer: string): string {
-  const tokens = inputBufferTokens(buffer);
-  return tokens ? serializeBindingTokens(tokens) : '';
-}
