@@ -29,6 +29,12 @@ interface ReaderOutlineAccess {
   isCurrent(): boolean;
 }
 
+function livePresentationWindow(view: NativeReaderViewRuntime | undefined): PdfWindow | null {
+  if (!view || isDeadObject(view)) return null;
+  const window = view._iframeWindow;
+  return window && !isDeadObject(window) ? window : null;
+}
+
 /** Exact-view host delegation; action choice, traversal order and history policy stay in Reader. */
 export class ReaderNavigationHost {
   readonly #readingModeRequests = new Map<boolean, { readonly enabled: boolean }>();
@@ -421,10 +427,10 @@ export class ReaderNavigationHost {
     this.#dependencies.setActivePdfWindow(window);
   }
 
-  activePdfWindow(): PdfWindow {
+  activePdfWindow(): PdfWindow | null {
     const internal = this.#reader._internalReader;
-    const primary = readerPresentationView(this.#reader, true)?._iframeWindow;
-    const secondary = readerPresentationView(this.#reader, false)?._iframeWindow;
+    const primary = livePresentationWindow(readerPresentationView(this.#reader, true));
+    const secondary = livePresentationWindow(readerPresentationView(this.#reader, false));
     const hostPrimary = internal?._lastViewPrimary ?? internal?._state?.primary;
     if (secondary && hostPrimary === false) return secondary;
     if (primary && hostPrimary === true) return primary;
@@ -432,9 +438,9 @@ export class ReaderNavigationHost {
     if (current === secondary) return secondary;
     if (current === primary) return primary;
     const focused = Services.focus?.focusedWindow;
-    if (focused === secondary) return secondary;
-    if (focused === primary) return primary;
-    return primary ?? secondary ?? current;
+    if (secondary && focused === secondary) return secondary;
+    if (primary && focused === primary) return primary;
+    return primary ?? secondary ?? (isDeadObject(current) ? null : current);
   }
 
   #splitFocusTarget(

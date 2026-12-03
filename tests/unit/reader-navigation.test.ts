@@ -50,7 +50,10 @@ function figureRegion(
 
 function harness(itemID = 42) {
   const cloneInto = vi.fn(<T>(value: T) => value);
-  Reflect.set(globalThis, 'Components', { utils: { cloneInto } });
+  const deadWrappers = new Set<object>();
+  Reflect.set(globalThis, 'Components', {
+    utils: { cloneInto, isDeadWrapper: (object: object) => deadWrappers.has(object) },
+  });
   const primary = pdfWindow();
   const secondary = pdfWindow();
   Reflect.set(globalThis, 'Services', { focus: { focusedWindow: primary } });
@@ -78,28 +81,29 @@ function harness(itemID = 42) {
     querySelector: () => null,
     activeElement: null,
   } as unknown as Document;
+  const internal = {
+    _primaryView: primaryView,
+    _secondaryView: secondaryView,
+    _lastView: primaryView,
+    splitType: 'vertical',
+    zoomIn,
+    zoomOut,
+    zoomReset,
+    navigateToPreviousPage,
+    navigateToNextPage,
+    navigate,
+    toggleFindPopup,
+    findNext,
+    findPrevious,
+    toggleHorizontalSplit,
+    toggleVerticalSplit,
+    focusView,
+  };
   const reader = {
     itemID,
     _iframeWindow: { document: outerDocument } as Window,
     _window: { ZoteroContextPane: { focus: focusContext } },
-    _internalReader: {
-      _primaryView: primaryView,
-      _secondaryView: secondaryView,
-      _lastView: primaryView,
-      splitType: 'vertical',
-      zoomIn,
-      zoomOut,
-      zoomReset,
-      navigateToPreviousPage,
-      navigateToNextPage,
-      navigate,
-      toggleFindPopup,
-      findNext,
-      findPrevious,
-      toggleHorizontalSplit,
-      toggleVerticalSplit,
-      focusView,
-    },
+    _internalReader: internal,
   } as unknown as ReaderRuntime;
   let active = primary;
   const syncViews = vi.fn();
@@ -144,6 +148,8 @@ function harness(itemID = 42) {
 
   return {
     cloneInto,
+    deadWrappers,
+    internal,
     host,
     navigation,
     reader,
@@ -263,6 +269,37 @@ describe('ReaderNavigation', () => {
     expect(test.host.canFocusDirection('right')).toBe(true);
     expect(test.host.focusDirection('right')).toBe(true);
     expect(test.focusContext).toHaveBeenCalledOnce();
+  });
+
+  it('retains the live window when focus and both views are unavailable', () => {
+    const test = harness();
+    Reflect.set(globalThis, 'Services', {});
+    Reflect.deleteProperty(test.internal, '_primaryView');
+    Reflect.deleteProperty(test.internal, '_secondaryView');
+
+    expect(test.host.activePdfWindow()).toBe(test.primary);
+  });
+
+  it('chooses the live split when the preferred view wrapper is dead', () => {
+    const test = harness();
+    Reflect.set(test.internal, '_lastViewPrimary', true);
+    const view = test.internal._primaryView;
+    Object.defineProperty(view, '_iframeWindow', {
+      get() {
+        throw new Error("can't access dead object");
+      },
+    });
+    test.deadWrappers.add(view);
+
+    expect(test.host.activePdfWindow()).toBe(test.secondary);
+  });
+
+  it('returns null when both pane windows and the retained window are dead', () => {
+    const test = harness();
+    test.deadWrappers.add(test.primary);
+    test.deadWrappers.add(test.secondary);
+
+    expect(test.host.activePdfWindow()).toBeNull();
   });
 
   it('does not dispatch an active primary search from an inactive secondary view', () => {

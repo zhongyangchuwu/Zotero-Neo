@@ -17,7 +17,7 @@ import {
   migrateReaderPreferences,
 } from './core/preferences';
 import { createMainWindowController } from './main/controller';
-import { createReaderController } from './reader/controller';
+import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
 import { workspaceExtensionEngine } from './modules/extensions/workspace';
@@ -109,7 +109,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       this.#logger,
       moduleStartupFlags(this.#preferences),
     );
-    this.#reader = createReaderController({
+    this.#reader = new ReaderController({
       modules: this.#modules,
       preferences: this.#preferences,
       logger: this.#logger,
