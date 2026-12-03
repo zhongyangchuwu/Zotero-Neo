@@ -36,7 +36,7 @@ export interface WorkspaceExtensionManifest {
   readonly addons: readonly WorkspaceExtension[];
 }
 
-export interface WorkspaceExtensionRow {
+interface WorkspaceExtensionRow {
   readonly entry: WorkspaceExtension;
   readonly status: 'install' | 'missing' | 'state' | 'same' | 'blocked';
   readonly currentEnabled?: boolean;
@@ -47,7 +47,7 @@ export interface WorkspaceExtensionPlan {
   readonly rows: readonly WorkspaceExtensionRow[];
 }
 
-export interface WorkspaceExtensionReceipt {
+interface WorkspaceExtensionReceipt {
   readonly installed: number;
   readonly aligned: number;
   readonly pendingRestart: boolean;

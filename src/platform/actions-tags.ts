@@ -1,4 +1,4 @@
-export interface ActionsTagsAction {
+interface ActionsTagsAction {
   readonly id: string;
   readonly label: string;
 }

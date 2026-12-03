@@ -11,7 +11,7 @@ export const LOCALE_CATALOGS: Readonly<Record<LocaleCode, TranslationCatalog>> =
 
 export type TranslationKey = keyof typeof enUS;
 
-export function localeForLanguage(language: AppLanguage | string): LocaleCode {
+function localeForLanguage(language: AppLanguage | string): LocaleCode {
   return language === 'zh-CN' ? 'zh-CN' : 'en-US';
 }
 

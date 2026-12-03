@@ -109,8 +109,6 @@
   "workflow.collections.createAndAddConfirmMessage": "在 {parent} 下创建“{name}”，并添加 {target} 中符合条件的条目？其他分类关系会保留。",
   "comment.unavailable": "暂时无法定位 Zotero 原生评论框。",
   "comment.readOnly": "所选批注为只读，无法编辑评论。",
-  "comment.rescue.title": "Zotero Neo：未提交的批注评论",
-  "comment.rescue.message": "Neo 已备份旧编辑器中未提交的批注评论草稿。可打开下列文件找回文字，再粘贴到 Zotero 原生评论框：\n\n{path}",
   "settings.Zotero Neo Settings": "Zotero Neo 设置",
   "settings.Close": "关闭",
   "settings.Close Neo Settings": "关闭 Zotero Neo 设置",

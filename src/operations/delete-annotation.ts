@@ -1,4 +1,4 @@
-export interface AnnotationDeletionTarget {
+interface AnnotationDeletionTarget {
   eraseTx?(): Promise<unknown>;
 }
 

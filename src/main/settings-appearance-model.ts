@@ -8,7 +8,7 @@ import type { SettingsLanguage } from './settings-i18n';
 
 export type AppearancePaletteMode = 'light' | 'dark';
 export type AppearanceColor = keyof InteractionPalette8;
-export interface AppearanceThemeModel {
+interface AppearanceThemeModel {
   id: string;
   name: string;
   flavor: string;

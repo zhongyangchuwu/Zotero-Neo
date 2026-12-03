@@ -10,7 +10,7 @@ import type {
   NativePdfWindow,
 } from './private-types';
 
-export interface ReaderVisibleAnnotation {
+interface ReaderVisibleAnnotation {
   readonly key: string;
   readonly text: string;
   readonly comment: string;

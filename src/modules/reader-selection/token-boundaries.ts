@@ -5,7 +5,7 @@ export interface SourceTextSegment {
   readonly text: string;
 }
 
-export interface TokenTextRect {
+interface TokenTextRect {
   readonly left: number;
   readonly right: number;
   readonly top: number;
@@ -34,7 +34,7 @@ export interface TokenTextIndex extends MappedTextIndex {
   readonly tokenBreaks?: readonly number[];
 }
 
-export interface TokenBoundary {
+interface TokenBoundary {
   readonly start: number;
   readonly end: number;
   readonly kind: 'word' | 'symbol';

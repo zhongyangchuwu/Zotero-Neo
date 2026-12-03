@@ -5,7 +5,7 @@ import type { BindingContext } from '../../input/bindings';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import { TagActions, type TagActionHost } from './actions';
 
-export interface TagModuleHost extends Omit<TagActionHost, 'choose'> {
+interface TagModuleHost extends Omit<TagActionHost, 'choose'> {
   /** Returns only this invocation's release handle, or null when the shared picker is busy. */
   readonly choose: (options: PickerOpenOptions) => Cleanup | null;
 }

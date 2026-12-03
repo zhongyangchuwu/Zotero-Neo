@@ -25,7 +25,7 @@ import type { NativeReactView } from '../../ui/react/types';
 import type { ItemSelectStatus, MainStatusReactModel } from './status-react-model';
 
 type ItemSelectDirection = 1 | -1 | 'first' | 'last';
-export type ItemSelectEnterResult = 'entered' | 'unavailable' | 'pass';
+type ItemSelectEnterResult = 'entered' | 'unavailable' | 'pass';
 
 type ItemSelectUi = {
   badge: HTMLElement | null;

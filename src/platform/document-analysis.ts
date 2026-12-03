@@ -1,4 +1,4 @@
-export interface AnalysisPDF {
+interface AnalysisPDF {
   readonly fingerprint: string;
   isCurrent(): Promise<boolean>;
 }

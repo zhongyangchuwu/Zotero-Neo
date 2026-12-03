@@ -12,13 +12,13 @@ export const INTERACTION_STATUS_STYLE_PREFERENCE_KEY =
 export const INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY =
   'appearance.interaction.customThemes' as const;
 
-export type InteractionColorPreset = 'zotero' | 'catppuccin' | 'tokyo-night' | 'gruvbox';
-export type InteractionMarkerWeight = 'compact' | 'balanced' | 'strong';
+type InteractionColorPreset = 'zotero' | 'catppuccin' | 'tokyo-night' | 'gruvbox';
+type InteractionMarkerWeight = 'compact' | 'balanced' | 'strong';
 export type InteractionStatusStyle = 'neutral' | 'tinted';
 
 export const DEFAULT_INTERACTION_COLOR_PRESET: InteractionColorPreset = 'zotero';
-export const DEFAULT_INTERACTION_MARKER_WEIGHT: InteractionMarkerWeight = 'balanced';
-export const DEFAULT_INTERACTION_STATUS_STYLE: InteractionStatusStyle = 'neutral';
+const DEFAULT_INTERACTION_MARKER_WEIGHT: InteractionMarkerWeight = 'balanced';
+const DEFAULT_INTERACTION_STATUS_STYLE: InteractionStatusStyle = 'neutral';
 
 export interface InteractionPalette8 {
   readonly black: string;
@@ -49,7 +49,7 @@ export interface CustomInteractionTheme {
   readonly dark: InteractionPalette8;
 }
 
-export interface CustomInteractionThemeStore {
+interface CustomInteractionThemeStore {
   readonly version: 2;
   readonly themes: readonly CustomInteractionTheme[];
 }
@@ -62,7 +62,7 @@ export interface InteractionAppearanceThemeSource {
   readonly theme: ResolvedTheme;
   observe(listener: (theme: ResolvedTheme) => void): () => void;
 }
-export interface InteractionAppearanceColors {
+interface InteractionAppearanceColors {
   readonly selectionMarker: string;
   readonly visualMarker: string;
   readonly neutralStatusBackground: string;
@@ -77,14 +77,14 @@ export interface InteractionAppearanceColors {
   readonly shadow: string;
 }
 
-export interface InteractionMarkerGeometry {
+interface InteractionMarkerGeometry {
   readonly width: number;
   readonly selectionLeft: number;
   readonly visualLeft: number;
   readonly radius: number;
 }
 
-export interface InteractionAppearance {
+interface InteractionAppearance {
   readonly theme: ResolvedTheme;
   readonly colorPreset: string;
   readonly markerWeight: InteractionMarkerWeight;
@@ -530,7 +530,7 @@ export function interactionColorPresetFromPreferences(
     preferences.get(INTERACTION_COLOR_PRESET_PREFERENCE_KEY, DEFAULT_INTERACTION_COLOR_PRESET),
   );
 }
-export function interactionMarkerWeightFromPreferences(
+function interactionMarkerWeightFromPreferences(
   preferences: PreferenceReader,
 ): InteractionMarkerWeight {
   const value = preferences.get(
@@ -547,7 +547,7 @@ export function interactionMarkerWidthFromPreferences(preferences: PreferenceRea
   return { compact: 2, balanced: 3, strong: 4 }[legacy];
 }
 
-export function interactionStatusStyleFromPreferences(
+function interactionStatusStyleFromPreferences(
   preferences: PreferenceReader,
 ): InteractionStatusStyle {
   const value = preferences.get(

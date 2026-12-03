@@ -95,7 +95,7 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled Main action: ${String(value)}`);
 }
 
-export class MainWindowController implements MainWindowControllerApi {
+class MainWindowController implements MainWindowControllerApi {
   readonly #dependencies: MainWindowControllerDependencies;
   readonly #sessions = new Map<MainWindow, MainWindowSession>();
   readonly #retiredSessions = new WeakSet<MainWindowSession>();

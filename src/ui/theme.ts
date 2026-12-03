@@ -160,19 +160,6 @@ function hostPalette(window: Window, theme: ResolvedTheme): Readonly<Record<stri
   }
 }
 
-export interface ItemStateColors {
-  readonly selection: string;
-  readonly visual: string;
-}
-
-export function itemStateColors(theme: ResolvedTheme): ItemStateColors {
-  const palette = PALETTES[theme];
-  return {
-    selection: palette['--zotero-neo-item-selection']!,
-    visual: palette['--zotero-neo-item-visual']!,
-  };
-}
-
 export function appearanceModeFromPreferences(preferences: PreferenceReader): AppearanceMode {
   const configured = preferences.get(APPEARANCE_PREFERENCE_KEY, 'auto');
   return configured === 'light' || configured === 'dark' ? configured : 'auto';
@@ -245,7 +232,7 @@ function prefersDark(window: Window): boolean {
   }
 }
 
-export function resolveTheme(window: Window, preferences: PreferenceReader): ResolvedTheme {
+function resolveTheme(window: Window, preferences: PreferenceReader): ResolvedTheme {
   return resolveThemeFromSignals(
     appearanceModeFromPreferences(preferences),
     zoteroBackground(window),

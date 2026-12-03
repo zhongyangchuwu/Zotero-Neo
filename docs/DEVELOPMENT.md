@@ -251,7 +251,7 @@ Reader 选择拥有 DOM 范围、文本 motions、Flash 输入/标签、复制/�
 
 Reader 批注模块拥有创建、删除、改色、过滤和复制；评论动作显示目标批注并将焦点交给 Zotero 原生评论框。只有可写批注可进入编辑，输入、保存和 Escape 由宿主处理。
 
-批注改动需用专用 profile 的自有附件验证 Select 高亮、下划线、添加评论、Normal 改色/过滤/删除确认，以及 Normal `i` / `Enter`、Select `za` / `i` 和选区面板添加评论能聚焦原生输入并保存；还需核对只读批注、蓝色下划线链接和普通文字点击。升级时旧的未提交评论草稿在启动时安全导出后才清理旧存储，详见[编辑批注评论](READER_GUIDE.md#编辑批注评论)。
+批注改动需用专用 profile 的自有附件验证 Select 高亮、下划线、添加评论、Normal 改色/过滤/删除确认，以及 Normal `i` / `Enter`、Select `za` / `i` 和选区面板添加评论能聚焦原生输入并保存；还需核对只读批注、蓝色下划线链接和普通文字点击。
 
 Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show in Library，ReaderSession 拥有分屏切换和方向焦点。基座保留唯一历史、原生标签页重扫、精确视图发现以及通用面板焦点；笔记普通文字输入由原生编辑器处理。实机需确认标签页选择、关闭后的历史重开、主次分屏实际焦点及 Palette 路由；按键只有实际完成方向焦点移动才消费。Picker 应等待输入框实际聚焦后再发送 Enter；验证独立 Main 行选择时从 `itemsView.getSelectedItems(true)` 回读，`ZoteroPane.getSelectedItems(true)` 在 Reader 活跃时可能投影 Reader 条目，不能据此认定底层行选择相同。
 

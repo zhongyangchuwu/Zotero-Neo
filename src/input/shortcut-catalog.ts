@@ -10,7 +10,7 @@ import {
 } from './bindings';
 import { bindingSequenceTokens } from './key-sequence';
 
-export type ShortcutLanguage = 'en' | 'zh-CN';
+type ShortcutLanguage = 'en' | 'zh-CN';
 export const ACTION_GROUPS = [
   'navigation',
   'reader',

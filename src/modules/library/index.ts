@@ -56,7 +56,7 @@ export interface LibraryModuleHost {
   readonly scopeActivation: () => NavigationOperation;
 }
 
-export interface LibraryTrashRequest {
+interface LibraryTrashRequest {
   readonly selection: MainSelectionSource | null;
   readonly currentTarget?: MainCurrentTarget | null;
   readonly afterTrash?: () => void;

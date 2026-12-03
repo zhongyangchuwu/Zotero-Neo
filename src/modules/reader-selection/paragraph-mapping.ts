@@ -3,7 +3,7 @@ import { documentTextBlocks, documentText } from '../../document-analysis/text-b
 import type { ReaderTextSpan } from '../../toolkit/reader';
 import { buildMappedTextIndex, type MappedTextIndex } from './token-boundaries';
 
-export interface MappedParagraph {
+interface MappedParagraph {
   readonly id: string;
   readonly index: MappedTextIndex;
 }

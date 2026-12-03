@@ -12,13 +12,7 @@ import type {
   SettingsSection,
 } from '../contracts';
 import { SettingsSnapshotError } from '../contracts';
-import {
-  assertSettingsCurrent,
-  isRetiredNeoPreference,
-  sameSettingState,
-  validateSettingsSection,
-  withoutRetiredNeoEntries,
-} from '../document';
+import { assertSettingsCurrent, sameSettingState, validateSettingsSection } from '../document';
 import { BINDING_SCHEMA_VERSION } from '../../core/preferences';
 import {
   matchesNativeLibrary,
@@ -154,11 +148,7 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
     const supported: string[] = [];
     let omitted = 0;
     for (const key of keys) {
-      if (
-        this.id === 'zotero-neo' &&
-        (key === 'bindings.schemaVersion' || isRetiredNeoPreference(key))
-      )
-        continue;
+      if (this.id === 'zotero-neo' && key === 'bindings.schemaVersion') continue;
       if (this.#field(key)) supported.push(key);
       else omitted++;
     }
@@ -251,14 +241,6 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
   }
   async plan(section: SettingsSection, context: SettingsPlanContext): Promise<AdapterRestorePlan> {
     assertSettingsCurrent(context);
-    if (
-      this.id === 'zotero-neo' &&
-      section?.adapterID === this.id &&
-      Array.isArray(section.entries)
-    ) {
-      const entries = withoutRetiredNeoEntries(section.entries);
-      if (entries !== section.entries) section = { ...section, entries };
-    }
     validateSettingsSection(section);
     if (section.adapterID !== this.id || section.schemaVersion !== this.schemaVersion)
       throw new SettingsSnapshotError(

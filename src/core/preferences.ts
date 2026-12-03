@@ -65,7 +65,7 @@ export function mainStartupFocus(preferences: PreferenceReader): MainStartupFocu
   return isMainStartupFocus(value) ? value : 'items';
 }
 
-export type ReaderModePreference = 'visual';
+type ReaderModePreference = 'visual';
 export type ScrollMode = 'step' | 'follow' | 'trapezoid';
 export type HighlightColorName = 'yellow' | 'red' | 'green' | 'blue' | 'purple';
 
@@ -187,9 +187,9 @@ export const KEY_GUIDE_NUMBER_SPECS = {
   },
 } as const;
 
-export type KeyGuideNumberSetting = keyof typeof KEY_GUIDE_NUMBER_SPECS;
+type KeyGuideNumberSetting = keyof typeof KEY_GUIDE_NUMBER_SPECS;
 
-export interface KeyGuideConfig {
+interface KeyGuideConfig {
   readonly enabled: boolean;
   readonly delayMs: number;
   readonly fontSizePx: number;

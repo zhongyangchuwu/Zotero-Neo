@@ -1,6 +1,6 @@
 import type { InstalledPlugin } from './host';
 
-export type ExtensionsInlineModel =
+type ExtensionsInlineModel =
   | {
       readonly kind: 'source';
       readonly resolving: boolean;

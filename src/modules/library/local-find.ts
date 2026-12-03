@@ -22,7 +22,7 @@ import {
 
 const H = 'http://www.w3.org/1999/xhtml';
 
-export type LocalFindDirection = 1 | -1;
+type LocalFindDirection = 1 | -1;
 
 function itemSearchText(item: Zotero.Item): string {
   let title = '';

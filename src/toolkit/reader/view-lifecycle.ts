@@ -20,7 +20,7 @@ interface ViewHandlers {
   retired: boolean;
 }
 
-export interface ReaderViewLifecycleDependencies {
+interface ReaderViewLifecycleDependencies {
   readonly reader: ReaderRuntime;
   readonly timerWindow: PdfWindow;
   readonly onKeyDown: (event: KeyboardEvent, pdfWindow: PdfWindow) => void;

@@ -9,7 +9,7 @@ import type {
   NativeReaderViewRuntime as ReaderViewRuntime,
 } from './private-types';
 
-export interface ReaderHostKeyBridgeDependencies {
+interface ReaderHostKeyBridgeDependencies {
   readonly reader: ReaderRuntime;
   readonly nativeEditableFocused: () => boolean;
   readonly consumesKey: (key: string, pdfWindow: PdfWindow | undefined) => boolean;

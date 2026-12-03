@@ -27,7 +27,7 @@ import {
 } from './token-motion';
 import type { PdfWindow, Pointer, ReaderMode } from '../../reader/types';
 
-export interface ReaderSelectionRangeHost {
+interface ReaderSelectionRangeHost {
   readonly isCurrent: (pdfWindow: PdfWindow) => boolean;
   readonly captureView: (pdfWindow: PdfWindow) => () => boolean;
   readonly themeRoot: (root: HTMLElement) => () => void;

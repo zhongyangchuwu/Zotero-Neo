@@ -127,7 +127,7 @@ export function registerNativeUIResources(rootURI: string): () => void {
 }
 
 /** One statically vendored React instance per exact native Window/Document. */
-export function ensureNativeReactRuntime(window: Window): Promise<void> {
+function ensureNativeReactRuntime(window: Window): Promise<void> {
   const entry = ownerEntry(window);
   if (entry.library) return entry.library;
   entry.library = Promise.resolve().then(() => {

@@ -29,9 +29,9 @@ export interface FlashTextSegment {
   readonly rect?: FlashRect;
 }
 
-export interface FlashTextIndex extends TokenTextIndex {}
+interface FlashTextIndex extends TokenTextIndex {}
 
-export interface FlashMatch {
+interface FlashMatch {
   readonly index: number;
   readonly pointer: Pointer;
   readonly end: Pointer;
@@ -67,7 +67,7 @@ interface FlashTarget extends FlashSelectionTarget {
   readonly element: HTMLElement;
 }
 
-export interface ReaderFlashHost {
+interface ReaderFlashHost {
   readonly isCurrent: (pdfWindow: PdfWindow) => boolean;
   readonly captureView: (pdfWindow: PdfWindow) => () => boolean;
   readonly themeRoot: (root: HTMLElement) => () => void;

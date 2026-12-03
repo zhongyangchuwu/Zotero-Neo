@@ -34,7 +34,7 @@ const DECORATION_CLASSES = [
 
 type DecorationClass = (typeof DECORATION_CLASSES)[number];
 
-export interface MainItemDecorationState {
+interface MainItemDecorationState {
   readonly cursor: boolean;
   readonly selection: boolean;
   readonly visual: boolean;

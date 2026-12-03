@@ -57,7 +57,7 @@ const CURATED_OPTIONS = ([0, 1] as const).map((language) =>
   })),
 );
 
-export interface PluginManagerPanelHost {
+interface PluginManagerPanelHost {
   readonly window: MainWindow;
   readonly state: PluginManagerRuntime;
   readonly logger: Logger;

@@ -1,5 +1,5 @@
 export type ArtifactKind = 'metadata-review';
-export interface ArtifactSource {
+interface ArtifactSource {
   readonly attachmentKey: string;
   readonly contentHash: { readonly algorithm: 'md5' | 'sha256'; readonly value: string };
   readonly precision: 'document' | 'region';
@@ -19,7 +19,7 @@ export interface NeoArtifact {
   readonly source?: ArtifactSource;
   readonly payload: object;
 }
-export interface ArtifactIssue {
+interface ArtifactIssue {
   readonly kind: string;
   readonly message: string;
   readonly attachmentKey?: string;

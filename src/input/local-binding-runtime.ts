@@ -4,7 +4,7 @@ import { actionsForBindingMode } from './binding-capabilities';
 import { keyString } from './keys';
 import { InputRuntime } from './runtime';
 
-export interface LocalBindingHost {
+interface LocalBindingHost {
   bindings(): BindingMap;
   execute(action: ActionId, event: KeyboardEvent | null): boolean;
   schedule(callback: () => void, delayMs: number): number;

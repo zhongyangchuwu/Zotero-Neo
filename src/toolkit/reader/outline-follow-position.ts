@@ -2,7 +2,7 @@ import type { NativePdfWindow, NativeReaderViewRuntime, PdfPageViewRuntime } fro
 
 const READING_LINE = 0.18;
 
-export interface OutlineFollowLocation {
+interface OutlineFollowLocation {
   readonly position?: object;
   readonly href?: string;
 }
@@ -21,7 +21,7 @@ interface EpubOutlineView extends NativeReaderViewRuntime {
   _getHrefTarget?(href: string): HTMLElement | null;
 }
 
-export type CompareOutlineLocations = (
+type CompareOutlineLocations = (
   candidate: OutlineFollowLocation,
   other: OutlineFollowLocation | null,
 ) => number | null;

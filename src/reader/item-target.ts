@@ -1,18 +1,16 @@
 import type { ItemTargetSet } from '../core/item-target';
 import { normalizeTopLevelItemTargets, zoteroItem } from '../platform/zotero-items';
 
-export interface ReaderItemTargetContext {
+interface ReaderItemTargetContext {
   readonly itemID?: number;
 }
 
-export interface ReaderItemTargetResolver {
+interface ReaderItemTargetResolver {
   readonly source: 'reader';
   resolve(reader: ReaderItemTargetContext | null): ItemTargetSet<'reader'>;
 }
 
-export function resolveReaderItemTarget(
-  reader: ReaderItemTargetContext | null,
-): ItemTargetSet<'reader'> {
+function resolveReaderItemTarget(reader: ReaderItemTargetContext | null): ItemTargetSet<'reader'> {
   const itemID = reader?.itemID;
   if (!itemID) return { source: 'reader', items: [], total: 0, missing: 0 };
   const item = zoteroItem(itemID);

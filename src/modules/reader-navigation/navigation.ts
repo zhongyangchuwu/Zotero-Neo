@@ -7,7 +7,7 @@ import { type ReaderCaptionTarget, type ReaderCaptionTargets } from './caption-t
 import type { ReaderNativeNavigation } from '../../toolkit';
 import type { NavigationOutcome } from '../../navigation/types';
 
-export interface ReaderNavigationDependencies {
+interface ReaderNavigationDependencies {
   readonly reader: ReaderRuntime;
   readonly captions: ReaderCaptionTargets;
   readonly host: ReaderNavigationHost;

@@ -9,7 +9,7 @@ import { PluginManagerRuntime } from './runtime';
 
 type ExtensionsContext = 'main-normal' | 'reader-normal';
 
-export interface ExtensionsModuleHost {
+interface ExtensionsModuleHost {
   readonly window: MainWindow;
   readonly logger: Logger;
   readonly bindings: () => BindingMap;

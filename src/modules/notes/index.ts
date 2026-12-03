@@ -11,7 +11,7 @@ import { createNotesProvider } from './provider';
 export { createNotesProvider } from './provider';
 export type { NotesProviderContext } from './provider';
 
-export interface NotesModuleHost {
+interface NotesModuleHost {
   readonly window: MainWindow;
   readonly logger: Logger;
   readonly language: () => AppLanguage;

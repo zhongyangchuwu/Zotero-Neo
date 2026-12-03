@@ -26,7 +26,7 @@ import {
   moveMainItemCursor,
 } from '../../toolkit/main';
 
-export interface LibraryNavigationPorts {
+interface LibraryNavigationPorts {
   readonly window: MainWindow;
   readonly logger: Logger;
   status(text: string, milliseconds?: number): void;

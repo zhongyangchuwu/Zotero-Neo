@@ -1,8 +1,8 @@
 import { fuzzyMatchScore } from '../ui/fuzzy';
 
-export type TagPathSuggestionKind = 'namespace' | 'tag';
+type TagPathSuggestionKind = 'namespace' | 'tag';
 
-export interface TagPathSuggestion {
+interface TagPathSuggestion {
   readonly kind: TagPathSuggestionKind;
   readonly label: string;
   readonly insertText: string;

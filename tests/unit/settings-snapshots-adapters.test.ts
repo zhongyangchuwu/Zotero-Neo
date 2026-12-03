@@ -128,8 +128,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       'smoothScroll.stopOnRelease': false,
       'modules.references.enabled': false,
       'appearance.preset': 'terminal',
-      'documentAnalysis.provider': 'mineru',
-      'documentAnalysis.local.rules': '{"version":1,"rules":{"unruledTables":{"enabled":false}}}',
       bindings: '{"reader-normal:x":"scrollDown"}',
       'bindings.schemaVersion': BINDING_SCHEMA_VERSION,
     };
@@ -153,12 +151,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     expect(entries['keyGuide.delayMs']).toEqual({ kind: 'set', value: 0 });
     expect(entries['modules.references.enabled']).toEqual({ kind: 'set', value: false });
     expect(entries['appearance.preset']).toEqual({ kind: 'set', value: 'terminal' });
-    expect(entries['documentAnalysis.provider']).toBeUndefined();
-    expect(entries['documentAnalysis.local.rules']).toBeUndefined();
-    expect(t.user.get('extensions.zotero-neo.documentAnalysis.provider')).toBe('mineru');
-    expect(t.user.get('extensions.zotero-neo.documentAnalysis.local.rules')).toBe(
-      values['documentAnalysis.local.rules'],
-    );
     expect(entries['tabEnhancements.side']).toBeUndefined();
     expect(entries['modules.tab-enhancements.enabled']).toBeUndefined();
     expect(t.user.get('extensions.zotero-neo.tabEnhancements.side')).toBe('right');
@@ -179,8 +171,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       const operation = { ...captureContext(), container: 'json' as const, window: {} as Window };
       t.user.set(prefix + 'appearance.preset', 'terminal');
       t.user.set(prefix + 'appearance.customCss', css);
-      t.user.set(prefix + 'picker.theme', 'modern');
-      t.user.set(prefix + 'picker.customCss', 'retired styles');
 
       const captured = await service.capture(new Set([adapter.id]), operation);
       const document = parseSettingsDocument(serializeSettingsDocument(captured.document));
@@ -214,199 +204,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     );
     expect(plan.changes).toEqual([]);
     expect(plan.issues.map(({ code }) => code)).toEqual(['invalid-field', 'invalid-field']);
-  });
-
-  it('restores live Neo settings and shortcuts without writing or backing up retired preferences', async () => {
-    const t = settingsSnapshotHostFixture();
-    const definitions = 'itemAttributes.fields.v1';
-    const moduleFlag = 'modules.item-attributes.enabled';
-    const legacyPreset = 'picker.theme';
-    const legacyCss = 'picker.customCss';
-    const prefix = 'extensions.zotero-neo.';
-    t.user.set(prefix + definitions, '{"version":1,"fields":[]}');
-    t.user.set(prefix + moduleFlag, true);
-    t.user.set(prefix + legacyPreset, 'classic');
-    t.user.set(prefix + legacyCss, 'local retired styles');
-    const retired = {
-      'modules.translation.enabled': true,
-      'extras.translation.enabled': true,
-      'modules.ai-qa.enabled': false,
-      'modules.reader-ai.enabled': true,
-      'pdf-translate.targetLanguage': 'de-DE',
-      'reader-ai.enabled': true,
-      'ai.configuration': JSON.stringify({
-        api: 'openai-responses',
-        endpoint: 'https://api.example/v1',
-        model: 'local-only',
-        maxOutputTokens: 2048,
-        sendImages: false,
-      }),
-    };
-    for (const [key, value] of Object.entries(retired)) t.user.set(prefix + key, value);
-    const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
-    const service = new SettingsSnapshotService([adapter], () => ({
-      neo: 'neo-target',
-      zotero: '8',
-    }));
-    const operation = { ...context(), container: 'json' as const, window: {} as Window };
-    const document = parseSettingsDocument(
-      JSON.stringify({
-        format: 'zotero-neo-settings',
-        schemaVersion: 1,
-        createdAt: '2026-11-17T00:00:00.000Z',
-        producer: { name: 'Zotero Neo', version: 'source-old' },
-        zoteroVersion: '8',
-        sections: [
-          section('zotero-neo', [
-            set(definitions, '{"version":999,"fields":null}'),
-            reset(moduleFlag),
-            set(legacyPreset, 'modern'),
-            reset(legacyCss),
-            ...Object.keys(retired).map(reset),
-            reset(prefix + 'extras.translation.enabled'),
-            reset(prefix + 'reader-ai.enabled'),
-            set('secret:ai:https://api.example/v1', 'old credential'),
-            set('language', 'zh-CN'),
-            set('bindings', {
-              schemaVersion: 22,
-              overrides: JSON.stringify({
-                'reader-normal:x': 'scrollDown',
-                'reader-normal:aq': 'openReaderAI',
-                'reader-normal:<Space>aa': 'openAIQA',
-                'main-normal:<Space>pa': 'manageItemAttributes',
-                'main-normal:<Space>ia': 'editItemAttributes',
-              }),
-            }),
-          ]),
-        ],
-      }),
-    );
-    const plan = await service.plan(document, operation);
-    expect(plan.issues.map(({ code }) => code)).toEqual(['binding-migration']);
-    expect(plan.plans.flatMap(({ changes }) => changes.map(({ key }) => key))).toEqual([
-      'language',
-      'bindings',
-    ]);
-    const receipt = await service.apply(
-      plan,
-      new Set(
-        [
-          'language',
-          'bindings',
-          definitions,
-          moduleFlag,
-          legacyPreset,
-          legacyCss,
-          ...Object.keys(retired),
-          'secret:ai:https://api.example/v1',
-        ].map((key) => settingsChangeID(adapter.id, key)),
-      ),
-      operation,
-      async () => {},
-    );
-    expect(receipt.entries).toMatchObject([
-      { key: 'language', status: 'applied' },
-      { key: 'bindings', status: 'applied' },
-    ]);
-    expect(t.mutations).not.toContain(prefix + definitions);
-    expect(t.mutations).not.toContain(prefix + moduleFlag);
-    expect(t.mutations).not.toContain(prefix + legacyPreset);
-    expect(t.mutations).not.toContain(prefix + legacyCss);
-    for (const [key, value] of Object.entries(retired)) {
-      expect(t.mutations).not.toContain(prefix + key);
-      expect(t.user.get(prefix + key)).toBe(value);
-    }
-    expect(t.records).toEqual([]);
-    expect(t.user.get(prefix + definitions)).toBe('{"version":1,"fields":[]}');
-    expect(t.user.get(prefix + moduleFlag)).toBe(true);
-    expect(t.user.get(prefix + 'language')).toBe('zh-CN');
-    expect(JSON.parse(String(t.user.get(prefix + 'bindings')))).toEqual({
-      'reader-normal:x': 'scrollDown',
-    });
-    const captured = await adapter.capture({ ...captureContext(), includeSecrets: true });
-    expect(captured.section.entries.map(({ key }) => key).sort()).toEqual(['bindings', 'language']);
-    expect(captured.issues.map(({ code }) => code)).not.toContain('excluded-or-unknown');
-  });
-
-  it.each([22, BINDING_SCHEMA_VERSION])(
-    'ignores retired analysis fields and imports live binding overrides from schema %i',
-    async (schemaVersion) => {
-      const t = settingsSnapshotHostFixture();
-      const prefix = 'extensions.zotero-neo.';
-      const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
-      const profileField = 'documentAnalysis.oxr.endpoint';
-      t.user.set(prefix + profileField, 'https://local.example');
-      const live = {
-        'reader-normal:<Space>rd': 'openReferences',
-        'main-normal:<Space>ru': 'openNeoSettings',
-        'reader-normal:<Space>rr': null,
-      };
-      const plan = await adapter.plan(
-        section(adapter.id, [
-          reset(profileField),
-          reset(profileField),
-          set(prefix + profileField, 'https://other.example'),
-          set('secret:mineru', 'ignored'),
-          set('bindings', {
-            schemaVersion,
-            overrides: JSON.stringify({
-              'reader-normal:<Space>ru': 'prepareDocuments',
-              'reader-normal:<Space>rf': 'openFigurePicker',
-              ...live,
-            }),
-          }),
-        ]),
-        context(),
-      );
-      expect(plan.issues.map(({ code }) => code)).toEqual(
-        schemaVersion === BINDING_SCHEMA_VERSION ? [] : ['binding-migration'],
-      );
-      expect(plan.changes.map(({ key }) => key)).toEqual(['bindings']);
-      expect(await adapter.apply(selected(plan.changes), context())).toMatchObject([
-        { key: 'bindings', status: 'applied' },
-      ]);
-      expect(JSON.parse(String(t.user.get(prefix + 'bindings')))).toEqual(live);
-      expect(t.user.get(prefix + profileField)).toBe('https://local.example');
-      expect(t.mutations).not.toContain(prefix + profileField);
-      expect(t.records).toEqual([]);
-    },
-  );
-
-  it('restores live settings and shortcuts from snapshots with both retired editors', async () => {
-    const t = settingsSnapshotHostFixture();
-    const prefix = 'extensions.zotero-neo.';
-    const legacy = [
-      'noteEditor.enabled',
-      'annotationCommentEditor.enabled',
-      'mode.insert.enabled',
-      'annotationComment.drafts.1.ABCDEF12',
-    ];
-    for (const key of legacy) t.user.set(prefix + key, 'local value');
-    const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
-    const live = { 'main-normal:<F12>': 'findNotes', 'reader-normal:j': null };
-    const plan = await adapter.plan(
-      section(adapter.id, [
-        ...legacy.map((key) => reset(prefix + key)),
-        set('bindings', {
-          schemaVersion: BINDING_SCHEMA_VERSION,
-          overrides: JSON.stringify({
-            'note-normal:x': 'findNotes',
-            'note-insert:<C-x>': null,
-            'main-normal:x': 'noteDeleteLine',
-            ...live,
-          }),
-        }),
-      ]),
-      context(),
-    );
-    expect(plan.issues).toEqual([]);
-    expect(plan.changes.map(({ key }) => key)).toEqual(['bindings']);
-    await adapter.apply(selected(plan.changes), context());
-    expect(JSON.parse(String(t.user.get(prefix + 'bindings')))).toEqual(live);
-    for (const key of legacy) expect(t.user.get(prefix + key)).toBe('local value');
-    const captured = await adapter.capture({ ...captureContext(), includeSecrets: true });
-    expect(captured.section.entries.map(({ key }) => key)).toEqual(['bindings']);
-    expect(captured.issues.map(({ code }) => code)).not.toContain('excluded-or-unknown');
   });
 
   it('plans target versions, defaults conflicts unselected, preserves false/zero/empty/reset, and imports idempotently', async () => {
@@ -528,24 +325,11 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       section('zotero-neo', [
         set('bindings.schemaVersion', 99),
         set('bindings', { schemaVersion: BINDING_SCHEMA_VERSION + 1, overrides: '{}' }),
-        set('ai.configuration', '{"endpoint":"https://api.example","apiKey":"sensitive-value"}'),
       ]),
       context(),
     );
     expect(neoPlan.changes).toEqual([]);
-    const retiredPlan = await neo!.plan(
-      // Direct adapter callers also ignore retired fields before entry validation.
-      section('zotero-neo', [
-        set('tabEnhancements.side', 'right'),
-        set('modules.tab-enhancements.enabled', true),
-        { key: 'ai.configuration' } as SettingsEntry,
-        set('ai.configuration', 'legacy duplicate'),
-        set('secret:ai:not-an-endpoint', 'retired credential'),
-      ]),
-      context(),
-    );
-    expect(retiredPlan.changes).toEqual([]);
-    expect(retiredPlan.issues.map(({ code }) => code)).toEqual(['foreign-field', 'foreign-field']);
+    expect(neoPlan.issues.map(({ code }) => code)).toEqual(['foreign-field', 'invalid-field']);
     await expect(
       native!.plan({ ...section('zotero', []), schemaVersion: 2 }, context()),
     ).rejects.toMatchObject({ code: 'unsupported-schema' });
@@ -669,7 +453,9 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
       section(adapter.id, [reset('secret:mineru'), ...included.section.entries]),
       context(),
     );
-    expect(plan.issues).toEqual([]);
+    expect(plan.issues).toEqual([
+      expect.objectContaining({ adapterID: adapter.id, code: 'foreign-field' }),
+    ]);
     const secretChanges = plan.changes.filter((change) => change.secret);
     const receipts = await adapter.apply(selected(secretChanges), context());
     expect(receipts.every((receipt) => receipt.status === 'applied')).toBe(true);
@@ -1196,32 +982,6 @@ describe('standalone built-in settings adapters at the native OS boundary', () =
     );
     expect(rejected.changes).toEqual([]);
     expect(rejected.issues).toHaveLength(2);
-    expect(t.mutations).toEqual([]);
-  });
-
-  it('captures and plans current binding overrides with retired actions without discarding usable binds', async () => {
-    const t = settingsSnapshotHostFixture();
-    const adapter = createSettingsAdapters(() => 'neo-target')[1]!;
-    const prefix = 'extensions.zotero-neo.';
-    const retained = { 'reader-normal:<Space>aa': 'scrollDown', 'reader-normal:j': null };
-    const overrides = JSON.stringify({
-      'reader-normal:aq': 'openReaderAI',
-      'reader-normal:ax': 'openAIQA',
-      ...retained,
-    });
-    t.user.set(prefix + 'bindings.schemaVersion', BINDING_SCHEMA_VERSION);
-    t.user.set(prefix + 'bindings', overrides);
-    const input = { schemaVersion: BINDING_SCHEMA_VERSION, overrides };
-    const canonical = { ...input, overrides: JSON.stringify(retained) };
-    const captured = await adapter.capture(captureContext());
-    expect(captured.section.entries).toEqual([set('bindings', canonical)]);
-    expect(captured.issues.map(({ code }) => code)).not.toContain('invalid-field');
-    const plan = await adapter.plan(section(adapter.id, [set('bindings', input)]), context());
-    expect(plan.changes).toMatchObject([
-      { key: 'bindings', after: { kind: 'set', value: canonical } },
-    ]);
-    expect(plan.issues).toEqual([]);
-    expect(t.user.get(prefix + 'bindings')).toBe(overrides);
     expect(t.mutations).toEqual([]);
   });
 

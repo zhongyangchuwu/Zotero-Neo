@@ -174,7 +174,7 @@ export interface NativeReaderViewRuntime {
   navigateToNextPage?(): void;
 }
 
-export interface ReaderPdfHistoryLocationRuntime {
+interface ReaderPdfHistoryLocationRuntime {
   readonly dest?: readonly unknown[];
 }
 
@@ -183,7 +183,7 @@ export interface ReaderPdfHistoryRuntime {
   save?: (location: ReaderPdfHistoryLocationRuntime, transient?: boolean) => unknown;
 }
 
-export interface ReaderPdfPageRuntime {
+interface ReaderPdfPageRuntime {
   readonly overlays?: readonly (ReaderLinkOverlay | { readonly type?: string })[];
 }
 
@@ -214,7 +214,7 @@ export interface PdfPageViewRuntime {
   };
 }
 
-export interface PdfDocumentRuntime {
+interface PdfDocumentRuntime {
   readonly numPages?: number;
   readonly fingerprints?: readonly (string | null)[];
   readonly _pdfInfo?: {
@@ -230,7 +230,7 @@ export interface PdfDocumentRuntime {
   }>;
 }
 
-export interface PdfApplicationRuntime {
+interface PdfApplicationRuntime {
   readonly pdfViewer?: PdfViewerRuntime;
   readonly pdfDocument?: PdfDocumentRuntime;
   readonly pdfLinkService?: {

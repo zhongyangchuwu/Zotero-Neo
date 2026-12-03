@@ -80,48 +80,6 @@ export function validateSettingsSection(value: unknown): asserts value is Settin
     else if (entry.state.kind !== 'reset') invalid('Unknown settings operation');
   }
 }
-/** Retired Neo preferences are not transferable configuration. */
-export function isRetiredNeoPreference(key: unknown): boolean {
-  if (typeof key !== 'string') return false;
-  const prefix = 'extensions.zotero-neo.';
-  const name = key.startsWith(prefix) ? key.slice(prefix.length) : key;
-  return (
-    name === 'itemAttributes.fields.v1' ||
-    name === 'modules.item-attributes.enabled' ||
-    name === 'picker.theme' ||
-    name === 'picker.customCss' ||
-    name === 'noteEditor.enabled' ||
-    name === 'annotationCommentEditor.enabled' ||
-    name === 'mode.insert.enabled' ||
-    name.startsWith('annotationComment.drafts.') ||
-    name === 'modules.translation.enabled' ||
-    name === 'extras.translation.enabled' ||
-    name === 'modules.ai-qa.enabled' ||
-    name === 'modules.reader-ai.enabled' ||
-    name === 'ai.configuration' ||
-    name.startsWith('pdf-translate.') ||
-    name.startsWith('reader-ai.') ||
-    name.startsWith('secret:ai:') ||
-    name.startsWith('documentAnalysis.') ||
-    name === 'secret:mineru'
-  );
-}
-
-/** Keep unknown values for normal validation; only the retired entries are opaque. */
-export function withoutRetiredNeoEntries<T>(entries: readonly T[]): readonly T[] {
-  let retained: T[] | undefined;
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index]!;
-    const value: unknown = entry;
-    if (object(value) && isRetiredNeoPreference(value.key)) {
-      retained ??= entries.slice(0, index);
-    } else {
-      retained?.push(entry);
-    }
-  }
-  return retained ?? entries;
-}
-
 export function validateSettingsDocument(value: unknown): SettingsDocument {
   if (!object(value) || value.format !== 'zotero-neo-settings')
     invalid('This is not a Neo settings file');
@@ -144,18 +102,11 @@ export function validateSettingsDocument(value: unknown): SettingsDocument {
   const adapters = new Set<string>();
   const sections: SettingsSection[] = [];
   let entries = 0;
-  for (const stored of value.sections) {
-    let section: unknown = stored;
-    if (object(stored)) {
-      if (stored.adapterID === 'itemAttributes' || stored.adapterID === 'reader-ai') continue;
-      if (Array.isArray(stored.entries)) {
-        if ((entries += stored.entries.length) > MAX_ENTRIES)
-          invalid('Duplicate adapters or too many settings');
-        if (stored.adapterID === 'zotero-neo') {
-          const retained = withoutRetiredNeoEntries(stored.entries);
-          if (retained !== stored.entries) section = { ...stored, entries: retained };
-        }
-      }
+  for (const section of value.sections) {
+    if (object(section)) {
+      if (section.adapterID === 'itemAttributes' || section.adapterID === 'reader-ai') continue;
+      if (Array.isArray(section.entries) && (entries += section.entries.length) > MAX_ENTRIES)
+        invalid('Duplicate adapters or too many settings');
     }
     validateSettingsSection(section);
     if (adapters.has(section.adapterID)) invalid('Duplicate adapters or too many settings');

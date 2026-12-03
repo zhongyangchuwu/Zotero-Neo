@@ -22,23 +22,23 @@ export const BINDING_CONTEXTS = [
 ] as const;
 
 export type BindingContext = (typeof BINDING_CONTEXTS)[number];
-export type BindingKey = `${BindingContext}:${string}`;
+type BindingKey = `${BindingContext}:${string}`;
 export type BindingMap = Readonly<Record<string, ActionId>>;
 
 /** An executable binding occupies a complete sequence, never a namespace. */
-export interface ActionBinding {
+interface ActionBinding {
   readonly kind: 'action';
   readonly action: ActionId;
 }
 
 /** A named, non-executing namespace for longer sequences in the same mode. */
-export interface PrefixBinding {
+interface PrefixBinding {
   readonly kind: 'prefix';
   readonly label: Readonly<{ en: string; 'zh-CN': string }>;
 }
 
 export type Binding = ActionBinding | PrefixBinding;
-export type BindingNodes = Readonly<Record<string, Binding>>;
+type BindingNodes = Readonly<Record<string, Binding>>;
 
 const LEGACY_MODE_ALIASES: Readonly<Record<string, BindingContext>> = {
   normal: 'reader-normal',
@@ -445,7 +445,7 @@ export function bindingNodesFromActions(
   return Object.freeze(nodes);
 }
 
-export interface ParsedBindingKey {
+interface ParsedBindingKey {
   mode: BindingContext;
   sequence: string;
 }
@@ -459,8 +459,8 @@ export function parseBindingKey(value: string): ParsedBindingKey | null {
   return { mode, sequence };
 }
 
-export type BindingOverride = ActionId | null;
-export type BindingOverrides = Readonly<Record<string, BindingOverride>>;
+type BindingOverride = ActionId | null;
+type BindingOverrides = Readonly<Record<string, BindingOverride>>;
 
 const LEGACY_ACTION_ALIASES: Readonly<Record<string, ActionId>> = {
   mainFuzzyAll: 'findAllItems',
@@ -824,84 +824,6 @@ export function migrateRetiredReaderInsertOverrides(raw: unknown): string {
   return retained.length ? JSON.stringify(Object.fromEntries(retained)) : '';
 }
 
-export function isRetiredAIShortcutAction(action: unknown): boolean {
-  return action === 'openAIQA' || action === 'openReaderAI';
-}
-
-const RETIRED_DOCUMENT_SHORTCUT_ACTIONS = {
-  compareDocumentParsing: true,
-  openFigurePicker: true,
-  openChapterSearch: true,
-  openObjectExcerpts: true,
-  organizeChapterNotes: true,
-  prepareDocuments: true,
-};
-
-export function isRetiredDocumentShortcutAction(action: unknown): boolean {
-  return typeof action === 'string' && Object.hasOwn(RETIRED_DOCUMENT_SHORTCUT_ACTIONS, action);
-}
-
-// Persisted compatibility only: these IDs are not actions or capabilities.
-const RETIRED_NOTE_ACTIONS: Readonly<Record<string, true>> = {
-  noteMoveLeft: true,
-  noteMoveDown: true,
-  noteMoveUp: true,
-  noteMoveRight: true,
-  noteMoveWordForward: true,
-  noteMoveWordBackward: true,
-  noteMoveLineStart: true,
-  noteMoveLineEnd: true,
-  noteMoveDocumentStart: true,
-  noteMoveDocumentEnd: true,
-  noteDeleteChar: true,
-  noteAppendAfter: true,
-  noteAppendLineEnd: true,
-  noteInsertLineStart: true,
-  noteOpenLineBelow: true,
-  noteOpenLineAbove: true,
-  noteUndo: true,
-  noteRedo: true,
-  notePutAfter: true,
-  notePutBefore: true,
-  noteDeleteLine: true,
-  noteYankLine: true,
-  noteDeleteLeft: true,
-  noteDeleteDown: true,
-  noteDeleteUp: true,
-  noteDeleteRight: true,
-  noteDeleteWordForward: true,
-  noteDeleteWordBackward: true,
-  noteDeleteToLineStart: true,
-  noteDeleteToLineEnd: true,
-  noteDeleteInnerWord: true,
-  noteYankLeft: true,
-  noteYankDown: true,
-  noteYankUp: true,
-  noteYankRight: true,
-  noteYankWordForward: true,
-  noteYankWordBackward: true,
-  noteYankToLineStart: true,
-  noteYankToLineEnd: true,
-  noteYankInnerWord: true,
-  noteChangeLeft: true,
-  noteChangeDown: true,
-  noteChangeUp: true,
-  noteChangeRight: true,
-  noteChangeWordForward: true,
-  noteChangeWordBackward: true,
-  noteChangeToLineStart: true,
-  noteChangeToLineEnd: true,
-  noteChangeInnerWord: true,
-};
-
-export function isRetiredNoteBinding(key: string, action: unknown): boolean {
-  return (
-    key.startsWith('note-normal:') ||
-    key.startsWith('note-insert:') ||
-    (typeof action === 'string' && Object.hasOwn(RETIRED_NOTE_ACTIONS, action))
-  );
-}
-
 const RETIRED_SHORTCUT_ACTIONS = new Map<string, ActionId | null>([
   ['copyIdentifier', 'copyTarget'],
   ['followIdentifier', 'followLink'],
@@ -918,23 +840,13 @@ export function migrateRetiredShortcutActions(raw: unknown): string {
   const entries = parseBindingEntries(raw);
   if (
     !entries.some(
-      ([key, action]) =>
-        isRetiredNoteBinding(key, action) ||
-        isRetiredAIShortcutAction(action) ||
-        isRetiredDocumentShortcutAction(action) ||
-        (typeof action === 'string' && RETIRED_SHORTCUT_ACTIONS.has(action)),
+      ([, action]) => typeof action === 'string' && RETIRED_SHORTCUT_ACTIONS.has(action),
     )
   )
     return raw;
   return JSON.stringify(
     Object.fromEntries(
       entries.flatMap(([key, action]) => {
-        if (
-          isRetiredNoteBinding(key, action) ||
-          isRetiredAIShortcutAction(action) ||
-          isRetiredDocumentShortcutAction(action)
-        )
-          return [];
         const replacement =
           typeof action === 'string' ? RETIRED_SHORTCUT_ACTIONS.get(action) : undefined;
         return replacement === null ? [] : [[key, replacement ?? action]];

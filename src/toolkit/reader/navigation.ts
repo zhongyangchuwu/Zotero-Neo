@@ -12,8 +12,8 @@ import type {
 import type { ReaderNativeNavigation } from './history-bridge';
 import type { NavigationOutcome } from '../../navigation/types';
 
-export type ReaderNavigationUnavailable = 'zoom' | 'page' | 'search';
-export interface ReaderNavigationHostDependencies {
+type ReaderNavigationUnavailable = 'zoom' | 'page' | 'search';
+interface ReaderNavigationHostDependencies {
   readonly reader: ReaderRuntime;
   readonly activePdfWindow: () => PdfWindow;
   readonly setActivePdfWindow: (window: PdfWindow) => void;
@@ -23,7 +23,7 @@ export interface ReaderNavigationHostDependencies {
   readonly debug: (message: string) => void;
 }
 
-export interface ReaderOutlineAccess {
+interface ReaderOutlineAccess {
   readonly view: ReaderViewRuntime;
   readonly outline: readonly ReaderNativeOutlineEntry[];
   isCurrent(): boolean;

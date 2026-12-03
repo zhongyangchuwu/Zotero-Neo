@@ -492,7 +492,7 @@ function managedFixture(overrides: Partial<ManagedSnapshotTarget> = {}) {
   return { managed, source, target };
 }
 
-it('ignores retired settings in a library workspace and restores selected extensions before live preferences', async () => {
+it('ignores a retired adapter section and restores selected extensions before live preferences', async () => {
   const { managed } = managedFixture();
   const workspace = { libraryID: 1, itemKey: 'WORK06', title: '[Zotero-Neo] 工作区同步' };
   managed.sources = vi.fn(async () => [workspace]);
@@ -549,14 +549,7 @@ it('ignores retired settings in a library workspace and restores selected extens
     extensions: manifest,
     sections: [
       { adapterID: 'itemAttributes', schemaVersion: 99, sourceVersion: '1', entries: [] },
-      {
-        ...neo,
-        entries: [
-          ...neo.entries,
-          { key: 'itemAttributes.fields.v1', state: { kind: 'set', value: 'old-definitions' } },
-          { key: 'modules.item-attributes.enabled', state: { kind: 'reset' } },
-        ],
-      },
+      neo,
     ],
   });
   apply.mockImplementation(async ([change]) => {

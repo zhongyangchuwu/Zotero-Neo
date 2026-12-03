@@ -1,6 +1,5 @@
 import type { ReaderRuntime } from '../toolkit/reader';
 export type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../toolkit/reader';
-import type { ActionId } from '../input/actions';
 
 export type ReaderTimer = number | NodeJS.Timeout;
 
@@ -122,5 +121,3 @@ export interface ReaderEventRuntime {
   readonly doc?: Document;
   readonly append?: (element: Element) => void;
 }
-
-export type ReaderAction = ActionId;

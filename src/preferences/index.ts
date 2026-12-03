@@ -40,7 +40,7 @@ function initializePane(doc: Document): void {
   );
 }
 
-export function initializePreferencesPane(doc: Document = document): void {
+function initializePreferencesPane(doc: Document = document): void {
   let attempts = 0;
   const schedule = () => {
     if (initializedDocuments.has(doc)) return;

@@ -1,8 +1,8 @@
-export type ItemTargetSource = 'main' | 'reader';
+type ItemTargetSource = 'main' | 'reader';
 
-export type MainItemTargetOrigin = 'selection' | 'visual' | 'native-selection' | 'cursor';
+type MainItemTargetOrigin = 'selection' | 'visual' | 'native-selection' | 'cursor';
 
-export interface MainItemTargetPresentation {
+interface MainItemTargetPresentation {
   readonly origin: MainItemTargetOrigin;
   readonly outsideCurrentList: number;
 }

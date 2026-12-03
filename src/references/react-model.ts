@@ -1,6 +1,6 @@
 import type { ScholarlyPaper } from '../scholarly/contracts';
 
-export type ReferenceScene =
+type ReferenceScene =
   | 'loading'
   | 'catalog'
   | 'choose'
