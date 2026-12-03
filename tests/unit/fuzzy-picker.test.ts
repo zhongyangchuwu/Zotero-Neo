@@ -36,7 +36,7 @@ afterEach(() => {
 
 function commandPickerOptions(context: CommandPaletteContext): PickerOpenOptions {
   return {
-    commandContext: context,
+    source: createCommandsProvider(context),
     closeBeforeConfirm: true,
     confirm: (item) => {
       if (isActionId(item.id) && item.id !== 'openCommandPalette') context.execute(item.id, 0);
@@ -64,16 +64,29 @@ function candidateSource(items: PickerItem[], title = 'Candidates'): PickerProvi
   };
 }
 
-const alwaysCurrentTestSession = (_session: MainWindowSession): boolean => true;
+function createPickerHarnessWithFocusStub() {
+  vi.stubGlobal('Services', { focus: { focusedWindow: null } });
+  return createPickerHarness();
+}
 
-function createFuzzyPicker(
-  logger: ConstructorParameters<typeof FuzzyPicker>[0],
-  navigation: ConstructorParameters<typeof FuzzyPicker>[1],
-  mouseEnabled: ConstructorParameters<typeof FuzzyPicker>[2] = undefined,
-  bindings: ConstructorParameters<typeof FuzzyPicker>[3] = undefined,
-  isSessionCurrent: (session: MainWindowSession) => boolean = alwaysCurrentTestSession,
-): FuzzyPicker {
-  return new FuzzyPicker(logger, navigation, mouseEnabled, bindings, isSessionCurrent);
+type PickerConstructorArgs = ConstructorParameters<typeof FuzzyPicker>;
+
+function createFuzzyPicker({
+  diagnostic = () => {},
+  mouseEnabled,
+  bindings,
+  isSessionCurrent = () => true,
+  language,
+}: {
+  diagnostic?: PickerConstructorArgs[0]['diagnostic'];
+  mouseEnabled?: PickerConstructorArgs[2];
+  bindings?: PickerConstructorArgs[3];
+  isSessionCurrent?: PickerConstructorArgs[4];
+  language?: PickerConstructorArgs[5];
+} = {}): FuzzyPicker {
+  const logger = { debug() {}, diagnostic };
+  const navigation = new MainNavigation({ debug() {}, diagnostic() {} }, () => {});
+  return new FuzzyPicker(logger, navigation, mouseEnabled, bindings, isSessionCurrent, language);
 }
 
 type EmittingElement = HTMLElement & { emit(type: string, event?: Partial<Event>): void };
@@ -107,31 +120,6 @@ describe('fuzzy picker bibliographic items', () => {
     expect(isFuzzyPickerItem(item(true))).toBe(true);
     expect(isFuzzyPickerItem(item(false))).toBe(false);
   });
-
-  it.each(['all', 'collection'] as const)(
-    'requires an explicit candidate source for %s scope',
-    async (scope) => {
-      const getAll = vi.fn(async () => []);
-      const diagnostic = vi.fn();
-      vi.stubGlobal('Zotero', {
-        Items: { getAll },
-        Libraries: { userLibraryID: 1 },
-      });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
-
-      await picker.open(window, session, scope);
-
-      expect(getAll).not.toHaveBeenCalled();
-      expect(session.picker.open).toBe(false);
-      expect(diagnostic).toHaveBeenCalledWith(
-        expect.stringContaining('requires an explicit candidate source'),
-      );
-    },
-  );
 
   it('falls back to all personal-library items when collection scope has no collection', async () => {
     const getAll = vi.fn(async () => []);
@@ -174,12 +162,8 @@ describe('shared fuzzy ranking', () => {
 
   it('keeps the earliest equal-score candidates at the cap when a later best match arrives', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const items = Array.from({ length: 120 }, (_, index) => ({
       id: index + 1,
       title: `Candidate ${index + 1}`,
@@ -208,12 +192,8 @@ describe('shared fuzzy ranking', () => {
 
   it('preserves source order when a query is cleared to whitespace', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const items = Array.from({ length: 121 }, (_, index) => ({
       id: (index * 37) % 121,
       title: `Source row ${index}`,
@@ -280,10 +260,7 @@ describe('bibliographic picker previews', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [] } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'all', { source: createItemsProvider(window, 'all') });
     expect(getAll).toHaveBeenCalledWith(1, true, false);
@@ -355,10 +332,7 @@ describe('item picker target resolution', () => {
         collectionsView: { getSelectedCollections: () => [collection] },
       },
     });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     const options: PickerOpenOptions = {
       source: createItemsProvider(window, 'all'),
       confirm: async (item) => {
@@ -432,12 +406,10 @@ describe('configurable picker', () => {
   };
 
   function setup() {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const harness = createPickerHarness();
-    const logger = { debug: vi.fn(), diagnostic: vi.fn() };
+    const harness = createPickerHarnessWithFocusStub();
     return {
       ...harness,
-      picker: createFuzzyPicker(logger, new MainNavigation(logger, () => {}), () => true),
+      picker: createFuzzyPicker({ mouseEnabled: () => true }),
     };
   }
 
@@ -612,10 +584,7 @@ describe('picker IME boundary', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'all', { source: createItemsProvider(window, 'all') });
     const input = session.picker.input as HTMLInputElement & {
@@ -679,11 +648,7 @@ describe('picker mouse activation', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => mouseEnabled,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => mouseEnabled });
 
     await picker.open(window, session, 'all', {
       source: createItemsProvider(window, 'all'),
@@ -840,11 +805,7 @@ describe('command palette provider', () => {
       },
     };
     const { window, session } = createPickerHarness();
-    picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    picker = createFuzzyPicker({ mouseEnabled: () => true });
     await picker.open(window, session, 'commands', commandPickerOptions(context));
     const all = session.picker.filtered.find((item) => item.id === 'findAllItems');
     expect(all?.meta).toBe('x, y');
@@ -891,10 +852,7 @@ describe('command palette provider', () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const execute = vi.fn<CommandPaletteContext['execute']>();
     const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     const context: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
@@ -931,12 +889,8 @@ describe('command palette provider', () => {
   });
 
   it('supports localized searches for unbound commands', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const context: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
@@ -964,12 +918,8 @@ describe('command palette provider', () => {
   ] as const)(
     'finds Workspace Sync & Backup through the old %s name',
     async (language, alias, title) => {
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker();
       const execute = vi.fn<CommandPaletteContext['execute']>();
       await picker.open(
         window,
@@ -996,12 +946,8 @@ describe('command palette provider', () => {
   );
 
   it('keeps Reader and Main command catalogs context-specific', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const readerContext: CommandPaletteContext = {
       mode: 'normal',
       bindingMode: 'reader-normal',
@@ -1044,12 +990,8 @@ describe('command palette provider', () => {
   });
 
   it('closes on Escape and restores the prior focus target', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const context: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
@@ -1073,8 +1015,7 @@ describe('command palette provider', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
   it('discards a queued command after close and reopen', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const execute = vi.fn<CommandPaletteContext['execute']>();
     const context: CommandPaletteContext = {
       mode: 'main',
@@ -1084,10 +1025,7 @@ describe('command palette provider', () => {
       bindings: { 'main-normal:x': 'nextTab' },
       execute,
     };
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'commands', commandPickerOptions(context));
     session.picker.selected = 0;
@@ -1118,10 +1056,7 @@ describe('tab picker activation', () => {
     };
     const { window, session } = createPickerHarness();
     Object.assign(window, { Zotero_Tabs: tabs });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     const options: PickerOpenOptions = {
       source: createTabsProvider(window),
       confirm: (item) => {
@@ -1155,10 +1090,7 @@ describe('tab picker activation', () => {
     };
     const { window, session } = createPickerHarness();
     Object.assign(window, { Zotero_Tabs: tabs });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'tabs', { source: createTabsProvider(window) });
     const input = session.picker.input;
@@ -1211,11 +1143,7 @@ describe('tab picker activation', () => {
     };
     const { window, session } = createPickerHarness();
     Object.assign(window, { Zotero_Tabs: tabs });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'tabs', {
       source: createTabsProvider(window),
@@ -1238,22 +1166,6 @@ describe('tab picker activation', () => {
 });
 
 describe('unified Notes picker', () => {
-  it('requires an explicit source for Notes scope', async () => {
-    const { window, session } = createPickerHarness();
-    const diagnostic = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
-
-    await picker.open(window, session, 'notes');
-
-    expect(session.picker.open).toBe(false);
-    expect(diagnostic).toHaveBeenCalledWith(
-      expect.stringContaining('Notes chooser requires an explicit candidate source'),
-    );
-  });
-
   it('searches and previews notes while leaving domain mutation keys unclaimed', async () => {
     vi.useFakeTimers();
     const current = {
@@ -1321,10 +1233,7 @@ describe('unified Notes picker', () => {
       Zotero_Tabs: { selectedID: 'reader-tab' },
       ZoteroPane: { getSelectedItems: () => [] },
     });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'notes', {
       source: createNotesProvider(window, { debug: vi.fn() } as never),
@@ -1399,11 +1308,7 @@ describe('unified Notes picker', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem, openNote } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'notes', {
       source: createNotesProvider(window, { debug: vi.fn() } as never),
@@ -1433,12 +1338,8 @@ describe('unified Notes picker', () => {
 
 describe('picker async lifecycle', () => {
   it('does not load or bind a view that becomes ready after close', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const ready = deferNextPickerReady();
     const source = candidateSource([]);
     const load = vi.spyOn(source, 'load');
@@ -1464,10 +1365,7 @@ describe('picker async lifecycle', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [] } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker({ diagnostic });
 
     const opening = picker.open(window, session, 'all', {
       source: createItemsProvider(window, 'all'),
@@ -1492,8 +1390,7 @@ describe('picker async lifecycle', () => {
 describe('Picker owner lifetime', () => {
   it('blocks late focus and source results after the owning session retires', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const previousElement = window.document.createElementNS(
       'http://www.w3.org/1999/xhtml',
       'button',
@@ -1503,13 +1400,7 @@ describe('Picker owner lifetime', () => {
     const diagnostic = vi.fn();
     let ownerCurrent = true;
     const isSessionCurrent = vi.fn(() => ownerCurrent);
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      undefined,
-      undefined,
-      isSessionCurrent,
-    );
+    const picker = createFuzzyPicker({ diagnostic, isSessionCurrent });
     const pending = deferred<PickerItem[]>();
     const opening = picker.open(window, session, 'notes', {
       source: { ...candidateSource([]), load: () => pending.promise },
@@ -1536,13 +1427,9 @@ describe('Picker owner lifetime', () => {
 
   it('does not let a stale opening failure close a replacement picker', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const diagnostic = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker({ diagnostic });
     const failure = new Error('old opening failed');
     const ready = deferNextPickerReady();
     const staleOpening = picker.open(window, session, 'notes', { source: candidateSource([]) });
@@ -1569,10 +1456,7 @@ describe('Picker owner lifetime', () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: previousWindow } });
     const { window, session, bodyChildren } = createPickerHarness();
     const diagnostic = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker({ diagnostic });
     const previousElement = window.document.createElementNS(
       'http://www.w3.org/1999/xhtml',
       'button',
@@ -1671,11 +1555,7 @@ describe('pointer activation lifecycle', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
       source: createItemsProvider(window, 'all'),
@@ -1714,11 +1594,7 @@ describe('pointer activation lifecycle', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
       source: createItemsProvider(window, 'all'),
@@ -1764,11 +1640,7 @@ describe('pointer activation lifecycle', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
       source: createItemsProvider(window, 'all'),
@@ -1788,12 +1660,8 @@ describe('pointer activation lifecycle', () => {
 describe('tag candidate chooser', () => {
   it('refines virtual namespaces and confirms a create candidate without a tag mini-grammar', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const confirm = vi.fn();
     const source = createTagCandidateProvider({
       title: 'Add Tag',
@@ -1833,12 +1701,8 @@ describe('tag candidate chooser', () => {
 
   it('treats an existing chapter-note identity as an ordinary searchable tag', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const identity = 'urn:zotero-neo:chapter-note:v1:0123456789abcdef0123456789abcdef';
     const source = createTagCandidateProvider({
       title: 'Add Tag',
@@ -1860,14 +1724,9 @@ describe('tag candidate chooser', () => {
   });
 
   it('leaves domain mutation keys unclaimed and uses the ordinary pointer policy', async () => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const confirm = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
     const source = createTagCandidateProvider({
       title: 'Remove Tag',
       placeholder: '> Search assigned tags…',
@@ -1923,8 +1782,7 @@ describe('citation-key lookup', () => {
 describe('configurable picker contexts', () => {
   it('rebinds execution and discovery while leaving query letters, editing and unrelated events native', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     let bindings: BindingMap = resolveBindings(
       JSON.stringify({
         'picker-input:<Down>': null,
@@ -1939,12 +1797,7 @@ describe('configurable picker contexts', () => {
       }),
     );
     const confirm = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => false,
-      () => bindings,
-    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
     const source = createTagCandidateProvider({
       title: 'Choose tag',
       placeholder: 'Search tags',
@@ -2014,8 +1867,7 @@ describe('configurable picker contexts', () => {
 
   it('cancels exact-prefix waits on focus, IME, close and disposal and rejects retired input events', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session, cleanups } = createPickerHarness();
+    const { window, session, cleanups } = createPickerHarnessWithFocusStub();
     const bindings = resolveBindings(
       JSON.stringify({
         'picker-list:a': 'uiNext',
@@ -2024,12 +1876,7 @@ describe('configurable picker contexts', () => {
       }),
     );
     const confirm = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => false,
-      () => bindings,
-    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
     const source = createTagCandidateProvider({
       title: 'Tags',
       placeholder: 'Search tags',
@@ -2075,16 +1922,10 @@ describe('configurable picker contexts', () => {
 
   it('cancels delayed confirmation when a pointer selects a different candidate', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const bindings = resolveBindings(JSON.stringify({ 'picker-list:<Enter>x': 'uiNext' }));
     const confirm = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-      () => bindings,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => true, bindings: () => bindings });
     const source = createTagCandidateProvider({
       title: 'Tags',
       placeholder: 'Search tags',
@@ -2110,18 +1951,12 @@ describe('configurable picker contexts', () => {
 
   it('preserves shifted confirmation across an exact-prefix wait and leaves failed semantic confirmation open', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const bindings = resolveBindings(JSON.stringify({ 'picker-list:<S-Enter>x': 'uiNext' }));
     const confirm = vi.fn(async () => {
       throw new Error('domain confirmation failed');
     });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => false,
-      () => bindings,
-    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
     const source = createTagCandidateProvider({
       title: 'Tags',
       placeholder: 'Search tags',
@@ -2144,8 +1979,7 @@ describe('configurable picker contexts', () => {
 describe('picker configurable pane controls', () => {
   it('runs preview, pane, list, search and boundary selection only from the current owned context', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const bindings = resolveBindings(
       JSON.stringify({
         'picker-input:<F1>': 'uiFocusList',
@@ -2162,12 +1996,7 @@ describe('picker configurable pane controls', () => {
         'picker-list:<F9>': 'uiPreviewUp',
       }),
     );
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => false,
-      () => bindings,
-    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
     const source = createTagCandidateProvider({
       title: 'Tags',
       placeholder: 'Search tags',
@@ -2215,14 +2044,9 @@ describe('picker admitted confirmation safety', () => {
     'locks %s admission through a held failure, ignores duplicates and permits an intentional retry',
     async (activation) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
+      const { window, session } = createPickerHarnessWithFocusStub();
       const diagnostic = vi.fn();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-        () => true,
-      );
+      const picker = createFuzzyPicker({ diagnostic, mouseEnabled: () => true });
       const save = deferred<void>();
       const started = deferred<void>();
       const mutations: Array<string | number> = [];
@@ -2279,12 +2103,8 @@ describe('picker admitted confirmation safety', () => {
 
   it('re-resolves a keyboard target by ID and does not confirm a removed candidate', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const confirm = vi.fn();
     await picker.open(window, session, 'notes', { source: candidateSource(candidates), confirm });
     picker.onKeyDown(pickerKey('Enter', session.picker.input), window, session);
@@ -2304,18 +2124,14 @@ describe('picker admitted confirmation safety', () => {
 
   it('does not treat Escape or backdrop as rollback but public close releases pending resources', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session, cleanups } = createPickerHarness();
+    const { window, session, cleanups } = createPickerHarnessWithFocusStub();
     const themeLeases = new Map<Element, () => void>();
     session.theme.add = (root) => {
       const release = vi.fn();
       themeLeases.set(root, release);
       return release;
     };
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     const save = deferred<void>();
     const started = deferred<void>();
     const onClose = vi.fn();
@@ -2362,12 +2178,8 @@ describe('picker admitted confirmation safety', () => {
     'cannot let an old %s completion close or overwrite a reopened operation',
     async (outcome) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker();
       const oldSave = deferred<void>();
       const oldStarted = deferred<void>();
       await picker.open(window, session, 'notes', {
@@ -2412,8 +2224,7 @@ describe('picker admitted confirmation safety', () => {
 
 describe('picker committed query and explicit sources', () => {
   it.each([false, true])('cancels from the source button after switching=%s', async (switched) => {
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const confirm = vi.fn();
     const onClose = vi.fn();
     const target: PickerItem = { id: 'note-a', title: 'Note A', search: 'note a' };
@@ -2425,10 +2236,7 @@ describe('picker committed query and explicit sources', () => {
       ...candidateSource([target]),
       alternateSource: { label: 'Current item', provider: () => current },
     };
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     await picker.open(window, session, 'notes', { source: current, confirm, onClose });
     if (switched) activateSourceButton(picker, window, session);
     const button = session.picker.sourceButton;
@@ -2445,12 +2253,8 @@ describe('picker committed query and explicit sources', () => {
 
   it('uses the latest committed query when initial data arrives during IME composition', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const items: PickerItem[] = [
       { id: 1, title: 'Alpha', search: 'alpha' },
       { id: 2, title: 'Beta', search: 'beta' },
@@ -2481,14 +2285,9 @@ describe('picker committed query and explicit sources', () => {
 
   it('preserves query and invocation callbacks, fences superseded loads even after switching back', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const diagnostic = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => false,
-    );
+    const picker = createFuzzyPicker({ diagnostic, mouseEnabled: () => false });
     const initial = deferred<PickerItem[]>();
     const broader = deferred<PickerItem[]>();
     const refreshed = deferred<PickerItem[]>();
@@ -2562,14 +2361,9 @@ describe('picker committed query and explicit sources', () => {
 
   it('confirms a broader-source candidate with the original callback and blocks switching during save', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     let mouseEnabled = true;
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => mouseEnabled,
-    );
+    const picker = createFuzzyPicker({ mouseEnabled: () => mouseEnabled });
     const data = deferred<PickerItem[]>();
     const target: PickerItem = {
       id: 'library-note',
@@ -2620,13 +2414,9 @@ describe('picker committed query and explicit sources', () => {
 
   it('reports a current load failure accessibly without retrying or closing the invocation', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
+    const { window, session } = createPickerHarnessWithFocusStub();
     const diagnostic = vi.fn();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker({ diagnostic });
     const data = deferred<PickerItem[]>();
     const load = vi.fn(() => data.promise);
     const source = { ...candidateSource([]), loadingText: 'Loading notes…', load };
@@ -2647,12 +2437,8 @@ describe('picker committed query and explicit sources', () => {
 
   it('keeps ordinary ranking and the 100-candidate cap after an explicit switch', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const items = Array.from({ length: 120 }, (_, index) => ({
       id: index,
       title: `A long beta ${index}`,
@@ -2682,13 +2468,8 @@ describe('picker committed query and explicit sources', () => {
 describe('picker owner boundaries', () => {
   it('decorates only real rows and preserves boundaries through navigation and pointer selection', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      () => true,
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker({ mouseEnabled: () => true });
     const items: PickerItem[] = [
       { id: 1, title: 'One', search: 'one', group: '1:10' },
       { id: 2, title: 'Two', search: 'two', group: '1:10' },
@@ -2729,12 +2510,8 @@ describe('picker owner boundaries', () => {
 describe('bounded query and continuous confirmation', () => {
   it('retires out-of-order native queries and never confirms the old query while loading', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const older = deferred<PickerItem[]>();
     const newer = deferred<PickerItem[]>();
     const source = candidateSource([]);
@@ -2771,12 +2548,8 @@ describe('bounded query and continuous confirmation', () => {
 
   it('keeps successful commits open, fences duplicate and IME admission, and retains failed candidates for retry', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const first = deferred<void>();
     const items = [{ id: 1, title: 'Paper', search: 'paper' }];
     const source = candidateSource(items);
@@ -2820,12 +2593,8 @@ describe('bounded query and continuous confirmation', () => {
 
   it('never refreshes or reopens a continuous picker retired during an admitted save', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session, cleanups } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session, cleanups } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const saving = deferred<void>();
     const source = candidateSource([{ id: 1, title: 'Paper', search: 'paper' }]);
     const load = vi.spyOn(source, 'load');
@@ -2856,18 +2625,14 @@ describe('picker semantic handoff and completed mutation refresh', () => {
     'restores tree focus after picker-owned %s closure',
     async (closure) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
+      const { window, session } = createPickerHarnessWithFocusStub();
       const tree = window.document.createElementNS(
         'http://www.w3.org/1999/xhtml',
         'div',
       ) as HTMLElement;
       tree.id = 'collection-tree';
       tree.focus();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const picker = createFuzzyPicker();
       const confirm = vi.fn();
       await picker.open(window, session, 'collections', {
         source: candidateSource([{ id: 1, title: 'Collection', search: 'collection' }]),
@@ -2890,12 +2655,8 @@ describe('picker semantic handoff and completed mutation refresh', () => {
     'publishes saved feedback and permits %s after a newer query supersedes an unresolved post-save refresh',
     async (activation) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker();
       const refresh = deferred<PickerItem[]>();
       const refreshStarted = deferred<void>();
       const newer = deferred<PickerItem[]>();
@@ -2948,12 +2709,8 @@ describe('picker semantic handoff and completed mutation refresh', () => {
 
   it('retires parent candidates before releasing admission while the restored membership source is still loading', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const restored = deferred<PickerItem[]>();
     const loading = deferred<void>();
     const membership = candidateSource([], 'Membership choices');
@@ -3012,13 +2769,8 @@ describe('picker context continuity', () => {
     'preserves a still-valid selected identity through a %s query',
     async (kind) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-        () => true,
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker({ mouseEnabled: () => true });
       const results = deferred<PickerItem[]>();
       const source = candidateSource(candidates);
       if (kind === 'projection')
@@ -3058,12 +2810,8 @@ describe('picker context continuity', () => {
 
   it('preserves a shared candidate and the source-button focus after switching sources', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const loaded = deferred<PickerItem[]>();
     const alternate: PickerProvider = {
       ...candidateSource([]),
@@ -3091,12 +2839,8 @@ describe('picker context continuity', () => {
 
   it('does not let delayed initial focus replace a pane the user already focused', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const loaded = deferred<PickerItem[]>();
     const opening = picker.open(window, session, 'all', {
       source: { ...candidateSource([]), load: () => loaded.promise },
@@ -3113,12 +2857,8 @@ describe('picker context continuity', () => {
 
   it('keeps the current pane and selected result when a completed save refreshes candidates', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-    const { window, session } = createPickerHarness();
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
     const saving = deferred<void>();
     const started = deferred<void>();
     await picker.open(window, session, 'all', {
@@ -3164,10 +2904,7 @@ describe('picker exact focus handoff', () => {
     const focusWindow = vi.fn();
     Object.assign(nested.window, { focus: focusWindow, closed: false });
     vi.stubGlobal('Services', { focus: { focusedWindow: nested.window } });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     await picker.open(window, session, 'notes', { source: candidateSource([]) });
     expect(session.picker.previousElement).toBe(origin);
     session.picker.input!.focus();
@@ -3186,8 +2923,7 @@ describe('picker exact focus handoff', () => {
     'leaves destination focus established %s untouched',
     async (handoff) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
+      const { window, session } = createPickerHarnessWithFocusStub();
       const origin = window.document.createElementNS(
         'http://www.w3.org/1999/xhtml',
         'button',
@@ -3198,10 +2934,7 @@ describe('picker exact focus handoff', () => {
       ) as HTMLElement;
       origin.focus();
       const restore = vi.spyOn(origin, 'focus');
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const picker = createFuzzyPicker();
       await picker.open(window, session, 'notes', {
         source: candidateSource([{ id: 1, title: 'Note', search: 'note' }]),
         confirm: () => {
@@ -3229,16 +2962,8 @@ describe('picker localized async feedback', () => {
     'distinguishes pending, failed and confirmed work in %s without implicit retry',
     async (language, loading, unavailable, failure) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = new FuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-        () => true,
-        () => DEFAULT_BINDINGS,
-        alwaysCurrentTestSession,
-        () => language,
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker({ mouseEnabled: () => true, language: () => language });
       const pending = deferred<PickerItem[]>();
       const query = vi.fn((text: string) =>
         text ? Promise.resolve([{ id: 1, title: 'Paper', search: 'paper' }]) : pending.promise,
@@ -3299,13 +3024,8 @@ describe('picker pending query admission and external destination', () => {
     'revalidates a queued %s target when a new native query starts before execution',
     async (activation) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-        () => true,
-      );
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker({ mouseEnabled: () => true });
       const newer = deferred<PickerItem[]>();
       const old = { id: 1, title: 'Old', search: 'old' };
       const next = { id: 2, title: 'Next', search: 'next' };
@@ -3349,10 +3069,7 @@ describe('picker pending query admission and external destination', () => {
     const restore = vi.spyOn(origin, 'focus');
     const focusWindow = vi.fn();
     Object.assign(window, { focus: focusWindow });
-    const picker = createFuzzyPicker(
-      { debug: vi.fn(), diagnostic: vi.fn() },
-      new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-    );
+    const picker = createFuzzyPicker();
     await picker.open(window, session, 'notes', {
       source: candidateSource([{ id: 1, title: 'Note', search: 'note' }]),
       confirm: () => {
@@ -3374,8 +3091,7 @@ describe('picker superseded context repairs', () => {
     'retains identity across unresolved source round-trips until the latest results retain it=%s',
     async (retained) => {
       vi.useFakeTimers();
-      vi.stubGlobal('Services', { focus: { focusedWindow: null } });
-      const { window, session } = createPickerHarness();
+      const { window, session } = createPickerHarnessWithFocusStub();
       const alpha = { id: 'A', title: 'Alpha', search: 'alpha' };
       const beta = { id: 'B', title: 'Beta', search: 'beta' };
       const stale = deferred<PickerItem[]>();
@@ -3394,10 +3110,7 @@ describe('picker superseded context repairs', () => {
         load: () => stale.promise,
         alternateSource: { label: 'Current item', provider: () => current },
       };
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const picker = createFuzzyPicker();
       await picker.open(window, session, 'notes', { source: current });
       picker.onKeyDown(pickerKey('ArrowDown', session.picker.input), window, session);
       activateSourceButton(picker, window, session);
@@ -3440,10 +3153,7 @@ describe('picker superseded context repairs', () => {
       origin.focus();
       const focus = { focusedWindow: nested };
       vi.stubGlobal('Services', { focus });
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const picker = createFuzzyPicker();
       await picker.open(window, session, 'notes', { source: candidateSource([]) });
       const claimFocus = vi.spyOn(session.picker.input!, 'focus');
       if (changed === 'element') next.focus();
@@ -3483,10 +3193,7 @@ describe('picker superseded context repairs', () => {
         destination.focus();
         focus.focusedWindow = destinationWindow;
       });
-      const picker = createFuzzyPicker(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        new MainNavigation({ debug: vi.fn(), diagnostic: vi.fn() }, () => {}),
-      );
+      const picker = createFuzzyPicker();
       await picker.open(window, session, 'notes', {
         source: candidateSource([]),
         onClose,

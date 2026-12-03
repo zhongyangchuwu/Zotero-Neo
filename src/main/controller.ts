@@ -47,6 +47,7 @@ import { resolveActiveSurface } from './active-surface';
 import { MainWindowSession } from './session';
 import { MainNavigation } from './navigation';
 import { FuzzyPicker } from './picker';
+import { createCommandsProvider } from './picker/providers/commands';
 import { createTagModule, type TagModule } from '../modules/tags';
 import { createWorksetsModule, type WorksetsModule } from '../modules/worksets';
 import { createLibraryModule, type LibraryModule } from '../modules/library';
@@ -983,7 +984,7 @@ class MainWindowController implements MainWindowControllerApi {
       },
     };
     void this.#picker.open(window, session, 'commands', {
-      commandContext: ownerContext,
+      source: createCommandsProvider(ownerContext),
       closeBeforeConfirm: true,
       confirm: (item) => {
         if (item.kind === 'actions-tags' && typeof item.id === 'string') {
