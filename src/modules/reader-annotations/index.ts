@@ -16,13 +16,13 @@ import {
   readerSelectionIsFiltered,
   readerSelectionText,
   selectedAnnotationIDs,
+  saveReaderAnnotation,
   setAnnotationColorFilter,
   validateReaderSelection,
 } from '../../toolkit';
 import {
   COLORS,
   type AnnotationColor,
-  type AnnotationDraft,
   type AnnotationRuntime,
   type ItemRuntime,
   type PdfWindow,
@@ -69,19 +69,12 @@ export interface ReaderAnnotationsModule {
   ): readonly ReaderSelectionActionDefinition[];
 }
 
-interface AnnotationZoteroRuntime {
-  readonly Item: new (type: 'annotation') => AnnotationDraft;
-}
-
 type RecolorTarget = AnnotationRuntime & {
   readonly annotationIsExternal?: boolean;
   isEditable?(): boolean;
   saveTx(options?: { readonly skipSelect: true }): Promise<unknown>;
 };
 
-function zoteroRuntime(): AnnotationZoteroRuntime {
-  return Zotero as unknown as AnnotationZoteroRuntime;
-}
 function annotationText(value: string): string {
   return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
 }
@@ -278,21 +271,15 @@ export function createReaderAnnotationsModule(
       let key: string | undefined;
       try {
         for (const { text = '', position, sortIndex, pageLabel } of drafts) {
-          const item = new (zoteroRuntime().Item)('annotation');
-          item.libraryID = attachment.libraryID;
-          item.parentID = attachment.id;
-          item.annotationType = annotationType;
-          item.annotationColor = color;
-          item.annotationText = annotationText(text);
-          item.annotationComment = '';
-          item.annotationIsExternal = false;
-          if (sortIndex) item.annotationSortIndex = sortIndex;
-          if (pageLabel) item.annotationPageLabel = pageLabel;
-          if (position)
-            item.annotationPosition =
-              typeof position === 'string' ? position : JSON.stringify(position);
-          await item.saveTx();
-          key ??= item.key;
+          const savedKey = await saveReaderAnnotation(attachment.libraryID, attachment.id, {
+            type: annotationType,
+            color,
+            text: annotationText(text),
+            position,
+            sortIndex,
+            pageLabel,
+          });
+          key ??= savedKey;
         }
       } catch (error) {
         ports.debug(`create Reader annotation failed: ${String(error)}`);

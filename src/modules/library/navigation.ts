@@ -5,6 +5,7 @@ import { batchStatus, type BatchOutcome } from '../../i18n/batch-result';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { openItem } from '../../operations/open-item';
 import { trashItems } from '../../operations/trash-items';
+import { zoteroItem } from '../../platform/zotero-items';
 import {
   resolveMainEffectiveTargets,
   type MainCurrentTarget,
@@ -104,7 +105,7 @@ export class LibraryNavigation {
     for (const id of new Set(ids)) {
       if (!this.#ports.isCurrent()) break;
       try {
-        const item = Number.isInteger(id) && id > 0 && Zotero.Items.get(id);
+        const item = Number.isInteger(id) && id > 0 && zoteroItem(id);
         if (!item) {
           outcome.unavailable++;
           continue;

@@ -94,11 +94,13 @@ export {
   type MainPluginSnapshot,
 } from './plugins';
 export {
+  mainCollectionIdentity,
   mainCollectionRef,
   mainCollectionRefs,
   mainActiveCollection,
   mainCursorCollection,
   mainCollectionLibrary,
+  mainCollectionLibraryName,
   mainLibraryWritable,
   promptMainCollectionName,
   confirmMainCollectionAction,

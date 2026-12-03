@@ -3,6 +3,25 @@ export function zoteroItem(itemID: number): Zotero.Item | undefined {
   return item === false ? undefined : item;
 }
 
+export function zoteroItems(itemIDs: number[]): Zotero.Item[] {
+  return Zotero.Items.get(itemIDs);
+}
+
+export function zoteroLibraryItems(
+  libraryID: number,
+  scope: 'top-level' | 'all',
+): Promise<Zotero.Item[]> {
+  return Zotero.Items.getAll(libraryID, scope === 'top-level', false);
+}
+
+export async function searchZoteroLibraryNotes(libraryID: number): Promise<Zotero.Item[]> {
+  await Zotero.Schema.schemaUpdatePromise;
+  const search = new Zotero.Search();
+  search.addCondition('libraryID', 'is', libraryID);
+  search.addCondition('itemType', 'is', 'note');
+  return zoteroItems(await search.search());
+}
+
 /** Stable actual ownership used by Notes Preview and confirmation revalidation. */
 export function noteOwnerKey(note: Zotero.Item): string {
   const parent = note.parentItemID;

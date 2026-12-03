@@ -1,7 +1,13 @@
 import type { Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
 import { currentMainItem, mainItem } from '../../toolkit/main';
-import { noteOwnerKey } from '../../platform/zotero-items';
+import { zoteroUserLibraryID } from '../../platform/zotero-app';
+import {
+  noteOwnerKey,
+  searchZoteroLibraryNotes,
+  zoteroItems,
+  zoteroLibraryItems,
+} from '../../platform/zotero-items';
 import { t, type AppLanguage } from '../../i18n';
 import type { PickerItem } from '../../main/picker/model';
 import type { PickerProvider } from '../../main/picker/types';
@@ -61,7 +67,7 @@ function currentItemNotes(base: Zotero.Item | undefined, logger: Logger): Zotero
   if (!base) return [];
   try {
     const ids = base.isNote() ? [base.id] : (base.getNotes?.() ?? []);
-    return ids.length ? Zotero.Items.get(ids) : [];
+    return ids.length ? zoteroItems(ids) : [];
   } catch (error) {
     logger.debug(`current-item notes unavailable: ${String(error)}`);
     return [];
@@ -70,14 +76,10 @@ function currentItemNotes(base: Zotero.Item | undefined, logger: Logger): Zotero
 
 async function libraryNotes(libraryID: number, logger: Logger): Promise<Zotero.Item[]> {
   try {
-    await Zotero.Schema.schemaUpdatePromise;
-    const search = new Zotero.Search();
-    search.addCondition('libraryID', 'is', libraryID);
-    search.addCondition('itemType', 'is', 'note');
-    return Zotero.Items.get(await search.search());
+    return await searchZoteroLibraryNotes(libraryID);
   } catch (error) {
     logger.debug(`notes search fallback reason=${String(error)}`);
-    return Zotero.Items.getAll(libraryID, false, false);
+    return zoteroLibraryItems(libraryID, 'all');
   }
 }
 
@@ -164,7 +166,7 @@ export function createNotesProvider(
   const selected = context.baseItem === undefined ? currentMainItem(window) : context.baseItem;
   const base = resolveBaseItem(selected);
   const libraryID =
-    context.libraryID ?? base?.libraryID ?? selected?.libraryID ?? Zotero.Libraries.userLibraryID;
+    context.libraryID ?? base?.libraryID ?? selected?.libraryID ?? zoteroUserLibraryID();
   const currentGroup = base ? sourceGroup(base) : undefined;
 
   function forScope(scope: NotesScope): PickerProvider {

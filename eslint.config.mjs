@@ -3,52 +3,6 @@ import { relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tseslint from 'typescript-eslint';
 
-// Each file lists exact diagnostic fingerprints (including multiplicity), not disabled rules.
-// `npx eslint src` shows the unfiltered debt; `npm run lint` rejects new or stale entries.
-export const legacyAllowlist = {
-  // 1. Raw host globals: move each caller to a named adapter.
-  globals: {
-    'src/modules/collections/actions.ts': [
-      'dbadc5fc9d45e144',
-      '8db9bfcc1e4ae173',
-      '21d5a0ed480f5ab3',
-      'f58b5838e6878e6b',
-      '7c7375b87dfb1422',
-      'ca959ad733dc4e0e',
-      '066c59d42832ef78',
-      '7f4924631c194dab',
-      'a43edf52bf3d4869',
-      '131761539ff6ec74',
-      '8db9bfcc1e4ae173',
-      '594750de86015d5b',
-      '297492a34da8e3b5',
-      'c77dee156a95f3ed',
-      '8b5eee0c5ab28cfd',
-      'c991de28304f7397',
-      'a06615e94d5d0ad6',
-    ],
-    'src/modules/extensions/host.ts': ['8af9b75170a685dc'],
-    'src/modules/library/items-provider.ts': ['174ebac488610e38', '174ebac488610e38'],
-    'src/modules/library/navigation.ts': ['36dbb9de51fe5061'],
-    'src/modules/notes/provider.ts': [
-      'ee030913f11be8f0',
-      '5a84572ad453a6dc',
-      '5d97073894b4974a',
-      '9da8d2bbf7ad0755',
-      'db662b4c7cc9b7a4',
-      'ea13ad6327b37fd0',
-    ],
-    'src/modules/reader-annotations/index.ts': ['b4dee1519ee49ff4'],
-    'src/modules/tags/actions.ts': ['d7f7e325212945a5', 'd7f7e325212945a5', '2ef663ed57e17771'],
-  },
-  // 2. Private properties and dead-wrapper checks.
-  internals: {},
-  // 3. Upward imports, including type imports.
-  layers: {},
-  // 4. Casts to any and @ts-ignore.
-  types: {},
-};
-
 const extensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 const business = `src/{core,input,navigation,document-analysis,modules,reader,main}/**/*.${extensions}`;
 const hostGlobals = [

@@ -29,11 +29,6 @@ export interface AnnotationRuntime {
   eraseTx?(): Promise<unknown>;
 }
 
-export interface AnnotationDraft extends AnnotationRuntime {
-  libraryID: number;
-  parentID: number;
-  annotationIsExternal: boolean;
-}
 export interface ItemRuntime extends AnnotationRuntime {
   readonly parentItemID?: number;
   readonly parentID?: number;

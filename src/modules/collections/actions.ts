@@ -14,10 +14,14 @@ import {
   moveCollection,
   renameCollection,
 } from '../../operations/collections';
+import { zoteroUserLibraryID } from '../../platform/zotero-app';
+import { zoteroItem } from '../../platform/zotero-items';
 import {
   confirmMainCollectionAction,
   mainActiveCollection,
+  mainCollectionIdentity,
   mainCollectionLibrary,
+  mainCollectionLibraryName,
   mainCollectionRef,
   mainCollectionRefs,
   mainCursorCollection,
@@ -180,7 +184,7 @@ function checkTargets(initial: ItemTargetSet, current: ItemTargetSet): void {
     current.total !== initial.total ||
     current.items.some((item) => original.get(item.id)?.libraryID !== item.libraryID) ||
     initial.items.some(
-      (item) => !currentIDs.has(item.id) && Zotero.Items.get(item.id) === item && !item.deleted,
+      (item) => !currentIDs.has(item.id) && zoteroItem(item.id) === item && !item.deleted,
     )
   )
     throw new CollectionWorkflowError('selectionChanged');
@@ -234,8 +238,7 @@ export class CollectionMembershipActions {
         report({ done: 0, unavailable: items.length - failed, failed });
         return;
       }
-      const library = Zotero.Libraries.get(libraryID);
-      const libraryName = library ? library.name || String(libraryID) : String(libraryID);
+      const libraryName = mainCollectionLibraryName(libraryID) || String(libraryID);
       const count = items.length + initial.missing;
       const target = targetLabel(initial, count, locale);
       if (!present && matching.every((ids) => ids.length === 0)) {
@@ -261,8 +264,7 @@ export class CollectionMembershipActions {
             )
           : '';
       const showLibrary =
-        libraryID !== Zotero.Libraries.userLibraryID ||
-        items.some((item) => item.libraryID !== libraryID);
+        libraryID !== zoteroUserLibraryID() || items.some((item) => item.libraryID !== libraryID);
       const help = [
         outsideHint,
         showContext ? targetContext(initial, locale) : '',
@@ -313,7 +315,7 @@ export class CollectionMembershipActions {
         if (creating) {
           const parentID =
             candidate.collectionCandidate === 'root' ? false : candidateID(candidate, libraryID);
-          const parent = parentID ? Zotero.Collections.get(parentID) : undefined;
+          const parent = parentID ? mainCollectionIdentity(parentID) : undefined;
           const parentPath = parentID
             ? currentCollection(parentID, libraryID).path
             : `${libraryName} / (root)`;
@@ -339,7 +341,7 @@ export class CollectionMembershipActions {
             return back();
           if (!isCurrent()) throw new CollectionWorkflowError('actionClosed');
           checkTargets(initial, resolveTargets());
-          if (parentID && Zotero.Collections.get(parentID) !== parent)
+          if (parentID && mainCollectionIdentity(parentID) !== parent)
             throw new CollectionWorkflowError('collectionUnavailable');
           const result = await createCollectionAndAdd(items, libraryID, name, parentID, isCurrent);
           return this.finishMembership(action, result, initial.missing, locale);
@@ -398,13 +400,13 @@ export class CollectionMembershipActions {
       const collection = mainActiveCollection(window);
       if (!collection) throw new CollectionWorkflowError('chooseCollection');
       writable(collection.libraryID);
-      const original = Zotero.Collections.get(collection.id);
+      const original = mainCollectionIdentity(collection.id);
       const language = this.#host.language();
       const source = createCollectionItemsProvider(collection, language);
       this.openPicker(source, async (candidate, isCurrent) => {
         currentCollection(collection.id, collection.libraryID);
         const item = await prepareMainCollectionItem(Number(candidate.id), collection.libraryID);
-        if (Zotero.Collections.get(collection.id) !== original)
+        if (mainCollectionIdentity(collection.id) !== original)
           throw new CollectionWorkflowError('collectionUnavailable');
         const result = await setCollectionMembership([item], collection.id, true, isCurrent);
         const summary = membershipMessage('collectionAdd', result, 0, this.#host.language());
@@ -425,10 +427,10 @@ export class CollectionMembershipActions {
       const source = mainActiveCollection(window);
       if (!source) throw new CollectionWorkflowError('chooseSource');
       currentCollection(source.id, source.libraryID);
-      const originalSource = Zotero.Collections.get(source.id);
+      const originalSource = mainCollectionIdentity(source.id);
       const sourceIsCurrent = () =>
         mainActiveCollection(window)?.id === source.id &&
-        Zotero.Collections.get(source.id) === originalSource;
+        mainCollectionIdentity(source.id) === originalSource;
       const resolved = resolveTargets();
       const items = [...resolved.items];
       const initial = { ...resolved, items };
@@ -440,10 +442,7 @@ export class CollectionMembershipActions {
         report({ done: 0 });
         return;
       }
-      const library = Zotero.Libraries.get(source.libraryID);
-      const libraryName = library
-        ? library.name || String(source.libraryID)
-        : String(source.libraryID);
+      const libraryName = mainCollectionLibraryName(source.libraryID) || String(source.libraryID);
       this.openPicker(
         createCollectionCandidateProvider(source.libraryID, {
           title: scopeTitle(
@@ -484,9 +483,8 @@ export class CollectionMembershipActions {
       if (libraryID === undefined) throw new CollectionWorkflowError('chooseLibrary');
       writable(libraryID);
       const language = this.#host.language();
-      const library = Zotero.Libraries.get(libraryID);
-      const libraryName = library ? library.name : undefined;
-      let moving: { id: number; original: Zotero.Collection } | undefined;
+      const libraryName = mainCollectionLibraryName(libraryID);
+      let moving: { id: number; original: object } | undefined;
       this.openPicker(
         createCollectionCandidateProvider(libraryID, {
           title: t('picker.moveCollectionSource', language),
@@ -498,7 +496,7 @@ export class CollectionMembershipActions {
         async (candidate, isCurrent) => {
           if (!moving) {
             const id = candidateID(candidate, libraryID);
-            const original = Zotero.Collections.get(id);
+            const original = mainCollectionIdentity(id);
             if (!original) throw new CollectionWorkflowError('collectionUnavailable');
             const target = currentCollection(id, libraryID);
             const excluded = new Set([id]);
@@ -525,7 +523,7 @@ export class CollectionMembershipActions {
             };
           }
           const { id, original } = moving;
-          if (Zotero.Collections.get(id) !== original)
+          if (mainCollectionIdentity(id) !== original)
             throw new CollectionWorkflowError('collectionUnavailable');
           const target = currentCollection(id, libraryID);
           const parentID =
@@ -682,7 +680,7 @@ export class CollectionMembershipActions {
       const id = Number(candidateID);
       return {
         id,
-        collection: Number.isInteger(id) && id > 0 && Zotero.Collections.get(id),
+        collection: Number.isInteger(id) && id > 0 && mainCollectionIdentity(id),
       };
     });
     let updated = 0;
@@ -694,7 +692,7 @@ export class CollectionMembershipActions {
       if (!isCurrent()) return;
       skipped += missing;
       try {
-        if (!collection || Zotero.Collections.get(id) !== collection)
+        if (!collection || mainCollectionIdentity(id) !== collection)
           throw new CollectionWorkflowError('collectionUnavailable');
         currentCollection(id, libraryID);
         const result = await setCollectionMembership(items, id, present, isCurrent);
@@ -747,11 +745,11 @@ export class CollectionMembershipActions {
   ): void {
     this.start(() => {
       const target = this.target(this.#host.window);
-      const original = Zotero.Collections.get(target.id);
+      const original = mainCollectionIdentity(target.id);
       const isCurrent = this.#host.captureCurrent();
       void action(
         target,
-        () => isCurrent() && Zotero.Collections.get(target.id) === original,
+        () => isCurrent() && mainCollectionIdentity(target.id) === original,
       ).catch((error) => this.failure(error));
     });
   }

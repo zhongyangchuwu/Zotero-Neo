@@ -1,5 +1,7 @@
 import type { MainWindow } from '../../core/contracts';
 import { citationKey } from '../../platform/better-bibtex';
+import { zoteroUserLibraryID } from '../../platform/zotero-app';
+import { zoteroLibraryItems } from '../../platform/zotero-items';
 import { mainItem, mainItemTypeIcon, mainSelectedCollection } from '../../toolkit/main';
 import { t, type AppLanguage } from '../../i18n';
 import type { PickerItem, PickerScope } from '../../main/picker/model';
@@ -82,7 +84,7 @@ export function createItemsProvider(
       inCollection = Boolean(collection);
       const source = collection
         ? collection.getChildItems(false, false)
-        : await Zotero.Items.getAll(Zotero.Libraries.userLibraryID, true, false);
+        : await zoteroLibraryItems(zoteroUserLibraryID(), 'top-level');
       return source.filter(isFuzzyPickerItem).map((item) => {
         const citekey = citationKey(item);
         const creator = item.getCreators?.()[0];

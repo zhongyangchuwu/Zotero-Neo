@@ -6,6 +6,8 @@ import {
   type PreferenceReader,
 } from '../../core/preferences';
 import { isWritableTagItem, setItemTag } from '../../operations/item-tags';
+import { zoteroLocale } from '../../platform/zotero-app';
+import { zoteroLibraryTags } from '../../platform/zotero-tags';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import { createTagCandidateProvider, type TagRecord } from '../../main/picker/providers/tags';
 import { t, type AppLanguage } from '../../i18n';
@@ -103,7 +105,7 @@ export class TagActions {
   }
 
   toggleFilter(): void {
-    const language = neoCommandLanguage(this.#host.preferences, Zotero.locale ?? 'en');
+    const language = neoCommandLanguage(this.#host.preferences, zoteroLocale());
     const active = this.#host.readFilter();
     const activeSet = new Set(active);
     const getTags = this.#host.captureScopeTags();
@@ -155,7 +157,7 @@ export class TagActions {
   }
 
   private edit(targets: ItemTargetSet, present: boolean): void {
-    const language = neoCommandLanguage(this.#host.preferences, Zotero.locale ?? 'en');
+    const language = neoCommandLanguage(this.#host.preferences, zoteroLocale());
     const action = present ? 'tagAdd' : 'tagRemove';
     // The chooser's focus can change the surface selection. Never resolve it again.
     const items: Zotero.Item[] = [];
@@ -205,7 +207,7 @@ export class TagActions {
             const libraries = await Promise.all(
               [...ids].map(async (id) => {
                 try {
-                  return await Zotero.Tags.getAll(id);
+                  return await zoteroLibraryTags(id);
                 } catch (error) {
                   this.#host.logger.debug(
                     `tag candidates unavailable for library ${id}: ${String(error)}`,
