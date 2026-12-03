@@ -5,18 +5,6 @@ import type {
   ScrollMode,
 } from '../core/preferences';
 
-export interface ReaderCredentialModel {
-  readonly checking: boolean;
-  readonly error: boolean;
-  readonly status: string;
-  readonly title: string;
-  readonly hint: string;
-  readonly inputLabel: string;
-  readonly verifyLabel: string;
-  readonly helpLabel: string;
-  readonly helpURL: string;
-}
-
 export interface ReaderPageModel {
   readonly labels: {
     readonly title: string;
@@ -46,19 +34,14 @@ export interface ReaderPageModel {
   readonly color: HighlightColorName;
   readonly scroll: ReaderScrollConfig;
   readonly status: string;
-  readonly semanticScholar: ReaderCredentialModel;
 }
 
 export type ReaderPageCommand =
   | { readonly type: 'visual' | 'marks' | 'stop'; readonly value: boolean }
   | { readonly type: 'mode'; readonly value: ScrollMode }
   | { readonly type: 'color'; readonly value: HighlightColorName }
-  | { readonly type: 'number'; readonly setting: ReaderScrollNumberSetting; readonly value: string }
   | {
-      readonly type:
-        | 'mountCredential'
-        | 'credentialEditing'
-        | 'credentialInput'
-        | 'verifyCredential'
-        | 'credentialHelp';
+      readonly type: 'number';
+      readonly setting: ReaderScrollNumberSetting;
+      readonly value: string;
     };

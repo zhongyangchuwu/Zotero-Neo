@@ -27,13 +27,10 @@ import {
   nativeConsumerStyleDependencies,
   prepareNativeSettingsSnapshot,
   readNativeResource,
-  readSettledTransferCredential,
-  readTransferCredential,
   readTransferPreference,
   userPreferenceKeys,
   webDAVPasswordKey,
   writeNativeResource,
-  writeTransferCredential,
   writeTransferPreference,
 } from '../../platform/settings-snapshots-host';
 import {
@@ -54,9 +51,6 @@ const LIBRARY_NAMES = [
   'autoRenameFiles',
   'autoRenameFilesFileTypes',
 ] as const;
-function credentialState(value: string): SettingState {
-  return value === '' ? RESET : { kind: 'set', value };
-}
 /** Adapter policies are derived locally, never accepted from the imported document or preview. */
 export class BuiltinSettingsAdapter implements SettingsAdapter {
   readonly schemaVersion = 1;
@@ -100,14 +94,6 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
         };
       return nativeResourceField(key);
     }
-    if (key === 'secret:semantic-scholar')
-      return {
-        key,
-        label: 'Semantic Scholar API key',
-        category: 'API credentials',
-        type: 'string',
-        secret: true,
-      };
     return null;
   }
   #isPreference(key: string): boolean {
@@ -123,16 +109,11 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
         value: { schemaVersion: schema.kind === 'set' ? schema.value : 0, overrides: raw.value },
       };
     }
-    if (key.startsWith('secret:')) return credentialState(readTransferCredential(key));
     return readTransferPreference(key.startsWith('pref:') ? key.slice(5) : this.#prefix + key);
   }
   async #read(key: string): Promise<SettingState> {
     if (this.#isPreference(key)) return this.#readSync(key);
-    if (key.startsWith('secret:')) return credentialState(await readSettledTransferCredential(key));
-    const state = await readNativeResource(key);
-    return key.startsWith('webdav:password:') && state.kind === 'set' && state.value === ''
-      ? RESET
-      : state;
+    return readNativeResource(key);
   }
   #issue(code: string, message: string, key?: string): SettingsIssue {
     return { severity: 'warning', code, message, adapterID: this.id, ...(key ? { key } : {}) };
@@ -190,11 +171,10 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
         ),
       );
     } else {
-      if (context.includeSecrets) supported.push('secret:semantic-scholar');
       issues.push(
         this.#issue(
           'neo-exclusions',
-          'Per-document marks, navigation history, analysis artifacts, caches, and diagnostics are not settings transferred by Neo',
+          'Per-document marks, navigation history, caches, and diagnostics are not settings transferred by Neo',
         ),
       );
     }
@@ -282,10 +262,7 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
         );
         continue;
       }
-      if (field.secret && after.kind === 'set' && typeof after.value === 'string') {
-        const value = entry.key.startsWith('secret:') ? after.value.trim() : after.value;
-        after = credentialState(value);
-      }
+      if (field.secret && after.kind === 'set' && after.value === '') after = RESET;
       if (entry.key === 'quickCopy:sites' && after.kind === 'reset')
         after = { kind: 'set', value: [] };
       if (entry.key === 'bindings' && this.id === 'zotero-neo' && after.kind === 'set') {
@@ -653,13 +630,7 @@ export class BuiltinSettingsAdapter implements SettingsAdapter {
               continue;
             }
           }
-        } else if (plan.key.startsWith('secret:'))
-          await writeTransferCredential(
-            plan.key,
-            plan.after.kind === 'reset' ? '' : String(plan.after.value),
-            admit,
-          );
-        else await writeNativeResource(plan.key, plan.after, plan.before, context);
+        } else await writeNativeResource(plan.key, plan.after, plan.before, context);
         receipt(
           'applied',
           plan.key.startsWith('csl:') ||

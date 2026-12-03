@@ -11,6 +11,7 @@ describe('application module startup flags', () => {
     const legacy = {
       'reader-hints': false,
       extensions: true,
+      references: true,
       translation: true,
       'ai-qa': true,
       'reader-ai': true,
@@ -26,6 +27,7 @@ describe('application module startup flags', () => {
       ),
       [modulePreferenceKey('reader-hints'), false],
       [modulePreferenceKey('extensions'), false],
+      ['modules.references.enabled', false],
       ['modules.translation.enabled', true],
       ['extras.translation.enabled', true],
       ['modules.ai-qa.enabled', true],
@@ -43,13 +45,11 @@ describe('application module startup flags', () => {
     expect(first.applied).toEqual({
       'reader-hints': false,
       extensions: true,
-      references: false,
     });
     expect(reloaded.applied).toEqual(first.applied);
     expect(reloaded.requested()).toEqual({
       'reader-hints': true,
       extensions: false,
-      references: true,
     });
     const owner = {};
     const main = reloaded.createScope('main', owner, () => true);
@@ -67,8 +67,7 @@ describe('application module startup flags', () => {
       }
     }
     expect(reader.activate('reader-hints', vi.fn())).toBeNull();
-    expect(reader.activate('references', vi.fn())).toBeNull();
-    expect(reader.available('reader-normal', 'openReferences')).toBe(false);
+    expect(reader.available('reader-normal', 'followLink')).toBe(false);
     expect(main.activate('extensions', () => ({}))).not.toBeNull();
     const inspected = reloaded.inspect(owner);
     expect(
@@ -88,15 +87,10 @@ describe('application module startup flags', () => {
     expect(restarted.applied).toEqual({
       'reader-hints': true,
       extensions: false,
-      references: true,
     });
     expect(restarted.inspect({}).every((state) => !state.pendingRestart)).toBe(true);
     expect(new Set(get.mock.calls.map(([key]) => key))).toEqual(
-      new Set([
-        'modules.reader-hints.enabled',
-        'modules.extensions.enabled',
-        'modules.references.enabled',
-      ]),
+      new Set(['modules.reader-hints.enabled', 'modules.extensions.enabled']),
     );
   });
 });

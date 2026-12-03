@@ -19,10 +19,6 @@ const MODULE_DESCRIPTIONS: Record<OptionalModuleId, { en: string; 'zh-CN': strin
     en: 'Manage Zotero plugins from Neo.',
     'zh-CN': '在 Neo 中管理 Zotero 插件。',
   },
-  references: {
-    en: 'Browse references from the reader.',
-    'zh-CN': '在阅读器中浏览参考文献。',
-  },
 };
 
 /** Saves feature requests immediately while retaining startup-applied state. */

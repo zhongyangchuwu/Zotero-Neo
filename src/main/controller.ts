@@ -76,7 +76,6 @@ import {
   applyMainQuickSearch,
   applyMainTagFilter,
   closeMainAdvancedSearch,
-  mainActiveCollection,
   mainPluginActive,
 } from '../toolkit/main';
 import { mainCursorItem, resolveMainEffectiveTargets } from './action-targets';
@@ -301,7 +300,6 @@ class MainWindowController implements MainWindowControllerApi {
             if (worksets?.isVisual) worksets?.cancel();
             this.resetMainInput(window, session);
           },
-          reviewMetadata: (items) => this.openMetadataReview(window, items),
           choose: (kind, options) => {
             if (session.picker.open) return null;
             const previous = session.picker.generation;
@@ -675,7 +673,6 @@ class MainWindowController implements MainWindowControllerApi {
       this.#dependencies.logger.diagnostic(`main window detached sessions=${this.#sessions.size}`),
     );
     if (modules) failure.run(() => modules.scope.dispose());
-    failure.run(() => this.#dependencies.metadataReview?.closeOwner(window));
     failure.run(() => decoration?.dispose());
     failure.run(() => session.dispose());
     failure.rethrow();
@@ -711,21 +708,6 @@ class MainWindowController implements MainWindowControllerApi {
       resolved.settings.close();
       return false;
     }
-  }
-
-  /** Menu entries supply Zotero's own selection; keyboard actions resolve their own targets. */
-  openMetadataReview(window: MainWindow, items: readonly Zotero.Item[]): Cleanup | null {
-    const session = this.#sessions.get(window);
-    if (!session || session.cleanup.disposed) return null;
-    return (
-      this.#dependencies.metadataReview?.open({
-        window,
-        items,
-        language: () => this.keyGuideLanguage(),
-        themeRoot: (root) => session.theme.add(root),
-        isCurrent: () => this.#sessions.get(window) === session && !session.cleanup.disposed,
-      }) ?? null
-    );
   }
 
   private resetMainInput(window: MainWindow, session: MainWindowSession): void {
@@ -1382,24 +1364,6 @@ class MainWindowController implements MainWindowControllerApi {
           themeRoot: (root) => session.theme.add(root),
           isCurrent: () => this.#sessions.get(window) === session && !session.cleanup.disposed,
         });
-        break;
-      }
-      case 'inspectMetadata': {
-        const targets = MAIN_ITEM_TARGET.resolve(
-          window,
-          this.worksetsModule(session)?.selection ?? null,
-          this.worksetsModule(session)?.isVisual
-            ? this.worksetsModule(session)?.currentTarget()
-            : undefined,
-        );
-        this.libraryModule(session)?.inspectMetadata(targets.items);
-        break;
-      }
-      case 'inspectCollectionMetadata': {
-        const collection = mainActiveCollection(window);
-        const native = collection && Zotero.Collections.get(collection.id);
-        const items = native ? native.getChildItems() : [];
-        this.libraryModule(session)?.inspectMetadata(items || [], true);
         break;
       }
       case 'openNeoSettings':

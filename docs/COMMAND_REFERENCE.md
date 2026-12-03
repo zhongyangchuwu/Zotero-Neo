@@ -79,7 +79,7 @@ Main Select 中，`j` / `k` 扩展范围，`gg` / `G` 扩展到首行/末行（`
 | `m` 后接小写字母或数字 / 反引号后接标签 | 设置标记 / 跳到该标记；`dm` 后接标签删除一个，`dM` 删除全部。 |
 | `<Space>ro` / `<Space>rm` / `<Space>ra` / `<Space>rt` | 打开或聚焦目录、书签、批注或缩略图侧栏。 |
 | `<Space>-` / <code>&lt;Space&gt;&#124;</code> | 切换水平/垂直分屏。 |
-| `<Space>rr` / `<Space>fr` | 切换 Zotero Reading Mode / 查找参考文献；后者须启用引用功能。 |
+| `<Space>rr` | 切换 Zotero Reading Mode。 |
 | `v` | 在启用文本选择模式时进入 Reader Select。 |
 | `i` 或 `<Enter>` / `dd` / `Y` | 聚焦选中的可写批注的原生评论框 / 确认后删除选中批注 / 复制选中批注的评论。 |
 | `zy` / `zr` / `zg` / `zb` / `zp` | 将选中批注改为黄、红、绿、蓝、紫色。 |

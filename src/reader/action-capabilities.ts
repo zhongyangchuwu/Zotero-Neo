@@ -22,7 +22,6 @@ const READER_LOCAL_NORMAL_ACTIONS = Object.freeze([
   'fullPageDown',
   'fullPageUp',
   'toggleReadingMode',
-  'openReferences',
   'zoomIn',
   'zoomOut',
   'zoomReset',

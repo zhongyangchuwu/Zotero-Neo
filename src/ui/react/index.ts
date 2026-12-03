@@ -3,12 +3,6 @@ import type { SettingsReactModel } from '../../main/settings-react-model';
 import { mountPickerReactView, PICKER_REACT_CSS } from './surfaces/picker';
 import type { PickerReactModel } from '../../main/picker/react-model';
 import {
-  mountReferenceReactView,
-  mountReferenceControlsReactView,
-  REFERENCES_REACT_CSS,
-} from './surfaces/references';
-import type { ReferenceControlsModel, ReferenceViewModel } from '../../references/react-model';
-import {
   mountSelectionPanelReactView,
   SELECTION_PANEL_REACT_CSS,
 } from './surfaces/selection-panel';
@@ -32,8 +26,6 @@ import { mountMainStatusReactView, MAIN_STATUS_REACT_CSS } from './surfaces/main
 import type { MainStatusReactModel } from '../../modules/worksets/status-react-model';
 import { mountReaderStatusReactView, READER_STATUS_REACT_CSS } from './surfaces/reader-status';
 import type { ReaderStatusReactModel } from '../../reader/status-react-model';
-import { mountMetadataReviewView, METADATA_REVIEW_CSS } from './surfaces/metadata-review';
-import type { MetadataReviewModel } from '../../metadata-review/react-model';
 import { mountSettingsSnapshotsView, SETTINGS_SNAPSHOTS_CSS } from './surfaces/settings-snapshots';
 import type { SettingsSnapshotModel } from '../../settings-snapshots/react-model';
 import { NATIVE_UI_CSS } from './styles';
@@ -51,11 +43,9 @@ const runtime: NativeUIRuntime = {
         NATIVE_UI_CSS +
         SETTINGS_REACT_CSS +
         PICKER_REACT_CSS +
-        REFERENCES_REACT_CSS +
         SELECTION_PANEL_REACT_CSS +
         LOCAL_FIND_REACT_CSS +
         EXTENSIONS_REACT_CSS +
-        METADATA_REVIEW_CSS +
         SETTINGS_SNAPSHOTS_CSS +
         SELECTION_ACTIONS_REACT_CSS +
         READER_SIDEBAR_REACT_CSS +
@@ -74,14 +64,6 @@ const runtime: NativeUIRuntime = {
         ) as ReactView<unknown>;
       case 'picker':
         return mountPickerReactView(root, model as PickerReactModel, (command) =>
-          dispatch(command),
-        ) as ReactView<unknown>;
-      case 'references':
-        return mountReferenceReactView(root, model as ReferenceViewModel, (command) =>
-          dispatch(command),
-        ) as ReactView<unknown>;
-      case 'reference-controls':
-        return mountReferenceControlsReactView(root, model as ReferenceControlsModel, (command) =>
           dispatch(command),
         ) as ReactView<unknown>;
       case 'reader-sidebar':
@@ -113,10 +95,6 @@ const runtime: NativeUIRuntime = {
         ) as ReactView<unknown>;
       case 'extensions':
         return mountExtensionsReactView(root, model as ExtensionsReactModel, (command) =>
-          dispatch(command),
-        ) as ReactView<unknown>;
-      case 'metadata-review':
-        return mountMetadataReviewView(root, model as MetadataReviewModel, (command) =>
           dispatch(command),
         ) as ReactView<unknown>;
       case 'settings-snapshots':

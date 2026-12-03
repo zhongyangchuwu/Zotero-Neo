@@ -1,4 +1,3 @@
-import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import {
   READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
@@ -13,48 +12,22 @@ import {
   readerModeEnabled,
   readerScrollConfig,
 } from '../core/preferences';
-import { t } from '../i18n';
-import {
-  SEMANTIC_SCHOLAR_CREDENTIAL_HELP_URL,
-  checkSemanticScholarCredential,
-  createCredentialAbortController,
-  openSemanticScholarCredentialHelp,
-} from '../platform/credential-check';
-import { changeReferenceKey, readSettledReferenceKey } from '../platform/reference-credentials';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
-import type {
-  ReaderCredentialModel,
-  ReaderPageCommand,
-  ReaderPageModel,
-} from './settings-reader-model';
+import type { ReaderPageCommand, ReaderPageModel } from './settings-reader-model';
 
-type CredentialState = Pick<ReaderCredentialModel, 'checking' | 'error' | 'status'>;
-
-/** Owns Reader preferences and credential operations for one open Settings page. */
+/** Owns Reader preferences for one open Settings page. */
 export class SettingsReader {
   readonly #preferences: PreferenceStore;
   readonly #language: SettingsLanguage;
   readonly #changed: () => void;
   readonly #cleanups: Array<() => void> = [];
-  readonly #input: () => HTMLInputElement | null;
-  #check: AbortController | null = null;
-  #revision = 0;
-  #pendingWrite = Promise.resolve();
-  #credential: CredentialState = { checking: false, error: false, status: '' };
   #disposed = false;
   #status = '';
 
-  constructor(
-    _window: MainWindow,
-    preferences: PreferenceStore,
-    language: SettingsLanguage,
-    changed: () => void,
-    input: () => HTMLInputElement | null,
-  ) {
+  constructor(preferences: PreferenceStore, language: SettingsLanguage, changed: () => void) {
     this.#preferences = preferences;
     this.#language = language;
     this.#changed = changed;
-    this.#input = input;
     const keys = [
       READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
       READER_MARKS_PERSIST_PREFERENCE_KEY,
@@ -71,10 +44,6 @@ export class SettingsReader {
       });
       if (cleanup) this.#cleanups.push(cleanup);
     }
-  }
-
-  #credentialText(key: string): string {
-    return t(`reader.references.credentials.${key}`, this.#language);
   }
 
   model(): ReaderPageModel {
@@ -141,51 +110,11 @@ export class SettingsReader {
       color: readerDefaultHighlightColor(this.#preferences),
       scroll: readerScrollConfig(this.#preferences),
       status: this.#status,
-      semanticScholar: {
-        ...this.#credential,
-        title: this.#credentialText('title'),
-        hint: this.#credentialText('hint'),
-        inputLabel: this.#credentialText('key'),
-        verifyLabel: this.#credentialText('verify'),
-        helpLabel: this.#credentialText('help'),
-        helpURL: SEMANTIC_SCHOLAR_CREDENTIAL_HELP_URL,
-      },
     };
   }
 
   dispatch(command: ReaderPageCommand): void {
     if (this.#disposed || !command || typeof command !== 'object') return;
-    if (
-      command.type === 'mountCredential' ||
-      command.type === 'credentialEditing' ||
-      command.type === 'credentialInput' ||
-      command.type === 'verifyCredential' ||
-      command.type === 'credentialHelp'
-    ) {
-      switch (command.type) {
-        case 'mountCredential':
-          void this.#prefill();
-          break;
-        case 'credentialEditing':
-          this.#invalidate();
-          this.#changed();
-          break;
-        case 'credentialInput': {
-          const input = this.#input();
-          if (input) this.#writeCredential(input.value);
-          break;
-        }
-        case 'verifyCredential': {
-          const input = this.#input();
-          if (input) void this.#verify(input, input.value);
-          break;
-        }
-        case 'credentialHelp':
-          openSemanticScholarCredentialHelp();
-          break;
-      }
-      return;
-    }
     let key: string;
     let value: string | number | boolean;
     switch (command.type) {
@@ -231,102 +160,9 @@ export class SettingsReader {
     this.#changed();
   }
 
-  #current(revision: number): boolean {
-    return !this.#disposed && this.#revision === revision;
-  }
-
-  #invalidate(): number {
-    this.#check?.abort();
-    this.#check = null;
-    this.#credential = { checking: false, error: false, status: '' };
-    return ++this.#revision;
-  }
-
-  async #prefill(): Promise<void> {
-    const revision = this.#revision;
-    // A mount command can arrive before the native view has returned its parts.
-    await Promise.resolve();
-    if (!this.#current(revision)) return;
-    const input = this.#input();
-    if (!input) return;
-    try {
-      const value = await readSettledReferenceKey();
-      if (!this.#current(revision) || this.#input() !== input) return;
-      input.value = value;
-    } catch {
-      if (!this.#current(revision) || this.#input() !== input) return;
-      this.#credential = {
-        checking: false,
-        error: true,
-        status: this.#credentialText('unavailable'),
-      };
-      this.#changed();
-    }
-  }
-
-  #writeCredential(value: string): void {
-    const revision = this.#invalidate();
-    // Admission is synchronous; only the shared Login Manager queue orders edits.
-    const pending = changeReferenceKey(value || null);
-    this.#pendingWrite = pending;
-    void pending.catch(() => {
-      if (!this.#current(revision)) return;
-      this.#credential = {
-        checking: false,
-        error: true,
-        status: this.#credentialText('unavailable'),
-      };
-      this.#changed();
-    });
-    this.#changed();
-  }
-
-  async #verify(input: HTMLInputElement, value: string): Promise<void> {
-    const revision = this.#invalidate();
-    const check = createCredentialAbortController();
-    this.#check = check;
-    const current = (): boolean =>
-      this.#current(revision) &&
-      !check.signal.aborted &&
-      this.#input() === input &&
-      input.value === value;
-    this.#credential = {
-      checking: true,
-      error: false,
-      status: t('credentials.validation.checking', this.#language),
-    };
-    this.#changed();
-    try {
-      await this.#pendingWrite;
-      if (!current()) return;
-      const result = await checkSemanticScholarCredential(value, check.signal);
-      if (!current() || result === 'cancelled') return;
-      this.#credential = {
-        checking: false,
-        error: result !== 'valid',
-        status: t(`credentials.validation.${result}`, this.#language),
-      };
-    } catch {
-      if (!current()) return;
-      this.#credential = {
-        checking: false,
-        error: true,
-        status: this.#credentialText('unavailable'),
-      };
-    } finally {
-      if (this.#current(revision)) {
-        this.#check = null;
-        if (this.#credential.checking)
-          this.#credential = { checking: false, error: false, status: '' };
-        this.#changed();
-      }
-    }
-  }
-
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    this.#check?.abort();
     for (const cleanup of this.#cleanups.splice(0)) cleanup();
   }
 }

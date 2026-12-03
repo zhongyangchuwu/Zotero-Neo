@@ -12,16 +12,6 @@ export type {
   ReaderOwnedCompletion,
 } from './history-bridge';
 export * from './host';
-export { observeReaderReferenceInteractions } from './reference-interactions';
-export type {
-  ReaderReferenceClientRect,
-  ReaderReferenceInteractionContext,
-  ReaderReferencePopupSlot,
-  ReaderReferenceMenuItem,
-  ReaderReferenceMenuContext,
-  ReaderReferenceToolbarSlot,
-  ReaderReferenceInteractionCallbacks,
-} from './reference-interaction-contracts';
 export * from './selection-geometry';
 export type {
   ReaderRuntime,
@@ -48,13 +38,5 @@ export * from './annotation-targets';
 export { readerActionsTagsItemIDs } from './actions-tags-targets';
 export * from './sidebar';
 export * from './structured-document';
-export { readReaderReferenceDocument } from './references';
-export type {
-  ReaderReferenceDocument,
-  ReaderReferenceSnapshot,
-  ReaderReferenceEntry,
-  ReaderCitationOccurrence,
-  ReaderReferenceLocation,
-} from './reference-contracts';
 export { readerReadingMode } from './presentation';
 export { projectReadingViewport, type ReaderReadingViewport } from './reading-text';

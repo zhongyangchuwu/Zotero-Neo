@@ -119,14 +119,27 @@ describe('binding parsing and overrides', () => {
     expect(resolveBindings(retired)['reader-normal:x']).toBeUndefined();
     expect(resolveBindings(retired)['reader-normal:<Space>ro']).toBe('focusReaderOutline');
 
-    const replacement = JSON.stringify({ 'reader-normal:<Space>rb': 'openReferences' });
+    const replacement = JSON.stringify({ 'reader-normal:<Space>rb': 'toggleReadingMode' });
     expect(parseBindingOverrides(replacement)).toEqual({
-      'reader-normal:<Space>rb': 'openReferences',
+      'reader-normal:<Space>rb': 'toggleReadingMode',
     });
     expect(JSON.parse(migrateRetiredShortcutActions(replacement))).toEqual({
-      'reader-normal:<Space>rb': 'openReferences',
+      'reader-normal:<Space>rb': 'toggleReadingMode',
     });
-    expect(resolveBindings(replacement)['reader-normal:<Space>rb']).toBe('openReferences');
+    expect(resolveBindings(replacement)['reader-normal:<Space>rb']).toBe('toggleReadingMode');
+  });
+
+  it('ignores saved reference and metadata actions without hiding surviving defaults', () => {
+    const retired = JSON.stringify({
+      'reader-normal:<Space>fr': 'openReferences',
+      'main-normal:<Space>ff': 'inspectMetadata',
+      'main-normal:<Space>fc': 'inspectCollectionMetadata',
+    });
+    expect(parseBindingOverrides(retired)).toEqual({});
+    const bindings = resolveBindings(retired);
+    expect(bindings['reader-normal:<Space>fr']).toBeUndefined();
+    expect(bindings['main-normal:<Space>ff']).toBe('findAllItems');
+    expect(bindings['main-normal:<Space>fc']).toBe('findCollectionItems');
   });
 
   it('executes token defaults while keeping separate character fallback actions', () => {

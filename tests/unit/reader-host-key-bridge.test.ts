@@ -20,33 +20,25 @@ function createRetirementHarness() {
     utils: { isDeadWrapper: (value: object) => destroyed.has(value) },
   });
   const nativeKeys: { view: ReaderViewRuntime; event: KeyboardEvent }[] = [];
-  const nativeFocused = new WeakSet<ReaderViewRuntime>();
   const nativeKeyDown = vi.fn(function (this: ReaderViewRuntime, event: KeyboardEvent) {
     nativeKeys.push({ view: this, event });
     return event.defaultPrevented ? 'blocked' : 'native';
   });
-  const nativeTextFocus = vi.fn(function (this: ReaderViewRuntime) {
-    return nativeFocused.has(this);
-  });
   const primary = {
     _iframeWindow: { document: {} },
     _onKeyDown: nativeKeyDown,
-    _textAnnotationFocused: nativeTextFocus,
   } as unknown as ReaderViewRuntime;
   const secondary = {
     _iframeWindow: { document: {} },
     _onKeyDown: nativeKeyDown,
-    _textAnnotationFocused: nativeTextFocus,
   } as unknown as ReaderViewRuntime;
   const internal = { _primaryView: primary, _secondaryView: secondary };
   const nativeEditableFocused = vi.fn(() => true);
   const consumesKey = vi.fn(() => true);
-  const commentInputFocused = vi.fn(() => true);
   const bridge = new ReaderHostKeyBridge({
     reader: { _internalReader: internal } as unknown as ReaderRuntime,
     nativeEditableFocused,
     consumesKey,
-    featureInputFocused: commentInputFocused,
     debug: vi.fn(),
   });
   return {
@@ -56,19 +48,17 @@ function createRetirementHarness() {
     internal,
     destroyed,
     nativeKeys,
-    nativeFocused,
     nativeKeyDown,
-    nativeTextFocus,
     nativeEditableFocused,
     consumesKey,
-    commentInputFocused,
   };
 }
 
 describe('ReaderHostKeyBridge', () => {
-  it('keeps consumed commands and focused comment input out of host handling and restores callbacks', () => {
+  it('keeps consumed commands out of host handling without overriding native annotation focus', () => {
     const originalKeyDown = vi.fn();
-    const originalTextFocus = vi.fn(() => false);
+    let annotationFocused = false;
+    const originalTextFocus = () => annotationFocused;
     const pdfWindow = { document: {} } as unknown as Window;
     const view = {
       _iframeWindow: pdfWindow,
@@ -78,13 +68,11 @@ describe('ReaderHostKeyBridge', () => {
     const reader = {
       _internalReader: { _primaryView: view },
     } as unknown as ReaderRuntime;
-    let commentFocused = false;
     const debug = vi.fn();
     const bridge = new ReaderHostKeyBridge({
       reader,
       nativeEditableFocused: () => false,
       consumesKey: (key) => key === 'j',
-      featureInputFocused: (window) => commentFocused && window === pdfWindow,
       debug,
     });
 
@@ -99,10 +87,10 @@ describe('ReaderHostKeyBridge', () => {
     expect(originalKeyDown).toHaveBeenCalledOnce();
     expect(originalKeyDown).toHaveBeenCalledWith(native);
 
+    expect(view._textAnnotationFocused).toBe(originalTextFocus);
     expect(view._textAnnotationFocused?.()).toBe(false);
-    commentFocused = true;
+    annotationFocused = true;
     expect(view._textAnnotationFocused?.()).toBe(true);
-    expect(originalTextFocus).toHaveBeenCalledOnce();
     expect(debug).not.toHaveBeenCalled();
 
     bridge.dispose();
@@ -123,7 +111,6 @@ describe('ReaderHostKeyBridge', () => {
       nativeEditableFocused: () => false,
       consumesKey: (key, pdfWindow) =>
         pdfWindow === ownerWindow && ['x', 'enter', 'escape'].includes(key),
-      featureInputFocused: () => false,
       debug: vi.fn(),
     });
     bridge.sync();
@@ -158,17 +145,14 @@ describe('ReaderHostKeyBridge', () => {
       reader,
       nativeEditableFocused: () => false,
       consumesKey: () => false,
-      featureInputFocused: () => false,
       debug: vi.fn(),
     });
 
     bridge.sync();
 
     const originalKeyDown = vi.fn();
-    const originalTextFocus = vi.fn(() => false);
     const view = {
       _onKeyDown: originalKeyDown,
-      _textAnnotationFocused: originalTextFocus,
     } as unknown as ReaderViewRuntime;
     Reflect.set(internal, '_primaryView', view);
 
@@ -177,10 +161,8 @@ describe('ReaderHostKeyBridge', () => {
     const native = { key: 'x' } as KeyboardEvent;
     view._onKeyDown?.(native);
     expect(originalKeyDown).toHaveBeenCalledWith(native);
-    expect(view._textAnnotationFocused?.()).toBe(false);
     bridge.dispose();
     expect(view._onKeyDown).toBe(originalKeyDown);
-    expect(view._textAnnotationFocused).toBe(originalTextFocus);
   });
 });
 
@@ -189,27 +171,20 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     const h = createRetirementHarness();
     h.bridge.sync();
     const survivingKeyWrapper = h.primary._onKeyDown;
-    const survivingFocusWrapper = h.primary._textAnnotationFocused;
     Reflect.set(h.internal, '_secondaryView', null);
 
     h.bridge.sync();
 
     expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
-    expect(h.secondary._textAnnotationFocused).toBe(h.nativeTextFocus);
     expect(h.primary._onKeyDown).toBe(survivingKeyWrapper);
-    expect(h.primary._textAnnotationFocused).toBe(survivingFocusWrapper);
     const event = { key: 'j' } as KeyboardEvent;
     expect(h.secondary._onKeyDown?.(event)).toBe('native');
     expect(h.primary._onKeyDown?.(event)).toBeUndefined();
     expect(h.nativeKeys).toEqual([{ view: h.secondary, event }]);
-    expect(h.secondary._textAnnotationFocused?.()).toBe(false);
-    expect(h.primary._textAnnotationFocused?.()).toBe(true);
-    h.nativeFocused.add(h.secondary);
-    expect(h.secondary._textAnnotationFocused?.()).toBe(true);
     h.bridge.dispose();
   });
 
-  it('preserves foreign key and text-focus replacements when the bridge is disposed', () => {
+  it('preserves a foreign key callback replacement when the bridge is disposed', () => {
     const h = createRetirementHarness();
     h.bridge.sync();
     const foreignEvents: KeyboardEvent[] = [];
@@ -217,22 +192,16 @@ describe('ReaderHostKeyBridge callback retirement', () => {
       foreignEvents.push(event);
       return 'foreign';
     };
-    const foreignFocus = () => foreignEvents.length > 0;
     h.primary._onKeyDown = foreignKey;
-    h.primary._textAnnotationFocused = foreignFocus;
 
     h.bridge.dispose();
 
     expect(h.primary._onKeyDown).toBe(foreignKey);
-    expect(h.primary._textAnnotationFocused).toBe(foreignFocus);
-    expect(h.primary._textAnnotationFocused?.()).toBe(false);
     const event = { key: 'Enter' } as KeyboardEvent;
     expect(h.primary._onKeyDown?.(event)).toBe('foreign');
     expect(foreignEvents).toEqual([event]);
-    expect(h.primary._textAnnotationFocused?.()).toBe(true);
     expect(h.nativeKeys).toEqual([]);
     expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
-    expect(h.secondary._textAnnotationFocused).toBe(h.nativeTextFocus);
   });
 
   it.each(['sync', 'dispose'] as const)(
@@ -241,7 +210,6 @@ describe('ReaderHostKeyBridge callback retirement', () => {
       const h = createRetirementHarness();
       h.bridge.sync();
       const retainedKey = h.primary._onKeyDown!;
-      const retainedFocus = h.primary._textAnnotationFocused!;
       if (retirement === 'sync') {
         Reflect.set(h.internal, '_primaryView', null);
         h.bridge.sync();
@@ -250,12 +218,8 @@ describe('ReaderHostKeyBridge callback retirement', () => {
       const event = { key: 'j' } as KeyboardEvent;
       expect(retainedKey.call(h.secondary, event)).toBe('native');
       expect(h.nativeKeys).toEqual([{ view: h.primary, event }]);
-      expect(retainedFocus.call(h.secondary)).toBe(false);
-      h.nativeFocused.add(h.primary);
-      expect(retainedFocus.call(h.secondary)).toBe(true);
       expect(h.nativeEditableFocused).not.toHaveBeenCalled();
       expect(h.consumesKey).not.toHaveBeenCalled();
-      expect(h.commentInputFocused).not.toHaveBeenCalled();
       h.bridge.dispose();
     },
   );
@@ -265,12 +229,10 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     h.bridge.sync();
     const retainedPrimaryKey = h.primary._onKeyDown!;
     const retainedSecondaryKey = h.secondary._onKeyDown!;
-    const retainedPrimaryFocus = h.primary._textAnnotationFocused!;
     const failure = new Error('live key callback restoration failed');
     const event = { key: 'Enter' } as KeyboardEvent;
     const restoreKey = vi.fn(() => {
       expect(retainedSecondaryKey(event)).toBe('native');
-      expect(retainedPrimaryFocus()).toBe(false);
       throw failure;
     });
     Object.defineProperty(h.primary, '_onKeyDown', {
@@ -288,8 +250,6 @@ describe('ReaderHostKeyBridge callback retirement', () => {
 
     expect(thrown).toBe(failure);
     expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
-    expect(h.primary._textAnnotationFocused).toBe(h.nativeTextFocus);
-    expect(h.secondary._textAnnotationFocused).toBe(h.nativeTextFocus);
     expect(retainedPrimaryKey(event)).toBe('native');
     expect(h.nativeKeys).toEqual([
       { view: h.secondary, event },
@@ -297,7 +257,6 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     ]);
     expect(h.nativeEditableFocused).not.toHaveBeenCalled();
     expect(h.consumesKey).not.toHaveBeenCalled();
-    expect(h.commentInputFocused).not.toHaveBeenCalled();
     expect(() => h.bridge.dispose()).not.toThrow();
     expect(restoreKey).toHaveBeenCalledOnce();
   });
@@ -306,15 +265,11 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     const h = createRetirementHarness();
     h.bridge.sync();
     const retainedKey = h.secondary._onKeyDown!;
-    const retainedFocus = h.secondary._textAnnotationFocused!;
     h.destroyed.add(h.secondary);
     const deadProperty = vi.fn(() => {
       throw new Error('dead view property');
     });
-    Object.defineProperties(h.secondary, {
-      _onKeyDown: { get: deadProperty, set: deadProperty },
-      _textAnnotationFocused: { get: deadProperty, set: deadProperty },
-    });
+    Object.defineProperty(h.secondary, '_onKeyDown', { get: deadProperty, set: deadProperty });
     Reflect.set(h.internal, '_secondaryView', null);
 
     expect(() => h.bridge.sync()).not.toThrow();
@@ -322,11 +277,9 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     const event = { key: 'j' } as KeyboardEvent;
     expect(retainedKey(event)).toBe('native');
     expect(h.nativeKeys).toEqual([{ view: h.secondary, event }]);
-    expect(retainedFocus()).toBe(false);
     expect(deadProperty).not.toHaveBeenCalled();
     expect(h.nativeEditableFocused).not.toHaveBeenCalled();
     expect(h.consumesKey).not.toHaveBeenCalled();
-    expect(h.commentInputFocused).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 });

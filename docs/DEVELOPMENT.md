@@ -92,7 +92,7 @@ npm run docs:preview
 
 ### Zotero 原生 React 界面
 
-设置中心、Picker 和引用详情在实际 Zotero 窗口中使用静态打包的共享 React 界面。`src/platform/native-ui.ts` 按精确 Window／Document 管理运行时和视图，跨 compartment 只传递克隆的数据模型和显式命令；业务控制器继续负责输入、提交及异步工作。界面关闭时先卸载 React，再释放宿主节点。
+设置中心和 Picker 在实际 Zotero 窗口中使用静态打包的共享 React 界面。`src/platform/native-ui.ts` 按精确 Window／Document 管理运行时和视图，跨 compartment 只传递克隆的数据模型和显式命令；业务控制器继续负责输入、提交及异步工作。界面关闭时先卸载 React，再释放宿主节点。
 
 按下文使用隔离配置在 Zotero 中验证受影响的设置、Picker 和 Reader 工作流，包括焦点、重开与释放。真实界面截图及历史设计图见[仓库 UI 评审资料](https://github.com/zhongyangchuwu/Zotero-Neo/tree/main/assets/ui-review)。
 
@@ -166,7 +166,7 @@ npm run dev:status
 
 ### 静态 React 与加密 bundle
 
-`vendor/react/` 固定 `react@19.3.1`、`react-dom@19.3.1` 和 `scheduler@0.28.0`，完整闭包记录在对应的 lockfile 和 provenance 文件中。共享 React bundle 供设置中心、Picker 和引用详情等界面使用；age 加密使用静态打包的 Worker。
+`vendor/react/` 固定 `react@19.3.1`、`react-dom@19.3.1` 和 `scheduler@0.28.0`，完整闭包记录在对应的 lockfile 和 provenance 文件中。共享 React bundle 供设置中心、Picker 等界面使用；age 加密使用静态打包的 Worker。
 
 XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 和 age-encryption 各自的 `*-NOTICE`、`*-provenance.json`。版本、完整性和上游来源记录在各 vendor 目录；`NOTICE` 保留许可证文本。可执行依赖静态进入生成的 bundle，不在运行时安装或下载，也不以原始 vendor 包作为单独的 XPI 成员。`tools/check-package.mjs` 对成员清单和打包后的 notice/provenance 内容作精确校验。
 
@@ -194,23 +194,6 @@ v1 明文封套标识为 `format: zotero-neo-settings`、`schemaVersion: 1`，�
 
 Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负责目标选择、基数、确认与反馈；Toolkit 负责宿主查找、原生协议、DOM 接缝、跨 compartment 载荷和资源退休。公开 API 能保留行为时优先使用；必要的私有依赖即使经过包装，仍属于私有能力。公开条目 API 和 `src/platform/zotero-items.ts` 可以直接使用，无需逐个套一对一包装。
 
-学术来源及应用用例的依赖方向见[架构：引用增强](internal/ARCHITECTURE.md#引用增强)。`src/scholarly/` 是共享查询、来源适配、限速与缓存的规范位置；`src/metadata-review/` 管理差异和审阅界面，文库写入属于 `src/operations/metadata.ts`。成果封套、各 payload、原生附件与旧旁路迁移见[成果附件格式](internal/ARTIFACT_FORMAT.md)；缓存不能代替审阅回执。
-
-元数据审阅的双端同步、按需下载与离线分支已有实测；外部 harness 的附件读取／导入仍需用实际 MCP 工具单独核验。具体范围与证据见[成果附件格式](internal/ARTIFACT_FORMAT.md#跨设备可用性)，不以本机保存或复制附件替代同步验收。
-
-**来源选择与社区参考**
-
-本轮公开样本探测中，Crossref、arXiv、INSPIRE 和 OpenAlex 返回 HTTP 200；Semantic Scholar 匿名精确查询返回 429，没有自动重试。生产接入 Semantic Scholar、arXiv、Crossref 和 INSPIRE；OpenAlex 仅作调研，尚未接入。免费公开来源已覆盖当前候选、发表字段和 INSPIRE 引用键需求，没有登录或付费试用。认证／付费访问的额度与可靠性未验证；只有出现实际覆盖或吞吐缺口时才另行确认授权和费用。OpenAlex 的密钥、预算与收费以[官方文档](https://help.openalex.org/api/authentication/)为准，不把调研成功当作已配置订阅。
-
-| 社区项目 | 本轮参考及取舍 |
-| --- | --- |
-| [Zotero INSPIRE v4.1.2](https://github.com/fkguo/zotero-inspire/releases/tag/v4.1.2) | 参考发表检查和 TeX-key／BibTeX 工作流；Neo 直接查询公开 INSPIRE API，不依赖该插件或其本地读 token。 |
-| [arXiv Workflow v0.4.2](https://github.com/AllanChain/zotero-arxiv-workflow/releases/tag/v0.4.2) | 参考多来源发表关联；不自动合并条目、替换 PDF 或搬迁批注。 |
-| [Zotero Metadata Refresh v0.5.0](https://github.com/ZhiboRao/zotero-meta-refresh/releases/tag/v0.5.0) | 参考逐字段预览及明确确认；沿用 Neo Operations 的写入边界，不引入插件依赖。 |
-| [Better BibTeX](https://retorque.re/zotero-better-bibtex/citing/index.html) | 保留既有可选桥接和 Zotero 原生 Citation Key；INSPIRE `texkeys[0]` 是来源建议，不替代本地生成规则。 |
-
-这些项目仅作公开文档和源码调研，未安装试用，也未复制其代码。来源字段和版本日期可能不同；不能因多个服务聚合了同一条记录，就把它们当作独立权威证明。
-
 按位置定位的标题和图表跳转显式采用原生 `behavior: 'instant'`：宿主 `navigate()` 的 Promise 不等待相邻页平滑滚动完成，不能据此认为已到达目标。连续 `j/k` 滚动仍沿用原有平滑滚动策略。
 
 ### 本地规则内核
@@ -225,13 +208,13 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 `src/core/module-host.ts` 提供按 MainWindow 或 ReaderSession 隔离的模块宿主及独立模块作用域。同步激活失败会释放部分资源并保留原错误；动作贡献按 `(BindingContext, ActionId)` 唯一登记，返回有类型的调用入口。退出先使全部回调失效，再完成其余释放，即使某次清理失败也不会中断其他模块。
 
-`src/modules/index.ts` 是包含 13 个模块的静态内置清单，启动校验 ID、依赖图和精确上下文贡献；可选增强为 `reader-hints`、`extensions` 和 `references`。
+`src/modules/index.ts` 是包含 12 个模块的静态内置清单，启动校验 ID、依赖图和精确上下文贡献；可选增强为 `reader-hints` 和 `extensions`。
 
-MainWindow 组合标签、扩展、分类、工作集、Library、Notes、Workspace 和配置迁移入口。ReaderSession 组合导航、选择、批注、hints、引用增强、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
+MainWindow 组合标签、扩展、分类、工作集、Library、Notes、Workspace 和配置迁移入口。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
 
-`src/core/module-runtime.ts` 根据三项可选请求应用增强；`reader-hints`、`extensions` 与 `references` 默认开启。`src/platform/module-startup.ts` 在 Zotero 应用对象上保留请求的 JSON 快照，因此 Neo 热重载不会应用新请求，完全退出并重启 Zotero 后才会应用。旧启动快照缺少可选字段时，已应用值按关闭处理；旧核心键 `extensions.zotero-neo.modules.<core>.enabled=false` 不会关闭核心功能。
+`src/core/module-runtime.ts` 根据可选模块请求应用增强；`reader-hints` 和 `extensions` 默认开启。`src/platform/module-startup.ts` 在 Zotero 应用对象上保留请求的 JSON 快照，因此 Neo 热重载不会应用新请求，完全退出并重启 Zotero 后才会应用。旧启动快照缺少可选字段时，已应用值按关闭处理；旧核心键 `extensions.zotero-neo.modules.<core>.enabled=false` 不会关闭核心功能。
 
-实机核对模块配置时使用专用 profile 和自有数据，确认三项可选请求保存、Neo 热重载与 Zotero 完全退出／重启的差异。默认引用增强已启用，本地分析和文库查找不发起元数据请求，只有用户明确查询才访问来源。恢复默认后 `reader-hints`、`extensions`、`references` 开启；关闭全部三项可选增强后核心模块仍须可用，旧核心 `false` 偏好无效，恢复默认不改变行为偏好。故障只注入自有宿主并恢复原方法；回读自有数据与偏好，确认进程状态。完整用户状态说明见[模块设置](SETTINGS_GUIDE.md#开关可选功能)。
+实机核对模块配置时使用专用 profile 和自有数据，确认可选功能请求保存、Neo 热重载与 Zotero 完全退出／重启的差异。恢复默认后两个可选模块均开启；关闭两者后核心模块仍须可用。恢复模块默认值不改变行为偏好。完整说明见[模块设置](SETTINGS_GUIDE.md#开关可选功能)。
 
 结构不可用的绑定在 matcher/count/前缀、Guide 和 Palette 前过滤，不能改写保存的用户绑定或全局删除同名动作。Navigation 的 marks/侧栏获取必须在激活事务内，Base 启动失败释放未完成 session；失败实例不由定时重扫循环重建。模块清理错误通过显式 `CleanupFailure` 收集，不登记到会吞异常的通用清理层。
 
@@ -266,7 +249,7 @@ Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show 
 | Main 渲染行装饰 | `src/toolkit/main/rendered-items.ts` | 管理行标记与观察者；安装失败时先退休回调，再释放资源，保留原错误。 |
 | 已安装扩展与偏好 | `src/toolkit/main/plugins.ts` | 将 Mozilla AddonManager 和 Zotero 偏好注册表投影为元数据/能力；扩展管理策略仍属于 Plugin Manager。 |
 | Reader 注册、清单与身份 | `src/toolkit/reader/host.ts` | Reader 身份就是原生句柄；只有权威原生清单才能据此退休缺失 session。 |
-| Reader 按键转发 | `src/toolkit/reader/input-bridge.ts` | 包装私有 `PdfView._onKeyDown` 与 `_textAnnotationFocused`。Zotero 会在普通 DOM 传播之外转发 PDF 按键；ReaderSession 决定消费策略，原生评论输入和引用控件的焦点需交还宿主处理。模块不各自安装宿主 patch。 |
+| Reader 按键转发 | `src/toolkit/reader/input-bridge.ts` | 包装私有 `PdfView._onKeyDown` 与 `_textAnnotationFocused`。Zotero 会在普通 DOM 传播之外转发 PDF 按键；ReaderSession 决定消费策略，原生评论输入仍由宿主处理。 |
 | PDF 视图监听与发现 | `src/toolkit/reader/view-lifecycle.ts` | 管理主/次 PDF 视图的附着与释放；注册绑定 ReaderView、Window 与 Document，复用 Window 不复活旧监听，部分获取失败仍释放先前句柄。 |
 | Reader 原生导航、搜索、缩放、分屏与焦点 | `src/toolkit/reader/navigation.ts` | 在当前原生视图执行操作，并将载荷克隆进其 realm。`prepareReaderSelectionSearch()` 返回精确 pane/原生 Find 状态的一次写入能力，不覆盖后续输入或重开的 Find；语义与历史仍由业务负责。 |
 | 跳转捕获、重开与完成桥接 | `src/toolkit/reader/jump-host.ts`、`history-bridge.ts` | 在宿主边界保留视图/历史身份与完成来源；共享历史策略属于 `src/navigation/`。 |
@@ -278,17 +261,7 @@ Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show 
 | 批注选择、过滤与 popup | `src/toolkit/reader/annotations.ts` | 适配 Reader 私有操作；条目写入继续使用公开 Zotero API。 |
 | 可见批注模型与几何 | `src/toolkit/reader/annotation-targets.ts` | 只接纳当前过滤视图中、具有支持锚点且与 viewport 相交的原生批注；隐藏、已过滤、屏外及不支持的目标不进入候选。 |
 | marks 几何与旧存储 | `src/toolkit/reader/marks.ts` | 提供宿主存储/几何；父条目或附件的存储策略由 `ReaderMarks` 决定。 |
-| Zotero 结构化文档块 | `src/toolkit/reader/structured-document.ts` | 原生冷处理可能覆盖整个 PDF 且无法取消；引用增强等独立消费者按其自身条件使用，图表导航不请求全文 SDT。 |
-| Reader 引用快照 | `src/toolkit/reader/references.ts`、`reference-contracts.ts` | 读取 Zotero 原生 PDF 全文 overlay，包括未渲染页面；快照捕获精确 PDF、presentation、Window、Document 与已加载 PDF 字节指纹，异步阶段持续验证来源。SDT 块只有在 `metadata.source.hash` 与该 PDF 指纹相同时才参与补充或上下文映射。唯一、明确的 `References`/`Bibliography` 标题下，可完整解析的连续编号条目补入未被原生 overlay 覆盖的条目；引用上下文来自原 PDF 字符或唯一映射的原文段落。不完整时界面标记 `partial` 并显示遗漏警告；零条识别不是未引用的证明。只返回不含 SDK/DOM 句柄的数据和来源守卫；不使用 OCR，也不声称对所有 PDF 均能完整识别。 |
-| 原生引文预览、右键与工具栏挂载 | `src/toolkit/reader/reference-interactions.ts`、`reference-interaction-contracts.ts` | 在各 presentation 的原生预览行内挂载控件，以原文及位置核对行归属；在 `createViewContextMenu` 同步追加菜单，工具栏使用既有 `custom-sections`。DOM observer 处理挂载与替换，不以常驻轮询扫描预览。原生引用逐项投影到插件 realm，避免把特权对象交给 content 数组回调。交互当前性与来源当前性分开，关闭原预览后仍保留精确来源；旧菜单不能在窗格或标签页切换后重获目标。 |
-
-引用增强由 `src/modules/references/` 和 `src/references/controller.ts` 拥有逐文献上下文动作、搜索清单、引用位置、本地匹配及单篇详情。Reader Normal 的 `openReferences` 使用 `<Space>fr`，与工具栏共用只含清单的查找入口；原生悬停不查询或聚焦。明确操作先记录锚点，再捕获并固定发起 ReaderView，通过既有导航端口跳转，不另建历史。原生预览内的按钮与浮层均按实际 ownerDocument 的焦点和精确来源窗格处理输入；没有全局 Tab 陷阱或全屏遮罩。退出或来源视图退休时取消在途工作，不能向后继文档发布结果。用户操作见[Reader 指南](READER_GUIDE.md)。
-
-`src/references/metadata.ts` 仅在用户明确查询时请求 Semantic Scholar Graph 或 arXiv Atom，并展示来源原始字段与原始摘要；缺失摘要保持为空。查询支持取消，Semantic Scholar 与 arXiv 分别至少间隔 1 秒和 3 秒；429、离线或服务错误如实显示，不自动重试。候选需由用户选择，API 引用/被引计数与本地识别位置数分开显示。`src/main/settings-reader.ts` 在 Neo 设置的阅读器分类中管理可选 Semantic Scholar key，React 设置界面只投影是否存在密钥；论文详情不包含凭据表单。`src/platform/reference-credentials.ts` 通过 Zotero Login Manager 显式读取、保存或忘记密钥，不写入偏好、查询结果或日志，也不参与本地分析。该功能不调用 AI、生成摘要或判断引用意义。
-
-`src/references/cache.ts` 负责元数据缓存策略：同一进程中的 Reader／服务实例共用串行化、带代次保护的缓存；只持久化成功取得的记录，保留来源原始字段和检索时间，不保存 PDF 文本、笔记、坐标或凭据。缓存使用版本 1 JSON，最多 50 条、文件不超过 4 MiB；记录满 30 分钟后标记为过期但不删除，DOI／arXiv 身份经过校验，坏记录单独忽略。`src/platform/reference-cache.ts` 负责 Gecko 文件读写，将数据保存到 `<Zotero profile>/zotero-neo-reference-cache.json`，并通过暂存文件替换。读取、保存和清除失败会返回可见错误；清除会递增代次，阻止旧在途工作重新填充缓存，且只清除元数据缓存。
-
-`src/operations/references.ts` 拥有按当前 Library 查询本地匹配和用户明确添加论文的操作；只按 DOI/arXiv 身份去重，不覆盖已有条目，同名但身份未确认时拒绝自动添加，并拒绝只读 Library。
+| 文档质量评测的引用提取 | `src/toolkit/reader/references.ts`、`reference-contracts.ts`、`structured-document.ts` | `tools/capture-document-quality.mjs` 读取原生引文与参考文献，按 PDF 字节身份验证结构化文档数据。保留评测入口，不在 Neo 中注册引用面板、菜单或工具栏按钮；图表导航也不请求全文 SDT。 |
 
 分类工作流由 `src/modules/collections/` 拥有。Main/Reader 在发起 Surface 提供自己的目标解析器；模块固定来源、库与条目身份，并负责确认、草稿和工作流权限，不直接读取 Main session。`src/operations/collections.ts`、`item-collections.ts` 接收明确条目和分类 ID，在写入前重新验证身份、库与可编辑性。模块内的 Picker provider 只提供同库候选和直接成员覆盖率，不选择操作目标或写入数据。组合根提供精确交互代次与释放句柄；原生对话框返回后也必须重查当前性。
 
@@ -340,4 +313,4 @@ Bootstrap 将诊断写入 profile 下的 `zotero-neo-startup.log`，并通过 `Z
 
 正文选择自动在空闲时准备当前可见的 1–2 个 PDF 页面，逐页结果只保存在会话内存，不写 sidecar。PDF 正文拖选的过滤结果用于原生复制和选区浮层；按住 `Alt`、从非正文区域开始，或页面尚未准备好时，首个手势保留原生行为。停用插件、关闭或切换视图时恢复对应的原生呈现。Reading Mode 不拦截鼠标手势：过滤仅用于 Neo Select，完整的可见原生文本块须经当前视图同步、明确地映射到单个源 PDF 页面，且本地几何确认应排除，才会被过滤；不完整、有歧义或跨页的映射保留可选。句段扩展在 Reading Mode 使用原生 DOM 段落，不触发 SDT 冷读取；PDF 视图优先使用已有内存页面结果，无可靠映射时回退到原生段落或词元，异步准备后重新检查选区端点和精确视图。
 
-不再提供文档准备、解析对照、图表筛选、对象摘录、章节笔记或章节内查找；MinerU／OXR 后端、附件目录解析缓存、规则纠错及相关配置均已移除。旧 `documentAnalysis.*` 偏好、已移除命令绑定和旧备份中的相关字段被忽略，不对既有 Zotero 笔记、标签或缓存做迁移写入。引用增强自己的元数据缓存和原生引用能力不属于上述移除范围。
+不再提供文档准备、解析对照、图表筛选、对象摘录、章节笔记或章节内查找；MinerU／OXR 后端、附件目录解析缓存、规则纠错及相关配置均已移除。Neo 不对既有 Zotero 笔记、标签或缓存做迁移写入。

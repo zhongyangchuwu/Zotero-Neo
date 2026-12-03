@@ -76,6 +76,17 @@ describe('0.1.0 default keymap freeze', () => {
     expect(press('main-normal', ' ')).toMatchObject({ kind: 'pending' });
   });
 
+  it('keeps Reader Find available without dispatching the former references shortcut', () => {
+    const bindings = bindingsForMode(resolveBindings(''), 'reader-normal');
+    const leader = press('reader-normal', ' ', bindings);
+    expect(leader.kind).toBe('pending');
+    const find = advanceInput({ ...leader.state, bindings, allowCountPrefix: true }, 'f');
+    expect(find.kind).toBe('pending');
+    const context = { ...find.state, bindings, allowCountPrefix: true };
+    expect(advanceInput(context, 'r')).toMatchObject({ kind: 'pass' });
+    expect(advanceInput(context, 'f')).toMatchObject({ kind: 'execute', action: 'findAllItems' });
+  });
+
   it('resolves Space p s to Neo Settings in Main and Reader without a strict-prefix collision', () => {
     expect(DEFAULT_BINDINGS['main-normal:<Space>pp']).toBe('managePlugins');
     expect(DEFAULT_BINDINGS['main-normal:<Space>ps']).toBe('openNeoSettings');

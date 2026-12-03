@@ -60,7 +60,6 @@ import {
 import { isReaderNavigationAction } from '../modules/reader-navigation/actions';
 import { createReaderHintsModule, type ReaderHintsModule } from '../modules/reader-hints';
 import { createReaderLibraryModule, type ReaderLibraryModule } from '../modules/library/reader';
-import { createReferencesModule, type ReferencesModule } from '../modules/references';
 import {
   createReaderSelectionModule,
   type ReaderSelectionModule,
@@ -89,9 +88,7 @@ import {
   selectedAnnotationIDs,
 } from '../toolkit/reader';
 import {
-  mainItemOpening,
   openSafeURI,
-  selectedMainTabInfo,
   ReaderHostKeyBridge,
   ReaderJumpHostAdapter,
   ReaderJumpHistoryBridge,
@@ -372,10 +369,6 @@ export class ReaderController implements ReaderControllerApi {
     if (this.#selectionOwner === session) this.#selectionOwner = null;
   }
 
-  get pluginID(): string | null {
-    return this.#pluginID;
-  }
-
   #onToolbar(event: ReaderEventRuntime): void {
     if (event.reader) this.#ensure(event.reader);
   }
@@ -542,7 +535,6 @@ export class ReaderSession {
   readonly #annotations: ReaderAnnotationsModule | null;
   readonly #nativeInput: ReaderNativeInput;
   readonly #selection: ReaderSelectionModule | null;
-  readonly #references: ReferencesModule | null;
   readonly #flash: ReaderSelectionModule['flash'] | null;
   readonly #selectionRange: ReaderSelectionModule['range'] | null;
   readonly #selectionActions: ReaderSelectionModule['actions'] | null;
@@ -644,7 +636,6 @@ export class ReaderSession {
         reader: dependencies.reader,
         nativeEditableFocused: () => this.nativeEditableFocused(),
         consumesKey: (key, pdfWindow) => this.readerConsumesKey(key, pdfWindow),
-        featureInputFocused: (window) => this.#references?.isInputFocused(window) ?? false,
         debug: (message) => dependencies.controller.dependencies.logger.debug(message),
       });
       this.#jumpHistoryBridge = new ReaderJumpHistoryBridge({
@@ -838,7 +829,6 @@ export class ReaderSession {
             !this.#selectionActions?.ownsView(pdfWindow)
           )
             this.setMode('normal');
-          this.#references?.activateView(pdfWindow);
           this.#markJumpRevision += 1;
           this.#interactionRevision += 1;
           this.#hints?.copy.close();
@@ -896,7 +886,6 @@ export class ReaderSession {
           if (this.#selectionWindow === pdfWindow) this.clearNativeSelection();
           const failure = new CleanupFailure();
           failure.run(() => this.#selection?.releaseView(pdfWindow));
-          failure.run(() => this.#references?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.links.releaseView(pdfWindow));
           failure.run(() => this.#hints?.copy.releaseView(pdfWindow));
           failure.run(() => this.#selectionActions?.releaseView(pdfWindow));
@@ -908,48 +897,6 @@ export class ReaderSession {
           this.#hostKeyBridge.sync();
           this.#jumpHistoryBridge.sync();
         },
-      });
-      this.#references = this.#modules.activate('references', () => {
-        const referencePluginID = dependencies.controller.pluginID;
-        if (!referencePluginID) throw new Error('Reader reference integration is inactive');
-        return createReferencesModule(this.#modules.host, {
-          reader: dependencies.reader,
-          pluginID: referencePluginID,
-          metadata: dependencies.controller.dependencies.scholarly,
-          captureView: (requestedWindow) => {
-            const window = requestedWindow ?? this.#navigationHost.activePdfWindow();
-            if (!window || !this.readerViewForWindow(window)) return null;
-            if (requestedWindow && this.#navigationHost.activePdfWindow() !== window) {
-              this.#navigationHost.activatePdfWindow(window);
-              if (this.#navigationHost.activePdfWindow() !== window) return null;
-            }
-            const lifetime = this.captureViewLifetime(window);
-            const isCurrent = () => lifetime() && this.readerViewCurrent(window);
-            return {
-              window,
-              isCurrent,
-              openAttachment: (itemID) => this.openReferenceAttachment(window, itemID, isCurrent),
-              restoreFocus: () => {
-                if (isCurrent()) window.focus();
-              },
-              jump: (location) => {
-                if (!isCurrent() || !this.#navigationHost.canNavigate(window)) return false;
-                return !!this.executeReaderNavigation(
-                  window,
-                  {
-                    cause: { kind: 'event', event: 'references.jump' },
-                    surface: 'reader',
-                    context: { readerPath: 'internal-link', isCurrent },
-                  },
-                  () => this.#navigationHost.navigateToRegion(window, { position: location }),
-                );
-              },
-            };
-          },
-          language: () => this.keyGuideLanguage(),
-          themeRoot: (root) => this.themeRoot(root),
-          showStatus: (message) => this.showStatus(message),
-        });
       });
       this.#scope.add(() => this.input.dispose());
       this.#scope.addTimeout(() => {
@@ -988,84 +935,6 @@ export class ReaderSession {
 
   get ownerWindow(): MainWindow | null {
     return readerOwnerWindow(this.#dependencies.reader) ?? null;
-  }
-
-  /** Explicit cross-tab opening keeps the source pane, but allows focus to leave it after dispatch. */
-  private async openReferenceAttachment(
-    pdfWindow: PdfWindow,
-    itemID: number,
-    sourceCurrent: () => boolean,
-  ): Promise<boolean> {
-    const reader = this.#dependencies.reader;
-    const owner = readerMainWindow(reader);
-    const view = this.readerViewForWindow(pdfWindow);
-    if (!owner || !view || !reader.itemID || !sourceCurrent()) return false;
-    const source = Zotero.Items.get(reader.itemID);
-    if (!source || source.deleted || !source.isPDFAttachment()) return false;
-    if (source.parentItemID) {
-      const parent = Zotero.Items.get(source.parentItemID);
-      if (
-        !parent ||
-        parent.deleted ||
-        !parent.isRegularItem() ||
-        parent.libraryID !== source.libraryID
-      )
-        return false;
-    }
-    const lifetime = this.captureViewLifetime(pdfWindow);
-    const port = this.#dependencies.controller.dependencies.main.navigationForReader(
-      readerOwnerWindow(reader) ?? null,
-    );
-    const perform = async (isCurrent: () => boolean): Promise<NavigationOutcome> => {
-      if (!isCurrent() || !sourceCurrent()) return { kind: 'stale' };
-      const item = await Zotero.Items.getAsync(itemID);
-      if (!isCurrent() || !sourceCurrent()) return { kind: 'stale' };
-      if (!item || item.deleted || item.libraryID !== source.libraryID || !item.isPDFAttachment())
-        return { kind: 'unavailable' };
-      const key = item.key;
-      const path = await item.getFilePathAsync();
-      if (!isCurrent() || !sourceCurrent()) return { kind: 'stale' };
-      if (!path || item.deleted || item.key !== key) return { kind: 'unavailable' };
-      const open = mainItemOpening(owner).viewAttachment;
-      if (!open) return { kind: 'unavailable' };
-      await open(itemID);
-      if (!isCurrent() || !lifetime()) return { kind: 'stale' };
-      if (item.deleted || item.key !== key || item.libraryID !== source.libraryID)
-        return { kind: 'unavailable' };
-      const selected = selectedMainTabInfo(owner);
-      if (!selected?.id || selected.data?.itemID !== itemID || !selected.type?.startsWith('reader'))
-        return { kind: 'unavailable' };
-      const destination = this.#dependencies.controller.captureJumpLocation(
-        selected.id,
-        itemID,
-      ) ?? {
-        kind: 'reader' as const,
-        tabID: selected.id,
-        itemID,
-        libraryID: item.libraryID,
-      };
-      return { kind: 'completed', evidence: 'settled-change', destination };
-    };
-    if (!port) return (await perform(lifetime)).kind === 'completed';
-    const operation: NavigationOperation = {
-      dispatch: 'serial-navigation',
-      capture: () =>
-        sourceCurrent() && reader.tabID
-          ? this.#dependencies.jumpHost.captureReader(reader, reader.tabID, view)
-          : null,
-      start: (attempt) => ({ kind: 'deferred', settled: perform(attempt.isCurrent) }),
-    };
-    const execution = port.execute(
-      {
-        cause: { kind: 'event', event: 'references.open-local' },
-        surface: 'reader',
-        context: { isCurrent: lifetime },
-      },
-      operation,
-    );
-    const result = execution.pending ? await execution.result : execution.result;
-    if (result.kind === 'failed') throw result.error;
-    return result.kind === 'completed';
   }
 
   /** Routes one Reader effect through exact-view ownership and evidence-based completion. */
@@ -1366,7 +1235,6 @@ export class ReaderSession {
   deactivateInteraction(): void {
     this.#annotations?.cancelCommentFocus();
     this.#viewLifecycle.setBodySelectionActive(false);
-    this.#references?.close();
     this.#markJumpRevision += 1;
     this.#interactionRevision += 1;
     this.#sidebar?.deactivate();
@@ -1383,7 +1251,6 @@ export class ReaderSession {
 
   focusAndHandle(event: KeyboardEvent): void {
     if (this.#scope.disposed) return;
-    if (this.#references?.ownsTarget(event.target)) return;
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
     const sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target);
@@ -1489,8 +1356,6 @@ export class ReaderSession {
   ): void {
     if (this.#scope.disposed) return;
     this.#annotations?.cancelCommentFocus();
-    if (this.#references?.ownsTarget(event.target)) return;
-    this.#references?.activateView(pdfWindow);
     if (!this.#nativeInput.ownsInput && sidebarTarget) {
       this.input.reset();
       this.clearKeyGuide();
@@ -1746,10 +1611,6 @@ export class ReaderSession {
       return;
     }
     if (!pdfWindow) return;
-    if (action === 'openReferences') {
-      this.#references?.open();
-      return;
-    }
     if (isReaderNavigationAction(action)) {
       this.#navigationModule?.executeAction(action, pdfWindow, count);
       return;
@@ -2140,22 +2001,6 @@ export class ReaderSession {
       this.#navigationHost.activePdfWindow() === window &&
       (!reader.tabID || !ownerWindow || readerSelectedTabID(ownerWindow) === reader.tabID)
     );
-  }
-
-  /** Captures an exact view lifetime independently of its later focus or tab selection. */
-  private captureViewLifetime(pdfWindow: PdfWindow): () => boolean {
-    const reader = this.#dependencies.reader;
-    const view = this.readerViewForWindow(pdfWindow);
-    const document = isDeadObject(pdfWindow) ? null : pdfWindow.document;
-    return () =>
-      !this.#scope.disposed &&
-      !!view &&
-      !isDeadObject(pdfWindow) &&
-      !isDeadObject(view) &&
-      !!document &&
-      !isDeadObject(document) &&
-      pdfWindow.document === document &&
-      readerViewIsLive(reader, view, pdfWindow);
   }
 
   /** Continuous holds ignore input revisions but still retire with their exact view and owner. */

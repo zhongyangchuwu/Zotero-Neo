@@ -13,18 +13,13 @@ import { migrateAppearancePreferences } from './core/appearance-preferences';
 import { BuiltinModuleRuntime } from './core/module-runtime';
 import {
   migrateBindingPreferences,
-  neoCommandLanguage,
   migrateInteractionPreferences,
   migrateReaderPreferences,
 } from './core/preferences';
 import { createMainWindowController } from './main/controller';
 import { createReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
-import { registerMetadataReviewMenu } from './toolkit/main';
 import { registerNativeUIResources } from './platform/native-ui';
-import { createScholarlyMetadataService } from './scholarly';
-import { createArtifactRepository } from './artifacts';
-import { MetadataReviewController } from './metadata-review/controller';
 import { workspaceExtensionEngine } from './modules/extensions/workspace';
 import { SettingsSnapshotController } from './settings-snapshots/controller';
 import { SettingsSnapshotService } from './settings-snapshots/service';
@@ -66,9 +61,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #logger = new ZoteroLogger();
   readonly #preferences: ZoteroPreferenceStore;
   readonly #modules: BuiltinModuleRuntime;
-  readonly #scholarly = createScholarlyMetadataService();
-  readonly #artifacts = createArtifactRepository();
-  readonly #metadataReview: MetadataReviewController;
   readonly #settingsSnapshots: SettingsSnapshotController;
   readonly #snapshotCatalog: SettingsTemplateCatalogPort;
   readonly #managedSnapshots: ManagedSettingsSnapshotsPort;
@@ -79,15 +71,9 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   #context: AddonContext | null = null;
   #preferencesRegistered = false;
   #releaseNativeUI: (() => void) | null = null;
-  #releaseMetadataReviewMenu: (() => void) | null = null;
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
-    this.#metadataReview = new MetadataReviewController(
-      this.#scholarly,
-      this.#artifacts,
-      (message) => this.#logger.debug(message),
-    );
     const version = (): string => {
       if (!this.#context) throw new Error('Settings snapshots require an initialized addon');
       return this.#context.version;
@@ -125,7 +111,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     );
     this.#reader = createReaderController({
       modules: this.#modules,
-      scholarly: this.#scholarly,
       preferences: this.#preferences,
       logger: this.#logger,
       // Reader registers its callbacks after both controllers have been constructed.
@@ -135,7 +120,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     });
     const main = createMainWindowController({
       modules: this.#modules,
-      metadataReview: this.#metadataReview,
       settingsSnapshots: this.#settingsSnapshots,
       preferences: this.#preferences,
       logger: this.#logger,
@@ -161,7 +145,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     migrateBindingPreferences(this.#preferences);
     migrateReaderPreferences(this.#preferences);
     this.#registerPreferences();
-    this.#registerMetadataReviewMenu(context.id);
     this.#reader.start(context.id);
     const host = Zotero as ZoteroWithNeo;
     if (host.Neo !== this.api) {
@@ -182,15 +165,11 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     }
     this.#context = null;
     const failure = new CleanupFailure();
-    failure.run(() => this.#releaseMetadataReviewMenu?.());
-    this.#releaseMetadataReviewMenu = null;
-    failure.run(() => this.#metadataReview.dispose());
     for (const { releaseSnapshots } of this.#mainWindows.values()) failure.run(releaseSnapshots);
     this.#mainWindows.clear();
     failure.run(() => this.#managedSnapshots.dispose());
     failure.run(() => this.#snapshotCatalog.dispose());
     failure.run(() => this.#settingsSnapshots.dispose());
-    failure.run(() => this.#scholarly.dispose());
     failure.run(() => this.#reader.shutdown());
     failure.run(() => this.#main.shutdown());
     const releaseNativeUI = this.#releaseNativeUI;
@@ -223,19 +202,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     failure.run(() => this.#settingsSnapshots.closeOwner(owner));
     failure.run(() => this.#main.removeWindow(owner));
     failure.rethrow();
-  }
-
-  #registerMetadataReviewMenu(pluginID: string): void {
-    if (this.#releaseMetadataReviewMenu || !Zotero.MenuManager) return;
-    try {
-      this.#releaseMetadataReviewMenu = registerMetadataReviewMenu(pluginID, {
-        resolveOwner: (window) => this.#mainWindows.get(nativeObjectIdentity(window))?.owner,
-        language: () => neoCommandLanguage(this.#preferences, Zotero.locale ?? ''),
-        reviewMetadata: (window, items) => this.#main.openMetadataReview(window, items),
-      });
-    } catch (error) {
-      this.#logger.debug(`Metadata review menu: ${String(error)}`);
-    }
   }
 
   #registerPreferences(): void {
