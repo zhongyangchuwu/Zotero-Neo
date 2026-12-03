@@ -164,27 +164,15 @@ npm run dev:status
 - `assets/ui-review/screenshots/` 保存实机评审截图、历史基线与设计稿；索引和采集记录见 `assets/ui-review/README.md`。它们不发布到文档站，也不进入 XPI。
 
 
-### 静态 React 与加密 bundle
+### 静态 React bundle
 
-`vendor/react/` 固定 `react@19.3.1`、`react-dom@19.3.1` 和 `scheduler@0.28.0`，完整闭包记录在对应的 lockfile 和 provenance 文件中。共享 React bundle 供设置中心、Picker 等界面使用；age 加密使用静态打包的 Worker。
+`vendor/react/` 固定 `react@19.3.1`、`react-dom@19.3.1` 和 `scheduler@0.28.0`，完整闭包记录在对应的 lockfile 和 provenance 文件中。共享 React bundle 供设置中心、Picker 等界面使用。
 
-XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 和 age-encryption 各自的 `*-NOTICE`、`*-provenance.json`。版本、完整性和上游来源记录在各 vendor 目录；`NOTICE` 保留许可证文本。可执行依赖静态进入生成的 bundle，不在运行时安装或下载，也不以原始 vendor 包作为单独的 XPI 成员。`tools/check-package.mjs` 对成员清单和打包后的 notice/provenance 内容作精确校验。
+XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 的 `NOTICE` 和 provenance。可执行依赖静态进入生成的 bundle，不在运行时安装或下载，也不以原始 vendor 包作为单独的 XPI 成员。`tools/check-package.mjs` 核对成员及第三方发行声明。
 
-### 配置迁移格式与加密边界
+### Neo 设置的 JSON 格式
 
-用户入口与操作见[设置快照](SETTINGS_GUIDE.md#导出和恢复配置)。`src/settings-snapshots/` 持有版本化语义文档、服务、模板目录、托管发布和展示控制器。Zotero／Neo 使用内置验证模板；其他插件只能由本机审核过的字段模板生成偏好适配器，不是从快照装载执行代码的插件 SDK。常规发现只读取由 Toolkit 核对归属的静态标记和默认值声明。对短键名，显式扫描由 Zotero 加载目标插件的原生设置页，Toolkit 仅取已绑定的完整键名。短声明、静态控件、与插件 ID 对应且无冲突的命名空间、默认类型和原生绑定需相互印证；扫描不读取字段值，不向控件发送输入。无原生绑定的动态配置与代码型字段仍不支持。
-
-模板按确切插件 ID 的稳定摘要独立存储，记录插件版本、声明来源与修订。导入模板始终是草稿，便携性和敏感性必须在本机确认；版本、来源或模板变化使旧审核失效。原生、Neo 私有及共享命名空间有字段归属保护，不能仅凭前缀把某个插件归入全部 `extensions.zotero.*`。模板最多 512 KiB，只保存受限字段元数据，不携带配置值或执行逻辑。
-
-v1 明文封套标识为 `format: zotero-neo-settings`、`schemaVersion: 1`，包含 `createdAt`、`producer`、`zoteroVersion` 和 `sections`。每个 section 记录 `adapterID`、`schemaVersion`、`sourceVersion` 与 `entries`；entry 的 `state` 为 `{ kind: set, value: … }` 或 `{ kind: reset }`。缺席字段不表示恢复默认，`false`、`0` 和空字符串不丢弃。文件不决定执行代码、字段秘密属性、标签或可执行适配器；未知封套版本拒绝，未知适配器报告并跳过。
-
-容器能力由共享 `SETTINGS_CONTAINERS` 登记：默认 age 加密；显式 JSON 明文禁止包含已知秘密。导入按实际内容识别，不信任扩展名或文件自报的秘密属性。`content/settings-snapshots-crypto.js` 是静态打包的 classic worker，兼容既有 age 文件。密码模式由固定 age 库完成：scrypt factor 18，约 256 MiB KDF 内存，不自建密码学协议、用户密钥文件或运行时依赖。完整认证后才解析 UTF-8／语义格式；16 KiB 未认证 header 入场上限先于库的 stanza 分配，单 scrypt identity 准入再限制 KDF 成本。技术上限为 32 MiB UTF-8 明文、20,000 entries，单字符串最多 2,097,152 个 UTF-16 code units；密文限制另计 armor／STREAM 开销，不是 1 MB 产品目标。
-
-已安装 XPI 中的 worker 通过现有 `chrome://zotero-neo-ui/content/settings-snapshots-crypto.js` 映射加载，不把 `jar:` 资源根直接交给 `Worker`；注册和退休沿用原生 UI 的插件级生命周期。
-
-服务在 profile 范围串行操作。预览计划由服务签发；恢复前复查原值和来源字节，核对适配器身份，适配器在实际写入前再核对当前性及原值。保留旧值通过原有导出完成，与恢复写入分离；确认恢复时不创建文件。导出使用系统文件选择器授予当次覆盖权限，文件同目录暂存并在发布后读回。部分提交按回执保留，不宣称跨适配器回滚。密码与明文只限操作内存；React 模型只接收脱敏预览，worker 在取消、失效、窗口退出和销毁时退休。JavaScript 字符串释放不等于可证明的内存清零。
-
-托管层每个目标仅发布一个插件，目标由明确选择的文库、分类及可见存储附件承载。绑定和内容指纹只在本机 profile 保存，不导出、不保存密码。JSON 无秘密时可约每 5 分钟检查本机语义变化，仅变化时自动写入；比较忽略 `createdAt`，实际写入的快照保留本次生成时间。本机绑定的 `updatedAt` 在成功写入时刷新。age 禁止自动更新。写入核对稳定文库／条目身份与已知字节摘要，保留原生已同步 hash／mtime，通过原生待上传状态交还文件同步。仅元数据变化且字节一致时跟随原生改名／移动；内容冲突、删除、未下载或只读时暂停，不自动覆盖、重建或应用远端配置。失败后保留可恢复文件并报告，不将文件已发布但绑定未保存谎报为成功。实际跨设备传输仍须独立验证 Zotero 数据同步与文件同步。
+操作见[导出和恢复配置](SETTINGS_GUIDE.md#导出和恢复配置)。明文 v1 文件的 `format` 是 `zotero-neo-settings`，设置位于 `sections` 的 `zotero-neo` 区段。仅显式白名单允许读写；`set` 设置指定值，`reset` 清除用户覆盖值，缺席的键保持不变。导入时先完整校验 Neo 区段，再在用户确认后写入；部分失败会保留已应用项。其他插件和 Zotero 原生偏好不进入写入计划。
 
 ## 运行时架构
 
@@ -208,9 +196,9 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 `src/core/module-host.ts` 提供按 MainWindow 或 ReaderSession 隔离的模块宿主及独立模块作用域。同步激活失败会释放部分资源并保留原错误；动作贡献按 `(BindingContext, ActionId)` 唯一登记，返回有类型的调用入口。退出先使全部回调失效，再完成其余释放，即使某次清理失败也不会中断其他模块。
 
-`src/modules/index.ts` 是包含 12 个模块的静态内置清单，启动校验 ID、依赖图和精确上下文贡献；可选增强为 `reader-hints` 和 `extensions`。
+`src/modules/index.ts` 是静态内置模块清单，启动校验 ID、依赖图和精确上下文贡献；可选增强为 `reader-hints` 和 `extensions`。
 
-MainWindow 组合标签、扩展、分类、工作集、Library、Notes、Workspace 和配置迁移入口。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
+MainWindow 组合标签、扩展、分类、工作集、Library、Notes 和 Workspace。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
 
 `src/core/module-runtime.ts` 根据可选模块请求应用增强；`reader-hints` 和 `extensions` 默认开启。`src/platform/module-startup.ts` 在 Zotero 应用对象上保留请求的 JSON 快照，因此 Neo 热重载不会应用新请求，完全退出并重启 Zotero 后才会应用。旧启动快照缺少可选字段时，已应用值按关闭处理；旧核心键 `extensions.zotero-neo.modules.<core>.enabled=false` 不会关闭核心功能。
 

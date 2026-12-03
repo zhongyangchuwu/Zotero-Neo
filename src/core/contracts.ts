@@ -5,7 +5,6 @@ import type { Logger } from './logging';
 import type { PreferenceStore } from './preference-store';
 import type { BuiltinModuleRuntime } from './module-runtime';
 import type { NavigationPort } from '../navigation/types';
-import type { SettingsSnapshotPort } from '../settings-snapshots/controller';
 
 /** Business owners use standard DOM windows; native Zotero fields stay in Toolkit. */
 export type MainWindow = Window;
@@ -133,7 +132,6 @@ export interface ReaderControllerDependencies {
 }
 
 export interface MainWindowControllerDependencies {
-  readonly settingsSnapshots?: SettingsSnapshotPort;
   readonly modules: BuiltinModuleRuntime;
   readonly preferences: PreferenceStore;
   readonly logger: Logger;

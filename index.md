@@ -18,7 +18,7 @@ features:
     link: /docs/READER_GUIDE#从一段文字开始
     linkText: 阅读和批注 PDF
   - title: 切换阅读标签页，换设备不用重配
-    details: 用选择器查找已打开的标签页，沿跳转历史回到阅读位置。集中管理已装扩展，用工作区同步与备份把配置带到另一台设备。
+    details: 用选择器查找已打开的标签页，沿跳转历史回到阅读位置。集中管理已装扩展，用本地 JSON 文件把 Neo 设置带到另一台设备。
     link: /docs/MAIN_GUIDE#切换标签页和返回
     linkText: 管理标签页与工作区
 ---

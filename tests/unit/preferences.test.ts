@@ -245,25 +245,6 @@ describe('retired editor preferences', () => {
 });
 
 describe('binding preferences', () => {
-  it('retains custom settings snapshot bindings when upgrading the retired action ID', () => {
-    const preferences = new TestPreferences({
-      'bindings.schemaVersion': 21,
-      bindings: JSON.stringify({
-        'main-normal:<F9>': 'openSettingsTransfer',
-        'main-normal:<F10>': null,
-        'reader-normal:j': 'scrollUp',
-      }),
-    });
-    migrateBindingPreferences(preferences);
-    const bindings = bindingsFromPreferences(preferences);
-    expect(bindings['main-normal:<F9>']).toBe('openSettingsSnapshots');
-    expect(bindings['main-normal:<F10>']).toBeUndefined();
-    expect(bindings['reader-normal:j']).toBe('scrollUp');
-    expect(JSON.parse(preferences.get('bindings', ''))['main-normal:<F9>']).toBe(
-      'openSettingsSnapshots',
-    );
-  });
-
   it('drops retired item attribute actions from schema 22 without losing other overrides', () => {
     const retained = {
       'main-normal:<Space>pa': 'openNeoSettings',

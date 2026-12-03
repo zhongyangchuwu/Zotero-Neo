@@ -26,8 +26,6 @@ import { mountMainStatusReactView, MAIN_STATUS_REACT_CSS } from './surfaces/main
 import type { MainStatusReactModel } from '../../modules/worksets/status-react-model';
 import { mountReaderStatusReactView, READER_STATUS_REACT_CSS } from './surfaces/reader-status';
 import type { ReaderStatusReactModel } from '../../reader/status-react-model';
-import { mountSettingsSnapshotsView, SETTINGS_SNAPSHOTS_CSS } from './surfaces/settings-snapshots';
-import type { SettingsSnapshotModel } from '../../settings-snapshots/react-model';
 import { NATIVE_UI_CSS } from './styles';
 import type { NativeUIRuntime, ReactView } from './types';
 import { NEO_CUSTOM_STYLE_ID } from '../appearance-styles';
@@ -46,7 +44,6 @@ const runtime: NativeUIRuntime = {
         SELECTION_PANEL_REACT_CSS +
         LOCAL_FIND_REACT_CSS +
         EXTENSIONS_REACT_CSS +
-        SETTINGS_SNAPSHOTS_CSS +
         SELECTION_ACTIONS_REACT_CSS +
         READER_SIDEBAR_REACT_CSS +
         MAIN_NOTICE_REACT_CSS +
@@ -95,10 +92,6 @@ const runtime: NativeUIRuntime = {
         ) as ReactView<unknown>;
       case 'extensions':
         return mountExtensionsReactView(root, model as ExtensionsReactModel, (command) =>
-          dispatch(command),
-        ) as ReactView<unknown>;
-      case 'settings-snapshots':
-        return mountSettingsSnapshotsView(root, model as SettingsSnapshotModel, (command) =>
           dispatch(command),
         ) as ReactView<unknown>;
       case 'selection-actions':

@@ -9,9 +9,10 @@ import { listZipMembers, readZipMember, zipDirectory } from '../../tools/zip.mjs
 const expectedMembers = [
   'LICENSE',
   'bootstrap.js',
+  'content/native-ui.js',
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
-  'content/settings-snapshots-crypto.js',
+  'content/react-runtime.js',
   'content/zotero-neo.js',
   'icons/icon-128x128.png',
   'icons/icon-16x16.png',
@@ -20,9 +21,9 @@ const expectedMembers = [
   'icons/icon-48x48.png',
   'icons/icon-64x64.png',
   'icons/icon-96x96.png',
-  'licenses/age-encryption-NOTICE',
-  'licenses/age-encryption-provenance.json',
   'licenses/fuzzysort-LICENSE',
+  'licenses/react-NOTICE',
+  'licenses/react-provenance.json',
   'manifest.json',
 ];
 
@@ -60,18 +61,16 @@ describe('ZIP package contract', () => {
         ['icons/icon-128x128.png', 'large icon'],
         ['icons/icon-48x48.png', 'toolbar icon'],
         ['content/preferences/pane.js', 'window.Pane = true;'],
-        ['content/settings-snapshots-crypto.js', 'self.onmessage = function () {};'],
+        ['content/native-ui.js', 'window.NativeUI = true;'],
+        ['content/react-runtime.js', 'window.ReactRuntime = true;'],
       ] as const) {
         writeFixtureFile(source, member, contents);
       }
       for (const [member, licenseSource] of [
         ['LICENSE', join(repositoryRoot, 'LICENSE')],
         ['licenses/fuzzysort-LICENSE', join(repositoryRoot, 'vendor/fuzzysort/LICENSE')],
-        ['licenses/age-encryption-NOTICE', join(repositoryRoot, 'vendor/age-encryption/NOTICE')],
-        [
-          'licenses/age-encryption-provenance.json',
-          join(repositoryRoot, 'vendor/age-encryption/provenance.json'),
-        ],
+        ['licenses/react-NOTICE', join(repositoryRoot, 'vendor/react/NOTICE')],
+        ['licenses/react-provenance.json', join(repositoryRoot, 'vendor/react/provenance.json')],
       ]) {
         writeFixtureFile(source, member, readFileSync(licenseSource, 'utf8'));
       }
@@ -97,8 +96,8 @@ describe('ZIP package contract', () => {
         readFileSync(join(repositoryRoot, 'vendor/fuzzysort/LICENSE')),
       );
       for (const name of ['NOTICE', 'provenance.json']) {
-        expect(readZipMember(firstArchive, `licenses/age-encryption-${name}`)).toEqual(
-          readFileSync(join(repositoryRoot, `vendor/age-encryption/${name}`)),
+        expect(readZipMember(firstArchive, `licenses/react-${name}`)).toEqual(
+          readFileSync(join(repositoryRoot, `vendor/react/${name}`)),
         );
       }
     });

@@ -23,7 +23,12 @@ export interface SettingsReactModel {
   readonly closeLabel: string;
   readonly navigationLabel: string;
   readonly helpLabel: string;
-  readonly snapshotsLabel?: string;
+  readonly transfer: {
+    readonly exportLabel: string;
+    readonly importLabel: string;
+    readonly busy: boolean;
+    readonly status: string;
+  };
   readonly section: SettingsSection;
   readonly sections: readonly { readonly id: SettingsSection; readonly label: string }[];
   readonly page: SettingsPagePresentation;
@@ -31,7 +36,7 @@ export interface SettingsReactModel {
 export type SettingsReactCommand = { readonly generation: number } & (
   | { readonly type: 'close' }
   | { readonly type: 'help' }
-  | { readonly type: 'openSettingsSnapshots' }
+  | { readonly type: 'export-json' | 'import-json' }
   | { readonly type: 'section'; readonly section: SettingsSection }
   | { readonly type: 'appearance'; readonly command: AppearancePageCommand }
   | { readonly type: 'keybindings'; readonly command: KeybindingsPageCommand }

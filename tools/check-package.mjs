@@ -11,7 +11,6 @@ const expected = [
   'bootstrap.js',
   'content/native-ui.js',
   'content/react-runtime.js',
-  'content/settings-snapshots-crypto.js',
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
   'content/zotero-neo.js',
@@ -25,8 +24,6 @@ const expected = [
   'licenses/fuzzysort-LICENSE',
   'licenses/react-NOTICE',
   'licenses/react-provenance.json',
-  'licenses/age-encryption-NOTICE',
-  'licenses/age-encryption-provenance.json',
   'manifest.json',
 ].sort();
 
@@ -48,11 +45,6 @@ for (const [member, source] of [
   ['licenses/fuzzysort-LICENSE', resolve(root, 'vendor/fuzzysort/LICENSE')],
   ['licenses/react-NOTICE', resolve(root, 'vendor/react/NOTICE')],
   ['licenses/react-provenance.json', resolve(root, 'vendor/react/provenance.json')],
-  ['licenses/age-encryption-NOTICE', resolve(root, 'vendor/age-encryption/NOTICE')],
-  [
-    'licenses/age-encryption-provenance.json',
-    resolve(root, 'vendor/age-encryption/provenance.json'),
-  ],
 ]) {
   if (!readZipMember(archive, member).equals(readFileSync(source))) {
     throw new Error(`Packaged license notice differs from authoritative source: ${member}`);
@@ -70,19 +62,10 @@ for (const script of [
   'content/preferences/pane.js',
   'content/native-ui.js',
   'content/react-runtime.js',
-  'content/settings-snapshots-crypto.js',
 ]) {
   const source = readFileSync(resolve(root, 'build/addon', script), 'utf8');
   if (/^\s*(?:import|export)\s/m.test(source)) {
     throw new Error(`Unbundled module syntax in ${script}`);
-  }
-  if (
-    script === 'content/settings-snapshots-crypto.js' &&
-    /\b(?:importScripts|eval)\s*\(|\bimport\s*\(/u.test(source)
-  ) {
-    throw new Error(
-      'Settings crypto worker must be statically bundled without dynamic code loading',
-    );
   }
 }
 
