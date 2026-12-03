@@ -1,7 +1,7 @@
 import { CleanupFailure } from '../../core/cleanup';
 
 import type { Logger } from '../../core/logging';
-import type { CommandPaletteContext, MainWindow } from '../../core/contracts';
+import type { MainWindow } from '../../core/contracts';
 import { PICKER_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { asElement } from '../../platform/dom';
 import {
@@ -17,7 +17,6 @@ import { fuzzyMatchScore } from '../../ui/fuzzy';
 import { itemRowCells, pickerTitleMatches } from './item-row';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { PickerReactCommand, PickerReactModel, PickerReactRow } from './react-model';
-import { createCommandsProvider } from './providers/commands';
 import { t, type AppLanguage } from '../../i18n';
 import type { ActionId } from '../../input/actions';
 
@@ -121,7 +120,7 @@ export class FuzzyPicker {
     window: MainWindow,
     session: MainWindowSession,
     scope: PickerScope,
-    options: PickerOpenOptions = {},
+    options: PickerOpenOptions,
   ): Promise<void> {
     if (session.picker.open || !this.#isSessionCurrent(session)) return;
     this.#navigation.panel(window, session);
@@ -134,7 +133,7 @@ export class FuzzyPicker {
     let orphanThemeCleanup: (() => void) | null = null;
     try {
       this.trace(`picker open scope=${scope}`);
-      const provider = options.source ?? this.provider(scope, options.commandContext);
+      const provider = options.source;
       const panes = options.layout?.panes ?? 2;
       const initialPane = provider.initialFocusPane ?? 'search';
       const openPane = panes === 1 && initialPane === 'preview' ? 'search' : initialPane;
@@ -1026,29 +1025,6 @@ export class FuzzyPicker {
     if (session.picker.focusPane !== pane) session.picker.localBindings?.deactivate();
     session.picker.focusPane = pane;
     this.render(session);
-  }
-
-  private provider(scope: PickerScope, commandContext?: CommandPaletteContext): PickerProvider {
-    switch (scope) {
-      case 'all':
-      case 'collection':
-        throw new Error('Item chooser requires an explicit candidate source');
-      case 'tabs':
-        throw new Error('Tab chooser requires an explicit candidate source');
-      case 'notes':
-        throw new Error('Notes chooser requires an explicit candidate source');
-      case 'tags':
-        throw new Error('Tag chooser requires an explicit candidate source');
-      case 'collections':
-        throw new Error('Collection chooser requires an explicit candidate source');
-      case 'commands':
-        if (!commandContext) throw new Error('Command palette context missing');
-        return createCommandsProvider(commandContext);
-      default: {
-        const exhaustive: never = scope;
-        return exhaustive;
-      }
-    }
   }
 
   private trace(message: string): void {

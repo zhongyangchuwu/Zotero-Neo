@@ -127,6 +127,18 @@ afterEach(() => {
   else Reflect.set(globalThis, 'Components', originalComponents);
 });
 
+function readerComponentUtils(
+  cloneInto: (value: unknown, targetWindow?: Window) => unknown = (value) => value,
+  isDeadWrapper: (value: object) => boolean = () => false,
+) {
+  return {
+    cloneInto,
+    unwaiveXrays: <T>(value: T) => value,
+    waiveXrays: <T>(value: T) => value,
+    isDeadWrapper,
+  };
+}
+
 function readerPreferences(initial: Readonly<Record<string, boolean | number | string>> = {}) {
   const values = new Map<string, boolean | number | string>(Object.entries(initial));
   const listeners = new Map<string, Set<() => void>>();
@@ -500,12 +512,7 @@ describe('Reader event lifecycle', () => {
       Reflect.set(view, '_onKeyDown', nativeKey);
       let deadTarget: object | undefined;
       Reflect.set(globalThis, 'Components', {
-        utils: {
-          cloneInto: <T>(value: T) => value,
-          unwaiveXrays: <T>(value: T) => value,
-          waiveXrays: <T>(value: T) => value,
-          isDeadWrapper: (value: object) => value === deadTarget,
-        },
+        utils: readerComponentUtils(undefined, (value) => value === deadTarget),
       });
       service._readers = [closed.reader, live.reader];
       const controller = createReaderController(dependencies);
@@ -676,14 +683,12 @@ describe('Reader event lifecycle', () => {
       },
     });
     Reflect.set(globalThis, 'Components', {
-      utils: {
-        cloneInto: <T>(value: T) => value,
-        unwaiveXrays: <T>(value: T) => value,
-        waiveXrays: <T>(value: T) => value,
-        isDeadWrapper: (value: object) =>
+      utils: readerComponentUtils(
+        undefined,
+        (value) =>
           destroyed &&
           (value === closedWindow || value === closedView || value === closed.pdfWindow),
-      },
+      ),
     });
     try {
       controller.start('zotero-neo@zotero-neo');
@@ -907,12 +912,7 @@ function createHistorySession(
   const readerWindow = { document } as unknown as Window;
   const cloneInto = vi.fn(<T>(value: T, _targetWindow?: Window) => value);
   Reflect.set(globalThis, 'Components', {
-    utils: {
-      cloneInto,
-      unwaiveXrays: <T>(value: T) => value,
-      waiveXrays: <T>(value: T) => value,
-      isDeadWrapper: () => false,
-    },
+    utils: readerComponentUtils(cloneInto),
   });
   Reflect.set(globalThis, 'Services', {
     focus: { focusedWindow: pdfWindow },
@@ -1373,6 +1373,18 @@ function recordReaderDocumentEvents(document: Document) {
   };
 }
 
+function startSingleReaderSelectionFixture(initial: Readonly<Record<string, boolean>> = {}) {
+  const created = createHistorySession();
+  configureAnnotationSelection(created);
+  const { service, dependencies } = createReaderRegistryHarness(initial);
+  const persistence = configureAnnotationPersistence([created]);
+  service._readers = [created.reader];
+  Reflect.set(service, 'getByTabID', () => created.reader);
+  const controller = new ReaderController(dependencies);
+  controller.start('zotero-neo@zotero-neo');
+  return { created, service, persistence, controller };
+}
+
 describe('Reader annotation creation ownership', () => {
   const nativeParams = {
     annotation: {
@@ -1610,14 +1622,7 @@ describe('Reader annotation creation ownership', () => {
   });
 
   it('saves the extended DOM text and PDF position instead of the original native selection', async () => {
-    const created = createHistorySession();
-    configureAnnotationSelection(created);
-    const { service, dependencies } = createReaderRegistryHarness();
-    const persistence = configureAnnotationPersistence([created]);
-    service._readers = [created.reader];
-    Reflect.set(service, 'getByTabID', () => created.reader);
-    const controller = new ReaderController(dependencies);
-    controller.start('zotero-neo@zotero-neo');
+    const { created, service, persistence, controller } = startSingleReaderSelectionFixture();
     try {
       controller.rescan(created.ownerWindow);
       service.dispatch('renderTextSelectionPopup', {
@@ -2630,14 +2635,7 @@ describe('reader keymap forwarding', () => {
 });
 describe('Reader Selection Actions capture', () => {
   function nativeSelectionController(initial: Readonly<Record<string, boolean>> = {}) {
-    const created = createHistorySession();
-    configureAnnotationSelection(created);
-    const { service, dependencies } = createReaderRegistryHarness(initial);
-    configureAnnotationPersistence([created]);
-    service._readers = [created.reader];
-    Reflect.set(service, 'getByTabID', () => created.reader);
-    const controller = new ReaderController(dependencies);
-    controller.start('zotero-neo@zotero-neo');
+    const { created, service, controller } = startSingleReaderSelectionFixture(initial);
     controller.rescan(created.ownerWindow);
     service.dispatch('renderTextSelectionPopup', {
       reader: created.reader,
@@ -2837,14 +2835,7 @@ describe('Reader Selection Actions capture', () => {
   });
 
   it('keeps a pending action result across ignored busy, repeat and IME keys', async () => {
-    const created = createHistorySession();
-    configureAnnotationSelection(created);
-    const { service, dependencies } = createReaderRegistryHarness();
-    configureAnnotationPersistence([created]);
-    service._readers = [created.reader];
-    Reflect.set(service, 'getByTabID', () => created.reader);
-    const controller = new ReaderController(dependencies);
-    controller.start('zotero-neo@zotero-neo');
+    const { created, service, controller } = startSingleReaderSelectionFixture();
     controller.rescan(created.ownerWindow);
     const pending = Promise.withResolvers<{ title: string; body: string }>();
     const run = vi.fn(() => pending.promise);
@@ -3409,12 +3400,7 @@ describe('Reader citekey output', () => {
     Reflect.set(created.reader, 'itemID', item.id);
     vi.stubGlobal('Zotero', { Items: { get: (id: number) => (id === item.id ? item : false) } });
     vi.stubGlobal('Components', {
-      utils: {
-        cloneInto: created.cloneInto,
-        unwaiveXrays: <T>(value: T) => value,
-        waiveXrays: <T>(value: T) => value,
-        isDeadWrapper: () => false,
-      },
+      utils: readerComponentUtils(created.cloneInto),
       classes: {
         '@mozilla.org/widget/clipboardhelper;1': {
           getService: () => ({ copyString: (text: string) => copied.push(text) }),

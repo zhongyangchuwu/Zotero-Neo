@@ -47,8 +47,25 @@ beforeEach(() => resetNativeHosts());
 
 const logger = { debug: () => {}, diagnostic: () => {} };
 
+const noopReader: MainWindowControllerDependencies['reader'] = {
+  rescan: () => {},
+  deactivateInactive: () => {},
+  forwardKey: () => {},
+  captureJumpLocation: () => null,
+  restoreJumpLocation: async () => null,
+};
+
 function createController(
-  dependencies: Omit<MainWindowControllerDependencies, 'modules'>,
+  dependencies: Omit<MainWindowControllerDependencies, 'modules'> = {
+    preferences: {
+      has: () => false,
+      get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback,
+      set: () => {},
+      clear: () => {},
+    },
+    logger,
+    reader: noopReader,
+  },
   modules = new BuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
 ) {
   return composeMainWindowController({ ...dependencies, modules });
@@ -1033,22 +1050,7 @@ describe('Main startup focus handoff', () => {
     Reflect.set(host.window.document, 'getElementById', (id: string) =>
       id === 'zotero-tb-search' ? { searchTextbox: { select, value: '' } } : null,
     );
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     try {
       controller.addWindow(host.window);
       for (const key of [' ', 'f', 'q']) {
@@ -1868,22 +1870,7 @@ describe('Main Settings Center shell', () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const first = pickerMainWindow();
     const second = pickerMainWindow();
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     expect(controller.openSettings()).toBe(false);
     controller.addWindow(first.window);
     controller.addWindow(second.window);
@@ -2067,24 +2054,7 @@ describe('Main command palette', () => {
   it('opens through the canonical ActionId path in the owner window', async () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const host = pickerMainWindow();
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     controller.addWindow(host.window);
 
     const colon = {
@@ -2230,24 +2200,7 @@ describe('Main tab picker routing', () => {
       ],
       selectedID: 'library',
     });
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     controller.addWindow(host.window);
 
     const press = (key: string): void =>
@@ -2472,24 +2425,7 @@ describe('Main H/L tab defaults', () => {
       selectPrev: previous,
       selectNext: next,
     });
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     controller.addWindow(host.window);
 
     const press = (key: string): KeyboardEvent => {
@@ -2542,25 +2478,7 @@ describe('repeated tab switching', () => {
       setTimeout: () => ++timer,
       clearTimeout: () => {},
     } as unknown as MainWindow;
-    const dependencies = {
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>;
-    const controller = createController(dependencies);
+    const controller = createController();
     controller.addWindow(window);
 
     controller.cycleReaderTab(window, 1);
@@ -2598,25 +2516,7 @@ describe('repeated tab switching', () => {
     const second = makeWindow(() => {
       secondCount += 1;
     });
-    const dependencies = {
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>;
-    const controller = createController(dependencies);
+    const controller = createController();
     controller.addWindow(first);
     controller.addWindow(second);
 
@@ -3502,24 +3402,7 @@ describe('Main CurrentTarget routing', () => {
       setTimeout: () => 1,
       clearTimeout: () => {},
     } as unknown as MainWindow;
-    const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    const controller = createController();
     controller.addWindow(window);
     const preventDefault = vi.fn();
     const stopPropagation = vi.fn();
@@ -3673,25 +3556,7 @@ describe('collection navigation repeat pacing', () => {
       setTimeout: () => ++timer,
       clearTimeout: () => {},
     } as unknown as MainWindow;
-    const dependencies = {
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
-      logger,
-      reader: {
-        start: () => {},
-        shutdown: () => {},
-        rescan: () => {},
-        deactivateInactive: () => {},
-        forwardKey: () => {},
-        captureJumpLocation: () => null,
-        restoreJumpLocation: async () => null,
-      },
-    } as Omit<MainWindowControllerDependencies, 'modules'>;
-    const controller = createController(dependencies);
+    const controller = createController();
     controller.addWindow(window);
     const press = (repeat: boolean): void => {
       keydown?.({

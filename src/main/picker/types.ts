@@ -1,4 +1,3 @@
-import type { CommandPaletteContext } from '../../core/contracts';
 import type { PickerItem } from './model';
 
 export type PickerPane = 'search' | 'list' | 'preview';
@@ -40,8 +39,7 @@ export type PickerCloseReason = 'cancel' | 'confirm' | 'retire';
 /**
  * One invocation of the shared candidate surface.
  *
- * The caller owns semantic confirmation. A custom source is used when one domain action needs a
- * constrained candidate set without teaching the shell that domain's operations.
+ * The caller owns the candidate source and semantic confirmation.
  */
 export interface PickerOpenOptions {
   readonly confirm?: PickerConfirm;
@@ -49,8 +47,7 @@ export interface PickerOpenOptions {
   readonly multiSelect?: boolean;
   readonly confirmMany?: PickerConfirmMany;
   readonly closeBeforeConfirm?: boolean;
-  readonly commandContext?: CommandPaletteContext;
-  readonly source?: PickerProvider;
+  readonly source: PickerProvider;
   readonly onClose?: (reason: PickerCloseReason) => void;
 }
 
