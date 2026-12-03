@@ -15,11 +15,8 @@ import { createWorkspaceModule } from '../../src/modules/workspace';
 import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
 import type { NavigationIntent, NavigationPort } from '../../src/navigation/types';
-import {
-  ReaderController,
-  ReaderSession,
-  createReaderController,
-} from '../../src/reader/controller';
+import { ReaderController } from '../../src/reader/controller';
+import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import { DEFAULT_BINDINGS, resolveBindings, type BindingMap } from '../../src/input/bindings';
 import type {
@@ -327,7 +324,7 @@ describe('Reader event lifecycle', () => {
     Reflect.set(closed.reader, '_instanceID', 'closed-before-injection');
     Reflect.set(closed.reader, '_isTabClosed', true);
     service._readers = [closed.reader];
-    const controller = createReaderController(dependencies);
+    const controller = new ReaderController(dependencies);
     const view = closed.reader._internalReader!._primaryView!;
     const nativeKey = view._onKeyDown;
     controller.start('zotero-neo@zotero-neo');
@@ -362,7 +359,7 @@ describe('Reader event lifecycle', () => {
       },
     });
     service._readers = [closed.reader];
-    const controller = createReaderController({
+    const controller = new ReaderController({
       ...dependencies,
       logger: { debug: () => {}, diagnostic },
     });
@@ -389,6 +386,49 @@ describe('Reader event lifecycle', () => {
       ).toBe(false);
     } finally {
       controller.shutdown();
+    }
+  });
+
+  it('ignores a retired retry when a replacement Reader is waiting under the same instance ID', () => {
+    vi.useFakeTimers();
+    const first = createUnstartedHistorySession();
+    const replacement = createUnstartedHistorySession();
+    const { service, dependencies } = createReaderRegistryHarness();
+    const controller = new ReaderController(dependencies);
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    const replacementInternal = replacement.reader._internalReader;
+    for (const { reader } of [first, replacement]) {
+      Reflect.set(reader, '_instanceID', 'reused-pending-id');
+      Reflect.set(reader, '_internalReader', undefined);
+    }
+    controller.start('zotero-neo@zotero-neo');
+    try {
+      service._readers = [first.reader];
+      controller.rescan(first.ownerWindow);
+      const retry = timeout.mock.calls.find(([, delay]) => delay === 100)?.[0];
+      if (typeof retry !== 'function') throw new Error('Expected a pending Reader retry');
+      service._readers = [];
+      controller.rescan(first.ownerWindow);
+      service._readers = [replacement.reader];
+      controller.rescan(replacement.ownerWindow);
+
+      const retired = vi.fn(() => {
+        throw new TypeError("can't access dead object");
+      });
+      Object.defineProperty(first.reader, '_internalReader', { get: retired });
+      retry();
+      expect(retired).not.toHaveBeenCalled();
+
+      Reflect.set(replacement.reader, '_internalReader', replacementInternal);
+      vi.advanceTimersByTime(100);
+      expect(replacement.bodyChildren.some((node) => node.id === 'zotero-vim-mode-indicator')).toBe(
+        true,
+      );
+    } finally {
+      controller.shutdown();
+      timeout.mockRestore();
+      first.session.dispose();
+      replacement.session.dispose();
     }
   });
 
@@ -515,7 +555,7 @@ describe('Reader event lifecycle', () => {
         utils: readerComponentUtils(undefined, (value) => value === deadTarget),
       });
       service._readers = [closed.reader, live.reader];
-      const controller = createReaderController(dependencies);
+      const controller = new ReaderController(dependencies);
       controller.start('zotero-neo@zotero-neo');
       controller.rescan({ Zotero_Tabs: { _tabs: [] } } as unknown as _ZoteroTypes.MainWindow);
       deadTarget =
@@ -551,7 +591,7 @@ describe('Reader event lifecycle', () => {
     const view = second.reader._internalReader!._primaryView!;
     view._onKeyDown = nativeKey;
     service._readers = [first.reader, second.reader];
-    const controller = createReaderController(dependencies);
+    const controller = new ReaderController(dependencies);
     controller.start('zotero-neo@zotero-neo');
     controller.rescan({ Zotero_Tabs: { _tabs: [] } } as unknown as _ZoteroTypes.MainWindow);
     const indicator = first.bodyChildren.find((node) => node.id === 'zotero-vim-mode-indicator')!;
@@ -633,7 +673,7 @@ describe('Reader event lifecycle', () => {
       modules: new BuiltinModuleRuntime(preferences, logger),
       main: noopReaderMainOperations,
     };
-    const controller = createReaderController(dependencies);
+    const controller = new ReaderController(dependencies);
     const window = { Zotero_Tabs: { _tabs: [] } } as unknown as _ZoteroTypes.MainWindow;
 
     controller.start('zotero-neo@zotero-neo');
@@ -667,7 +707,7 @@ describe('Reader event lifecycle', () => {
     Reflect.set(live.reader, '_instanceID', 'live-reader');
     Reflect.set(closed.reader, '_window', live.ownerWindow);
     service._readers = [closed.reader, live.reader];
-    const controller = createReaderController(dependencies);
+    const controller = new ReaderController(dependencies);
     let destroyed = false;
     Object.defineProperty(closedPresentation, '_primarySDTView', {
       get: () => {
@@ -767,7 +807,7 @@ describe('Reader event lifecycle', () => {
       modules: new BuiltinModuleRuntime(preferences, logger),
       main: noopReaderMainOperations,
     };
-    const controller = createReaderController(dependencies);
+    const controller = new ReaderController(dependencies);
     const deactivate = vi.spyOn(ReaderSession.prototype, 'deactivateInteraction');
 
     try {
@@ -1009,7 +1049,7 @@ function createHistorySession(
       selectInLibrary: () => null,
     }),
   );
-  const controller = new ReaderController({
+  const host: ReaderControllerDependencies = {
     preferences,
     logger,
     modules,
@@ -1020,9 +1060,10 @@ function createHistorySession(
       openReaderCollectionPicker,
       openCommandPalette,
     },
-  });
+  };
+  const controller = new ReaderController(host);
   const session = new ReaderSession({
-    controller,
+    host,
     reader,
     firstPdfWindow: pdfWindow,
     bindings: () => bindings,
@@ -3323,6 +3364,28 @@ describe('Reader Main surface operations', () => {
         created.ownerWindow,
         expect.any(Function),
       );
+    } finally {
+      created.session.dispose();
+    }
+  });
+
+  it('never dereferences a retired status root on first render and can show status on a live root', () => {
+    const created = createHistorySession();
+    const ownerDocument = vi.fn(() => {
+      throw new TypeError("can't access dead object");
+    });
+    Object.defineProperty(created.indicator, 'ownerDocument', { get: ownerDocument });
+    Reflect.set(globalThis, 'Components', {
+      utils: readerComponentUtils(created.cloneInto, (value) => value === created.indicator),
+    });
+    const replacement = { ...created.indicator, textContent: '' };
+    try {
+      created.session.focusAndHandle(readerKey('+').event);
+      expect(ownerDocument).not.toHaveBeenCalled();
+
+      created.session.state.indicator = replacement;
+      created.session.focusAndHandle(readerKey('+').event);
+      expect(replacement.textContent).toBe('Zoom unavailable');
     } finally {
       created.session.dispose();
     }

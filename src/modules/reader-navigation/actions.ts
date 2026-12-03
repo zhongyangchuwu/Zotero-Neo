@@ -33,7 +33,7 @@ export interface ReaderNavigationActionPorts {
   readonly clearAnnotation: () => void;
   readonly scrollStep: () => number;
   readonly viewport: (window: PdfWindow) => number;
-  readonly scrollBy: (window: PdfWindow, x: number, y: number, smooth?: boolean) => boolean;
+  readonly scrollBy: (window: PdfWindow, x: number, y: number, smooth?: boolean) => void;
   readonly scrollToPagePosition: (
     window: PdfWindow,
     position: 'top' | 'center' | 'bottom',

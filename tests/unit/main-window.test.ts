@@ -16,7 +16,8 @@ import { LibraryNavigation } from '../../src/modules/library/navigation';
 
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
 import { MainFocusOwnership } from '../../src/main/focus-ownership';
-import { ReaderSession, createReaderController } from '../../src/reader/controller';
+import { ReaderController } from '../../src/reader/controller';
+import { ReaderSession } from '../../src/reader/session';
 import type {
   InternalReaderRuntime,
   PdfWindow,
@@ -2306,7 +2307,7 @@ describe('Reader to Main integration', () => {
     });
 
     const modules = new BuiltinModuleRuntime(preferences, logger);
-    const readerController = createReaderController({
+    const readerController = new ReaderController({
       modules,
       preferences,
       logger,
@@ -2857,13 +2858,11 @@ describe('Reader Show in Library and owner routing', () => {
     const readerBodyCount = second.bodyChildren.length;
 
     const readerSession = new ReaderSession({
-      controller: {
-        dependencies: {
-          modules,
-          preferences: dependencies.preferences,
-          logger,
-          main,
-        },
+      host: {
+        modules,
+        preferences: dependencies.preferences,
+        logger,
+        main,
       },
       reader,
       firstPdfWindow: pdfWindow,
