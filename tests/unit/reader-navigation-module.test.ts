@@ -12,7 +12,7 @@ import {
   type ReaderRuntime,
 } from '../../src/reader/types';
 import type { DocumentRegion } from '../../src/document-analysis/contracts';
-import type { NavigationOutcome, NavigationResult } from '../../src/navigation/types';
+import type { NavigationOutcome, NavigationResult } from '../../src/core/navigation';
 
 import {
   READER_OUTLINE_ACTIONS,

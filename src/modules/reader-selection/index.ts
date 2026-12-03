@@ -1,7 +1,7 @@
 import type { ModuleHost } from '../../core/module-host';
 import type { ReaderSelectionActionDefinition, ReaderSelectionContext } from '../../core/contracts';
 import { CleanupFailure } from '../../core/cleanup';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { PdfWindow, ReaderMode, ReaderRuntime } from '../../reader/types';
 import {
   computeSelectionPosition,

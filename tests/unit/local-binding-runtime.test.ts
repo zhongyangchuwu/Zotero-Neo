@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LocalBindingRuntime } from '../../src/input/local-binding-runtime';
-import type { ActionId } from '../../src/input/actions';
-import type { BindingMap } from '../../src/input/bindings';
+import type { ActionId } from '../../src/core/actions';
+import type { BindingMap } from '../../src/core/binding-types';
 
 function harness(initialBindings: BindingMap) {
   let bindings = initialBindings;

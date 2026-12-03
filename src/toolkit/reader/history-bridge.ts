@@ -1,11 +1,11 @@
 import { readerPresentationViews } from './presentation';
-import type { ReaderJumpLocation, ReaderJumpPosition } from '../../core/contracts';
+import type { ReaderJumpLocation, ReaderJumpPosition } from '../../core/navigation';
 import type {
   HistoryDecision,
   NavigationAttempt,
   NavigationOutcome,
   NavigationPort,
-} from '../../navigation/types';
+} from '../../core/navigation';
 import { cloneIntoWithFunctions, nativeObjectIdentity } from '../../platform/cross-compartment';
 import { ReaderJumpHostAdapter } from './jump-host';
 import type { ReaderRuntime, ReaderViewRuntime as ReaderViewHandle } from './contracts';

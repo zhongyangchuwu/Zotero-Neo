@@ -1,9 +1,10 @@
 import { CleanupFailure, type Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import { reportDiagnosticError, type Logger } from '../../core/logging';
-import { ACTION_LABELS, type ActionId } from '../../input/actions';
-import type { BindingContext, BindingMap } from '../../input/bindings';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import { ACTION_LABELS } from '../../input/action-labels';
+import type { ActionId } from '../../core/actions';
+import type { BindingContext, BindingMap } from '../../core/binding-types';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { nativeReservation, shortcutsForAction } from '../../input/shortcut-catalog';
 import { keyString } from '../../input/keys';
@@ -16,7 +17,7 @@ import {
 import { asElement, isEditableElement } from '../../platform/dom';
 import { createExtensionAbortController } from '../../platform/extension-sources';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { ExtensionsReactCommand, ExtensionsReactModel } from './react-model';
 import { CENTERED_MONOSPACE_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { fuzzyMatchScore } from '../../ui/fuzzy';

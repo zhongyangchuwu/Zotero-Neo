@@ -4,11 +4,11 @@ import { keyString } from '../../input/keys';
 import { CENTERED_MONOSPACE_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { mainItem, mainItemRowForRef } from '../../toolkit/main';
 import type { ItemRef } from '../../core/item-ref';
-import type { NavigationExecution } from '../../navigation/types';
+import type { NavigationExecution } from '../../core/navigation';
 import type { SelectionStore } from './selection-store';
 import type { SelectionPanelRuntime } from './selection-panel-runtime';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { SelectionPanelReactCommand, SelectionPanelReactModel } from './react-model';
 
 interface PanelState {

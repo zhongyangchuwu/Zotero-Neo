@@ -1,5 +1,5 @@
-import type { ActionId } from './actions';
-import type { BindingContext, BindingMap } from './bindings';
+import type { ActionId } from '../core/actions';
+import type { BindingContext, BindingMap } from '../core/binding-types';
 import { actionsForBindingMode } from './binding-capabilities';
 import { keyString } from './keys';
 import { InputRuntime } from './runtime';

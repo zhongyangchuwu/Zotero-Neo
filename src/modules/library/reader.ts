@@ -2,7 +2,7 @@ import type { ItemTargetSet } from '../../core/item-target';
 import type { Logger } from '../../core/logging';
 import type { ModuleHost } from '../../core/module-host';
 import { batchStatus } from '../../i18n/batch-result';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import { copyCitekeys } from '../../operations/citekeys';
 
 export interface ReaderLibraryModule {

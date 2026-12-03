@@ -1,10 +1,10 @@
 import type {
   MainWindow,
   ReaderControllerDependencies,
-  ReaderJumpLocation,
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
 } from '../core/contracts';
+import type { ReaderJumpLocation } from '../core/navigation';
 import { reportDiagnosticError } from '../core/logging';
 import { sameNavigationLocation } from '../navigation/history';
 import type {
@@ -15,7 +15,7 @@ import type {
   NavigationOperation,
   NavigationOutcome,
   NavigationResult,
-} from '../navigation/types';
+} from '../core/navigation';
 import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import type { BuiltinModuleScope } from '../core/module-runtime';
 import {
@@ -33,23 +33,21 @@ import { mountNativeReactView } from '../platform/native-ui';
 import { compositionOwnsKey } from '../input/composition';
 import { advanceInput, inputWouldConsume } from '../input/engine';
 import { InputRuntime, type InputTimerHost } from '../input/runtime';
-import {
-  KEY_GUIDE_CONFIG,
-  keyGuideTimeout,
-  type KeyGuideLanguage,
-} from '../input/key-guide-config';
+import { keyGuideTimeout } from '../input/key-guide-config';
+import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
-import type { BindingMap, BindingContext } from '../input/bindings';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import { t } from '../i18n';
 import {
   READER_NORMAL_ACTIONS,
   isReaderActionForMode,
   type ReaderAction,
 } from './action-capabilities';
-import { ACTION_LABELS, focusDirectionForAction, type ActionId } from '../input/actions';
+import { ACTION_LABELS } from '../input/action-labels';
+import { focusDirectionForAction, type ActionId } from '../core/actions';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
-import type { NativeReactView } from '../ui/react/types';
+import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { ReaderStatusReactModel } from './status-react-model';
 import { ReaderAnnotationNavigationState } from './annotation-navigation-state';
 import {
@@ -116,16 +114,15 @@ import { smoothScrollSpec } from '../modules/reader-navigation/smooth-scroll';
 import {
   COLORS,
   type AnnotationColor,
-  type AnnotationSelectionParams,
   type ItemRuntime,
   type Mark,
   type PdfWindow,
   type ReaderMode,
   type ReaderRuntime,
   type ReaderSessionState,
-  type ReaderTimer,
   type ReaderViewRuntime,
 } from './types';
+import type { AnnotationSelectionParams, ReaderTimer } from '../toolkit/reader';
 
 interface ZoteroRuntime {
   readonly Items: {

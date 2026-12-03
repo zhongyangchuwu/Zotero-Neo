@@ -5,20 +5,16 @@ import {
   KEY_GUIDE_ENABLED_PREFERENCE_KEY,
   KEY_GUIDE_FONT_SIZE_PREFERENCE_KEY,
   KEY_GUIDE_NUMBER_SPECS,
-  bindingsFromPreferences,
   keyGuideConfig,
   normalizeKeyGuideNumber,
 } from '../core/preferences';
-import { ACTION_LABELS, type ActionId } from '../input/actions';
+import { bindingsFromPreferences } from '../input/binding-preferences';
+import { ACTION_LABELS } from '../input/action-labels';
+import type { ActionId } from '../core/actions';
 import { actionsForBindingMode } from '../input/binding-capabilities';
 import { inspectShortcut, type BindingEditTarget } from '../input/binding-editor';
-import {
-  BINDING_CONTEXTS,
-  DEFAULT_BINDINGS,
-  encodeBindingOverrides,
-  parseBindingKey,
-  type BindingMap,
-} from '../input/bindings';
+import { DEFAULT_BINDINGS, encodeBindingOverrides, parseBindingKey } from '../input/bindings';
+import { BINDING_CONTEXTS, type BindingMap } from '../core/binding-types';
 import {
   ACTION_GROUPS,
   contextLabel,

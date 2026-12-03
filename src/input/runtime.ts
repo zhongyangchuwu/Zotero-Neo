@@ -1,4 +1,4 @@
-import type { BindingMap, BindingContext } from './bindings';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import {
   advanceInput,
   backspacePendingInput,

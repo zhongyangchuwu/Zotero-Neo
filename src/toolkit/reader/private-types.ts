@@ -3,8 +3,8 @@ import type {
   ReaderLinkOverlay,
   ReaderLinkPosition,
   ReaderNativeOutlineEntry,
-} from '../../reader/types';
-import type { ReaderRuntime } from './contracts';
+  ReaderRuntime,
+} from './contracts';
 
 /** Native structures are confined to Toolkit; casts preserve the host object's identity. */
 export type NativeReaderRuntime = ReaderRuntime & {

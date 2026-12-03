@@ -2,7 +2,7 @@ import { ZoteroLogger } from '../core/logging';
 import type { KeyGuideEntry } from '../input/key-guide';
 import { formatGuideKey, formatGuidePrefix } from '../input/key-guide';
 import { mountNativeReactView } from '../platform/native-ui';
-import type { NativeReactView } from './react/types';
+import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { KeyGuideReactModel } from './key-guide-react-model';
 import type { ThemeRoot } from './theme';
 

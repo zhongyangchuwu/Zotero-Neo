@@ -1,5 +1,5 @@
 import { CleanupFailure, type Cleanup } from '../../core/cleanup';
-import type { NavigationCause } from '../../navigation/types';
+import type { NavigationCause } from '../../core/navigation';
 import type { MainWindow } from '../../core/contracts';
 import {
   bindCompositionState,
@@ -9,7 +9,7 @@ import {
 import { keyString } from '../../input/keys';
 import { citationKey } from '../../platform/better-bibtex';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { LocalFindReactCommand, LocalFindReactModel } from './local-find-react-model';
 import { LOCAL_FIND_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import {

@@ -1,7 +1,7 @@
 import type { Cleanup } from '../../core/cleanup';
 import type { ItemTargetSet } from '../../core/item-target';
 import type { ModuleHost } from '../../core/module-host';
-import type { BindingContext } from '../../input/bindings';
+import type { BindingContext } from '../../core/binding-types';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import { TagActions, type TagActionHost } from './actions';
 

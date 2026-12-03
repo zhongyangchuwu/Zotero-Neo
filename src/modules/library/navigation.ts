@@ -2,7 +2,7 @@ import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import { t } from '../../i18n';
 import { batchStatus, type BatchOutcome } from '../../i18n/batch-result';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import { openItem } from '../../operations/open-item';
 import { trashItems } from '../../operations/trash-items';
 import {

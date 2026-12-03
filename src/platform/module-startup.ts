@@ -1,6 +1,10 @@
-import { modulePreferenceKey, type ModuleFlags } from '../core/module-runtime';
+import {
+  OPTIONAL_MODULE_DEFAULTS,
+  OPTIONAL_MODULE_IDS,
+  modulePreferenceKey,
+  type ModuleFlags,
+} from '../core/module-catalog';
 import type { PreferenceReader } from '../core/preferences';
-import { OPTIONAL_MODULE_DEFAULTS, OPTIONAL_MODULE_IDS } from '../modules';
 
 const STARTUP_FLAGS = Symbol.for('zotero-neo.startup-module-flags');
 type ModuleStartupHost = typeof Zotero & { readonly [STARTUP_FLAGS]?: string };

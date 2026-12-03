@@ -1,4 +1,4 @@
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 
 export const COLLECTION_MEMBERSHIP_ACTIONS = Object.freeze([
   'addToCollection',

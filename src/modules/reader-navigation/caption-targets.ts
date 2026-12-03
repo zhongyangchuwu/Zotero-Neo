@@ -6,7 +6,7 @@ import {
   documentObjectLocation,
 } from '../../document-analysis/object-groups';
 import type { ReaderLocalLayout } from '../../reader/local-layout';
-import type { ReaderLinkPosition, ReaderNativeOutlineEntry } from '../../reader/types';
+import type { ReaderLinkPosition, ReaderNativeOutlineEntry } from '../../toolkit/reader';
 
 export interface ReaderCaptionTarget extends ReaderNativeOutlineEntry {
   readonly kind: 'figure' | 'table';

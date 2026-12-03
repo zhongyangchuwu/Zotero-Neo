@@ -4,13 +4,9 @@ import {
   createReaderHintsModule,
   type ReaderHintsModuleHost,
 } from '../../src/modules/reader-hints';
-import type { NavigationIntent, NavigationResult } from '../../src/navigation/types';
-import type {
-  PdfWindow,
-  ReaderLinkPosition,
-  ReaderRuntime,
-  ReaderViewRuntime,
-} from '../../src/reader/types';
+import type { NavigationIntent, NavigationResult } from '../../src/core/navigation';
+import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../../src/reader/types';
+import type { ReaderLinkPosition } from '../../src/toolkit/reader';
 import type { ReaderNativeNavigation } from '../../src/toolkit/reader';
 
 const originalComponents = Reflect.get(globalThis, 'Components');

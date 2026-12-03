@@ -2,10 +2,10 @@ import { documentCaptionIdentity } from '../../document-analysis/local-rules';
 import { readerWindow, type ReaderNavigationHost } from '../../toolkit';
 import type { PdfWindow, ReaderRuntime } from '../../reader/types';
 import { outlineEntryKind } from './outline-presentation';
-import type { ReaderNativeOutlineEntry } from '../../reader/types';
+import type { ReaderNativeOutlineEntry } from '../../toolkit/reader';
 import { type ReaderCaptionTarget, type ReaderCaptionTargets } from './caption-targets';
 import type { ReaderNativeNavigation } from '../../toolkit';
-import type { NavigationOutcome } from '../../navigation/types';
+import type { NavigationOutcome } from '../../core/navigation';
 
 interface ReaderNavigationDependencies {
   readonly reader: ReaderRuntime;

@@ -1,6 +1,22 @@
-import type { ReaderJumpLocation } from '../core/contracts';
-import type { ActionId } from '../input/actions';
-import type { ItemRef } from '../core/item-ref';
+import type { ActionId } from './actions';
+import type { ItemRef } from './item-ref';
+
+/** PDF coordinates and view identity, without content-compartment objects. */
+export interface ReaderJumpPosition {
+  readonly primary: boolean;
+  readonly pageIndex: number;
+  readonly top: number;
+  readonly left: number;
+}
+
+/** A tab ID is a hint; attachment identity survives closing and reopening its tab. */
+export interface ReaderJumpLocation {
+  readonly kind: 'reader';
+  readonly tabID: string;
+  readonly libraryID: number;
+  readonly itemID: number;
+  readonly position?: ReaderJumpPosition;
+}
 
 interface TabNavigationLocation {
   readonly kind: 'tab';

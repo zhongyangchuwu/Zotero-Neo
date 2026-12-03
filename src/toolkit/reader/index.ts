@@ -18,6 +18,13 @@ export type {
   ReaderViewRuntime,
   PdfWindow,
   ComputedAnnotationPosition,
+  ReaderTimer,
+  ReaderLinkPosition,
+  ReaderLinkOverlay,
+  ReaderNativeOutlineEntry,
+  Pointer,
+  AnnotationSelectionParams,
+  ReaderEventRuntime,
 } from './contracts';
 export * from './navigation';
 export * from './annotations';

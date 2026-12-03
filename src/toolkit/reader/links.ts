@@ -1,6 +1,10 @@
 import { cloneInto } from '../../platform/cross-compartment';
-import type { ReaderLinkOverlay, ReaderLinkPosition } from '../../reader/types';
-import type { ReaderRuntime, ReaderViewRuntime } from './contracts';
+import type {
+  ReaderLinkOverlay,
+  ReaderLinkPosition,
+  ReaderRuntime,
+  ReaderViewRuntime,
+} from './contracts';
 import type { NativeReaderViewRuntime } from './private-types';
 import { readerWindow } from './host';
 import { visibleWindow } from './visibility';

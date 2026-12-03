@@ -1,5 +1,5 @@
 import type { ModuleHost } from '../../core/module-host';
-import type { FocusDirection } from '../../input/actions';
+import type { FocusDirection } from '../../core/actions';
 import type { PdfWindow } from '../../reader/types';
 import { READER_WORKSPACE_ACTIONS, type ReaderWorkspaceAction } from './reader-actions';
 

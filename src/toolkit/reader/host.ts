@@ -1,6 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
-import type { ReaderEventRuntime } from '../../reader/types';
-import type { ReaderRuntime, ReaderViewRuntime } from './contracts';
+import type { ReaderEventRuntime, ReaderRuntime, ReaderViewRuntime } from './contracts';
 import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
 import { isDeadObject } from '../../platform/cross-compartment';
 import { readerPresentationViews } from './presentation';

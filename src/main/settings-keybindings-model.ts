@@ -1,6 +1,6 @@
 import type { BindingEditTarget } from '../input/binding-editor';
-import type { BindingContext } from '../input/bindings';
-import type { ActionId } from '../input/actions';
+import type { BindingContext } from '../core/binding-types';
+import type { ActionId } from '../core/actions';
 import type {
   ActionGroup,
   NativeShortcutEntry,

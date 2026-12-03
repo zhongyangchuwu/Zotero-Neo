@@ -1,5 +1,3 @@
-import { actionText } from '../i18n';
-
 const ACTION_IDS_LIST = [
   'scrollDown',
   'scrollUp',
@@ -192,17 +190,6 @@ const ACTION_IDS_LIST = [
 export type ActionId = (typeof ACTION_IDS_LIST)[number];
 
 export const ACTION_IDS = Object.freeze(ACTION_IDS_LIST);
-
-type ActionLabel = { readonly en: string; readonly 'zh-CN': string };
-
-export const ACTION_LABELS: Readonly<Record<ActionId, ActionLabel>> = Object.freeze(
-  Object.fromEntries(
-    ACTION_IDS.map((action) => [
-      action,
-      { en: actionText(action, 'en'), 'zh-CN': actionText(action, 'zh-CN') },
-    ]),
-  ) as Record<ActionId, ActionLabel>,
-);
 
 export type FocusDirection = 'left' | 'down' | 'up' | 'right';
 

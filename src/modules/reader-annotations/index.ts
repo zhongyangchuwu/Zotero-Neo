@@ -1,7 +1,7 @@
 import type { ModuleHost } from '../../core/module-host';
 import type { ReaderSelectionActionDefinition } from '../../core/contracts';
-import { ACTION_LABELS } from '../../input/actions';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import { ACTION_LABELS } from '../../input/action-labels';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import { t } from '../../i18n';
 import { batchStatus, type BatchOutcome } from '../../i18n/batch-result';
 import { deleteAnnotation as deleteReaderAnnotation } from '../../operations/delete-annotation';
@@ -24,12 +24,11 @@ import {
   type AnnotationColor,
   type AnnotationDraft,
   type AnnotationRuntime,
-  type AnnotationSelectionParams,
   type ItemRuntime,
   type PdfWindow,
   type ReaderRuntime,
-  type ReaderTimer,
 } from '../../reader/types';
+import type { AnnotationSelectionParams, ReaderTimer } from '../../toolkit/reader';
 import { bindReaderAnnotationActions, type ReaderAnnotationAction } from './actions';
 export type { ReaderAnnotationAction } from './actions';
 

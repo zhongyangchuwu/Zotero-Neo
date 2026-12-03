@@ -2,7 +2,7 @@ import type { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import type { CompositionState } from '../../input/composition';
 import type { PickerItem, PickerScope } from './model';
 import type { PickerCloseReason, PickerConfirm, PickerConfirmMany, PickerProvider } from './types';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { PickerReactModel } from './react-model';
 
 /** Mutable runtime state owned by one active Main-window picker instance. */

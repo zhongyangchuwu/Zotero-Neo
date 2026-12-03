@@ -1,4 +1,4 @@
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 
 export const WORKSETS_SELECT_ACTIONS = Object.freeze([
   'mainSelectDown',

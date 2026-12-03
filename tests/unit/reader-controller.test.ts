@@ -5,7 +5,7 @@ import type {
   ReaderControllerDependencies,
   ReaderMainOperations,
 } from '../../src/core/contracts';
-import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
+import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
 import { createLibraryModule } from '../../src/modules/library';
 import { createNotesModule } from '../../src/modules/notes';
 import { createTagModule } from '../../src/modules/tags';
@@ -14,18 +14,19 @@ import { createExtensionsModule } from '../../src/modules/extensions';
 import { createWorkspaceModule } from '../../src/modules/workspace';
 import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
-import type { NavigationIntent, NavigationPort } from '../../src/navigation/types';
+import type { NavigationIntent, NavigationPort } from '../../src/core/navigation';
 import { ReaderController } from '../../src/reader/controller';
 import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
-import { DEFAULT_BINDINGS, resolveBindings, type BindingMap } from '../../src/input/bindings';
+import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
+import type { AnnotationDraft } from '../../src/reader/types';
 import type {
-  AnnotationDraft,
   ReaderEventRuntime,
   ReaderLinkOverlay,
   ReaderLinkPosition,
   ReaderNativeOutlineEntry,
-} from '../../src/reader/types';
+} from '../../src/toolkit/reader';
 import type {
   InternalReaderRuntime,
   PdfWindow,
@@ -33,7 +34,7 @@ import type {
   ReaderRuntime,
   ReaderViewRuntime,
 } from '../fixtures/reader-native-types';
-import { KEY_GUIDE_CONFIG } from '../../src/input/key-guide-config';
+import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import type * as NativeUI from '../../src/platform/native-ui';
 
 // The Reader harness uses a lightweight PDF document, not Gecko's script loader.
@@ -196,7 +197,7 @@ function createReaderRegistryHarness(
   const dependencies: ReaderControllerDependencies = {
     preferences,
     logger,
-    modules: new BuiltinModuleRuntime(preferences, logger),
+    modules: createBuiltinModuleRuntime(preferences, logger),
     main: noopReaderMainOperations,
   };
   return { service, dependencies };
@@ -670,7 +671,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: new BuiltinModuleRuntime(preferences, logger),
+      modules: createBuiltinModuleRuntime(preferences, logger),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -804,7 +805,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: new BuiltinModuleRuntime(preferences, logger),
+      modules: createBuiltinModuleRuntime(preferences, logger),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -972,7 +973,7 @@ function createHistorySession(
     debug: (message: string) => debug.push(message),
     diagnostic: (message: string) => diagnostics.push(message),
   };
-  const modules = new BuiltinModuleRuntime(preferences, logger);
+  const modules = createBuiltinModuleRuntime(preferences, logger);
   const mainScope = modules.createScope('main', ownerWindow, () => true);
   const unavailable = (): never => {
     throw new Error('Unexpected Main fixture operation');

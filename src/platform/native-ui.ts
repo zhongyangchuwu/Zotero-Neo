@@ -5,7 +5,7 @@ import type {
   NativeReactViewOptions,
   NativeUIRuntime,
   ReactView,
-} from '../ui/react/types';
+} from './native-ui-contracts';
 import { cloneInto, isDeadObject, nativeObjectIdentity } from './cross-compartment';
 
 const CONTENT_URI = 'chrome://zotero-neo-ui/content/';

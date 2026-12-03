@@ -7,7 +7,7 @@ import type { ModuleHost } from '../../core/module-host';
 import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
 import type { MainItemDecorationProjection } from '../../main/item-state-decoration';
 import type { InteractionAppearanceSource } from '../../main/interaction-appearance';
-import type { NavigationExecution } from '../../navigation/types';
+import type { NavigationExecution } from '../../core/navigation';
 import { MainItemSelect } from './item-select';
 import { SelectionPanel } from './selection-panel';
 import { SelectionPanelRuntime } from './selection-panel-runtime';

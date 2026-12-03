@@ -13,7 +13,7 @@ import type {
   NavigationResult,
   NavigationToken,
   NativeNavigationReceipt,
-} from './types';
+} from '../core/navigation';
 
 interface NavigationCoordinatorHost {
   capture(

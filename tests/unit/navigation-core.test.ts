@@ -1,8 +1,8 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-import type { ReaderJumpLocation } from '../../src/core/contracts';
-import type { ActionId } from '../../src/input/actions';
+import type { ReaderJumpLocation } from '../../src/core/navigation';
+import type { ActionId } from '../../src/core/actions';
 import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
 import { resolveHistoryPolicy } from '../../src/navigation/history-policy';
@@ -11,7 +11,7 @@ import type {
   NavigationIntent,
   NavigationLocation,
   NavigationOutcome,
-} from '../../src/navigation/types';
+} from '../../src/core/navigation';
 
 function tab(tabID: string): NavigationLocation {
   return { kind: 'tab', tabID };

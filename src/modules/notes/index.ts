@@ -4,7 +4,7 @@ import type { Logger } from '../../core/logging';
 import { ModuleHost } from '../../core/module-host';
 import type { AppLanguage } from '../../i18n';
 import type { PickerOpenOptions } from '../../main/picker/types';
-import type { NavigationResult, NavigationSurface } from '../../navigation/types';
+import type { NavigationResult, NavigationSurface } from '../../core/navigation';
 import { openMainNote } from '../../toolkit/main';
 import { createNotesProvider } from './provider';
 

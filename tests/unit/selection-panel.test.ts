@@ -4,7 +4,7 @@ import type { MainWindow } from '../../src/core/contracts';
 import { SelectionPanel, selectionPanelEntries } from '../../src/modules/worksets/selection-panel';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import { SelectionPanelRuntime } from '../../src/modules/worksets/selection-panel-runtime';
-import type { NavigationExecution } from '../../src/navigation/types';
+import type { NavigationExecution } from '../../src/core/navigation';
 import type { SelectionPanelReactModel } from '../../src/modules/worksets/react-model';
 
 const bridge = vi.hoisted(() => ({

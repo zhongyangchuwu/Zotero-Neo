@@ -5,7 +5,7 @@ import {
   type ScrollMode,
   type SmoothScrollConfig,
 } from '../../core/preferences';
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 import { isDeadObject } from '../../platform/cross-compartment';
 import type { PdfWindow } from '../../reader/types';
 

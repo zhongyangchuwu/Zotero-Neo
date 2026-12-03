@@ -1,5 +1,6 @@
 import { showItemInLibrary, type ShowInLibraryHost } from '../operations/show-in-library';
-import type { MainWindow, ReaderControllerApi, ReaderJumpLocation } from '../core/contracts';
+import type { MainWindow, ReaderControllerApi } from '../core/contracts';
+import type { ReaderJumpLocation } from '../core/navigation';
 import type { Logger } from '../core/logging';
 import { NavigationCoordinator } from '../navigation/coordinator';
 import type {
@@ -10,7 +11,7 @@ import type {
   NavigationOperation,
   NavigationOutcome,
   NavigationPort,
-} from '../navigation/types';
+} from '../core/navigation';
 import type { MainPanel, MainWindowSession } from './session';
 import {
   currentMainItemCursorRef,

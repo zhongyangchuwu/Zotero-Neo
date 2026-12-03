@@ -20,7 +20,7 @@ import {
   type PdfWindow,
   type ReaderRuntime,
 } from '../../src/reader/types';
-import type { KeyGuideLanguage } from '../../src/input/key-guide-config';
+import type { KeyGuideLanguage } from '../../src/core/key-guide';
 
 function annotationFixture(language: KeyGuideLanguage = 'en') {
   let revision = 0;

@@ -1,7 +1,7 @@
 import { t } from '../../../i18n';
 import { React } from '../runtime';
 import { createReactView } from '../view';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import type {
   SelectionActionsReactCommand,
   SelectionActionsReactModel,

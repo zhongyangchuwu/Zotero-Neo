@@ -1,9 +1,10 @@
 import { readerPresentationView } from './presentation';
-import type { MainWindow, ReaderJumpLocation, ReaderJumpPosition } from '../../core/contracts';
+import type { MainWindow } from '../../core/contracts';
+import type { ReaderJumpLocation, ReaderJumpPosition } from '../../core/navigation';
 import { cloneInto } from '../../platform/cross-compartment';
-import type { ItemRuntime, ReaderTimer } from '../../reader/types';
 import type {
   ReaderRuntime as ReaderHandle,
+  ReaderTimer,
   ReaderViewRuntime as ReaderViewHandle,
 } from './contracts';
 import type {
@@ -31,7 +32,11 @@ type ReaderWindowRuntime = MainWindow & {
   focus?(): void;
 };
 
-interface ReaderAttachmentRuntime extends ItemRuntime {
+interface ReaderAttachmentRuntime {
+  readonly id?: number;
+  readonly libraryID?: number;
+  readonly parentItemID?: number;
+  readonly parentID?: number;
   readonly deleted?: boolean;
   readonly isInTrash?: () => boolean;
   isAttachment?(): boolean;

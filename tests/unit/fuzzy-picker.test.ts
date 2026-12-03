@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isActionId, type ActionId } from '../../src/input/actions';
-import { DEFAULT_BINDINGS, resolveBindings, type BindingMap } from '../../src/input/bindings';
+import { isActionId, type ActionId } from '../../src/core/actions';
+import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { MAIN_EXECUTABLE_ACTIONS } from '../../src/main/action-capabilities';
 import { READER_NORMAL_ACTIONS } from '../../src/reader/action-capabilities';
 import type { CommandPaletteContext, MainWindow } from '../../src/core/contracts';

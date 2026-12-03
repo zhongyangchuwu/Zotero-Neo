@@ -1,7 +1,7 @@
 import { CleanupFailure } from '../../core/cleanup';
 import { readerReadingMode } from './presentation';
 import { isDeadObject } from '../../platform/cross-compartment';
-import type { Pointer } from '../../reader/types';
+import type { Pointer } from './contracts';
 import { readerTextNodeAllowed } from './text-admission';
 
 export interface ReaderTextRect {

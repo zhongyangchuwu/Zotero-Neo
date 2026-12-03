@@ -13,10 +13,10 @@ import type {
   NavigationOperation,
   NavigationPort,
   NavigationSurface,
-} from '../navigation/types';
+} from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
 import { t, type TranslationKey } from '../i18n';
-import { focusDirectionForAction, isActionId, type ActionId } from '../input/actions';
+import { focusDirectionForAction, isActionId, type ActionId } from '../core/actions';
 import {
   MAIN_EXECUTABLE_ACTIONS,
   MAIN_NORMAL_ACTIONS,
@@ -25,19 +25,12 @@ import {
   type MainExecutableAction,
 } from './action-capabilities';
 import { keyGuideConfig, neoCommandLanguage, pickerMouseEnabled } from '../core/preferences';
-import {
-  bindingsForMode,
-  resolveBindings,
-  type BindingMap,
-  type BindingContext,
-} from '../input/bindings';
+import { bindingsForMode, resolveBindings } from '../input/bindings';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import { compositionOwnsKey } from '../input/composition';
 import { actionsForBindingMode } from '../input/binding-capabilities';
-import {
-  KEY_GUIDE_CONFIG,
-  keyGuideTimeout,
-  type KeyGuideLanguage,
-} from '../input/key-guide-config';
+import { keyGuideTimeout } from '../input/key-guide-config';
+import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
 import { isDeadObject } from '../platform/cross-compartment';
 import { asElement, isEditableElement } from '../platform/dom';

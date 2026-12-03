@@ -83,29 +83,7 @@ export const legacyAllowlist = {
   // 2. Private properties and dead-wrapper checks.
   internals: {},
   // 3. Upward imports, including type imports.
-  layers: {
-    'src/core/contracts.ts': ['f7eb55df334937b4', 'b0c5bd6d61a559fd', 'cf1e05db6dacc4a8'],
-    'src/core/module-host.ts': ['f7eb55df334937b4', '52ac7f31a7e08d49'],
-    'src/core/module-runtime.ts': [
-      'f7eb55df334937b4',
-      '8ff3b680f86cc4b1',
-      '1219718ca1559b6a',
-      '27b6fd3bf309ba6c',
-    ],
-    'src/core/preferences.ts': ['5fd200d37d9d9a0a', '8300d2acd64d880d'],
-    'src/platform/module-startup.ts': ['11a0da111f4c087a'],
-    'src/platform/native-ui.ts': ['20b531200b08693f'],
-    'src/toolkit/reader/host.ts': ['c0b3c4d439c83d26'],
-    'src/toolkit/reader/jump-host.ts': ['82eb3c13486aae17'],
-    'src/toolkit/reader/links.ts': ['485264911ad0d2dd'],
-    'src/toolkit/reader/marks.ts': ['dfd9f449d83c2012'],
-    'src/toolkit/reader/navigation.ts': ['9afe3e3ef94897e4'],
-    'src/toolkit/reader/outline-follow.ts': ['719763347577758c'],
-    'src/toolkit/reader/private-types.ts': ['062929e08f0a598a'],
-    'src/toolkit/reader/reading-text.ts': ['cd6ee880dc8af0ab'],
-    'src/toolkit/reader/sidebar.ts': ['719763347577758c'],
-    'src/toolkit/reader/text-source.ts': ['9948c2dfcc2e4fd8'],
-  },
+  layers: {},
   // 4. Casts to any and @ts-ignore.
   types: {},
 };

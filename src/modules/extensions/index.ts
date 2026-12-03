@@ -2,8 +2,8 @@ import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import type { ModuleHost } from '../../core/module-host';
-import type { BindingMap } from '../../input/bindings';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { BindingMap } from '../../core/binding-types';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import { PluginManagerPanel } from './panel';
 import { PluginManagerRuntime } from './runtime';
 

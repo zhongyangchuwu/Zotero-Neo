@@ -1,13 +1,9 @@
 import { t } from '../i18n';
-import { ACTION_LABELS, type ActionId } from './actions';
+import { ACTION_LABELS } from './action-labels';
+import type { ActionId } from '../core/actions';
 import { actionsForBindingMode } from './binding-capabilities';
-import {
-  BINDING_CONTEXTS,
-  DEFAULT_BINDINGS,
-  parseBindingKey,
-  type BindingContext,
-  type BindingMap,
-} from './bindings';
+import { DEFAULT_BINDINGS, parseBindingKey } from './bindings';
+import { BINDING_CONTEXTS, type BindingContext, type BindingMap } from '../core/binding-types';
 import { bindingSequenceTokens } from './key-sequence';
 
 type ShortcutLanguage = 'en' | 'zh-CN';

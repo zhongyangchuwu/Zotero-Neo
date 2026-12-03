@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReaderNativeSidebar } from '../../src/modules/reader-navigation/native-sidebar';
 import { ReaderMarks } from '../../src/modules/reader-navigation/marks';
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
-import { DEFAULT_BINDINGS, resolveBindings, type BindingMap } from '../../src/input/bindings';
+import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { ModuleHost } from '../../src/core/module-host';
-import type { PdfWindow, ReaderNativeOutlineEntry, ReaderRuntime } from '../../src/reader/types';
+import type { PdfWindow, ReaderRuntime } from '../../src/reader/types';
+import type { ReaderNativeOutlineEntry } from '../../src/toolkit/reader';
 
 const nativeMount = vi.hoisted(() => ({ deferred: false, pending: [] as (() => void)[] }));
 

@@ -1,7 +1,7 @@
 import { React } from '../runtime';
 import { createReactView } from '../view';
 import { Button, Field, Kbd, Status } from '../components';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import type {
   SettingsFormCommand,
   SettingsFormField,

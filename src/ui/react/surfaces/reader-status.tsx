@@ -2,7 +2,7 @@ import type { ReaderStatusReactModel } from '../../../reader/status-react-model'
 import { THEME_VARS } from '../../theme';
 import { React } from '../runtime';
 import { createReactView } from '../view';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 
 export const READER_STATUS_REACT_CSS = `
 .neo-reader-status { position:fixed; bottom:10px; right:14px; z-index:9999; padding:4px 8px; border:1px solid ${THEME_VARS.border}; border-radius:var(--neo-radius-small); box-shadow:var(--neo-shadow); font:12px var(--neo-font-mono); pointer-events:none; }

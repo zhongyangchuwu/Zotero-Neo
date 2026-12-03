@@ -9,8 +9,8 @@ import {
 } from '../reader/action-capabilities';
 import { PICKER_INPUT_ACTIONS, PICKER_LIST_ACTIONS } from '../main/picker/action-capabilities';
 import { PLUGINS_INPUT_ACTIONS, PLUGINS_LIST_ACTIONS } from '../modules/extensions/capabilities';
-import type { BindingContext } from './bindings';
-import type { ActionId } from './actions';
+import type { BindingContext } from '../core/binding-types';
+import type { ActionId } from '../core/actions';
 
 /** Returns the executor-owned ActionId set available for a configurable interaction mode. */
 export function actionsForBindingMode(mode: BindingContext): readonly ActionId[] {

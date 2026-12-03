@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MainWindow, MainWindowControllerDependencies } from '../../src/core/contracts';
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
-import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
+import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
 
 vi.mock('../../src/platform/native-ui', () => ({
   mountNativeReactView: () => ({
@@ -15,7 +15,7 @@ vi.mock('../../src/platform/native-ui', () => ({
 function createController(dependencies: Omit<MainWindowControllerDependencies, 'modules'>) {
   return composeMainWindowController({
     ...dependencies,
-    modules: new BuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
+    modules: createBuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
   });
 }
 

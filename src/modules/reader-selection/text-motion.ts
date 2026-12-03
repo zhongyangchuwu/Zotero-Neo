@@ -1,5 +1,6 @@
 import { readerReadingMode, readerTextSpans } from '../../toolkit/reader';
-import type { PdfWindow, Pointer } from '../../reader/types';
+import type { PdfWindow } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 
 interface RectLike {
   readonly left: number;

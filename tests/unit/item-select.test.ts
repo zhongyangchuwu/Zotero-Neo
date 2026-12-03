@@ -9,7 +9,7 @@ import {
 } from '../../src/main/interaction-appearance';
 import type { PreferenceReader } from '../../src/core/preferences';
 import type { MainStatusReactModel } from '../../src/modules/worksets/status-react-model';
-import type { NativeReactViewOptions } from '../../src/ui/react/types';
+import type { NativeReactViewOptions } from '../../src/platform/native-ui-contracts';
 
 vi.mock('../../src/platform/native-ui', () => ({
   mountNativeReactView(options: NativeReactViewOptions<MainStatusReactModel, never>) {

@@ -6,8 +6,7 @@ import {
   nativeObjectIdentity,
 } from '../../platform/cross-compartment';
 import { asElement, asKeyboardEvent } from '../../platform/dom';
-import type { ReaderNativeOutlineEntry } from '../../reader/types';
-import type { ReaderRuntime } from './contracts';
+import type { ReaderNativeOutlineEntry, ReaderRuntime } from './contracts';
 import { readerIsClosed, readerOwnerWindow, readerWindow } from './host';
 import { outlineReadingPosition } from './outline-follow-position';
 import { readerPresentationView } from './presentation';

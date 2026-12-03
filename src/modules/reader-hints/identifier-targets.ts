@@ -6,7 +6,8 @@ import {
   type ReaderViewRuntime,
 } from '../../toolkit/reader';
 import type { ReaderHintTarget } from './target-hints';
-import type { PdfWindow, ReaderLinkOverlay } from '../../reader/types';
+import type { PdfWindow } from '../../reader/types';
+import type { ReaderLinkOverlay } from '../../toolkit/reader';
 
 export type IdentifierTarget =
   | { readonly kind: 'native'; readonly overlay: ReaderLinkOverlay }

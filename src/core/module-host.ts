@@ -1,7 +1,7 @@
 import { CleanupFailure, CleanupScope, type Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
-import type { ActionId } from '../input/actions';
-import type { BindingContext } from '../input/bindings';
+import type { ActionId } from './actions';
+import type { BindingContext } from './binding-types';
 
 /** A module owns this child lifetime, never the containing window or another module. */
 export interface ModuleScope {

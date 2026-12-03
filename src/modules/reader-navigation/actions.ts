@@ -1,11 +1,11 @@
 import type { ModuleHost, ModuleScope } from '../../core/module-host';
 import { t } from '../../i18n';
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 import type {
   NavigationExecution,
   NavigationIntent,
   NavigationOutcome,
-} from '../../navigation/types';
+} from '../../core/navigation';
 import type { ItemRuntime, PdfWindow, ReaderRuntime } from '../../reader/types';
 import {
   readerLoadedAnnotationIDs,

@@ -1,6 +1,6 @@
 import type { MainStatusReactModel } from '../../../modules/worksets/status-react-model';
 import { React } from '../runtime';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import { createReactView } from '../view';
 
 export const MAIN_STATUS_REACT_CSS = `

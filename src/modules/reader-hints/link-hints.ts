@@ -19,14 +19,9 @@ import type {
   NavigationExecution,
   NavigationIntent,
   NavigationResult,
-} from '../../navigation/types';
-import type {
-  PdfWindow,
-  ReaderLinkPosition,
-  ReaderRuntime,
-  ReaderTimer,
-  ReaderViewRuntime,
-} from '../../reader/types';
+} from '../../core/navigation';
+import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../../reader/types';
+import type { ReaderLinkPosition, ReaderTimer } from '../../toolkit/reader';
 
 export interface ReaderLinkHintsHost {
   readonly reader: ReaderRuntime;

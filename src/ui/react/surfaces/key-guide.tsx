@@ -1,6 +1,6 @@
 import type { KeyGuideReactModel } from '../../key-guide-react-model';
 import { React } from '../runtime';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import { createReactView } from '../view';
 
 export const KEY_GUIDE_REACT_CSS = `

@@ -1,5 +1,5 @@
 import { React } from '../runtime';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import { createReactView } from '../view';
 import type {
   LocalFindReactCommand,

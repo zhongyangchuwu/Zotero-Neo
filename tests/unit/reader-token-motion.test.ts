@@ -7,7 +7,7 @@ import {
   tokenTextNeighborhood,
 } from '../../src/modules/reader-selection/token-motion';
 import type { ReaderTextSpan } from '../../src/toolkit/reader';
-import type { Pointer } from '../../src/reader/types';
+import type { Pointer } from '../../src/toolkit/reader';
 
 function fixture(value: string) {
   const node = { nodeType: 3, data: value, length: value.length } as Text;

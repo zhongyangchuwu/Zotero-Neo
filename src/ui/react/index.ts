@@ -27,7 +27,7 @@ import type { MainStatusReactModel } from '../../modules/worksets/status-react-m
 import { mountReaderStatusReactView, READER_STATUS_REACT_CSS } from './surfaces/reader-status';
 import type { ReaderStatusReactModel } from '../../reader/status-react-model';
 import { NATIVE_UI_CSS } from './styles';
-import type { NativeUIRuntime, ReactView } from './types';
+import type { NativeUIRuntime, ReactView } from '../../platform/native-ui-contracts';
 import { NEO_CUSTOM_STYLE_ID } from '../appearance-styles';
 
 let stylesheet: HTMLElement | null = null;
