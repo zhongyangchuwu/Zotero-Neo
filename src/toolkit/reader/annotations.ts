@@ -6,6 +6,38 @@ import type { ReaderNativeNavigation } from './history-bridge';
 import { readerPresentationView } from './presentation';
 import { visibleElement } from './visibility';
 
+interface ReaderAnnotationDraft {
+  readonly type: 'highlight' | 'underline';
+  readonly color: string;
+  readonly text: string;
+  readonly position?: unknown;
+  readonly sortIndex?: string;
+  readonly pageLabel?: string;
+}
+
+/** Persist one resolved attachment annotation and return its native key. */
+export async function saveReaderAnnotation(
+  libraryID: number,
+  attachmentID: number,
+  draft: ReaderAnnotationDraft,
+): Promise<string> {
+  const item = new Zotero.Item('annotation');
+  item.libraryID = libraryID;
+  item.parentID = attachmentID;
+  item.annotationType = draft.type;
+  item.annotationColor = draft.color;
+  item.annotationText = draft.text;
+  item.annotationComment = '';
+  item.annotationIsExternal = false;
+  if (draft.sortIndex) item.annotationSortIndex = draft.sortIndex;
+  if (draft.pageLabel) item.annotationPageLabel = draft.pageLabel;
+  if (draft.position)
+    item.annotationPosition =
+      typeof draft.position === 'string' ? draft.position : JSON.stringify(draft.position);
+  await item.saveTx();
+  return item.key;
+}
+
 export function selectedAnnotationIDs(reader: ReaderRuntime): readonly string[] {
   return (reader as NativeReaderRuntime)._internalReader?._state?.selectedAnnotationIDs ?? [];
 }

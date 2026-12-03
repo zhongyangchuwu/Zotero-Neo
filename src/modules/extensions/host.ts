@@ -1,3 +1,4 @@
+import { zoteroLocale } from '../../platform/zotero-app';
 import {
   mainInstalledPlugins,
   setMainPluginEnabled,
@@ -77,7 +78,8 @@ export async function installedPlugins(): Promise<InstalledPlugin[]> {
     canUninstall: plugin.id !== ZOTERO_NEO_PLUGIN_ID && plugin.canUninstall,
     ...pluginInfoLinks(plugin.homepageURL),
   }));
-  return entries.sort((left, right) => left.name.localeCompare(right.name, Zotero.locale));
+  const locale = zoteroLocale() || undefined;
+  return entries.sort((left, right) => left.name.localeCompare(right.name, locale));
 }
 
 export async function setPluginEnabled(pluginID: string, enabled: boolean): Promise<void> {

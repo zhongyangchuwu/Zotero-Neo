@@ -20,7 +20,7 @@ import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
 import type { BindingMap } from '../../src/core/binding-types';
-import type { AnnotationDraft } from '../../src/reader/types';
+import type { AnnotationRuntime } from '../../src/reader/types';
 import type {
   ReaderEventRuntime,
   ReaderLinkOverlay,
@@ -1114,6 +1114,12 @@ function pdfOverlayNodes({
   bodyChildren: readonly HTMLElement[];
 }): HTMLElement[] {
   return bodyChildren.flatMap((node) => [node, ...Array.from(node.children)] as HTMLElement[]);
+}
+
+interface AnnotationDraft extends AnnotationRuntime {
+  libraryID: number;
+  parentID: number;
+  annotationIsExternal: boolean;
 }
 
 function configureAnnotationPersistence(

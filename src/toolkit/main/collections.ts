@@ -62,6 +62,12 @@ export function mainLibraryWritable(libraryID: number): boolean {
   );
 }
 
+/** Native instance identity for confirmation revalidation, not a collection snapshot. */
+export function mainCollectionIdentity(collectionID: number): object | undefined {
+  const collection = Zotero.Collections.get(collectionID);
+  return collection === false ? undefined : collection;
+}
+
 export function mainCollectionRef(collectionID: number): MainCollectionRef | undefined {
   const collection = Zotero.Collections.get(collectionID);
   if (!collection || collection.deleted) return undefined;
@@ -127,6 +133,11 @@ export function mainCollectionLibrary(window: MainWindow): MainCollectionLibrary
   const library = Zotero.Libraries.get(libraryID);
   if (!library || library.libraryType === 'feed') return undefined;
   return { libraryID, name: library.name, editable: mainLibraryWritable(libraryID) };
+}
+
+export function mainCollectionLibraryName(libraryID: number): string | undefined {
+  const library = Zotero.Libraries.get(libraryID);
+  return library ? library.name : undefined;
 }
 
 /** Native modal prompt; cancellation does not mutate or navigate. */

@@ -9,3 +9,7 @@ export function zoteroVersion(): string {
 export function zoteroMainWindow(): Window | undefined {
   return Zotero.getMainWindow();
 }
+
+export function zoteroUserLibraryID(): number {
+  return Zotero.Libraries.userLibraryID;
+}
