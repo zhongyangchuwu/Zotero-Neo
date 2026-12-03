@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { MainWindow } from '../../src/core/contracts';
-import type { NavigationCause } from '../../src/core/navigation';
-import { MainLocalFind, findVisibleMainItemRow } from '../../src/modules/library/local-find';
+import {
+  MainLocalFind,
+  findVisibleMainItemRow,
+  type LocalFindCause,
+} from '../../src/modules/library/local-find';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 
 vi.mock('../../src/platform/native-ui', () => ({
@@ -127,11 +130,11 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[], i
   }
 
   const statuses: string[] = [];
-  const causes: NavigationCause[] = [];
+  const causes: LocalFindCause[] = [];
   const ports = {
     window,
     status: (text: string) => statuses.push(text),
-    navigate: (cause: NavigationCause, move: () => boolean) => {
+    navigate: (cause: LocalFindCause, move: () => boolean) => {
       causes.push(cause);
       move();
     },

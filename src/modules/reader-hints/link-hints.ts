@@ -213,12 +213,11 @@ export class ReaderLinkHints {
 
   #intent(path: 'internal-link' | 'external-link', invocation: number): NavigationIntent {
     return {
-      cause: { kind: 'action', action: 'followLink' },
+      kind: 'action',
+      action: 'followLink',
       surface: 'reader',
-      context: {
-        readerPath: path,
-        isCurrent: () => this.#activationIsCurrent(invocation),
-      },
+      readerPath: path,
+      isCurrent: () => this.#activationIsCurrent(invocation),
     };
   }
 

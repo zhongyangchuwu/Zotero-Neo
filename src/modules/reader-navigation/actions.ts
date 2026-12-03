@@ -64,21 +64,14 @@ export function bindReaderNavigationActions(
   language: () => string,
 ): (action: ReaderNavigationAction, window: PdfWindow, count: number) => boolean {
   const handlers = new Map<ReaderNavigationAction, (request: Request) => boolean>();
+  const isCurrent = () => scope.isCurrent();
   for (const action of READER_NAVIGATION_ACTIONS) {
     handlers.set(
       action,
       host.bind<Request>(scope, 'reader-normal', action, ({ window, count }) => {
         const number = Math.max(1, count || 1);
-        const intent = (
-          readerPath: NonNullable<NavigationIntent['context']>['readerPath'],
-          isCurrent = () => scope.isCurrent(),
-        ): NavigationIntent => ({
-          cause: { kind: 'action', action },
-          surface: 'reader',
-          context: { readerPath, isCurrent },
-        });
-        const motion = (scroll: () => boolean): void => {
-          ports.executeNavigation(window, intent('scroll'), () => scroll(), {
+        const motion = (intent: NavigationIntent, scroll: () => boolean): void => {
+          ports.executeNavigation(window, intent, () => scroll(), {
             admission: 'motion',
             onUnavailable: scroll,
           });
@@ -100,7 +93,7 @@ export function bindReaderNavigationActions(
             const amount = ports.scrollStep() * number;
             const x = action === 'scrollLeft' ? -amount : action === 'scrollRight' ? amount : 0;
             const y = action === 'scrollUp' ? -amount : action === 'scrollDown' ? amount : 0;
-            motion(() => {
+            motion({ kind: 'action', action, surface: 'reader', isCurrent }, () => {
               ports.clearAnnotation();
               ports.scrollBy(window, x, y);
               return true;
@@ -113,7 +106,7 @@ export function bindReaderNavigationActions(
           case 'fullPageUp': {
             const direction = action.endsWith('Up') ? -1 : 1;
             const factor = action.startsWith('half') ? 0.5 : 1;
-            motion(() => {
+            motion({ kind: 'action', action, surface: 'reader', isCurrent }, () => {
               ports.clearAnnotation();
               ports.scrollBy(window, 0, direction * factor * ports.viewport(window) * number, true);
               return true;
@@ -123,7 +116,7 @@ export function bindReaderNavigationActions(
           case 'scrollTop':
           case 'scrollCenter':
           case 'scrollBottom':
-            motion(() =>
+            motion({ kind: 'action', action, surface: 'reader', isCurrent }, () =>
               ports.scrollToPagePosition(
                 window,
                 action === 'scrollTop' ? 'top' : action === 'scrollCenter' ? 'center' : 'bottom',
@@ -136,7 +129,7 @@ export function bindReaderNavigationActions(
             const navigate = (): void => navigation.navigatePage(direction, window);
             ports.executeNavigation(
               window,
-              intent('page-step'),
+              { kind: 'action', action, surface: 'reader', isCurrent },
               (native) => navigation.navigatePage(direction, window, native),
               { admission: 'motion', onUnavailable: navigate },
             );
@@ -149,7 +142,13 @@ export function bindReaderNavigationActions(
             const navigate = (): void => navigation.navigateBoundary(count, last, window);
             ports.executeNavigation(
               window,
-              intent(supported ? 'explicit-page' : 'fallback-scroll'),
+              {
+                kind: 'action',
+                action,
+                surface: 'reader',
+                readerPath: supported ? 'explicit-page' : 'fallback-scroll',
+                isCurrent,
+              },
               (native) => navigation.navigateBoundary(count, last, window, native),
               { admission: supported ? 'replace' : 'motion', onUnavailable: navigate },
             );
@@ -177,7 +176,7 @@ export function bindReaderNavigationActions(
             };
             ports.executeNavigation(
               window,
-              intent('search'),
+              { kind: 'action', action, surface: 'reader', isCurrent },
               (native) => navigation.find(next, window, native),
               { onUnavailable: find },
             );
@@ -297,8 +296,10 @@ export function bindReaderNavigationActions(
               );
             };
             try {
-              execution = ports.executeNavigation(window, intent('annotation', current), (native) =>
-                selectReaderAnnotation(ports.reader, target.key, native),
+              execution = ports.executeNavigation(
+                window,
+                { kind: 'action', action, surface: 'reader', isCurrent: current },
+                (native) => selectReaderAnnotation(ports.reader, target.key, native),
               );
             } catch (error) {
               finish({ kind: 'failed', error });

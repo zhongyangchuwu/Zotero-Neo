@@ -2125,6 +2125,8 @@ function navigationHistoryPort() {
   const coordinator = new NavigationCoordinator(history, {
     capture: (operation) => operation.capture?.() ?? null,
     isCurrent: () => true,
+    onError: vi.fn(),
+    onTraversalCommitted: vi.fn(),
   });
   const navigation = coordinator.port();
   const port: NavigationPort = {
@@ -2132,7 +2134,7 @@ function navigationHistoryPort() {
       intents.push(intent);
       return navigation.execute(intent, operation);
     },
-    observeNative: (receipt) => navigation.observeNative(receipt),
+    observeNativeHard: (receipt) => navigation.observeNativeHard(receipt),
   };
   return { history, intents, port };
 }
@@ -4936,10 +4938,10 @@ describe('reader split shortcuts', () => {
 describe('Reader category history execution', () => {
   it('executes a first-use figure command through the live native loader and keeps its native hard history observation', async () => {
     const execution = navigationHistoryPort();
-    const observeNative = vi.fn((receipt: Parameters<NavigationPort['observeNative']>[0]) =>
-      execution.port.observeNative(receipt),
+    const observeNativeHard = vi.fn((receipt: Parameters<NavigationPort['observeNativeHard']>[0]) =>
+      execution.port.observeNativeHard(receipt),
     );
-    const port: NavigationPort = { ...execution.port, observeNative };
+    const port: NavigationPort = { ...execution.port, observeNativeHard };
     const created = createUnstartedHistorySession({}, { navigationForReader: () => port });
     const native = attachNativeReaderHistory(created);
     const state = {
@@ -4966,14 +4968,14 @@ describe('Reader category history execution', () => {
     try {
       created.session.start();
       for (const key of [']', 'f']) created.session.focusAndHandle(readerKey(key).event);
-      await vi.waitFor(() => expect(observeNative).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(observeNativeHard).toHaveBeenCalledOnce());
       expect(navigate).toHaveBeenCalledExactlyOnceWith(
         { position },
         { block: 'start', behavior: 'instant' },
       );
       expect(state.sidebarOpen).toBe(false);
       expect(state.sidebarView).toBe('annotations');
-      expect(observeNative).toHaveBeenCalledOnce();
+      expect(observeNativeHard).toHaveBeenCalledOnce();
       expect(execution.history.locations).toHaveLength(2);
       expect(execution.intents).toEqual([]);
     } finally {
@@ -5086,9 +5088,9 @@ describe('Reader mark history execution', () => {
 
     expect(execution.intents).toHaveLength(1);
     expect(execution.intents[0]).toMatchObject({
-      cause: { kind: 'event', event: 'reader-mark.jump' },
+      kind: 'event',
+      event: 'reader-mark.jump',
       surface: 'reader',
-      context: { readerPath: 'mark' },
     });
     expect(
       execution.history.locations.map((location) =>
@@ -5505,11 +5507,12 @@ describe('PDF follow-link hints', () => {
 
     expect(navigate).toHaveBeenCalledOnce();
     expect(execution.intents[0]).toMatchObject({
-      cause: { kind: 'action', action: 'followLink' },
+      kind: 'action',
+      action: 'followLink',
       surface: 'reader',
-      context: { readerPath: 'internal-link' },
+      readerPath: 'internal-link',
     });
-    expect(Object.isFrozen(execution.intents[0]?.cause)).toBe(true);
+    expect(Object.isFrozen(execution.intents[0])).toBe(true);
     expect(
       execution.history.locations.map((location) =>
         location.kind === 'reader' ? location.position?.pageIndex : null,
@@ -5521,9 +5524,10 @@ describe('PDF follow-link hints', () => {
 
     expect(openLink).toHaveBeenCalledWith('https://example.com');
     expect(execution.intents[1]).toMatchObject({
-      cause: { kind: 'action', action: 'followLink' },
+      kind: 'action',
+      action: 'followLink',
       surface: 'reader',
-      context: { readerPath: 'external-link' },
+      readerPath: 'external-link',
     });
     expect(execution.history.locations).toHaveLength(2);
     created.session.dispose();

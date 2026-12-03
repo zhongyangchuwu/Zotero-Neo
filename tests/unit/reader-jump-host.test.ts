@@ -307,6 +307,22 @@ describe('ReaderJumpHostAdapter capture', () => {
 
     expect(fixture.adapter.captureJumpLocation('live-reader', 99)).toBeNull();
   });
+
+  it.each([
+    { property: 'tabID', requestedTabID: undefined },
+    { property: 'itemID', requestedTabID: 'live-reader' },
+  ])('returns null when the Reader wrapper throws on $property', ({ property, requestedTabID }) => {
+    const fixture = createFixture();
+    addItem(fixture, 42);
+    const { reader } = addReader(fixture, 42, 'live-reader');
+    Object.defineProperty(reader, property, {
+      get() {
+        throw new Error('cannot access dead object');
+      },
+    });
+
+    expect(fixture.adapter.captureReader(reader, requestedTabID)).toBeNull();
+  });
 });
 
 describe('ReaderJumpHostAdapter restore', () => {
@@ -753,7 +769,8 @@ describe('duplicate PDF shared-history roundtrip', () => {
       const source = fixture.adapter.captureReader(reader, 'reader-B', origin.view)!;
       const departing = history.port(fixture.ownerWindow, session).execute(
         {
-          cause: { kind: 'action', action: 'switchTab' },
+          kind: 'action',
+          action: 'switchTab',
           surface: 'reader',
         },
         {
@@ -777,14 +794,11 @@ describe('duplicate PDF shared-history roundtrip', () => {
       );
       expect(await departing.result).toMatchObject({ kind: 'completed', recorded: true });
       const traverse = async (direction: -1 | 1): Promise<void> => {
-        const execution = history.execute(
+        const execution = history.traverse(
           fixture.ownerWindow,
           session,
-          {
-            cause: { kind: 'action', action: direction < 0 ? 'navigateBack' : 'navigateForward' },
-            surface: 'reader',
-          },
-          history.traversal(fixture.ownerWindow, session, direction),
+          direction < 0 ? 'navigateBack' : 'navigateForward',
+          'reader',
         );
         await vi.advanceTimersByTimeAsync(100);
         expect(await execution.result).toMatchObject({ kind: 'completed', recorded: false });

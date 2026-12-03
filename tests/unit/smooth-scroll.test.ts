@@ -298,10 +298,22 @@ describe('ReaderSmoothScroller', () => {
   );
 
   it('maps only continuous Reader scroll actions to geometry specs', () => {
-    expect(smoothScrollSpec('scrollDown')).toEqual({ axis: 'y', direction: 1 });
-    expect(smoothScrollSpec('scrollUp')).toEqual({ axis: 'y', direction: -1 });
-    expect(smoothScrollSpec('scrollLeft')).toEqual({ axis: 'x', direction: -1 });
-    expect(smoothScrollSpec('scrollRight')).toEqual({ axis: 'x', direction: 1 });
+    expect(smoothScrollSpec('scrollDown')).toEqual({
+      action: 'scrollDown',
+      axis: 'y',
+      direction: 1,
+    });
+    expect(smoothScrollSpec('scrollUp')).toEqual({ action: 'scrollUp', axis: 'y', direction: -1 });
+    expect(smoothScrollSpec('scrollLeft')).toEqual({
+      action: 'scrollLeft',
+      axis: 'x',
+      direction: -1,
+    });
+    expect(smoothScrollSpec('scrollRight')).toEqual({
+      action: 'scrollRight',
+      axis: 'x',
+      direction: 1,
+    });
     expect(smoothScrollSpec('navigateBack')).toBeNull();
   });
 });

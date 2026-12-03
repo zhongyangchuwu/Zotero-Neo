@@ -1,7 +1,6 @@
 import { showItemInLibrary, type ShowInLibraryHost } from '../operations/show-in-library';
 import type { MainWindow, ReaderControllerApi } from '../core/contracts';
-import type { ReaderJumpLocation } from '../core/navigation';
-import type { Logger } from '../core/logging';
+import { reportDiagnosticError, type Logger } from '../core/logging';
 import { NavigationCoordinator } from '../navigation/coordinator';
 import type {
   LibraryNavigationLocation,
@@ -11,6 +10,8 @@ import type {
   NavigationOperation,
   NavigationOutcome,
   NavigationPort,
+  NavigationSurface,
+  TraversalAction,
 } from '../core/navigation';
 import type { MainPanel, MainWindowSession } from './session';
 import {
@@ -92,13 +93,12 @@ export class MainNavigationExecutor {
     operation: NavigationOperation,
   ): NavigationExecution {
     const scopeMotion =
-      intent.surface === 'main' &&
-      intent.context?.mainPanel === 'collections' &&
-      intent.cause.kind === 'action' &&
-      (intent.cause.action === 'mainNavDown' ||
-        intent.cause.action === 'mainNavUp' ||
-        intent.cause.action === 'mainNavFirst' ||
-        intent.cause.action === 'mainNavLast');
+      intent.kind === 'action' &&
+      (intent.action === 'mainNavDown' ||
+        intent.action === 'mainNavUp' ||
+        intent.action === 'mainNavFirst' ||
+        intent.action === 'mainNavLast') &&
+      intent.mainPanel === 'collections';
     if (scopeMotion) {
       const focusEpoch = this.#navigation.focusEpoch(session);
       const previous = this.#scopeMotionSources.get(session);
@@ -149,14 +149,9 @@ export class MainNavigationExecutor {
           phase === 'destination' ? operation.destinationPanel : undefined,
         ),
       isCurrent: () => this.#isSessionCurrent(window, session),
-      onError: (error) => this.#logger.debug(`navigation execution failed: ${String(error)}`),
-      onTraversalCommitted: (intent) => {
-        if (intent.cause.kind !== 'action') return;
-        this.#navigation.status(
-          session,
-          intent.cause.action === 'navigateBack' ? '✓ Back' : '✓ Forward',
-        );
-      },
+      onError: (error) => reportDiagnosticError(this.#logger, 'navigation execution failed', error),
+      onTraversalCommitted: (action) =>
+        this.#navigation.status(session, action === 'navigateBack' ? '✓ Back' : '✓ Forward'),
     });
     session.navigationCoordinator = coordinator;
     return coordinator;
@@ -300,61 +295,62 @@ export class MainNavigationExecutor {
     };
   }
 
-  traversal(
+  traverse(
     window: MainWindow,
     session: MainWindowSession,
-    direction: -1 | 1,
+    action: TraversalAction,
+    surface: NavigationSurface,
     count = 1,
-  ): NavigationOperation {
-    return {
-      dispatch: 'serial-traversal',
-      start: (attempt) => {
-        const history = session.jumpHistory;
-        history.refresh(this.captureSafely(window, session));
-        const targetIndex = Math.max(
-          0,
-          Math.min(
-            history.locations.length - 1,
-            history.index + direction * Math.max(1, Math.trunc(count)),
-          ),
-        );
-        const target = history.locations[targetIndex];
-        if (!target || targetIndex === history.index) {
-          if (attempt.isCurrent())
-            this.#navigation.status(
-              session,
-              direction < 0 ? '✗ No earlier location' : '✗ No later location',
-            );
-          return { kind: 'immediate', outcome: { kind: 'unavailable' } };
-        }
+  ): NavigationExecution {
+    this.#scopeMotionSources.delete(session);
+    const backwards = action === 'navigateBack';
+    const direction = backwards ? -1 : 1;
+    return this.coordinatorFor(window, session).traverse(action, surface, ({ isCurrent }) => {
+      const history = session.jumpHistory;
+      history.refresh(this.captureSafely(window, session));
+      const targetIndex = Math.max(
+        0,
+        Math.min(
+          history.locations.length - 1,
+          history.index + direction * Math.max(1, Math.trunc(count)),
+        ),
+      );
+      const target = history.locations[targetIndex];
+      if (!target || targetIndex === history.index) {
+        if (isCurrent())
+          this.#navigation.status(
+            session,
+            backwards ? '✗ No earlier location' : '✗ No later location',
+          );
+        return { kind: 'immediate', outcome: { kind: 'unavailable' } };
+      }
 
-        const settled = this.restoreLocation(window, session, target, attempt.isCurrent).then(
-          (result): NavigationOutcome => {
-            if (result.stale || !attempt.isCurrent()) return { kind: 'stale' };
-            if (!result.restored) {
-              this.#navigation.status(
-                session,
-                `→ ${direction < 0 ? 'Back' : 'Forward'} partial · missing ${result.missing.join(', ')}`,
-                3200,
-              );
-              return { kind: 'unavailable' };
-            }
-            return { kind: 'completed', evidence: 'managed-final', targetIndex };
-          },
-          (error: unknown): NavigationOutcome => {
-            this.#logger.debug(`jump history restore failed: ${String(error)}`);
-            if (!attempt.isCurrent()) return { kind: 'stale' };
+      const settled = this.restoreLocation(window, session, target, isCurrent).then(
+        (result) => {
+          if (result.stale || !isCurrent()) return { kind: 'stale' } as const;
+          if (!result.restored) {
             this.#navigation.status(
               session,
-              `→ ${direction < 0 ? 'Back' : 'Forward'} partial · missing host state`,
+              `→ ${backwards ? 'Back' : 'Forward'} partial · missing ${result.missing.join(', ')}`,
               3200,
             );
-            return { kind: 'unavailable' };
-          },
-        );
-        return { kind: 'deferred', settled };
-      },
-    };
+            return { kind: 'unavailable' } as const;
+          }
+          return { kind: 'completed', evidence: 'managed-final', targetIndex } as const;
+        },
+        (error: unknown) => {
+          this.#logger.debug(`jump history restore failed: ${String(error)}`);
+          if (!isCurrent()) return { kind: 'stale' } as const;
+          this.#navigation.status(
+            session,
+            `→ ${backwards ? 'Back' : 'Forward'} partial · missing host state`,
+            3200,
+          );
+          return { kind: 'unavailable' } as const;
+        },
+      );
+      return { kind: 'deferred', settled };
+    });
   }
 
   private async restoreLocation(

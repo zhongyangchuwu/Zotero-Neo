@@ -18,8 +18,7 @@ import {
   type ReaderNavigationActionPorts,
 } from './actions';
 import type { PdfWindow } from '../../reader/types';
-import type { ActionId } from '../../core/actions';
-import type { SmoothScrollSpec } from './smooth-scroll';
+import type { SmoothScrollActionSpec } from './smooth-scroll';
 
 export interface ReaderNavigationModulePorts {
   readonly layout: Pick<ReaderLocalLayout, 'figures' | 'isCurrent'>;
@@ -54,8 +53,7 @@ export interface ReaderNavigationModule {
   startSmooth(
     window: PdfWindow,
     key: string,
-    spec: SmoothScrollSpec,
-    action: ActionId,
+    spec: SmoothScrollActionSpec,
     isCurrent: () => boolean,
   ): void;
 }
@@ -160,7 +158,6 @@ export function createReaderNavigationModule(
       window,
       key,
       spec,
-      action,
       invocationCurrent,
     ) => {
       const isCurrent = (): boolean => scope.isCurrent() && invocationCurrent();
@@ -169,11 +166,7 @@ export function createReaderNavigationModule(
         isCurrent() && smooth.start(window, key, spec, undefined, isCurrent);
       ports.actions.executeNavigation(
         window,
-        {
-          cause: { kind: 'action', action },
-          surface: 'reader',
-          context: { readerPath: 'scroll', isCurrent },
-        },
+        { kind: 'action', action: spec.action, surface: 'reader', isCurrent },
         (native) => {
           if (native.policy.kind !== 'record') return start();
           const { promise, resolve } = Promise.withResolvers<boolean>();

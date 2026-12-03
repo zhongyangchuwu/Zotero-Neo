@@ -864,7 +864,7 @@ export class ReaderJumpHistoryBridge {
         !this.#nativeEligible(ticket.view)
       )
         return;
-      this.#dependencies.navigation()?.observeNative({
+      this.#dependencies.navigation()?.observeNativeHard({
         source: ticket.source,
         destination: ticket.destination,
         isCurrent: () =>

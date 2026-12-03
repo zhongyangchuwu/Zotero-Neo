@@ -165,7 +165,6 @@ describe('Reader navigation module lifetime', () => {
           recorded: false,
         },
         isCurrent: () => active,
-        cancel: vi.fn(),
       }),
     );
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
@@ -277,7 +276,6 @@ describe('Reader navigation module lifetime', () => {
       pending: true,
       result: settled.promise,
       isCurrent: () => false,
-      cancel: vi.fn(),
     });
     f.module.executeAction('nextAnnotation', f.window, 1);
     f.retire();
@@ -341,7 +339,7 @@ describe('Reader navigation module lifetime', () => {
     } as unknown as ReaderNavigationModulePorts;
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => current);
     const module = createReaderNavigationModule(host, ports);
-    module.startSmooth(window, 'j', { axis: 'y', direction: 1 }, 'scrollDown', () => true);
+    module.startSmooth(window, 'j', { action: 'scrollDown', axis: 'y', direction: 1 }, () => true);
     expect(scroll).toHaveBeenCalledOnce();
     expect(frames.has(1)).toBe(true);
     current = false;

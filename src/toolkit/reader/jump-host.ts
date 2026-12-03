@@ -171,20 +171,26 @@ export class ReaderJumpHostAdapter {
 
   captureReader(
     readerHandle: ReaderHandle,
-    tabID = readerHandle.tabID ?? '',
+    tabID?: string,
     requestedView?: ReaderViewHandle,
     capturedPosition?: ReaderJumpPosition | null,
   ): ReaderJumpLocation | null {
-    // Native structure is resolved only inside the adapter; identity is unchanged.
-    const reader = readerHandle as ReaderRuntime;
-    if (!tabID || reader.itemID === undefined) return null;
-    const identity = this.#identityLocation(tabID, reader.itemID);
-    if (!identity) return null;
-    const view = requestedView ?? this.#activeView(reader);
-    if (!view) return identity;
-    const position =
-      capturedPosition === undefined ? this.captureViewPosition(reader, view) : capturedPosition;
-    return position ? { ...identity, position } : identity;
+    try {
+      const reader = readerHandle as ReaderRuntime;
+      const id = tabID ?? reader.tabID;
+      const itemID = reader.itemID;
+      if (!id || itemID === undefined) return null;
+      const identity = this.#identityLocation(id, itemID);
+      if (!identity) return null;
+      const view = requestedView ?? this.#activeView(reader);
+      if (!view) return identity;
+      const position =
+        capturedPosition === undefined ? this.captureViewPosition(reader, view) : capturedPosition;
+      return position ? { ...identity, position } : identity;
+    } catch {
+      // A retired Gecko Reader wrapper can throw even when reading its identity.
+      return null;
+    }
   }
 
   captureViewPosition(

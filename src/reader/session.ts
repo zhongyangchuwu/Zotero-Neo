@@ -9,7 +9,6 @@ import { reportDiagnosticError } from '../core/logging';
 import { sameNavigationLocation } from '../navigation/history';
 import type {
   HistoryDecision,
-  NavigationCause,
   NavigationExecution,
   NavigationIntent,
   NavigationOperation,
@@ -607,7 +606,7 @@ export class ReaderSession {
       return null;
     }
 
-    const parentCurrent = intent.context?.isCurrent;
+    const parentCurrent = intent.isCurrent;
     const tabID = reader.tabID;
     const ownerWindow = readerOwnerWindow(reader);
     const isCurrent = (): boolean => {
@@ -622,19 +621,11 @@ export class ReaderSession {
         return false;
       }
     };
-    const cause: NavigationCause = Object.freeze({ ...intent.cause });
-    const ownedIntent: NavigationIntent = Object.freeze({
-      cause,
-      surface: intent.surface,
-      context: Object.freeze({ ...intent.context, isCurrent }),
-    });
     const admission = options.admission ?? 'replace';
     const capture = (): ReaderJumpLocation | null =>
       tabID ? this.#dependencies.jumpHost.captureReader(reader, tabID, view) : null;
 
-    const port = this.#dependencies.host.main.navigationForReader(
-      readerOwnerWindow(reader) ?? null,
-    );
+    const port = this.#dependencies.host.main.navigationForReader(ownerWindow ?? null);
     if (port) {
       const operation: NavigationOperation = {
         dispatch: 'inline',
@@ -670,18 +661,13 @@ export class ReaderSession {
           };
         },
       };
-      return port.execute(ownedIntent, operation);
+      return port.execute(Object.freeze({ ...intent, isCurrent }), operation);
     }
 
-    let cancelled = false;
-    const detachedCurrent = (): boolean => !cancelled && isCurrent();
     if (admission === 'motion') {
-      const outcome = this.#jumpHistoryBridge.runIgnoredMotion(view, detachedCurrent, perform);
+      const outcome = this.#jumpHistoryBridge.runIgnoredMotion(view, isCurrent, perform);
       return {
-        isCurrent: detachedCurrent,
-        cancel: () => {
-          cancelled = true;
-        },
+        isCurrent,
         pending: false,
         result: { ...outcome, recorded: false },
       };
@@ -689,25 +675,16 @@ export class ReaderSession {
     let navigation: ReaderNativeNavigation | null = null;
     const settled = this.#jumpHistoryBridge.runDetached(
       view,
-      detachedCurrent,
+      isCurrent,
       (native) => {
         navigation = native;
         return perform(native);
       },
       (value, completion) =>
-        this.finishReaderNavigation(
-          value,
-          completion,
-          { kind: 'ignore' },
-          navigation,
-          detachedCurrent,
-        ),
+        this.finishReaderNavigation(value, completion, { kind: 'ignore' }, navigation, isCurrent),
     );
     return {
-      isCurrent: detachedCurrent,
-      cancel: () => {
-        cancelled = true;
-      },
+      isCurrent,
       pending: true,
       result: settled.then((outcome): NavigationResult => ({ ...outcome, recorded: false })),
     };
@@ -774,9 +751,10 @@ export class ReaderSession {
     const execution = this.executeReaderNavigation(
       pdfWindow,
       {
-        cause: { kind: 'event', event: 'reader-mark.jump' },
+        kind: 'event',
+        event: 'reader-mark.jump',
         surface: 'reader',
-        context: { readerPath: 'mark', isCurrent },
+        isCurrent,
       },
       (navigation) => perform(() => isCurrent() && navigation.isCurrent()),
     );
@@ -1402,11 +1380,7 @@ export class ReaderSession {
         const scroll = (): boolean => this.scrollToPagePosition(pdfWindow, 'bottom');
         this.executeReaderNavigation(
           pdfWindow,
-          {
-            cause: { kind: 'action', action },
-            surface: 'reader',
-            context: { readerPath: 'scroll' },
-          },
+          { kind: 'action', action, surface: 'reader' },
           () => scroll(),
           { admission: 'motion', onUnavailable: scroll },
         );
@@ -1751,13 +1725,7 @@ export class ReaderSession {
     if (decision.kind !== 'execute') return false;
     const spec = smoothScrollSpec(decision.action);
     if (!spec) return false;
-    navigation.startSmooth(
-      pdfWindow,
-      event.key,
-      spec,
-      decision.action,
-      this.invocationCurrent(pdfWindow, null),
-    );
+    navigation.startSmooth(pdfWindow, event.key, spec, this.invocationCurrent(pdfWindow, null));
     const hadPendingSequence = !!this.input.keyBuffer;
     this.input.reset();
     if (hadPendingSequence) {

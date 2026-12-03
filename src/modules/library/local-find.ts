@@ -1,5 +1,4 @@
 import { CleanupFailure, type Cleanup } from '../../core/cleanup';
-import type { NavigationCause } from '../../core/navigation';
 import type { MainWindow } from '../../core/contracts';
 import {
   bindCompositionState,
@@ -23,6 +22,10 @@ import {
 const H = 'http://www.w3.org/1999/xhtml';
 
 type LocalFindDirection = 1 | -1;
+
+export type LocalFindCause =
+  | { readonly kind: 'action'; readonly action: 'findNext' | 'findPrevious' }
+  | { readonly kind: 'event'; readonly event: 'main-local-find.confirm' };
 
 function itemSearchText(item: Zotero.Item): string {
   let title = '';
@@ -101,7 +104,7 @@ interface LocalFindOpening {
 interface LocalFindPorts {
   window: MainWindow;
   status(text: string): void;
-  navigate(cause: NavigationCause, move: () => boolean): void;
+  navigate(cause: LocalFindCause, move: () => boolean): void;
   themeRoot(root: HTMLElement): Cleanup;
   isCurrent(): boolean;
 }
@@ -286,7 +289,7 @@ export class MainLocalFind {
 
   repeat(
     direction: LocalFindDirection,
-    cause: NavigationCause = {
+    cause: LocalFindCause = {
       kind: 'action',
       action: direction > 0 ? 'findNext' : 'findPrevious',
     },

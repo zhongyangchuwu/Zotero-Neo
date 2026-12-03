@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { CleanupScope } from '../../src/core/cleanup';
 import type { MainWindow } from '../../src/core/contracts';
 import type { ReaderJumpLocation } from '../../src/core/navigation';
 import * as mainHost from '../../src/toolkit/main';
@@ -57,7 +58,8 @@ function navigate(
   session = h.session,
 ): NavigationExecution {
   const intent: NavigationIntent = {
-    cause: { kind: 'action', action: 'previousTab' },
+    kind: 'action',
+    action: 'previousTab',
     surface: 'main',
   };
   return h.history.execute(window, session, intent, {
@@ -90,15 +92,12 @@ function traversal(
   window = h.window,
   session = h.session,
 ): Promise<boolean> {
-  const intent: NavigationIntent = {
-    cause: { kind: 'action', action: direction < 0 ? 'navigateBack' : 'navigateForward' },
-    surface: 'main',
-  };
-  const execution = h.history.execute(
+  const execution = h.history.traverse(
     window,
     session,
-    intent,
-    h.history.traversal(window, session, direction, count),
+    direction < 0 ? 'navigateBack' : 'navigateForward',
+    'main',
+    count,
   );
   return execution.pending
     ? execution.result.then((outcome) => outcome.kind === 'completed')
@@ -112,9 +111,9 @@ function selectLibrary(
   options?: LibrarySelectionOptions,
 ) {
   const intent: NavigationIntent = {
-    cause: { kind: 'event', event: 'main-selection-panel.reveal' },
+    kind: 'event',
+    event: 'main-selection-panel.reveal',
     surface: 'main',
-    context: { mainPanel: 'items' },
   };
   const execution = h.history.execute(
     h.window,
@@ -132,7 +131,7 @@ function selectCollection(h: HistoryHarness, collectionID: number): NavigationEx
   return h.history.execute(
     h.window,
     h.session,
-    { cause: { kind: 'action', action: 'findCollections' }, surface: 'main' },
+    { kind: 'action', action: 'findCollections', surface: 'main' },
     h.history.collectionSelection(h.window, h.session, collectionID),
   );
 }
@@ -144,9 +143,10 @@ function moveTreeCursor(h: HistoryHarness, direction: -1 | 1): NavigationExecuti
     h.window,
     h.session,
     {
-      cause: { kind: 'action', action: direction > 0 ? 'mainNavDown' : 'mainNavUp' },
+      kind: 'action',
+      action: direction > 0 ? 'mainNavDown' : 'mainNavUp',
       surface: 'main',
-      context: { mainPanel: 'collections' },
+      mainPanel: 'collections',
     },
     {
       dispatch: 'inline',
@@ -172,11 +172,7 @@ function activateScope(h: HistoryHarness): NavigationExecution {
   return h.history.execute(
     h.window,
     h.session,
-    {
-      cause: { kind: 'action', action: 'mainActivate' },
-      surface: 'main',
-      context: { mainPanel: 'collections' },
-    },
+    { kind: 'action', action: 'mainActivate', surface: 'main' },
     h.history.scopeActivation(h.window, h.session),
   );
 }
@@ -190,12 +186,10 @@ function recordManagedJump(
     h.window,
     h.session,
     {
-      cause: { kind: 'event', event: 'reader-mark.jump' },
+      kind: 'event',
+      event: 'reader-mark.jump',
       surface: 'reader',
-      context: {
-        readerPath: 'mark',
-        isCurrent: () => h.tabs.selectedID === destination.tabID,
-      },
+      isCurrent: () => h.tabs.selectedID === destination.tabID,
     },
     {
       dispatch: 'inline',
@@ -213,7 +207,7 @@ function observeNative(
   source: ReaderJumpLocation,
   destination: ReaderJumpLocation,
 ): void {
-  h.history.port(h.window, h.session).observeNative({
+  h.history.port(h.window, h.session).observeNativeHard({
     source,
     destination,
     isCurrent: () => h.tabs.selectedID === destination.tabID,
@@ -313,9 +307,11 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     querySelector: () => null,
   };
   const noteEditorFocus = {} as unknown as Element;
+  const setTimeout = vi.fn().mockReturnValue(1);
   const window = {
     document,
-    setTimeout: vi.fn().mockReturnValue(1),
+    setTimeout,
+    clearTimeout: vi.fn(),
     Zotero_Tabs: tabs,
     ZoteroPane: {
       onCollectionSelected,
@@ -399,22 +395,23 @@ function harness(isSessionCurrent: () => boolean = () => true) {
   let panel: 'collections' | 'items' = 'items';
   let localOverlay = false;
   let focusEpoch = 0;
-  const status = vi.fn();
-  const navigation = {
-    panel: vi.fn(() => panel),
-    focusEpoch: () => focusEpoch,
-    focusPanel: vi.fn((_window: MainWindow, _session: MainWindowSession, next: typeof panel) => {
-      panel = next;
-      focusEpoch += 1;
-      return true;
-    }),
-    afterTabSwitch: vi.fn(),
-    status,
-  } as unknown as MainNavigation;
+  const logger = { debug: vi.fn(), diagnostic: vi.fn() };
+  const navigation = new MainNavigation(logger, () => {});
+  const status = vi.spyOn(navigation, 'status');
+  vi.spyOn(navigation, 'panel').mockImplementation(() => panel);
+  vi.spyOn(navigation, 'focusEpoch').mockImplementation(() => focusEpoch);
+  vi.spyOn(navigation, 'focusPanel').mockImplementation((_window, _session, next) => {
+    panel = next;
+    focusEpoch += 1;
+    return true;
+  });
+  vi.spyOn(navigation, 'afterTabSwitch').mockImplementation(() => {});
   const selection = new SelectionStore();
   selection.add({ libraryID: 1, itemID: 99 });
   const session = {
     window,
+    cleanup: new CleanupScope(),
+    statusView: { update: vi.fn() },
     activePanel: 'items',
     jumpHistory: new NavigationHistoryState(),
     navigationCoordinator: null,
@@ -432,7 +429,7 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     >(async () => null),
   };
   const history = new MainNavigationExecutor(
-    { debug: vi.fn() } as never,
+    logger,
     navigation,
     viewActions,
     readerHost,
@@ -451,6 +448,8 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     selection,
     secondItem,
     status,
+    logger,
+    setTimeout,
     selectScopeByID,
     onCollectionSelected,
     toggleScope,
@@ -853,11 +852,7 @@ describe('Main jump history', () => {
     const enter = h.history.execute(
       h.window,
       h.session,
-      {
-        cause: { kind: 'action', action: 'mainActivate' },
-        surface: 'main',
-        context: { mainPanel: 'collections' },
-      },
+      { kind: 'action', action: 'mainActivate', surface: 'main' },
       h.history.scopeActivation(h.window, h.session),
     );
 
@@ -989,6 +984,22 @@ describe('Main jump history', () => {
     await expect(traversal(h, -1, 100)).resolves.toBe(true);
     expect(h.tabs.selectedID).toBe('zotero-pane');
     await expect(traversal(h, -1)).resolves.toBe(false);
+  });
+
+  it('keeps a successful Back committed when the status timer throws', async () => {
+    const h = harness();
+    jumpNow(h, () => h.setTab('reader-A'));
+    jumpNow(h, () => h.setTab('reader-B'));
+    h.setTimeout.mockImplementationOnce(() => {
+      throw new Error('Gecko status timer unavailable');
+    });
+
+    await expect(traversal(h, -1)).resolves.toBe(true);
+    expect(h.tabs.selectedID).toBe('reader-A');
+    expect(h.session.jumpHistory.index).toBe(1);
+    expect(h.logger.diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining('Main status view failed: Error: Gecko status timer unavailable'),
+    );
   });
 
   it('returns to the actual Cursor and filters after unrecorded motion at a visited location', async () => {
@@ -1480,7 +1491,7 @@ describe('Main jump history', () => {
     const confirmation = h.history.execute(
       h.window,
       h.session,
-      { cause: { kind: 'action', action: 'switchTab' }, surface: 'main' },
+      { kind: 'action', action: 'switchTab', surface: 'main' },
       {
         dispatch: 'inline',
         start: () => ({

@@ -1,8 +1,8 @@
-import { NavigationHistoryState, sameNavigationLocation } from './history';
-import { resolveHistoryPolicy } from './history-policy';
 import type {
   HistoryDecision,
+  NativeHardNavigationReceipt,
   NavigationAttempt,
+  NavigationCause,
   NavigationCompletion,
   NavigationExecution,
   NavigationIntent,
@@ -11,9 +11,12 @@ import type {
   NavigationOutcome,
   NavigationPort,
   NavigationResult,
-  NavigationToken,
-  NativeNavigationReceipt,
+  NavigationSurface,
+  StartNavigationTraversal,
+  TraversalAction,
 } from '../core/navigation';
+import type { NavigationHistoryState } from './history';
+import { resolveHistoryPolicy } from './history-policy';
 
 interface NavigationCoordinatorHost {
   capture(
@@ -21,28 +24,18 @@ interface NavigationCoordinatorHost {
     phase: 'source' | 'destination',
   ): NavigationLocation | null;
   isCurrent(): boolean;
-  onError?(error: unknown): void;
-  onTraversalCommitted?(intent: NavigationIntent): void;
+  onError(error: unknown): void;
+  onTraversalCommitted(action: TraversalAction): void;
 }
 
-interface AttemptState {
-  readonly token: NavigationToken;
-  readonly intent: NavigationIntent;
-  cancelled: boolean;
-  committed: boolean;
-}
+const STALE = Object.freeze({ kind: 'stale', recorded: false } as const);
+const TRAVERSE: HistoryDecision = { kind: 'traverse' };
+const alwaysCurrent = (): boolean => true;
 
-interface AttemptContext {
-  readonly state: AttemptState;
-  readonly isCurrent: () => boolean;
-  readonly attempt: NavigationAttempt;
-}
-
-/** One session's policy, admission, dispatch, completion, and history commit point. */
+/** Owns admission, scheduling and commits for one Main window's history. */
 export class NavigationCoordinator {
   readonly #history: NavigationHistoryState;
   readonly #host: NavigationCoordinatorHost;
-  readonly #attempts = new Set<AttemptState>();
   readonly #completionFences = new Set<Promise<unknown>>();
   #serialTail: Promise<void> = Promise.resolve();
   #nextID = 0;
@@ -54,252 +47,162 @@ export class NavigationCoordinator {
   }
 
   execute(intent: NavigationIntent, operation: NavigationOperation): NavigationExecution {
-    const cause =
-      intent.cause.kind === 'action'
-        ? Object.freeze({ kind: 'action' as const, action: intent.cause.action })
-        : Object.freeze({ kind: 'event' as const, event: intent.cause.event });
-    const stampedIntent = Object.freeze({
-      cause,
-      surface: intent.surface,
-      context: intent.context ? Object.freeze({ ...intent.context }) : undefined,
-    });
-    const decision = resolveHistoryPolicy(stampedIntent);
-    const traversal = decision.kind === 'traverse';
-    const ordinaryMotion = operation.admission === 'motion';
-    const admitted = !traversal && !(ordinaryMotion && decision.kind === 'ignore');
-    const epoch = traversal || !admitted ? this.#history.revision : this.#history.invalidate();
-    const state: AttemptState = {
-      token: Object.freeze({
-        id: ++this.#nextID,
-        epoch,
-        cause,
-        surface: stampedIntent.surface,
-      }),
-      intent: stampedIntent,
-      cancelled: false,
-      committed: false,
-    };
-    this.#attempts.add(state);
-    const isCurrent = (): boolean => this.#isCurrent(state);
-    const attempt: NavigationAttempt = {
-      token: state.token,
-      policy: decision,
-      isCurrent,
-      cancel: () => {
-        state.cancelled = true;
-      },
-    };
-    const context = { state, isCurrent, attempt };
+    const policy = resolveHistoryPolicy(intent);
+    const admitted = operation.admission !== 'motion' || policy.kind !== 'ignore';
+    const epoch = admitted ? this.#history.invalidate() : this.#history.revision;
+    const cause: NavigationCause =
+      intent.kind === 'action'
+        ? { kind: 'action', action: intent.action }
+        : { kind: 'event', event: intent.event };
+    const attempt = this.#attempt(cause, intent.surface, policy, epoch, intent.isCurrent);
+    if (operation.dispatch === 'serial-navigation')
+      return this.#enqueue(attempt, () => this.#execute(attempt, operation));
 
-    if (operation.dispatch !== 'inline') return this.#enqueue(context, decision, operation);
-    return this.#runInline(context, decision, operation, admitted);
+    const result = this.#execute(attempt, operation);
+    if ('then' in result) {
+      if (admitted) this.#addFence(result);
+      return { isCurrent: attempt.isCurrent, pending: true, result };
+    }
+    return { isCurrent: attempt.isCurrent, pending: false, result };
   }
 
-  observeNative(receipt: NativeNavigationReceipt): void {
-    let eligible = false;
-    try {
-      eligible = !this.#disposed && this.#host.isCurrent() && receipt.isCurrent();
-    } catch (error) {
-      this.#reportError(error);
-      return;
-    }
-    if (!eligible || sameNavigationLocation(receipt.source, receipt.destination)) return;
-
-    const decision = resolveHistoryPolicy({
-      cause: { kind: 'event', event: 'reader-native.hard' },
-      surface: 'reader',
+  traverse(
+    action: TraversalAction,
+    surface: NavigationSurface,
+    start: StartNavigationTraversal,
+  ): NavigationExecution {
+    const attempt = this.#attempt(
+      { kind: 'action', action },
+      surface,
+      TRAVERSE,
+      this.#history.revision,
+    );
+    return this.#enqueue(attempt, async () => {
+      // Back/Forward starts from the location committed by an in-flight inline jump.
+      await Promise.all(this.#completionFences);
+      if (!attempt.isCurrent()) return STALE;
+      return this.#complete(
+        attempt,
+        () => start(attempt),
+        (outcome) => {
+          if (!attempt.isCurrent()) return STALE;
+          if (outcome.kind === 'completed') {
+            this.#history.move(outcome.targetIndex);
+            this.#host.onTraversalCommitted(action);
+          }
+          return this.#unrecorded(outcome);
+        },
+      );
     });
-    if (!matchesEvidence(decision, { kind: 'completed', evidence: 'native-hard' })) return;
+  }
 
-    const revision = this.#history.invalidate();
-    this.#history.append(receipt.source, receipt.destination, revision);
+  observeNativeHard(receipt: NativeHardNavigationReceipt): void {
+    if (this.#disposed || !this.#host.isCurrent() || !receipt.isCurrent()) return;
+    if (this.#history.append(receipt.source, receipt.destination)) this.#history.invalidate();
   }
 
   port(): NavigationPort {
     return {
       execute: (intent, operation) => this.execute(intent, operation),
-      observeNative: (receipt) => this.observeNative(receipt),
+      observeNativeHard: (receipt) => this.observeNativeHard(receipt),
     };
   }
 
   dispose(): void {
-    if (this.#disposed) return;
     this.#disposed = true;
-    for (const state of this.#attempts) state.cancelled = true;
-    this.#attempts.clear();
+  }
+
+  #attempt(
+    cause: NavigationCause,
+    surface: NavigationSurface,
+    policy: HistoryDecision,
+    epoch: number,
+    ownerIsCurrent = alwaysCurrent,
+  ): NavigationAttempt {
+    return {
+      token: Object.freeze({ id: ++this.#nextID, epoch, cause: Object.freeze(cause), surface }),
+      policy,
+      isCurrent: () =>
+        !this.#disposed &&
+        this.#history.revision === epoch &&
+        this.#host.isCurrent() &&
+        ownerIsCurrent(),
+    };
   }
 
   #enqueue(
-    context: AttemptContext,
-    decision: HistoryDecision,
-    operation: NavigationOperation,
+    attempt: NavigationAttempt,
+    run: () => NavigationResult | Promise<NavigationResult>,
   ): NavigationExecution {
-    const traversal = decision.kind === 'traverse';
-    const result = this.#serialTail.then(async (): Promise<NavigationResult> => {
-      if (traversal) await Promise.all([...this.#completionFences]);
-      if (!context.isCurrent()) {
-        this.#retire(context.state);
-        return { kind: 'stale', recorded: false };
-      }
-      return this.#runStarted(context, decision, operation);
-    });
+    const result = this.#serialTail.then(run);
     this.#serialTail = result.then(
       () => undefined,
       () => undefined,
     );
-    return {
-      isCurrent: context.isCurrent,
-      cancel: context.attempt.cancel,
-      pending: true,
-      result,
-    };
+    return { isCurrent: attempt.isCurrent, pending: true, result };
   }
 
-  #runInline(
-    context: AttemptContext,
-    decision: HistoryDecision,
+  #execute(
+    attempt: NavigationAttempt,
     operation: NavigationOperation,
-    admitted: boolean,
-  ): NavigationExecution {
-    if (!context.isCurrent()) {
-      this.#retire(context.state);
-      return {
-        isCurrent: context.isCurrent,
-        cancel: context.attempt.cancel,
-        pending: false,
-        result: { kind: 'stale', recorded: false },
-      };
-    }
+  ): NavigationResult | Promise<NavigationResult> {
+    if (!attempt.isCurrent()) return STALE;
+    const { policy } = attempt;
     let source: NavigationLocation | null = null;
-    if (decision.kind === 'record') source = this.#capture(operation, 'source');
-    const started = this.#start(context, decision, operation, source);
-    if ('then' in started) {
-      if (admitted) this.#addFence(started);
-      return {
-        isCurrent: context.isCurrent,
-        cancel: context.attempt.cancel,
-        pending: true,
-        result: started,
-      };
+    if (policy.kind === 'record') {
+      source = this.#capture(operation, 'source');
+      if (!attempt.isCurrent()) return STALE;
     }
-    this.#retire(context.state);
-    return {
-      isCurrent: context.isCurrent,
-      cancel: context.attempt.cancel,
-      pending: false,
-      result: started,
-    };
+
+    return this.#complete(
+      attempt,
+      () => operation.start(attempt),
+      (outcome) => {
+        if (!attempt.isCurrent()) return STALE;
+        if (
+          outcome.kind !== 'completed' ||
+          policy.kind !== 'record' ||
+          outcome.evidence !== policy.evidence ||
+          !source
+        )
+          return this.#unrecorded(outcome);
+
+        const supplied = outcome.destination;
+        const destination = supplied ?? this.#capture(operation, 'destination');
+        if (!supplied && !attempt.isCurrent()) return STALE;
+        return { ...outcome, recorded: !!destination && this.#history.append(source, destination) };
+      },
+    );
   }
 
-  #runStarted(
-    context: AttemptContext,
-    decision: HistoryDecision,
-    operation: NavigationOperation,
-  ): Promise<NavigationResult> | NavigationResult {
-    if (!context.isCurrent()) {
-      this.#retire(context.state);
-      return { kind: 'stale', recorded: false };
-    }
-    const source = decision.kind === 'record' ? this.#capture(operation, 'source') : null;
-    return this.#start(context, decision, operation, source);
-  }
-
-  #start(
-    context: AttemptContext,
-    decision: HistoryDecision,
-    operation: NavigationOperation,
-    source: NavigationLocation | null,
-  ): Promise<NavigationResult> | NavigationResult {
-    if (!context.isCurrent()) {
-      this.#retire(context.state);
-      return { kind: 'stale', recorded: false };
-    }
-
-    let completion: NavigationCompletion;
+  #complete<Outcome>(
+    attempt: NavigationAttempt,
+    start: () => NavigationCompletion<Outcome>,
+    finish: (outcome: Outcome) => NavigationResult,
+  ): NavigationResult | Promise<NavigationResult> {
+    let completion: NavigationCompletion<Outcome>;
     try {
-      completion = operation.start(context.attempt);
+      completion = start();
     } catch (error) {
-      this.#reportError(error);
-      this.#retire(context.state);
-      return { kind: 'failed', error, recorded: false };
+      return this.#unrecorded({ kind: 'failed', error });
     }
-
-    if (completion.kind === 'immediate') {
-      const result = this.#finish(context, decision, operation, source, completion.outcome);
-      this.#retire(context.state);
-      return result;
-    }
-
-    const pending = completion.settled
-      .then((outcome) => this.#finish(context, decision, operation, source, outcome))
-      .catch(
-        (error: unknown): NavigationResult =>
-          this.#finish(context, decision, operation, source, { kind: 'failed', error }),
-      )
-      .finally(() => this.#retire(context.state));
-    return pending;
+    return completion.kind === 'immediate'
+      ? finish(completion.outcome)
+      : completion.settled.then(finish, (error: unknown) =>
+          attempt.isCurrent() ? this.#unrecorded({ kind: 'failed', error }) : STALE,
+        );
   }
 
-  #finish(
-    context: AttemptContext,
-    decision: HistoryDecision,
-    operation: NavigationOperation,
-    source: NavigationLocation | null,
-    outcome: NavigationOutcome,
-  ): NavigationResult {
-    if (!context.isCurrent()) return { kind: 'stale', recorded: false };
-    if (outcome.kind !== 'completed' || context.state.committed) {
-      if (outcome.kind === 'failed') this.#reportError(outcome.error);
-      return { ...outcome, recorded: false };
-    }
-
-    if (decision.kind === 'traverse') {
-      if (outcome.targetIndex === undefined) return { ...outcome, recorded: false };
-      context.state.committed = true;
-      if (!this.#history.move(outcome.targetIndex, context.state.token.epoch))
-        return { kind: 'stale', recorded: false };
-      try {
-        this.#host.onTraversalCommitted?.(context.state.intent);
-      } catch (error) {
-        this.#reportError(error);
-      }
-      return { ...outcome, recorded: false };
-    }
-    if (decision.kind !== 'record' || !matchesEvidence(decision, outcome) || !source) {
-      context.state.committed = true;
-      return { ...outcome, recorded: false };
-    }
-
-    const destination = outcome.destination ?? this.#capture(operation, 'destination');
-    if (!context.isCurrent()) return { kind: 'stale', recorded: false };
-    context.state.committed = true;
-    const recorded = destination
-      ? this.#history.append(source, destination, context.state.token.epoch)
-      : false;
-    return { ...outcome, recorded };
+  #unrecorded(outcome: NavigationOutcome): NavigationResult {
+    if (outcome.kind === 'failed') this.#host.onError(outcome.error);
+    return { ...outcome, recorded: false };
   }
 
   #capture(
     operation: NavigationOperation,
     phase: 'source' | 'destination',
   ): NavigationLocation | null {
-    try {
-      if (operation.capture) return operation.capture();
-      return this.#host.capture(operation, phase);
-    } catch (error) {
-      this.#reportError(error);
-      return null;
-    }
-  }
-
-  #isCurrent(state: AttemptState): boolean {
-    if (state.cancelled || this.#disposed || this.#history.revision !== state.token.epoch)
-      return false;
-    try {
-      return this.#host.isCurrent() && (state.intent.context?.isCurrent?.() ?? true);
-    } catch {
-      return false;
-    }
+    return operation.capture ? operation.capture() : this.#host.capture(operation, phase);
   }
 
   #addFence(promise: Promise<unknown>): void {
@@ -309,24 +212,4 @@ export class NavigationCoordinator {
       () => this.#completionFences.delete(promise),
     );
   }
-
-  #retire(state: AttemptState): void {
-    this.#attempts.delete(state);
-  }
-
-  #reportError(error: unknown): void {
-    try {
-      this.#host.onError?.(error);
-    } catch {
-      // Diagnostics must not change the host result.
-    }
-  }
-}
-
-function matchesEvidence(decision: HistoryDecision, outcome: NavigationOutcome): boolean {
-  return (
-    decision.kind === 'record' &&
-    outcome.kind === 'completed' &&
-    decision.evidence === outcome.evidence
-  );
 }

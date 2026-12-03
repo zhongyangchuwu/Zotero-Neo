@@ -6,7 +6,7 @@ import type {
   NavigationAttempt,
   NavigationOutcome,
   NavigationPort,
-  NativeNavigationReceipt,
+  NativeHardNavigationReceipt,
 } from '../../src/core/navigation';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import {
@@ -51,8 +51,8 @@ interface Harness {
   readonly pdfWindow: PdfWindow;
   readonly linkService: TestLinkService;
   readonly frames: FrameRequestCallback[];
-  readonly receipts: NativeNavigationReceipt[];
-  readonly observeNative: Mock<(receipt: NativeNavigationReceipt) => void>;
+  readonly receipts: NativeHardNavigationReceipt[];
+  readonly observeNativeHard: Mock<(receipt: NativeHardNavigationReceipt) => void>;
   readonly nativeSetHash: Mock<(this: TestLinkService, hash: string) => void>;
   readonly nativeGoToDestination: Mock<
     (this: TestLinkService, destination: unknown) => Promise<unknown>
@@ -122,12 +122,11 @@ function makeAttempt(
     token: {
       id,
       epoch: 0,
-      cause: { kind: 'event', event: 'reader-native.hard' },
+      cause: { kind: 'action', action: 'followLink' },
       surface: 'reader',
     },
     policy,
     isCurrent,
-    cancel: () => undefined,
   };
 }
 
@@ -274,14 +273,14 @@ function harness(options: { readonly findController?: ReaderFindControllerRuntim
     _internalReader: internal,
   } as unknown as ReaderRuntime;
   const host = new ReaderJumpHostAdapter();
-  const receipts: NativeNavigationReceipt[] = [];
-  const observeNative = vi.fn((receipt: NativeNavigationReceipt) => {
+  const receipts: NativeHardNavigationReceipt[] = [];
+  const observeNativeHard = vi.fn((receipt: NativeHardNavigationReceipt) => {
     receipts.push(receipt);
   });
-  const port = {
-    execute: vi.fn(),
-    observeNative,
-  } as unknown as NavigationPort;
+  const port: NavigationPort = {
+    execute: vi.fn<NavigationPort['execute']>(),
+    observeNativeHard,
+  };
   const bridge = new ReaderJumpHistoryBridge({
     reader,
     host,
@@ -300,7 +299,7 @@ function harness(options: { readonly findController?: ReaderFindControllerRuntim
     linkService,
     frames,
     receipts,
-    observeNative,
+    observeNativeHard,
     nativeSetHash,
     nativeGoToDestination,
     nativeSave,
@@ -393,7 +392,7 @@ describe('ReaderJumpHistoryBridge', () => {
           evidence: 'native-hard',
           destination: target,
         });
-        expect(h.observeNative).not.toHaveBeenCalled();
+        expect(h.observeNativeHard).not.toHaveBeenCalled();
       } else {
         await Promise.resolve();
         expect(h.receipts).toMatchObject([
@@ -465,7 +464,7 @@ describe('ReaderJumpHistoryBridge', () => {
     const baseline = historyLocation(2, 30, 40);
     expect(h.history.save?.(baseline)).toBe('native-save');
 
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
 
     const destination = { pageIndex: 5, top: 70, left: 80 };
     h.setPosition(destination);
@@ -519,7 +518,7 @@ describe('ReaderJumpHistoryBridge', () => {
       current: true,
       ambiguous: false,
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('finishes the surviving producer when overlapping hard saves resolve in reverse order', async () => {
@@ -556,7 +555,7 @@ describe('ReaderJumpHistoryBridge', () => {
       evidence: 'native-hard',
       destination: expectedLocation(targetB),
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('does not let an independent raw save satisfy a pending owned producer', async () => {
@@ -572,14 +571,14 @@ describe('ReaderJumpHistoryBridge', () => {
     h.history.save?.(historyLocation(20, 200, 300));
     await Promise.resolve();
     await Promise.resolve();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.resolveProducerSave(0);
     expect(await running).toEqual({
       kind: 'completed',
       evidence: 'native-hard',
       destination: expectedLocation(target),
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 
@@ -616,7 +615,7 @@ describe('ReaderJumpHistoryBridge', () => {
       evidence: 'native-hard',
       destination: expectedLocation(target),
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 
@@ -639,7 +638,7 @@ describe('ReaderJumpHistoryBridge', () => {
 
     expect(await running).toEqual({ kind: 'stale' });
     expect(h.nativeSave).toHaveBeenCalledOnce();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('does not assign an independent native producer to one pending owned navigate', async () => {
@@ -663,12 +662,12 @@ describe('ReaderJumpHistoryBridge', () => {
     await h.view._pushHistoryPoint?.();
     await Promise.resolve();
     await Promise.resolve();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
 
     resolveOwnedNavigate();
     expect(await owned).toEqual({ kind: 'unavailable' });
     expect(h.nativeSave).toHaveBeenCalledOnce();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('allows managed-final completion when multiple child producers overlap', async () => {
@@ -716,7 +715,7 @@ describe('ReaderJumpHistoryBridge', () => {
       evidence: 'managed-final',
       destination: expectedLocation(last),
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('keeps policy-ignored no-port motion scoped without capturing or observing it as native', async () => {
@@ -743,7 +742,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.nativeViewNavigate).toHaveBeenCalledTimes(1);
     expect(h.nativeSave).toHaveBeenCalledTimes(1);
     expect(capture).not.toHaveBeenCalled();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('proves ignored no-op and detached movement from exact view geometry', async () => {
@@ -804,7 +803,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(await moved).toEqual({ kind: 'completed', evidence: 'settled-change' });
     expect(captureReader).not.toHaveBeenCalled();
     expect(h.nativeSave).not.toHaveBeenCalled();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 
@@ -847,13 +846,13 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.nativeSetHash).toHaveBeenCalledTimes(1);
     expect(h.nativeSetHash.mock.contexts[0]).toBe(h.linkService);
     expect(h.nativeGoToDestination).toHaveBeenCalledTimes(1);
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
 
     resolveDestination();
     await h.advanceFrames();
     expect(await running).toEqual({ kind: 'completed', evidence: 'settled-change' });
     expect(capture).not.toHaveBeenCalled();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('keeps the _updateMatch request frame through a reentrant native find', async () => {
@@ -911,7 +910,7 @@ describe('ReaderJumpHistoryBridge', () => {
       evidence: 'settled-change',
       destination: expectedLocation({ pageIndex: 9, top: 99, left: 109 }),
     });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('settles a native search with no active match as unchanged', async () => {
@@ -940,7 +939,7 @@ describe('ReaderJumpHistoryBridge', () => {
 
     expect(outcome).toEqual({ kind: 'unchanged' });
     expect(onNavigate).not.toHaveBeenCalled();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('settles a pending search waiter when its view attempt becomes stale', async () => {
@@ -970,7 +969,7 @@ describe('ReaderJumpHistoryBridge', () => {
     await h.advanceFrames(2);
 
     expect(await running).toEqual({ kind: 'stale' });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 
@@ -997,7 +996,7 @@ describe('ReaderJumpHistoryBridge', () => {
     await h.advanceFrames(2);
 
     expect(await running).toEqual({ kind: 'completed', evidence: 'settled-change' });
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('settles a frame waiter as stale when its exact view attempt is cancelled', async () => {
@@ -1018,7 +1017,7 @@ describe('ReaderJumpHistoryBridge', () => {
 
     expect(await running).toEqual({ kind: 'stale' });
     expect(finish).not.toHaveBeenCalled();
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     h.bridge.dispose();
   });
 
@@ -1043,7 +1042,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.history.save).toBe(h.nativeSave);
     expect(h.view._pushHistoryPoint).toBe(h.nativePush);
     expect(h.view.navigate).toBe(h.nativeViewNavigate);
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('settles exact-view waiters after the native view wrapper has been destroyed', async () => {
@@ -1071,7 +1070,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.history.save).toBe(h.nativeSave);
     expect(h.view._pushHistoryPoint).toBe(h.nativePush);
     expect(h.view.navigate).toBe(h.nativeViewNavigate);
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
   it('removes its own history patch when the native save is inherited', () => {
@@ -1109,7 +1108,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(caught).toBe(failure);
     expect(nativeNavigate).toHaveBeenCalledTimes(1);
     expect(nativeNavigate.mock.contexts[0]).toBe(h.view);
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     const rejection = new Error('native Reader promise failed');
     const rejectedPromise = Promise.reject<void>(rejection);
     const nativeRejectedNavigate = vi.fn(function (this: ReaderViewRuntime): Promise<void> {
@@ -1123,7 +1122,7 @@ describe('ReaderJumpHistoryBridge', () => {
     await expect(returned).rejects.toBe(rejection);
     expect(nativeRejectedNavigate).toHaveBeenCalledTimes(1);
     expect(nativeRejectedNavigate.mock.contexts[0]).toBe(h.view);
-    expect(h.observeNative).not.toHaveBeenCalled();
+    expect(h.observeNativeHard).not.toHaveBeenCalled();
     await Promise.resolve();
     const destination = { pageIndex: 9, top: 90, left: 100 };
     h.setPosition(destination);

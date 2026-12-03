@@ -1,4 +1,4 @@
-import type { Logger } from '../core/logging';
+import { reportDiagnosticError, type Logger } from '../core/logging';
 import type { MainWindow } from '../core/contracts';
 import type { FocusDirection } from '../core/actions';
 import { mountNativeReactView } from '../platform/native-ui';
@@ -25,6 +25,14 @@ export class MainNavigation {
   }
   status(session: MainWindowSession, text: string, milliseconds = 2000): void {
     if (session.cleanup.disposed) return;
+    try {
+      this.#showStatus(session, text, milliseconds);
+    } catch (error) {
+      reportDiagnosticError(this.#logger, 'Main status view failed', error);
+    }
+  }
+
+  #showStatus(session: MainWindowSession, text: string, milliseconds: number): void {
     const previousTimer = session.statusTimer;
     session.statusTimer = undefined;
     session.window.clearTimeout(previousTimer);
@@ -50,13 +58,17 @@ export class MainNavigation {
           !session.cleanup.disposed && session.window.document === document && root.isConnected,
         loadingText: '',
         errorText: '',
-        onError: (error) => this.#logger.debug(`Main status view failed: ${String(error)}`),
+        onError: (error) => reportDiagnosticError(this.#logger, 'Main status view failed', error),
       });
     }
     const timer = session.window.setTimeout(() => {
       if (session.cleanup.disposed || session.statusTimer !== timer) return;
       session.statusTimer = undefined;
-      session.statusView?.update({ ...model, visible: false });
+      try {
+        session.statusView?.update({ ...model, visible: false });
+      } catch (error) {
+        reportDiagnosticError(this.#logger, 'Main status dismissal failed', error);
+      }
     }, milliseconds);
     session.statusTimer = timer;
   }

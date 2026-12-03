@@ -6,7 +6,7 @@ import type { ModuleHost } from '../../core/module-host';
 import { t } from '../../i18n';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { PickerOpenOptions } from '../../main/picker/types';
-import type { NavigationCause, NavigationResult, NavigationSurface } from '../../core/navigation';
+import type { NavigationResult, NavigationSurface } from '../../core/navigation';
 import { createTabsProvider } from './tabs-provider';
 
 export interface WorkspaceModuleHost {
@@ -19,7 +19,7 @@ export interface WorkspaceModuleHost {
   cycleTab(direction: -1 | 1): boolean;
   closeTab(): void;
   navigate(
-    cause: NavigationCause,
+    action: 'switchTab' | 'previousTab' | 'nextTab',
     surface: NavigationSurface,
     move: () => boolean,
     isCurrent: () => boolean,
@@ -73,7 +73,7 @@ export function createWorkspaceModule(
           confirm: (candidate) => {
             if (!isCurrent()) return;
             ports.navigate(
-              { kind: 'action', action: 'switchTab' },
+              'switchTab',
               surface,
               () => ports.selectTab(String(candidate.id)),
               isCurrent,
@@ -100,7 +100,7 @@ export function createWorkspaceModule(
         return host.bind<void>(scope, context, action, () => {
           workflowRevision += 1;
           ports.navigate(
-            { kind: 'action', action },
+            action,
             surface,
             () => ports.cycleTab(direction),
             () => scope.isCurrent(),
