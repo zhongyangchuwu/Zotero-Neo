@@ -187,6 +187,7 @@ export const SETTINGS_REACT_CSS = `
 .neo-settings-header-title small { display:block; color:var(--zotero-neo-muted); }
 .neo-settings-header-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .neo-settings-header button { display:flex; gap:9px; align-items:center; }
+.neo-settings-header button[aria-disabled=true] { opacity:.55; cursor:default; }
 .neo-settings-page { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; padding:20px; }
 .neo-settings-group { margin-bottom:20px; }
 .neo-settings-group-heading h3 { margin-bottom:5px; }
@@ -241,16 +242,27 @@ export function mountSettingsReactView(
                 <h1 data-neo-ui-part="heading" tabIndex={-1}>
                   {heading}
                 </h1>
+                <div className="neo-muted" role="status">
+                  {model.transfer.status}
+                </div>
               </div>
               <div className="neo-settings-header-actions">
                 <Button onClick={() => dispatch({ type: 'help', generation })}>
                   {model.helpLabel}
                 </Button>
-                {model.snapshotsLabel && (
-                  <Button onClick={() => dispatch({ type: 'openSettingsSnapshots', generation })}>
-                    {model.snapshotsLabel}
-                  </Button>
-                )}
+                <Button
+                  data-neo-ui-part="export-json"
+                  aria-disabled={model.transfer.busy}
+                  onClick={() => dispatch({ type: 'export-json', generation })}
+                >
+                  {model.transfer.exportLabel}
+                </Button>
+                <Button
+                  aria-disabled={model.transfer.busy}
+                  onClick={() => dispatch({ type: 'import-json', generation })}
+                >
+                  {model.transfer.importLabel}
+                </Button>
                 <Button
                   data-neo-ui-part="close"
                   aria-label={model.closeLabel}

@@ -79,7 +79,6 @@ export {
 } from './rendered-items';
 export {
   mainInstalledPlugins,
-  mainPluginInstalled,
   mainPluginActive,
   setMainPluginEnabled,
   installMainPlugin,
@@ -94,14 +93,6 @@ export {
   launchMainURL,
   type MainPluginSnapshot,
 } from './plugins';
-export {
-  mainSettingsTemplatePlugins,
-  mainSettingsTemplatePreferenceType,
-  mainSettingsTemplateDigest,
-  observeMainSettingsTemplatePlugins,
-  scanMainSettingsBindings,
-  type MainTemplatePlugin,
-} from './settings-snapshot-templates';
 export {
   mainCollectionRef,
   mainCollectionRefs,

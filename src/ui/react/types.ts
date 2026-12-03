@@ -12,7 +12,6 @@ type NativeReactSurface =
   | 'selection-panel'
   | 'local-find'
   | 'extensions'
-  | 'settings-snapshots'
   | 'selection-actions'
   | 'reader-sidebar'
   | 'main-notice'

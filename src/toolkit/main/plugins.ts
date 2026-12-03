@@ -183,12 +183,6 @@ export function compareMainPluginVersions(left: string, right: string): number {
   return vc.compare(left, right);
 }
 
-/** Resolve installation independently of whether the extension is enabled or running. */
-export async function mainPluginInstalled(pluginID: string): Promise<boolean> {
-  const addon = await addonManager().getAddonByID(pluginID);
-  return addon?.type === 'extension';
-}
-
 /** Look up one extension's running state without enumerating plugins or their preferences. */
 export async function mainPluginActive(pluginID: string): Promise<boolean | null> {
   const addon = await addonManager().getAddonByID(pluginID);

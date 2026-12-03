@@ -17,12 +17,8 @@ cpSync(resolve(root, 'LICENSE'), resolve(buildRoot, 'LICENSE'));
 const licenseDirectory = resolve(buildRoot, 'licenses');
 mkdirSync(licenseDirectory, { recursive: true });
 cpSync(resolve(root, 'vendor/fuzzysort/LICENSE'), resolve(licenseDirectory, 'fuzzysort-LICENSE'));
-for (const name of ['react', 'age-encryption']) {
-  cpSync(resolve(root, `vendor/${name}/NOTICE`), resolve(licenseDirectory, `${name}-NOTICE`));
-  cpSync(
-    resolve(root, `vendor/${name}/provenance.json`),
-    resolve(licenseDirectory, `${name}-provenance.json`),
-  );
+for (const file of ['NOTICE', 'provenance.json']) {
+  cpSync(resolve(root, 'vendor/react', file), resolve(licenseDirectory, `react-${file}`));
 }
 cpSync(resolve(root, 'manifest.json'), resolve(buildRoot, 'manifest.json'));
 
@@ -83,7 +79,6 @@ await build({
 for (const [entry, output] of [
   ['src/ui/react/library.ts', 'content/react-runtime.js'],
   ['src/ui/react/index.ts', 'content/native-ui.js'],
-  ['src/settings-snapshots/crypto-worker.ts', 'content/settings-snapshots-crypto.js'],
 ]) {
   const usesOwnerReact = output === 'content/native-ui.js';
   const result = await build({

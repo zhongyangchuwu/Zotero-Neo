@@ -1,14 +1,26 @@
+import manifest from '../../manifest.json';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import { LANGUAGE_PREFERENCE_KEY } from '../core/preferences';
 import { CleanupFailure } from '../core/cleanup';
 import { ZoteroLogger } from '../core/logging';
+import { isDeadObject } from '../platform/cross-compartment';
 import { compositionOwnsKey } from '../input/composition';
 import { asElement } from '../platform/dom';
 import { mountNativeReactView } from '../platform/native-ui';
 import { openSettingsHelp } from '../platform/settings-help';
-import { actionText } from '../i18n';
+import {
+  neoSettingsJSONPreferences,
+  readSettingsJSONFile,
+  writeSettingsJSONFile,
+} from '../platform/settings-json-files';
+import {
+  exportSettingsJSON,
+  prepareSettingsImport,
+  SettingsJSONError,
+} from '../settings-snapshots/json';
+import { t } from '../i18n';
 import type { ThemeManager } from '../ui/theme';
 import { SETTINGS_BACKDROP_STYLE, SETTINGS_PANEL_STYLE } from '../ui/react/shells/main';
 import type { NativeReactView } from '../ui/react/types';
@@ -36,6 +48,10 @@ const SECTIONS: readonly SettingsSection[] = [
   'Modules',
   'Advanced',
 ];
+
+// The native pickers and preferences are shared by all Main windows in the profile.
+let transferOwner: HTMLElement | null = null;
+
 type ActivePage =
   | { readonly section: 'Appearance'; readonly controller: SettingsAppearance }
   | { readonly section: 'Interaction'; readonly controller: SettingsInteraction }
@@ -62,10 +78,10 @@ export class SettingsCenter {
   #listeners: Array<() => void> = [];
   #section: SettingsSection = 'Appearance';
   #pageEpoch = 0;
-  #viewEpoch = 0;
   #generation = 0;
   #composing = false;
-  #openSettingsSnapshots: (() => void) | undefined;
+  #focusPart = 'heading';
+  #transferStatus = '';
   readonly #appearanceState: SettingsAppearanceState = {
     view: 'library',
     editingThemeId: null,
@@ -102,11 +118,22 @@ export class SettingsCenter {
     );
   }
 
-  openWorkspace(openSettingsSnapshots?: () => void): void {
-    this.#openSettingsSnapshots = openSettingsSnapshots;
+  #panelIsCurrent(panel: HTMLElement): boolean {
+    return (
+      this.#panel === panel &&
+      !isDeadObject(this.#window) &&
+      !this.#window.closed &&
+      !isDeadObject(panel) &&
+      panel.isConnected &&
+      this.#window.document === panel.ownerDocument
+    );
+  }
+
+  openWorkspace(focusTransfer = false): void {
+    this.#focusPart = focusTransfer ? 'export-json' : 'heading';
     if (this.#panel) {
       this.#render();
-      (this.#view?.getElement('heading') ?? this.#panel).focus();
+      (this.#view?.getElement(this.#focusPart) ?? this.#panel).focus();
       return;
     }
     const doc = this.#window.document;
@@ -123,7 +150,6 @@ export class SettingsCenter {
     this.#previousElement = doc.activeElement;
     this.#backdrop = backdrop;
     this.#panel = panel;
-    const epoch = ++this.#viewEpoch;
     const listen = (
       target: EventTarget,
       type: string,
@@ -158,17 +184,13 @@ export class SettingsCenter {
     };
     this.#render();
     const language = this.#language();
-    const current = (): boolean =>
-      this.#panel === panel &&
-      this.#viewEpoch === epoch &&
-      panel.isConnected &&
-      this.#window.document === doc;
+    const isCurrent = () => this.#panelIsCurrent(panel);
     const view = mountNativeReactView<SettingsReactModel, SettingsReactCommand>({
       surface: 'settings',
       root: panel,
       model: this.#model(),
       dispatch: (command) => this.#dispatch(command),
-      isCurrent: current,
+      isCurrent,
       loadingText: language === 'zh-CN' ? '正在准备设置界面…' : 'Preparing Settings…',
       errorText:
         language === 'zh-CN'
@@ -180,7 +202,7 @@ export class SettingsCenter {
     panel.focus();
     void view.ready.then(
       () => {
-        if (current()) (view.getElement('heading') ?? panel).focus();
+        if (isCurrent()) (view.getElement(this.#focusPart) ?? panel).focus();
       },
       () => undefined,
     );
@@ -199,9 +221,8 @@ export class SettingsCenter {
     this.#activePage = null;
     this.#previousElement = null;
     this.#mountedLanguage = null;
-    this.#openSettingsSnapshots = undefined;
+    this.#transferStatus = '';
     this.#composing = false;
-    this.#viewEpoch++;
     this.#pageEpoch++;
     const failure = new CleanupFailure();
     failure.run(() => page?.controller.dispose());
@@ -363,9 +384,12 @@ export class SettingsCenter {
       closeLabel: settingsText(language, 'Close Neo Settings'),
       navigationLabel: settingsText(language, 'Settings sections'),
       helpLabel: language === 'zh-CN' ? '使用指南' : 'User guide',
-      snapshotsLabel: this.#openSettingsSnapshots
-        ? actionText('openSettingsSnapshots', language)
-        : undefined,
+      transfer: {
+        exportLabel: t('settingsJSON.export', language),
+        importLabel: t('settingsJSON.import', language),
+        busy: transferOwner === this.#panel,
+        status: this.#transferStatus,
+      },
       section: this.#section,
       sections: SECTIONS.map((id) => ({ id, label: settingsText(language, id) })),
       page: this.#presentation(),
@@ -374,6 +398,63 @@ export class SettingsCenter {
 
   #publish(): void {
     if (this.#panel && this.#activePage && this.#view) this.#view.update(this.#model());
+  }
+
+  async #transferSettings(type: 'export-json' | 'import-json'): Promise<void> {
+    const panel = this.#panel;
+    if (!panel) return;
+    const isCurrent = () => this.#panelIsCurrent(panel);
+    if (!isCurrent()) return;
+    const text = (key: string) => t(`settingsJSON.${key}`, this.#language());
+    if (transferOwner) {
+      if (transferOwner !== panel) {
+        this.#transferStatus = text('blocked');
+        this.#publish();
+      }
+      return;
+    }
+    transferOwner = panel;
+    let status = 'cancelled';
+    let count = 0;
+    try {
+      this.#transferStatus = text('busy');
+      this.#publish();
+      if (type === 'export-json') {
+        const json = exportSettingsJSON(
+          { neo: manifest.version, zotero: Zotero.version },
+          neoSettingsJSONPreferences,
+        );
+        if (await writeSettingsJSONFile(this.#window, json, isCurrent)) status = 'exported';
+        return;
+      }
+      const json = await readSettingsJSONFile(this.#window, isCurrent);
+      if (json === null || !isCurrent()) return;
+      const prepared = prepareSettingsImport(json);
+      const confirmed = Services.prompt.confirm(
+        this.#window as unknown as Parameters<typeof Services.prompt.confirm>[0],
+        text('import'),
+        text('confirm')
+          .replace('{count}', String(prepared.count))
+          .replace('{ignored}', String(prepared.ignored)),
+      );
+      if (!confirmed || !isCurrent()) return;
+      const { applied, failedKey } = prepared.apply(neoSettingsJSONPreferences);
+      count = applied;
+      status = failedKey === undefined ? 'imported' : 'partial';
+    } catch (error) {
+      status =
+        error instanceof SettingsJSONError
+          ? error.code
+          : type === 'import-json'
+            ? 'importFailed'
+            : 'exportFailed';
+    } finally {
+      transferOwner = null;
+      if (isCurrent()) {
+        this.#transferStatus = text(status).replace('{count}', String(count));
+        this.#publish();
+      }
+    }
   }
 
   #dispatch(command: SettingsReactCommand): void {
@@ -387,16 +468,12 @@ export class SettingsCenter {
     const page = this.#activePage;
     switch (command.type) {
       case 'help':
-        openSettingsHelp('settings');
+        openSettingsHelp();
         return;
-      case 'openSettingsSnapshots': {
-        const open = this.#openSettingsSnapshots;
-        if (open) {
-          this.close();
-          open();
-        }
+      case 'import-json':
+      case 'export-json':
+        void this.#transferSettings(command.type);
         return;
-      }
       case 'close':
         this.close();
         return;

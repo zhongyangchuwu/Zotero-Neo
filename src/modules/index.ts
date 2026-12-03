@@ -33,7 +33,6 @@ export type BuiltinModuleId =
   | 'reader-hints'
   | 'notes'
   | 'workspace'
-  | 'settings-snapshots'
   | 'extensions';
 
 export const OPTIONAL_MODULE_IDS = ['reader-hints', 'extensions'] as const;
@@ -222,17 +221,6 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
     contributions: [{ host: 'reader', context: 'reader-normal', actions: READER_HINT_ACTIONS }],
     selectionActions: [],
     ui: ['Link hints', 'Copy hints'],
-  },
-  {
-    id: 'settings-snapshots',
-    names: { en: 'Workspace Sync & Backup', 'zh-CN': '工作区同步与备份' },
-    hosts: ['main'],
-    scopes: ['Application configuration', 'Main window', 'Snapshot operation'],
-    requires: [],
-    optional: [],
-    contributions: [{ host: 'main', context: 'main-normal', actions: ['openSettingsSnapshots'] }],
-    selectionActions: [],
-    ui: ['Workspace backup', 'Library sync', 'Settings restore preview'],
   },
   {
     id: 'notes',

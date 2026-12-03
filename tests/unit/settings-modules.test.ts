@@ -126,6 +126,7 @@ describe('headless module settings', () => {
       closeLabel: 'Close',
       navigationLabel: 'Settings',
       helpLabel: 'Help',
+      transfer: { exportLabel: 'Export JSON', importLabel: 'Import JSON', busy: false, status: '' },
       section: 'Modules',
       sections: [{ id: 'Modules', label: 'Modules' }],
       page: { kind: 'form', model: test.page.model() },

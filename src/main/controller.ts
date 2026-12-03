@@ -54,10 +54,6 @@ import { createLibraryModule, type LibraryModule } from '../modules/library';
 import { createNotesModule, type NotesModule } from '../modules/notes';
 import { createNoteLinkLifecycle } from '../modules/content-links/note-lifecycle';
 import { createWorkspaceModule, type WorkspaceModule } from '../modules/workspace';
-import {
-  createSettingsSnapshotModule,
-  type SettingsSnapshotModule,
-} from '../modules/settings-snapshots';
 import type { PickerOpenOptions } from './picker/types';
 import {
   mainLibrarySelection,
@@ -112,7 +108,6 @@ class MainWindowController implements MainWindowControllerApi {
       readonly library: LibraryModule | null;
       readonly notes: NotesModule | null;
       readonly workspace: WorkspaceModule | null;
-      readonly settingsSnapshots: SettingsSnapshotModule | null;
     }
   >();
   readonly #itemDecorations = new MainItemStateDecoration();
@@ -154,12 +149,6 @@ class MainWindowController implements MainWindowControllerApi {
     const host = scope.host;
     session.cleanup.add(() => scope.dispose());
     try {
-      const settingsSnapshotsService = this.#dependencies.settingsSnapshots;
-      const settingsSnapshots = settingsSnapshotsService
-        ? scope.activate('settings-snapshots', () =>
-            createSettingsSnapshotModule(host, settingsSnapshotsService),
-          )
-        : null;
       const tags = scope.activate('tags', () =>
         createTagModule(host, {
           logger: this.#dependencies.logger,
@@ -418,7 +407,6 @@ class MainWindowController implements MainWindowControllerApi {
         library,
         notes,
         workspace,
-        settingsSnapshots,
       });
     } catch (error) {
       const failure = new CleanupFailure();
@@ -685,7 +673,7 @@ class MainWindowController implements MainWindowControllerApi {
     failure.rethrow();
   }
 
-  openSettings(owner?: Window | null): boolean {
+  openSettings(owner?: Window | null, focusTransfer = false): boolean {
     const session = owner ? this.#sessions.get(owner as MainWindow) : undefined;
     const resolved =
       session ?? (this.#sessions.size === 1 ? this.#sessions.values().next().value : undefined);
@@ -698,11 +686,7 @@ class MainWindowController implements MainWindowControllerApi {
     this.resetMainInput(window, resolved);
     try {
       window.focus();
-      resolved.settings.openWorkspace(
-        this.#modules.get(resolved)?.settingsSnapshots
-          ? () => this.executeMain('openSettingsSnapshots', window, resolved, 1)
-          : undefined,
-      );
+      resolved.settings.openWorkspace(focusTransfer);
       return true;
     } catch (error) {
       this.#dependencies.logger.debug(`Settings open failed: ${String(error)}`);
@@ -1046,7 +1030,6 @@ class MainWindowController implements MainWindowControllerApi {
     noteFrames: ReadonlyMap<Window, Document>,
   ): void {
     if (this.#sessions.get(window) !== session) return;
-    if (this.#dependencies.settingsSnapshots?.handleKey(event)) return;
     if (mainIdentifierLookupOwnsInput(window)) {
       this.resetMainInput(window, session);
       return;
@@ -1358,17 +1341,9 @@ class MainWindowController implements MainWindowControllerApi {
         });
         break;
       }
-      case 'openSettingsSnapshots': {
-        this.#modules.get(session)?.settingsSnapshots?.open({
-          window,
-          language: () => this.keyGuideLanguage(),
-          themeRoot: (root) => session.theme.add(root),
-          isCurrent: () => this.#sessions.get(window) === session && !session.cleanup.disposed,
-        });
-        break;
-      }
+      case 'openSettingsSnapshots':
       case 'openNeoSettings':
-        this.openSettings(window);
+        this.openSettings(window, action === 'openSettingsSnapshots');
         break;
       case 'mainAddByIdentifier':
         this.libraryModule(session)?.addByIdentifier('main');

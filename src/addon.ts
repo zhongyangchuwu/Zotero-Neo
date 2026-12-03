@@ -20,17 +20,6 @@ import { createMainWindowController } from './main/controller';
 import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
-import { workspaceExtensionEngine } from './modules/extensions/workspace';
-import { SettingsSnapshotController } from './settings-snapshots/controller';
-import { SettingsSnapshotService } from './settings-snapshots/service';
-import { createSettingsTemplateCatalog } from './settings-snapshots/catalog';
-import { createManagedSettingsSnapshots } from './settings-snapshots/managed';
-import { createSettingsFileCodec } from './settings-snapshots/codec';
-import { createSettingsSnapshotFiles } from './platform/settings-snapshots-files';
-import type {
-  ManagedSettingsSnapshotsPort,
-  SettingsTemplateCatalogPort,
-} from './settings-snapshots/ports';
 import { nativeObjectIdentity } from './platform/cross-compartment';
 
 interface AddonContext {
@@ -61,10 +50,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #logger = new ZoteroLogger();
   readonly #preferences: ZoteroPreferenceStore;
   readonly #modules: BuiltinModuleRuntime;
-  readonly #settingsSnapshots: SettingsSnapshotController;
-  readonly #snapshotCatalog: SettingsTemplateCatalogPort;
-  readonly #managedSnapshots: ManagedSettingsSnapshotsPort;
-  readonly #mainWindows = new Map<Window, { owner: MainWindow; releaseSnapshots: () => void }>();
+  readonly #mainWindows = new Map<Window, MainWindow>();
   readonly #reader: ReaderControllerApi;
   readonly #main: MainWindowControllerApi;
   readonly api: ZoteroNeoPublicApi;
@@ -74,36 +60,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
-    const version = (): string => {
-      if (!this.#context) throw new Error('Settings snapshots require an initialized addon');
-      return this.#context.version;
-    };
-    this.#snapshotCatalog = createSettingsTemplateCatalog(version);
-    const snapshots = new SettingsSnapshotService(
-      () => this.#snapshotCatalog.adapters,
-      () => ({
-        neo: version(),
-        zotero: Zotero.version,
-      }),
-      workspaceExtensionEngine.capture,
-    );
-    const codec = createSettingsFileCodec();
-    this.#managedSnapshots = createManagedSettingsSnapshots(
-      snapshots,
-      codec,
-      this.#snapshotCatalog,
-    );
-    this.#settingsSnapshots = new SettingsSnapshotController(
-      snapshots,
-      codec,
-      createSettingsSnapshotFiles(),
-      (message) => this.#logger.debug(message),
-      {
-        catalog: this.#snapshotCatalog,
-        managed: this.#managedSnapshots,
-        extensions: workspaceExtensionEngine,
-      },
-    );
     this.#modules = new BuiltinModuleRuntime(
       this.#preferences,
       this.#logger,
@@ -120,7 +76,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     });
     const main = createMainWindowController({
       modules: this.#modules,
-      settingsSnapshots: this.#settingsSnapshots,
       preferences: this.#preferences,
       logger: this.#logger,
       reader: this.#reader,
@@ -165,11 +120,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     }
     this.#context = null;
     const failure = new CleanupFailure();
-    for (const { releaseSnapshots } of this.#mainWindows.values()) failure.run(releaseSnapshots);
     this.#mainWindows.clear();
-    failure.run(() => this.#managedSnapshots.dispose());
-    failure.run(() => this.#snapshotCatalog.dispose());
-    failure.run(() => this.#settingsSnapshots.dispose());
     failure.run(() => this.#reader.shutdown());
     failure.run(() => this.#main.shutdown());
     const releaseNativeUI = this.#releaseNativeUI;
@@ -182,26 +133,16 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   addToWindow(window: MainWindow): void {
     const identity = nativeObjectIdentity(window);
-    const previous = this.#mainWindows.get(identity);
-    const owner = previous?.owner ?? window;
-    previous?.releaseSnapshots();
-    this.#mainWindows.set(identity, {
-      owner,
-      releaseSnapshots: this.#managedSnapshots.start(owner),
-    });
+    const owner = this.#mainWindows.get(identity) ?? window;
+    this.#mainWindows.set(identity, owner);
     this.#main.addWindow(owner);
   }
 
   removeFromWindow(window: MainWindow): void {
     const identity = nativeObjectIdentity(window);
-    const entry = this.#mainWindows.get(identity);
-    const owner = entry?.owner ?? window;
+    const owner = this.#mainWindows.get(identity) ?? window;
     this.#mainWindows.delete(identity);
-    const failure = new CleanupFailure();
-    if (entry) failure.run(entry.releaseSnapshots);
-    failure.run(() => this.#settingsSnapshots.closeOwner(owner));
-    failure.run(() => this.#main.removeWindow(owner));
-    failure.rethrow();
+    this.#main.removeWindow(owner);
   }
 
   #registerPreferences(): void {
