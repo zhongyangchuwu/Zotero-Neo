@@ -19,15 +19,25 @@ export interface SmoothScrollSpec {
   readonly direction: -1 | 1;
 }
 
-const SMOOTH_SCROLL_SPECS: Readonly<Record<SmoothScrollAction, SmoothScrollSpec>> = {
-  scrollDown: { axis: 'y', direction: 1 },
-  scrollUp: { axis: 'y', direction: -1 },
-  scrollLeft: { axis: 'x', direction: -1 },
-  scrollRight: { axis: 'x', direction: 1 },
+export interface SmoothScrollActionSpec extends SmoothScrollSpec {
+  readonly action: SmoothScrollAction;
+}
+
+const SMOOTH_SCROLL_SPECS: {
+  readonly [Action in SmoothScrollAction]: SmoothScrollSpec & { readonly action: Action };
+} = {
+  scrollDown: { action: 'scrollDown', axis: 'y', direction: 1 },
+  scrollUp: { action: 'scrollUp', axis: 'y', direction: -1 },
+  scrollLeft: { action: 'scrollLeft', axis: 'x', direction: -1 },
+  scrollRight: { action: 'scrollRight', axis: 'x', direction: 1 },
 };
 
-export function smoothScrollSpec(action: ActionId): SmoothScrollSpec | null {
-  return action in SMOOTH_SCROLL_SPECS ? SMOOTH_SCROLL_SPECS[action as SmoothScrollAction] : null;
+function isSmoothScrollAction(action: ActionId): action is SmoothScrollAction {
+  return Object.hasOwn(SMOOTH_SCROLL_SPECS, action);
+}
+
+export function smoothScrollSpec(action: ActionId): SmoothScrollActionSpec | null {
+  return isSmoothScrollAction(action) ? SMOOTH_SCROLL_SPECS[action] : null;
 }
 
 interface HoldState {

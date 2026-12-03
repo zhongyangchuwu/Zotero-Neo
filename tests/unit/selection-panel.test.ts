@@ -144,7 +144,6 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
   const navigation = vi.fn(
     (itemID: number, isCurrent: () => boolean): NavigationExecution => ({
       isCurrent,
-      cancel: () => {},
       pending: true,
       result: Promise.resolve(selectItem(itemID)).then((selected) =>
         selected === false

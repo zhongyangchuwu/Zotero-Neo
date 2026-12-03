@@ -2,7 +2,6 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 import type { ReaderJumpLocation } from '../../src/core/navigation';
-import type { ActionId } from '../../src/core/actions';
 import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
 import { resolveHistoryPolicy } from '../../src/navigation/history-policy';
@@ -11,6 +10,7 @@ import type {
   NavigationIntent,
   NavigationLocation,
   NavigationOutcome,
+  StartNavigationTraversal,
 } from '../../src/core/navigation';
 
 function tab(tabID: string): NavigationLocation {
@@ -28,10 +28,16 @@ function reader(tabID: string, pageIndex: number): ReaderJumpLocation {
 }
 
 function actionIntent(
-  action: ActionId,
+  action:
+    | 'previousTab'
+    | 'nextTab'
+    | 'scrollDown'
+    | 'findAllItems'
+    | 'findCollectionItems'
+    | 'findNotes',
   surface: NavigationIntent['surface'] = 'main',
 ): NavigationIntent {
-  return { cause: { kind: 'action', action }, surface };
+  return { kind: 'action', action, surface };
 }
 
 function createCoordinator(initial: NavigationLocation = tab('A')) {
@@ -45,6 +51,8 @@ function createCoordinator(initial: NavigationLocation = tab('A')) {
       return current;
     },
     isCurrent: () => sessionCurrent,
+    onError: () => {},
+    onTraversalCommitted: () => {},
   });
   return {
     history,
@@ -67,55 +75,58 @@ describe('navigation history policy', () => {
   it('resolves context, path, and evidence centrally with ignore as the default', () => {
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'mainNavFirst' },
+        kind: 'action',
+        action: 'mainNavFirst',
         surface: 'main',
-        context: { mainPanel: 'items' },
+        mainPanel: 'items',
       }),
     ).toEqual({ kind: 'record', evidence: 'settled-change' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'mainNavFirst' },
+        kind: 'action',
+        action: 'mainNavFirst',
         surface: 'main',
-        context: { mainPanel: 'collections' },
+        mainPanel: 'collections',
       }),
     ).toEqual({ kind: 'ignore' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'findNext' },
+        kind: 'action',
+        action: 'findNext',
         surface: 'main',
-        context: { mainPanel: 'items' },
       }),
     ).toEqual({ kind: 'record', evidence: 'settled-change' });
-    expect(resolveHistoryPolicy(actionIntent('findNext'))).toEqual({ kind: 'ignore' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'firstPage' },
+        kind: 'action',
+        action: 'firstPage',
         surface: 'reader',
-        context: { readerPath: 'explicit-page' },
+        readerPath: 'explicit-page',
       }),
     ).toEqual({ kind: 'record', evidence: 'native-hard' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'lastPage' },
+        kind: 'action',
+        action: 'lastPage',
         surface: 'reader',
-        context: { readerPath: 'fallback-scroll' },
+        readerPath: 'fallback-scroll',
       }),
     ).toEqual({ kind: 'ignore' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'action', action: 'followLink' },
+        kind: 'action',
+        action: 'followLink',
         surface: 'reader',
-        context: { readerPath: 'external-link' },
+        readerPath: 'external-link',
       }),
     ).toEqual({ kind: 'ignore' });
     expect(
       resolveHistoryPolicy({
-        cause: { kind: 'event', event: 'reader-mark.jump' },
+        kind: 'event',
+        event: 'reader-mark.jump',
         surface: 'reader',
-        context: { readerPath: 'mark' },
       }),
     ).toEqual({ kind: 'record', evidence: 'managed-final' });
-    expect(resolveHistoryPolicy(actionIntent('navigateBack'))).toEqual({ kind: 'traverse' });
     expect(resolveHistoryPolicy(actionIntent('scrollDown'))).toEqual({ kind: 'ignore' });
   });
 });
@@ -154,11 +165,7 @@ describe('NavigationCoordinator', () => {
     for (const [action, recorded] of cases) {
       const h = createCoordinator(source);
       const execution = h.coordinator.execute(
-        {
-          cause: { kind: 'action', action },
-          surface: 'main',
-          context: { mainPanel: 'collections' },
-        },
+        { kind: 'action', action, surface: 'main', mainPanel: 'collections' },
         {
           dispatch: 'inline',
           start: () => {
@@ -237,13 +244,14 @@ describe('NavigationCoordinator', () => {
       },
     });
     let traversalStarted = false;
-    const back = h.coordinator.execute(actionIntent('navigateBack'), {
-      dispatch: 'serial-traversal',
-      start: () => {
-        traversalStarted = true;
-        h.setCurrent(tab('A'));
-        return immediate({ kind: 'completed', evidence: 'managed-final', targetIndex: 0 });
-      },
+    const back = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+      expect(attempt.policy).toEqual({ kind: 'traverse' });
+      traversalStarted = true;
+      h.setCurrent(tab('A'));
+      return {
+        kind: 'immediate',
+        outcome: { kind: 'completed', evidence: 'managed-final', targetIndex: 0 },
+      };
     });
     expect(jump.pending).toBe(true);
     await Promise.resolve();
@@ -337,17 +345,12 @@ describe('NavigationCoordinator', () => {
 
   it('fences Back behind an inline Reader completion and shares the traversal epoch', async () => {
     const h = createCoordinator(tab('B'));
-    const baseEpoch = h.history.invalidate();
-    h.history.append(tab('A'), tab('B'), baseEpoch);
+    h.history.append(tab('A'), tab('B'));
     const { promise: readerCompletion, resolve: finishReader } =
       Promise.withResolvers<NavigationOutcome>();
     let readerEpoch = -1;
     const readerJump = h.coordinator.execute(
-      {
-        cause: { kind: 'action', action: 'firstPage' },
-        surface: 'reader',
-        context: { readerPath: 'explicit-page' },
-      },
+      { kind: 'action', action: 'firstPage', surface: 'reader', readerPath: 'explicit-page' },
       {
         dispatch: 'inline',
         capture: () => tab('B'),
@@ -362,7 +365,7 @@ describe('NavigationCoordinator', () => {
     );
     const traversalIndexes: number[] = [];
     const traversalEpochs: number[] = [];
-    const back = (): NavigationCompletion => ({
+    const back: StartNavigationTraversal = () => ({
       kind: 'immediate',
       outcome: {
         kind: 'completed',
@@ -370,21 +373,15 @@ describe('NavigationCoordinator', () => {
         targetIndex: h.history.index - 1,
       },
     });
-    const firstBack = h.coordinator.execute(actionIntent('navigateBack'), {
-      dispatch: 'serial-traversal',
-      start: (attempt) => {
-        traversalIndexes.push(h.history.index);
-        traversalEpochs.push(attempt.token.epoch);
-        return back();
-      },
+    const firstBack = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+      traversalIndexes.push(h.history.index);
+      traversalEpochs.push(attempt.token.epoch);
+      return back(attempt);
     });
-    const secondBack = h.coordinator.execute(actionIntent('navigateBack'), {
-      dispatch: 'serial-traversal',
-      start: (attempt) => {
-        traversalIndexes.push(h.history.index);
-        traversalEpochs.push(attempt.token.epoch);
-        return back();
-      },
+    const secondBack = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+      traversalIndexes.push(h.history.index);
+      traversalEpochs.push(attempt.token.epoch);
+      return back(attempt);
     });
     h.setCurrent(tab('C'));
     finishReader({ kind: 'completed', evidence: 'native-hard', destination: tab('C') });
@@ -403,11 +400,7 @@ describe('NavigationCoordinator', () => {
     const destination = reader('reader-A', 3);
     const h = createCoordinator(source);
     const search = h.coordinator.execute(
-      {
-        cause: { kind: 'action', action: 'findNext' },
-        surface: 'reader',
-        context: { readerPath: 'search' },
-      },
+      { kind: 'action', action: 'findNext', surface: 'reader' },
       {
         dispatch: 'inline',
         capture: () => source,
@@ -419,33 +412,14 @@ describe('NavigationCoordinator', () => {
     expect(h.history.locations).toEqual([]);
 
     const revision = h.history.revision;
-    h.coordinator.observeNative({ source, destination, isCurrent: () => false });
+    h.coordinator.observeNativeHard({ source, destination, isCurrent: () => false });
     expect(h.history.revision).toBe(revision);
-    h.coordinator.observeNative({ source: destination, destination, isCurrent: () => true });
+    h.coordinator.observeNativeHard({ source: destination, destination, isCurrent: () => true });
     expect(h.history.revision).toBe(revision);
 
-    h.coordinator.observeNative({ source, destination, isCurrent: () => true });
+    h.coordinator.observeNativeHard({ source, destination, isCurrent: () => true });
     expect(h.history.revision).toBe(revision + 1);
     expect(h.history.locations).toEqual([source, destination]);
-  });
-
-  it('retires cancelled ownership without committing a later completion', async () => {
-    const h = createCoordinator(tab('A'));
-    const { promise: settled, resolve: finish } = Promise.withResolvers<NavigationOutcome>();
-    const execution = h.coordinator.execute(actionIntent('previousTab'), {
-      dispatch: 'inline',
-      start: () => ({
-        kind: 'deferred',
-        settled,
-      }),
-    });
-    execution.cancel();
-    h.setCurrent(tab('B'));
-    finish({ kind: 'completed', evidence: 'settled-change', destination: tab('B') });
-
-    expect(await execution.result).toMatchObject({ kind: 'stale', recorded: false });
-    expect(execution.isCurrent()).toBe(false);
-    expect(h.history.locations).toEqual([]);
   });
 
   it('rejects a late completion after its owning session becomes stale', async () => {

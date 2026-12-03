@@ -9,7 +9,7 @@ import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import type {
-  NavigationCause,
+  MainPanelNavigationAction,
   NavigationExecution,
   NavigationIntent,
   NavigationOperation,
@@ -44,9 +44,11 @@ export interface LibraryModuleHost {
   readonly choose: (kind: 'all' | 'collection', options: PickerOpenOptions) => Cleanup | null;
   readonly selectItem: (
     itemID: number,
-    cause: NavigationCause,
-    surface: NavigationSurface,
-    isCurrent: () => boolean,
+    intent: NavigationIntent & {
+      readonly kind: 'action';
+      readonly action: 'findAllItems' | 'findCollectionItems';
+      readonly isCurrent: () => boolean;
+    },
   ) => Promise<NavigationResult>;
   readonly executeNavigation: (
     intent: NavigationIntent,
@@ -105,29 +107,17 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       focusPanel: ports.focusPanel,
       isCurrent: () => scope.isCurrent(),
     });
-    const execute = (
-      cause: NavigationCause,
-      surface: NavigationSurface,
-      operation: NavigationOperation,
-      panel?: MainPanel,
-    ) =>
-      ports.executeNavigation(
-        {
-          cause,
-          surface,
-          context: { mainPanel: panel, isCurrent: () => scope.isCurrent() },
-        },
-        operation,
-      );
+    const isCurrent = (): boolean => scope.isCurrent();
+    const execute = (intent: NavigationIntent, operation: NavigationOperation) =>
+      ports.executeNavigation({ ...intent, isCurrent }, operation);
     const localFind = new MainLocalFind({
       window: ports.window,
       status,
       themeRoot: ports.themeRoot,
-      isCurrent: () => scope.isCurrent(),
+      isCurrent,
       navigate: (cause, move) => {
         execute(
-          cause,
-          'main',
+          { ...cause, surface: 'main' },
           {
             dispatch: 'inline',
             start: () => ({
@@ -137,7 +127,6 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
                 : { kind: 'unchanged' },
             }),
           },
-          'items',
         );
       },
     });
@@ -188,33 +177,28 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       context: BindingContext,
       surface: NavigationSurface,
       kind: 'all' | 'collection',
-    ) =>
-      host.bind<void>(
-        scope,
-        context,
-        kind === 'all' ? 'findAllItems' : 'findCollectionItems',
-        () => {
-          const cause = {
-            kind: 'action',
-            action: kind === 'all' ? 'findAllItems' : 'findCollectionItems',
-          } as const;
-          const release = ports.choose(kind, {
-            source: createItemsProvider(ports.window, kind, ports.language()),
-            confirm: async (candidate) => {
-              if (!scope.isCurrent()) return;
-              const result = await ports.selectItem(Number(candidate.id), cause, surface, () =>
-                scope.isCurrent(),
-              );
-              if (result.kind === 'failed') throw result.error;
-              if (result.kind === 'unavailable')
-                throw new Error('Library selection is unavailable');
-            },
-          });
-          if (!release) return;
-          if (scope.isCurrent()) releaseChooser = release;
-          else release();
-        },
-      );
+    ) => {
+      const action = kind === 'all' ? 'findAllItems' : 'findCollectionItems';
+      return host.bind<void>(scope, context, action, () => {
+        const release = ports.choose(kind, {
+          source: createItemsProvider(ports.window, kind, ports.language()),
+          confirm: async (candidate) => {
+            if (!isCurrent()) return;
+            const result = await ports.selectItem(Number(candidate.id), {
+              kind: 'action',
+              action,
+              surface,
+              isCurrent,
+            });
+            if (result.kind === 'failed') throw result.error;
+            if (result.kind === 'unavailable') throw new Error('Library selection is unavailable');
+          },
+        });
+        if (!release) return;
+        if (scope.isCurrent()) releaseChooser = release;
+        else release();
+      });
+    };
     const find = {
       main: {
         all: bindFind('main-normal', 'main', 'all'),
@@ -243,8 +227,9 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
     const yank = host.bind<ItemTargetSet<'main'>>(scope, 'main-normal', 'mainYankCitekey', copy);
     const open = (item: Zotero.Item | null, action: 'mainOpenPDF' | 'mainActivate') => {
       execute(
-        { kind: 'action', action },
-        'main',
+        action === 'mainOpenPDF'
+          ? { kind: 'action', action, surface: 'main', mainPanel: ports.panel() }
+          : { kind: 'action', action, surface: 'main' },
         {
           dispatch: 'serial-navigation',
           start: (attempt) => ({
@@ -256,17 +241,14 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
               ),
           }),
         },
-        ports.panel(),
       );
     };
     const openItem = bind<Zotero.Item | null>('mainOpenPDF', (item) => open(item, 'mainOpenPDF'));
     const activate = bind<Zotero.Item | null>('mainActivate', (item) => {
       if (ports.panel() === 'collections')
         execute(
-          { kind: 'action', action: 'mainActivate' },
-          'main',
+          { kind: 'action', action: 'mainActivate', surface: 'main' },
           ports.scopeActivation(),
-          'collections',
         );
       else open(item, 'mainActivate');
     });
@@ -285,11 +267,13 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       void navigation.restoreLastTrashedItems(ports.language());
     });
     type Motion = { count: number; shouldDebounce?: boolean };
-    const bindMotion = (action: ActionId, direction: MotionDirection) =>
+    const bindMotion = (
+      action: Exclude<MainPanelNavigationAction, 'mainOpenPDF'>,
+      direction: MotionDirection,
+    ) =>
       bind<Motion>(action, (request) => {
         execute(
-          { kind: 'action', action },
-          'main',
+          { kind: 'action', action, surface: 'main', mainPanel: ports.panel() },
           {
             dispatch: 'inline',
             admission: direction === 1 || direction === -1 ? 'motion' : undefined,
@@ -300,7 +284,6 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
                 : { kind: 'unchanged' },
             }),
           },
-          ports.panel(),
         );
       });
     const motions = {

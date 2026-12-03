@@ -7,13 +7,7 @@ import type {
 import { CleanupFailure, type Cleanup } from '../core/cleanup';
 import type { BuiltinModuleScope } from '../core/module-runtime';
 import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
-import type {
-  NavigationCause,
-  NavigationIntent,
-  NavigationOperation,
-  NavigationPort,
-  NavigationSurface,
-} from '../core/navigation';
+import type { NavigationIntent, NavigationPort, NavigationSurface } from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
 import { t, type TranslationKey } from '../i18n';
 import { focusDirectionForAction, isActionId, type ActionId } from '../core/actions';
@@ -224,11 +218,7 @@ class MainWindowController implements MainWindowControllerApi {
             const execution = this.#navigationExecutor.execute(
               window,
               session,
-              {
-                cause: { kind: 'action', action: 'findCollections' },
-                surface: 'main',
-                context: { mainPanel: session.activePanel },
-              },
+              { kind: 'action', action: 'findCollections', surface: 'main' },
               this.#navigationExecutor.collectionSelection(window, session, collectionID),
             );
             const result = execution.pending ? await execution.result : execution.result;
@@ -255,11 +245,7 @@ class MainWindowController implements MainWindowControllerApi {
             return this.#navigationExecutor.execute(
               window,
               session,
-              {
-                cause: { kind: 'event', event: 'main-selection-panel.reveal' },
-                surface: 'main',
-                context: { mainPanel: 'items', isCurrent },
-              },
+              { kind: 'event', event: 'main-selection-panel.reveal', surface: 'main', isCurrent },
               this.#navigationExecutor.librarySelection(itemID, pane),
             );
           },
@@ -296,13 +282,13 @@ class MainWindowController implements MainWindowControllerApi {
                 this.#picker.close(session);
             };
           },
-          selectItem: async (itemID, cause, surface, isCurrent) => {
+          selectItem: async (itemID, intent) => {
             const pane = mainLibrarySelection(window);
             if (!pane?.selectItem) throw new Error('Library item selection is unavailable');
             const execution = this.#navigationExecutor.execute(
               window,
               session,
-              { cause, surface, context: { isCurrent } },
+              intent,
               this.#navigationExecutor.librarySelection(itemID, pane),
             );
             return execution.pending ? await execution.result : execution.result;
@@ -340,7 +326,7 @@ class MainWindowController implements MainWindowControllerApi {
             const execution = this.#navigationExecutor.execute(
               window,
               session,
-              { cause: { kind: 'action', action: 'findNotes' }, surface, context: { isCurrent } },
+              { kind: 'action', action: 'findNotes', surface, isCurrent },
               this.#navigationExecutor.librarySelection(itemID, pane, { afterSelection }),
             );
             return execution.pending ? await execution.result : execution.result;
@@ -373,19 +359,20 @@ class MainWindowController implements MainWindowControllerApi {
           selectTab: (id) => this.#navigation.selectTab(window, id),
           cycleTab: (direction) => this.#navigation.cycleTab(window, direction),
           closeTab: () => this.#navigation.closePDF(window),
-          navigate: (cause, surface, move, isCurrent) =>
-            this.executeImmediateNavigation(window, session, cause, surface, move, { isCurrent }),
+          navigate: (action, surface, move, isCurrent) =>
+            this.executeImmediateNavigation(
+              window,
+              session,
+              { kind: 'action', action, surface, isCurrent },
+              move,
+            ),
           selectInLibrary: (itemID, isCurrent) => {
             const pane = mainLibrarySelection(window);
             if (!pane?.selectItem) return null;
             const execution = this.#navigationExecutor.execute(
               window,
               session,
-              {
-                cause: { kind: 'action', action: 'showInLibrary' },
-                surface: 'reader',
-                context: { isCurrent },
-              },
+              { kind: 'action', action: 'showInLibrary', surface: 'reader', isCurrent },
               this.#navigationExecutor.librarySelection(itemID, pane),
             );
             return execution.pending ? execution.result : Promise.resolve(execution.result);
@@ -709,63 +696,19 @@ class MainWindowController implements MainWindowControllerApi {
     );
   }
 
-  private executeNavigation(
-    window: MainWindow,
-    session: MainWindowSession,
-    cause: NavigationCause,
-    surface: NavigationSurface,
-    operation: NavigationOperation,
-    context?: NavigationIntent['context'],
-  ): void {
-    this.#navigationExecutor.execute(
-      window,
-      session,
-      context ? { cause, surface, context } : { cause, surface },
-      operation,
-    );
-  }
-
   private executeImmediateNavigation(
     window: MainWindow,
     session: MainWindowSession,
-    cause: NavigationCause,
-    surface: NavigationSurface,
+    intent: NavigationIntent,
     move: () => boolean,
-    context?: NavigationIntent['context'],
-    admission?: NavigationOperation['admission'],
   ): void {
-    this.executeNavigation(
-      window,
-      session,
-      cause,
-      surface,
-      {
-        dispatch: 'inline',
-        ...(admission ? { admission } : {}),
-        start: () => ({
-          kind: 'immediate',
-          outcome: move()
-            ? { kind: 'completed', evidence: 'settled-change' }
-            : { kind: 'unchanged' },
-        }),
-      },
-      context,
-    );
-  }
-  private executeTraversal(
-    window: MainWindow,
-    session: MainWindowSession,
-    action: 'navigateBack' | 'navigateForward',
-    surface: NavigationSurface,
-    count: number,
-  ): void {
-    const direction = action === 'navigateBack' ? -1 : 1;
-    this.#navigationExecutor.execute(
-      window,
-      session,
-      { cause: { kind: 'action', action }, surface },
-      this.#navigationExecutor.traversal(window, session, direction, count),
-    );
+    this.#navigationExecutor.execute(window, session, intent, {
+      dispatch: 'inline',
+      start: () => ({
+        kind: 'immediate',
+        outcome: move() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
+      }),
+    });
   }
   private withReaderWindow(
     ownerWindow: MainWindow | null,
@@ -861,13 +804,13 @@ class MainWindowController implements MainWindowControllerApi {
 
   navigateBackFromReader(ownerWindow: MainWindow | null, count = 1): void {
     this.withReaderWindow(ownerWindow, 'navigateBack', (window, session) =>
-      this.executeTraversal(window, session, 'navigateBack', 'reader', count),
+      this.#navigationExecutor.traverse(window, session, 'navigateBack', 'reader', count),
     );
   }
 
   navigateForwardFromReader(ownerWindow: MainWindow | null, count = 1): void {
     this.withReaderWindow(ownerWindow, 'navigateForward', (window, session) =>
-      this.executeTraversal(window, session, 'navigateForward', 'reader', count),
+      this.#navigationExecutor.traverse(window, session, 'navigateForward', 'reader', count),
     );
   }
 
@@ -1385,7 +1328,7 @@ class MainWindowController implements MainWindowControllerApi {
       case 'navigateBack':
       case 'navigateForward':
         if (this.worksetsModule(session)?.isVisual) this.worksetsModule(session)?.cancel();
-        this.executeTraversal(window, session, action, 'main', count);
+        this.#navigationExecutor.traverse(window, session, action, 'main', count);
         break;
       case 'manageSelection':
         this.worksetsModule(session)?.manageSelection();

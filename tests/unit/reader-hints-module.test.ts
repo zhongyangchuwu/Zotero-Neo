@@ -126,7 +126,7 @@ function fixture() {
       perform(native);
       const { promise, reject } = Promise.withResolvers<NavigationResult>();
       pending.push({ intent, reject });
-      return { pending: true, result: promise, isCurrent: () => true, cancel: () => undefined };
+      return { pending: true, result: promise, isCurrent: () => true };
     },
   };
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
@@ -218,11 +218,11 @@ describe('Reader hints module lifetime', () => {
     module.links.handleKey(f.key('s'), f.window);
     expect(f.navigate).toHaveBeenCalledOnce();
     const navigation = f.pending[0]!;
-    expect(navigation.intent.context?.isCurrent?.()).toBe(true);
+    expect(navigation.intent.isCurrent?.()).toBe(true);
     const cue = f.badges('zoteroNeoDestinationCue')[0];
     expect(cue).toBeDefined();
     f.retireParent();
-    expect(navigation.intent.context?.isCurrent?.()).toBe(false);
+    expect(navigation.intent.isCurrent?.()).toBe(false);
     navigation.reject(new Error('late native failure'));
     await Promise.resolve();
     await Promise.resolve();
@@ -240,7 +240,7 @@ describe('Reader hints module lifetime', () => {
     module.followLink(f.window);
     module.links.handleKey(f.key('s'), f.window);
     expect(f.navigate).toHaveBeenCalledOnce();
-    expect(f.pending[0]!.intent.context?.isCurrent?.()).toBe(false);
+    expect(f.pending[0]!.intent.isCurrent?.()).toBe(false);
     expect(f.badges('zoteroNeoDestinationCue')).toEqual([]);
     expect(f.frames.size).toBe(0);
     host.dispose();

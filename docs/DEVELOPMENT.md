@@ -188,6 +188,8 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 按位置定位的标题和图表跳转显式采用原生 `behavior: 'instant'`：宿主 `navigate()` 的 Promise 不等待相邻页平滑滚动完成，不能据此认为已到达目标。连续 `j/k` 滚动仍沿用原有平滑滚动策略。
 
+跳转历史按主窗口隔离。普通导航只在获得相应的落点证据后写入历史；Back/Forward 等待已接纳的跳转完成，只移动历史游标；Reader 原生硬跳转只上报落点，不再次执行。Reader 快照读取失败表示该位置不可用，Main 的状态提示失败不改变已提交的遍历结果。
+
 ### 本地规则内核
 
 `src/document-analysis/local-rules/` 是纯 TypeScript 内核：输入未旋转 PDF 用户坐标中的页面文字与绘图几何，返回纯数据区域；不读取 Zotero、DOM、偏好或磁盘。题注识别、正文阻隔、组件连接、图表关联和段落构建使用固定默认规则，保留无歧义证据要求，不按论文或题号特判。对外的 TypeScript 入口和规则类型仍位于 `index.ts`；Reader 不再读取高级 JSON 规则偏好。
