@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-import type { MainWindow, ReaderJumpLocation, ReaderJumpPosition } from '../../src/core/contracts';
+import type { MainWindow } from '../../src/core/contracts';
+import type { ReaderJumpLocation, ReaderJumpPosition } from '../../src/core/navigation';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import type { ItemRuntime } from '../../src/reader/types';
 import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../fixtures/reader-native-types';

@@ -25,7 +25,8 @@ import {
   type DirectedTokenSelection,
   type SourceToken,
 } from './token-motion';
-import type { PdfWindow, Pointer, ReaderMode } from '../../reader/types';
+import type { PdfWindow, ReaderMode } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 
 interface ReaderSelectionRangeHost {
   readonly isCurrent: (pdfWindow: PdfWindow) => boolean;

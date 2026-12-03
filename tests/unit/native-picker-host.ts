@@ -1,6 +1,6 @@
 import type { MainWindowSession } from '../../src/main/session';
 import type { PickerReactModel } from '../../src/main/picker/react-model';
-import type { NativeReactView } from '../../src/ui/react/types';
+import type { NativeReactView } from '../../src/platform/native-ui-contracts';
 
 let nextReady: Promise<void> | undefined;
 

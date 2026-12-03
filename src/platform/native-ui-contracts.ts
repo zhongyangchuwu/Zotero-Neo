@@ -3,7 +3,7 @@ import type {
   ReactDOM as ReactDOMTypes,
   JSXRuntime as JSXRuntimeTypes,
   createRoot as createReactRoot,
-} from '../../../vendor/react/index.js';
+} from '../../vendor/react/index.js';
 import type { flushSync as flushReactSync } from 'react-dom';
 
 type NativeReactSurface =

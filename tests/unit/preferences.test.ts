@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { KEY_GUIDE_CONFIG } from '../../src/input/key-guide-config';
+import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { advanceInput } from '../../src/input/engine';
 import { DEFAULT_BINDINGS, bindingsForMode } from '../../src/input/bindings';
 
@@ -14,10 +14,8 @@ import {
   PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
   READER_SCROLL_MODE_PREFERENCE_KEY,
   TAG_SEPARATOR_PREFERENCE_KEY,
-  bindingsFromPreferences,
   configuredNeoLanguage,
   keyGuideConfig,
-  migrateBindingPreferences,
   migrateInteractionPreferences,
   neoCommandLanguage,
   normalizeKeyGuideNumber,
@@ -33,6 +31,10 @@ import {
   tagSeparatorFromPreferences,
   type PreferenceWriter,
 } from '../../src/core/preferences';
+import {
+  bindingsFromPreferences,
+  migrateBindingPreferences,
+} from '../../src/input/binding-preferences';
 
 class TestPreferences implements PreferenceWriter {
   readonly writes: Array<readonly [string, boolean | number | string]> = [];

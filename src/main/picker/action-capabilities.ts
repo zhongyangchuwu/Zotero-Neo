@@ -1,4 +1,4 @@
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 
 /** Neo commands implemented by the query surface; text editing remains native. */
 export const PICKER_INPUT_ACTIONS = Object.freeze([

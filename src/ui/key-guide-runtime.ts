@@ -1,6 +1,6 @@
-import type { BindingMap, BindingContext } from '../input/bindings';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import { guideEntries, isGuidePrefix } from '../input/key-guide';
-import type { KeyGuideLanguage } from '../input/key-guide-config';
+import type { KeyGuideLanguage } from '../core/key-guide';
 import type { InputRuntime, InputTimerHost } from '../input/runtime';
 import { KeyGuide, type KeyGuideThemeHost } from './key-guide';
 

@@ -1,4 +1,5 @@
-import type { Pointer, PdfWindow } from '../../reader/types';
+import type { PdfWindow } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 import { readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
 import {
   buildTokenTextIndex,

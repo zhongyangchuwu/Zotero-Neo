@@ -4,9 +4,9 @@ import type { ItemTargetSet } from '../../core/item-target';
 import type { Logger } from '../../core/logging';
 import type { ModuleHost } from '../../core/module-host';
 import { t } from '../../i18n';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { PickerOpenOptions } from '../../main/picker/types';
-import type { NavigationCause, NavigationResult, NavigationSurface } from '../../navigation/types';
+import type { NavigationCause, NavigationResult, NavigationSurface } from '../../core/navigation';
 import { createTabsProvider } from './tabs-provider';
 
 export interface WorkspaceModuleHost {

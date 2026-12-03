@@ -1,7 +1,7 @@
 import { neoCommandLanguage, type PreferenceReader } from '../core/preferences';
 import { t } from '../i18n';
 import enUS from '../i18n/locales/en-US.json';
-import type { KeyGuideLanguage } from '../input/key-guide-config';
+import type { KeyGuideLanguage } from '../core/key-guide';
 
 export type SettingsLanguage = KeyGuideLanguage;
 

@@ -6,7 +6,7 @@ import type { PreferenceStore } from '../core/preference-store';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
 import type { ThemeManager } from '../ui/theme';
-import type { NativeReactView } from '../ui/react/types';
+import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { MainNoticeReactModel } from './notice-react-model';
 import { PickerRuntime } from './picker/runtime';
 import type { InteractionAppearanceManager } from './interaction-appearance';

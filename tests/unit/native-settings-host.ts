@@ -1,4 +1,4 @@
-import type { NativeReactViewOptions } from '../../src/ui/react/types';
+import type { NativeReactViewOptions } from '../../src/platform/native-ui-contracts';
 import type { SettingsReactCommand, SettingsReactModel } from '../../src/main/settings-react-model';
 import type { PickerReactModel } from '../../src/main/picker/react-model';
 import type { MainNoticeReactModel } from '../../src/main/notice-react-model';

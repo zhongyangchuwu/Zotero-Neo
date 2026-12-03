@@ -1,6 +1,7 @@
 import type { CommandPaletteContext } from '../../../core/contracts';
 import { actionsForBindingMode } from '../../../input/binding-capabilities';
-import { ACTION_LABELS, isActionId, type ActionId } from '../../../input/actions';
+import { ACTION_LABELS } from '../../../input/action-labels';
+import { isActionId, type ActionId } from '../../../core/actions';
 import { listActionsTagsActions } from '../../../platform/actions-tags';
 import { t } from '../../../i18n';
 import {

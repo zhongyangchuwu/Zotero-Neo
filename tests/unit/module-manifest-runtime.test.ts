@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BuiltinModuleRuntime, modulePreferenceKey } from '../../src/core/module-runtime';
+import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { modulePreferenceKey } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
+import { BUILTIN_MODULES } from '../../src/modules';
 import {
-  BUILTIN_MODULES,
   isOptionalModule,
   validateBuiltinModules,
   type BuiltinModuleDescriptor,
-} from '../../src/modules';
+} from '../../src/core/module-catalog';
 
 function setup(initial: Record<string, boolean> = {}) {
   const values = new Map(Object.entries(initial));
@@ -14,7 +15,7 @@ function setup(initial: Record<string, boolean> = {}) {
     get: (key: string, fallback: boolean | number | string) => values.get(key) ?? fallback,
   } as PreferenceReader;
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
-  return { values, logger, runtime: new BuiltinModuleRuntime(preferences, logger) };
+  return { values, logger, runtime: createBuiltinModuleRuntime(preferences, logger) };
 }
 
 function descriptor(

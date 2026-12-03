@@ -1,5 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
-import type { FocusDirection } from '../../input/actions';
+import type { FocusDirection } from '../../core/actions';
 import {
   mainPane,
   mainScopeCursorRow,

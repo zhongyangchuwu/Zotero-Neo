@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PickerReactModel } from '../../src/main/picker/react-model';
 import { mountPickerReactView } from '../../src/ui/react/surfaces/picker';
-import type { ReactView } from '../../src/ui/react/types';
+import type { ReactView } from '../../src/platform/native-ui-contracts';
 
 const model: PickerReactModel = {
   title: 'Find items',

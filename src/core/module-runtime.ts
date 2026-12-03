@@ -1,23 +1,29 @@
-import type { ActionId } from '../input/actions';
-import { parseBindingKey, type BindingContext, type BindingMap } from '../input/bindings';
-import { actionsForBindingMode } from '../input/binding-capabilities';
+import type { ActionId } from './actions';
+import type { BindingContext, BindingMap } from './binding-types';
+import type { Cleanup } from './cleanup';
+import { reportDiagnosticError, type Logger } from './logging';
 import {
-  BUILTIN_MODULES,
   OPTIONAL_MODULE_DEFAULTS,
   OPTIONAL_MODULE_IDS,
   isOptionalModule,
-  actionContribution,
+  modulePreferenceKey,
   validateBuiltinModules,
+  type BuiltinModuleDescriptor,
   type BuiltinModuleId,
+  type ModuleActionContribution,
+  type ModuleFlags,
   type ModuleHostKind,
-  type OptionalModuleId,
-} from '../modules';
-import type { Cleanup } from './cleanup';
-import { reportDiagnosticError, type Logger } from './logging';
+} from './module-catalog';
 import { ModuleHost } from './module-host';
 import type { PreferenceReader } from './preferences';
 
-export type ModuleFlags = Readonly<Record<OptionalModuleId, boolean>>;
+interface ModuleRuntimePolicy {
+  readonly descriptions: readonly BuiltinModuleDescriptor[];
+  actionContribution(context: BindingContext, action: ActionId): ModuleActionContribution | null;
+  actionsForBindingMode(context: BindingContext): readonly ActionId[];
+  parseBindingKey(key: string): { readonly mode: BindingContext } | null;
+}
+
 type ModuleStatus = 'enabled' | 'disabled' | 'blocked' | 'failed' | 'pending';
 interface ModuleInstanceState {
   readonly host: ModuleHostKind;
@@ -39,14 +45,12 @@ interface Activation {
   status: ModuleStatus;
   failure: string | null;
 }
-export function modulePreferenceKey(id: OptionalModuleId): string {
-  return `modules.${id}.enabled`;
-}
 
 /** One immutable applied graph per Neo startup; preference edits only change requested flags. */
 export class BuiltinModuleRuntime {
   readonly applied: ModuleFlags;
   readonly #preferences: PreferenceReader;
+  readonly #policy: ModuleRuntimePolicy;
   readonly logger: Logger;
   readonly #scopes = new Set<BuiltinModuleScope>();
   readonly #listeners = new Set<() => void>();
@@ -58,9 +62,15 @@ export class BuiltinModuleRuntime {
     return this.#revision;
   }
 
-  constructor(preferences: PreferenceReader, logger: Logger, applied?: ModuleFlags) {
-    validateBuiltinModules(BUILTIN_MODULES);
+  constructor(
+    preferences: PreferenceReader,
+    logger: Logger,
+    policy: ModuleRuntimePolicy,
+    applied?: ModuleFlags,
+  ) {
+    validateBuiltinModules(policy.descriptions);
     this.#preferences = preferences;
+    this.#policy = policy;
     this.logger = logger;
     const flags = applied ?? this.requested();
     this.applied = Object.freeze(
@@ -74,14 +84,14 @@ export class BuiltinModuleRuntime {
         id,
         this.#preferences.get(modulePreferenceKey(id), OPTIONAL_MODULE_DEFAULTS[id]) === true,
       ]),
-    ) as Record<OptionalModuleId, boolean>;
+    ) as ModuleFlags;
   }
 
   /** Includes transitive disabled dependencies without changing any persisted request. */
   blocked(id: BuiltinModuleId, flags: ModuleFlags = this.applied): BuiltinModuleId[] {
     const missing = new Set<BuiltinModuleId>();
     const visit = (current: BuiltinModuleId): void => {
-      const description = BUILTIN_MODULES.find((entry) => entry.id === current)!;
+      const description = this.#policy.descriptions.find((entry) => entry.id === current)!;
       for (const dependency of description.requires) {
         if (isOptionalModule(dependency) && !flags[dependency]) missing.add(dependency);
         visit(dependency);
@@ -104,6 +114,7 @@ export class BuiltinModuleRuntime {
   ): BuiltinModuleScope {
     const scope = new BuiltinModuleScope(
       this,
+      this.#policy,
       kind,
       identity,
       isCurrent,
@@ -159,7 +170,7 @@ export class BuiltinModuleRuntime {
 
   inspect(owner: object): ModuleSettingsState[] {
     const requested = this.requested();
-    return BUILTIN_MODULES.map(({ id }) => {
+    return this.#policy.descriptions.map(({ id }) => {
       const applied = isOptionalModule(id) ? this.applied[id] : true;
       const requestedFlag = isOptionalModule(id) ? requested[id] : true;
       const instances = [...this.#scopes]
@@ -201,6 +212,7 @@ export class BuiltinModuleRuntime {
 export class BuiltinModuleScope {
   readonly host: ModuleHost;
   readonly #runtime: BuiltinModuleRuntime;
+  readonly #policy: ModuleRuntimePolicy;
   readonly #ownerIsCurrent: () => boolean;
   readonly #mainOwner: () => object | null;
   readonly #mainForContribution: (context: BindingContext, action: ActionId) => object | null;
@@ -215,6 +227,7 @@ export class BuiltinModuleScope {
 
   constructor(
     runtime: BuiltinModuleRuntime,
+    policy: ModuleRuntimePolicy,
     readonly kind: ModuleHostKind,
     readonly identity: object,
     isCurrent: () => boolean,
@@ -222,6 +235,7 @@ export class BuiltinModuleScope {
     mainForContribution?: (context: BindingContext, action: ActionId) => object | null,
   ) {
     this.#runtime = runtime;
+    this.#policy = policy;
     this.#ownerIsCurrent = isCurrent;
     this.#mainOwner = mainOwner ?? (() => (kind === 'main' ? identity : null));
     this.#mainForContribution = mainForContribution ?? this.#mainOwner;
@@ -235,7 +249,7 @@ export class BuiltinModuleScope {
     return this.#mainOwner();
   }
   supports(id: BuiltinModuleId): boolean {
-    return BUILTIN_MODULES.find((entry) => entry.id === id)!.hosts.includes(this.kind);
+    return this.#policy.descriptions.find((entry) => entry.id === id)!.hosts.includes(this.kind);
   }
 
   state(id: BuiltinModuleId): ModuleInstanceState {
@@ -310,8 +324,9 @@ export class BuiltinModuleScope {
   available(context: BindingContext, action: ActionId): boolean {
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
-    const contribution = actionContribution(context, action);
-    if (!contribution) return this.isCurrent() && actionsForBindingMode(context).includes(action);
+    const contribution = this.#policy.actionContribution(context, action);
+    if (!contribution)
+      return this.isCurrent() && this.#policy.actionsForBindingMode(context).includes(action);
     const scope =
       contribution.host === this.kind
         ? this
@@ -338,11 +353,11 @@ export class BuiltinModuleScope {
     const filtered: Record<string, ActionId> = {};
     const receivers: (readonly [BindingContext, ActionId, object | null])[] = [];
     for (const [key, action] of Object.entries(bindings)) {
-      const parsed = parseBindingKey(key);
+      const parsed = this.#policy.parseBindingKey(key);
       if (
         parsed &&
         this.kind !== 'main' &&
-        actionContribution(parsed.mode, action)?.host === 'main'
+        this.#policy.actionContribution(parsed.mode, action)?.host === 'main'
       )
         receivers.push([parsed.mode, action, this.#mainForContribution(parsed.mode, action)]);
       if (parsed && this.available(parsed.mode, action)) filtered[key] = action;

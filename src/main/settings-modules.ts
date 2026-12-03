@@ -1,8 +1,10 @@
 import { CleanupScope } from '../core/cleanup';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
-import { modulePreferenceKey, type BuiltinModuleRuntime } from '../core/module-runtime';
-import { OPTIONAL_MODULES, type OptionalModuleId } from '../modules';
+import type { BuiltinModuleRuntime } from '../core/module-runtime';
+import { modulePreferenceKey } from '../core/module-catalog';
+import { OPTIONAL_MODULES } from '../modules';
+import type { OptionalModuleId } from '../core/module-catalog';
 import type {
   SettingsFormCommand,
   SettingsFormGroup,

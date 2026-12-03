@@ -12,7 +12,8 @@ import {
 } from '../../input/composition';
 import { isDeadObject, nativeObjectIdentity } from '../../platform/cross-compartment';
 import { HINT_ALPHABET } from '../../reader/hint-labels';
-import type { PdfWindow, Pointer } from '../../reader/types';
+import type { PdfWindow } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 import {
   buildTokenTextIndex,
   mappedTextRange,

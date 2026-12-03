@@ -15,8 +15,8 @@ import {
 } from '../../toolkit/reader';
 import { CleanupFailure } from '../../core/cleanup';
 import { t } from '../../i18n';
-import type { BindingMap, BindingContext } from '../../input/bindings';
-import type { ActionId } from '../../input/actions';
+import type { BindingMap, BindingContext } from '../../core/binding-types';
+import type { ActionId } from '../../core/actions';
 import { compositionOwnsKey } from '../../input/composition';
 import {
   READER_OUTLINE_ACTIONS,
@@ -31,14 +31,10 @@ import type { ReaderMarks } from './marks';
 import { outlineEntryKind } from './outline-presentation';
 import type { ReaderCaptionTarget, ReaderCaptionTargets } from './caption-targets';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { ReaderSidebarCommand, ReaderSidebarViewModel } from './react-model';
-import type {
-  PdfWindow,
-  ReaderNativeOutlineEntry,
-  ReaderRuntime,
-  ReaderTimer,
-} from '../../reader/types';
+import type { PdfWindow, ReaderRuntime } from '../../reader/types';
+import type { ReaderNativeOutlineEntry, ReaderTimer } from '../../toolkit/reader';
 
 interface NativeSidebarWindow extends Window {
   readonly MutationObserver?: typeof MutationObserver;

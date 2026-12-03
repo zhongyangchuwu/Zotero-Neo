@@ -10,15 +10,12 @@ import {
   MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
   READER_SCROLL_NUMBER_SPECS,
   isMainStartupFocus,
-  migrateBindingPreferences,
 } from '../core/preferences';
-import { isActionId } from '../input/actions';
-import {
-  BINDING_CONTEXTS,
-  migrateRetiredShortcutActions,
-  parseBindingOverrides,
-} from '../input/bindings';
-import { OPTIONAL_MODULE_IDS } from '../modules';
+import { migrateBindingPreferences } from '../input/binding-preferences';
+import { isActionId } from '../core/actions';
+import { migrateRetiredShortcutActions, parseBindingOverrides } from '../input/bindings';
+import { BINDING_CONTEXTS } from '../core/binding-types';
+import { OPTIONAL_MODULE_IDS } from '../core/module-catalog';
 
 type Primitive = boolean | number | string;
 export interface SettingsJSONPreferences {

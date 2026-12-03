@@ -1,16 +1,21 @@
 import { readerPresentationView, readerPresentationViews } from './presentation';
 import { readerTabIsActive } from './host';
 import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
-import type { FocusDirection } from '../../input/actions';
-import type { ReaderLinkPosition, ReaderNativeOutlineEntry } from '../../reader/types';
-import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from './contracts';
+import type { FocusDirection } from '../../core/actions';
+import type {
+  PdfWindow,
+  ReaderLinkPosition,
+  ReaderNativeOutlineEntry,
+  ReaderRuntime,
+  ReaderViewRuntime,
+} from './contracts';
 import type {
   NativePdfWindow,
   NativeReaderRuntime,
   NativeReaderViewRuntime,
 } from './private-types';
 import type { ReaderNativeNavigation } from './history-bridge';
-import type { NavigationOutcome } from '../../navigation/types';
+import type { NavigationOutcome } from '../../core/navigation';
 
 type ReaderNavigationUnavailable = 'zoom' | 'page' | 'search';
 interface ReaderNavigationHostDependencies {

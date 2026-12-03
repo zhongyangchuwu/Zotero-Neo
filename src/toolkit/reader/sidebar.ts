@@ -1,8 +1,7 @@
 import { CleanupFailure } from '../../core/cleanup';
 import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
 import { asElement } from '../../platform/dom';
-import type { ReaderNativeOutlineEntry } from '../../reader/types';
-import type { ReaderRuntime } from './contracts';
+import type { ReaderNativeOutlineEntry, ReaderRuntime } from './contracts';
 import type { NativeReaderRuntime } from './private-types';
 import { readerWindow } from './host';
 

@@ -1,4 +1,4 @@
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 
 export const READER_HINT_ACTIONS = Object.freeze([
   'followLink',

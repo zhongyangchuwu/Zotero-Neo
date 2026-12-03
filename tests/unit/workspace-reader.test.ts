@@ -6,7 +6,7 @@ import {
   type ReaderWorkspaceModuleHost,
 } from '../../src/modules/workspace/reader';
 import type { PdfWindow } from '../../src/reader/types';
-import type { FocusDirection } from '../../src/input/actions';
+import type { FocusDirection } from '../../src/core/actions';
 
 function createHarness() {
   let currentView = {} as PdfWindow;

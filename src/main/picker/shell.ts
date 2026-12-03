@@ -18,9 +18,10 @@ import { itemRowCells, pickerTitleMatches } from './item-row';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { PickerReactCommand, PickerReactModel, PickerReactRow } from './react-model';
 import { t, type AppLanguage } from '../../i18n';
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 
-import { DEFAULT_BINDINGS, type BindingContext, type BindingMap } from '../../input/bindings';
+import { DEFAULT_BINDINGS } from '../../input/bindings';
+import type { BindingContext, BindingMap } from '../../core/binding-types';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { nativeReservation, shortcutsForAction } from '../../input/shortcut-catalog';
 import { keyString } from '../../input/keys';

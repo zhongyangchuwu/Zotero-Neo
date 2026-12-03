@@ -4,7 +4,7 @@ import { ReaderNavigation } from '../../src/modules/reader-navigation/navigation
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
 import { ReaderNavigationHost } from '../../src/toolkit';
 import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../fixtures/reader-native-types';
-import type { ReaderNativeOutlineEntry, ReaderLinkPosition } from '../../src/reader/types';
+import type { ReaderNativeOutlineEntry, ReaderLinkPosition } from '../../src/toolkit/reader';
 import type { DocumentRect, DocumentRegion } from '../../src/document-analysis/contracts';
 
 const originalComponents = Reflect.get(globalThis, 'Components');

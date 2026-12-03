@@ -1,5 +1,5 @@
-import type { ActionId } from '../input/actions';
-import type { HistoryDecision, NavigationEventId, NavigationIntent } from './types';
+import type { ActionId } from '../core/actions';
+import type { HistoryDecision, NavigationEventId, NavigationIntent } from '../core/navigation';
 
 const IGNORE: HistoryDecision = { kind: 'ignore' };
 const TRAVERSE: HistoryDecision = { kind: 'traverse' };

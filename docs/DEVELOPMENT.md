@@ -180,7 +180,7 @@ XPI 收录项目 `LICENSE`、`licenses/fuzzysort-LICENSE`，以及 React 的 `NO
 
 `src/toolkit/main/private-types.ts` 和 `src/toolkit/reader/private-types.ts` 将宿主结构类型限制在 Toolkit 内。`src/toolkit/index.ts` 汇总 Main/Reader 入口；Main 包含 Note-pane 能力，无单独 Note Toolkit。功能代码使用这些能力入口，原生结构类型和私有实现留在 Toolkit 内。没有等价公开 API 时，保留契约后必需的私有能力。
 
-`npm run lint` 检查宿主全局对象、私有属性、分层导入和类型绕过。新增宿主访问应放在具名 Platform 适配器或 Toolkit 能力中。`eslint.config.mjs` 的 `legacyAllowlist` 只冻结现有诊断，不对整文件豁免。收口存量时移除对应条目；运行 `npx eslint src` 可查看包括存量在内的原始诊断。
+`npm run lint` 检查宿主全局对象、私有属性、分层导入和类型绕过。新增宿主访问应放在具名 Platform 适配器或 Toolkit 能力中。反向分层导入没有豁免，`import type` 也受同一规则约束。共享契约应放在底层；功能策略由上层通过参数或具名端口提供。`eslint.config.mjs` 的 `legacyAllowlist` 只冻结其他规则的存量诊断，不对整文件豁免；运行 `npx eslint src` 可查看原始诊断。
 
 Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负责目标选择、基数、确认与反馈；Toolkit 负责宿主查找、原生协议、DOM 接缝、跨 compartment 载荷和资源退休。公开 API 能保留行为时优先使用；必要的私有依赖即使经过包装，仍属于私有能力。公开条目 API 和 `src/platform/zotero-items.ts` 可以直接使用，无需逐个套一对一包装。
 
@@ -198,7 +198,7 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 `src/core/module-host.ts` 提供按 MainWindow 或 ReaderSession 隔离的模块宿主及独立模块作用域。同步激活失败会释放部分资源并保留原错误；动作贡献按 `(BindingContext, ActionId)` 唯一登记，返回有类型的调用入口。退出先使全部回调失效，再完成其余释放，即使某次清理失败也不会中断其他模块。
 
-`src/modules/index.ts` 是静态内置模块清单，启动校验 ID、依赖图和精确上下文贡献；可选增强为 `reader-hints` 和 `extensions`。
+`src/modules/index.ts` 是静态内置模块清单。`src/modules/runtime.ts` 将清单、动作归属与绑定解析提供给 Core，Core 在启动时校验模块 ID、依赖关系和上下文贡献。
 
 MainWindow 组合标签、扩展、分类、工作集、Library、Notes 和 Workspace。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
 

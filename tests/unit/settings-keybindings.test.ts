@@ -4,13 +4,10 @@ import {
   BINDINGS_PREFERENCE_KEY,
   KEY_GUIDE_DELAY_PREFERENCE_KEY,
   LANGUAGE_PREFERENCE_KEY,
-  bindingsFromPreferences,
 } from '../../src/core/preferences';
-import {
-  DEFAULT_BINDINGS,
-  encodeBindingOverrides,
-  type BindingMap,
-} from '../../src/input/bindings';
+import { bindingsFromPreferences } from '../../src/input/binding-preferences';
+import { DEFAULT_BINDINGS, encodeBindingOverrides } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { shortcutsForAction } from '../../src/input/shortcut-catalog';
 import { SettingsKeybindings } from '../../src/main/settings-keybindings';
 

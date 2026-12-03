@@ -1,5 +1,5 @@
 import type { ModuleHost, ModuleScope } from '../../core/module-host';
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 import type { PdfWindow } from '../../reader/types';
 
 export const READER_ANNOTATION_NORMAL_ACTIONS = [

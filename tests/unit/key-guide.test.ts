@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_LABELS } from '../../src/input/actions';
-import { keyGuideLanguage } from '../../src/input/key-guide-config';
+import { ACTION_LABELS } from '../../src/input/action-labels';
+import { keyGuideLanguage } from '../../src/core/key-guide';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_PREFIX_BINDINGS,
   parseBindingKey,
   resolveBindings,
-  type BindingMap,
 } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { advanceInput, resolveInputTimeout } from '../../src/input/engine';
 import {
   formatGuideKey,

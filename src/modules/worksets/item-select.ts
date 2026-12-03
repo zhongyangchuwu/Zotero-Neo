@@ -21,7 +21,7 @@ import {
   type InteractionStatusKind,
 } from '../../main/interaction-appearance';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { ItemSelectStatus, MainStatusReactModel } from './status-react-model';
 
 type ItemSelectDirection = 1 | -1 | 'first' | 'last';

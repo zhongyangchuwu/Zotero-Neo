@@ -1,5 +1,5 @@
-import type { ReaderJumpLocation } from '../core/contracts';
-import type { NavigationLocation } from './types';
+import type { ReaderJumpLocation } from '../core/navigation';
+import type { NavigationLocation } from '../core/navigation';
 
 const MAX_NAVIGATION_LOCATIONS = 100;
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BindingMap } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { InputRuntime, type InputTimerHost } from '../../src/input/runtime';
 
 const bindings: BindingMap = {

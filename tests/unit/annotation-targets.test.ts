@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readerVisibleAnnotations, type PdfWindow } from '../../src/toolkit/reader';
 import { readerCopyTargets } from '../../src/modules/reader-hints/copy-targets';
-import type { ReaderLinkPosition } from '../../src/reader/types';
+import type { ReaderLinkPosition } from '../../src/toolkit/reader';
 
 const originalComponents = Reflect.get(globalThis, 'Components');
 afterEach(() => {

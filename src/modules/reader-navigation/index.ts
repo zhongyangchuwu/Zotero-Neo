@@ -18,7 +18,7 @@ import {
   type ReaderNavigationActionPorts,
 } from './actions';
 import type { PdfWindow } from '../../reader/types';
-import type { ActionId } from '../../input/actions';
+import type { ActionId } from '../../core/actions';
 import type { SmoothScrollSpec } from './smooth-scroll';
 
 export interface ReaderNavigationModulePorts {

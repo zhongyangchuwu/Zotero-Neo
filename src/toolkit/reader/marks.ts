@@ -1,5 +1,10 @@
-import type { ItemRuntime } from '../../reader/types';
 import type { NativePdfWindow } from './private-types';
+
+interface MarkExtraItem {
+  getField?(field: 'extra'): string;
+  setField?(field: 'extra', value: string): void;
+  extra?: string;
+}
 
 export function readerMarkPosition(window: Window): { pageIndex: number | null; ratio: number } {
   try {
@@ -49,15 +54,15 @@ export function setReaderMarkPage(window: Window, pageIndex: number): void {
   if (viewer) viewer.currentPageNumber = pageIndex + 1;
 }
 
-export function readerMarkExtra(item: ItemRuntime | null): string {
+export function readerMarkExtra(item: MarkExtraItem | null): string {
   if (!item) return '';
   try {
-    return item.getField?.('extra') ?? (item as ItemRuntime & { extra?: string }).extra ?? '';
+    return item.getField?.('extra') ?? item.extra ?? '';
   } catch {
     return '';
   }
 }
-export function setReaderMarkExtra(item: ItemRuntime, value: string): void {
+export function setReaderMarkExtra(item: MarkExtraItem, value: string): void {
   if (item.setField) item.setField('extra', value);
-  else (item as ItemRuntime & { extra?: string }).extra = value;
+  else item.extra = value;
 }

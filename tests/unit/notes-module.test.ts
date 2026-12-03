@@ -3,7 +3,7 @@ import type { MainWindow } from '../../src/core/contracts';
 import { ModuleHost } from '../../src/core/module-host';
 import type { PickerOpenOptions } from '../../src/main/picker/types';
 import { createNotesModule } from '../../src/modules/notes';
-import type { NavigationSurface } from '../../src/navigation/types';
+import type { NavigationSurface } from '../../src/core/navigation';
 
 afterEach(() => vi.unstubAllGlobals());
 

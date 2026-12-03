@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { MainWindow, ReaderJumpLocation } from '../../src/core/contracts';
+import type { MainWindow } from '../../src/core/contracts';
+import type { ReaderJumpLocation } from '../../src/core/navigation';
 import * as mainHost from '../../src/toolkit/main';
 import { MainNavigationExecutor, type LibrarySelectionOptions } from '../../src/main/jump-history';
 import { MainNavigation } from '../../src/main/navigation';
@@ -12,7 +13,7 @@ import type {
   NavigationExecution,
   NavigationIntent,
   NavigationOutcome,
-} from '../../src/navigation/types';
+} from '../../src/core/navigation';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import type { MainWindowSession } from '../../src/main/session';
 import type { MainViewOperations } from '../../src/main/jump-history';

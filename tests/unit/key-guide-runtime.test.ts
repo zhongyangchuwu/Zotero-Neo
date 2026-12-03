@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACTION_LABELS } from '../../src/input/actions';
-import type { BindingMap } from '../../src/input/bindings';
+import { ACTION_LABELS } from '../../src/input/action-labels';
+import type { BindingMap } from '../../src/core/binding-types';
 import { InputRuntime, type InputTimerHost } from '../../src/input/runtime';
 import { PrefixGuideRuntime, type PrefixGuideView } from '../../src/ui/key-guide-runtime';
 import { mountKeyGuideReactView } from '../../src/ui/react/surfaces/key-guide';
 import type { KeyGuideReactModel } from '../../src/ui/key-guide-react-model';
-import type { NativeReactViewOptions } from '../../src/ui/react/types';
+import type { NativeReactViewOptions } from '../../src/platform/native-ui-contracts';
 
 vi.mock('../../src/platform/native-ui', () => ({
   mountNativeReactView(options: NativeReactViewOptions<KeyGuideReactModel, never>) {

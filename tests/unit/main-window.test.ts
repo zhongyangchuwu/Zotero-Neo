@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ActionId } from '../../src/input/actions';
+import type { ActionId } from '../../src/core/actions';
 import { t } from '../../src/i18n';
 import type {
   MainWindow,
   MainWindowControllerApi,
   MainWindowControllerDependencies,
 } from '../../src/core/contracts';
-import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
+import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
 import { BUILTIN_MODULES } from '../../src/modules';
 import { LANGUAGE_PREFERENCE_KEY } from '../../src/core/preferences';
-import { KEY_GUIDE_CONFIG } from '../../src/input/key-guide-config';
+import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
 import { LibraryNavigation } from '../../src/modules/library/navigation';
 
@@ -67,7 +67,7 @@ function createController(
     logger,
     reader: noopReader,
   },
-  modules = new BuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
+  modules = createBuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
 ) {
   return composeMainWindowController({ ...dependencies, modules });
 }
@@ -1452,7 +1452,7 @@ describe('Main retirement ownership', () => {
     const session = new MainWindowSession(
       host.window,
       preferences,
-      new BuiltinModuleRuntime(preferences, logger),
+      createBuiltinModuleRuntime(preferences, logger),
     );
     const navigation = new MainNavigation(logger, () => {});
     try {
@@ -2306,7 +2306,7 @@ describe('Reader to Main integration', () => {
       locale: 'en-US',
     });
 
-    const modules = new BuiltinModuleRuntime(preferences, logger);
+    const modules = createBuiltinModuleRuntime(preferences, logger);
     const readerController = new ReaderController({
       modules,
       preferences,
@@ -2850,7 +2850,7 @@ describe('Reader Show in Library and owner routing', () => {
         restoreJumpLocation: async () => null,
       },
     } as Omit<MainWindowControllerDependencies, 'modules'>;
-    const modules = new BuiltinModuleRuntime(dependencies.preferences, logger);
+    const modules = createBuiltinModuleRuntime(dependencies.preferences, logger);
     const main = createController(dependencies, modules);
     main.addWindow(first.window);
     main.addWindow(second.window);

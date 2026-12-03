@@ -1,12 +1,7 @@
-import { ACTION_LABELS } from './actions';
-import type { KeyGuideLanguage } from './key-guide-config';
-import {
-  bindingNodesFromActions,
-  parseBindingKey,
-  type Binding,
-  type BindingMap,
-  type BindingContext,
-} from './bindings';
+import { ACTION_LABELS } from './action-labels';
+import type { KeyGuideLanguage } from '../core/key-guide';
+import { bindingNodesFromActions, parseBindingKey, type Binding } from './bindings';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import {
   bindingMatchesInputPrefix,
   bindingSequenceTokens,
@@ -16,8 +11,6 @@ import {
   nextBindingToken,
   serializeBindingTokens,
 } from './key-sequence';
-
-export type { KeyGuideLanguage } from './key-guide-config';
 
 export interface KeyGuideEntry {
   readonly key: string;

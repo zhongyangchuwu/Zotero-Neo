@@ -1,6 +1,6 @@
 import type { Logger } from '../core/logging';
 import type { MainWindow } from '../core/contracts';
-import type { FocusDirection } from '../input/actions';
+import type { FocusDirection } from '../core/actions';
 import { mountNativeReactView } from '../platform/native-ui';
 import type { MainNoticeReactModel } from './notice-react-model';
 import type { MainPanel, MainWindowSession } from './session';

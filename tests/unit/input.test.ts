@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_IDS, ACTION_LABELS, isActionId, type ActionId } from '../../src/input/actions';
+import { ACTION_IDS, isActionId, type ActionId } from '../../src/core/actions';
+import { ACTION_LABELS } from '../../src/input/action-labels';
 
 import {
   DEFAULT_BINDINGS,
@@ -13,8 +14,8 @@ import {
   parseBindingOverrides,
   parseCustomBindings,
   resolveBindings,
-  type BindingMap,
 } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import {
   advanceInput,
   backspaceLeaderInput,

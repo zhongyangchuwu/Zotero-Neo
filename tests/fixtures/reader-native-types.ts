@@ -3,7 +3,7 @@ import type {
   ReaderLinkOverlay,
   ReaderLinkPosition,
   ReaderNativeOutlineEntry,
-} from '../../src/reader/types';
+} from '../../src/toolkit/reader';
 import type { ReaderRuntime as ReaderHandle } from '../../src/toolkit/reader/contracts';
 
 /** Structural host fixtures. Business code deliberately cannot access these fields. */

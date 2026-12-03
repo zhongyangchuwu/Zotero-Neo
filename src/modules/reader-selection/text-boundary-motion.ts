@@ -1,4 +1,4 @@
-import type { Pointer } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 import {
   buildMappedTextIndex,
   mappedTextContains,

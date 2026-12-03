@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_IDS } from '../../src/input/actions';
+import { ACTION_IDS } from '../../src/core/actions';
 import {
-  BINDING_CONTEXTS,
   DEFAULT_BINDINGS,
   DEFAULT_PREFIX_BINDINGS,
   bindingNodesFromActions,
   parseBindingKey,
   resolveBindings,
 } from '../../src/input/bindings';
+import { BINDING_CONTEXTS } from '../../src/core/binding-types';
 import { actionsForBindingMode } from '../../src/input/binding-capabilities';
 import {
   shortcutCatalog,

@@ -1,10 +1,10 @@
-import type { ActionId } from '../input/actions';
-import type { BindingMap, BindingContext } from '../input/bindings';
+import type { ActionId } from './actions';
+import type { BindingMap, BindingContext } from './binding-types';
 import type { ItemTargetSet } from './item-target';
 import type { Logger } from './logging';
 import type { PreferenceStore } from './preference-store';
 import type { BuiltinModuleRuntime } from './module-runtime';
-import type { NavigationPort } from '../navigation/types';
+import type { NavigationPort, ReaderJumpLocation } from './navigation';
 
 /** Business owners use standard DOM windows; native Zotero fields stay in Toolkit. */
 export type MainWindow = Window;
@@ -31,22 +31,6 @@ export interface ReaderSelectionContext {
   readonly itemID: number | null;
   readonly pageLabel: string | null;
   readonly position: string | null;
-}
-/** PDF coordinates and view identity, without content-compartment objects. */
-export interface ReaderJumpPosition {
-  readonly primary: boolean;
-  readonly pageIndex: number;
-  readonly top: number;
-  readonly left: number;
-}
-
-/** A tab ID is a hint; attachment identity survives closing and reopening its tab. */
-export interface ReaderJumpLocation {
-  readonly kind: 'reader';
-  readonly tabID: string;
-  readonly libraryID: number;
-  readonly itemID: number;
-  readonly position?: ReaderJumpPosition;
 }
 
 export type ReaderSelectionActionOutcome =

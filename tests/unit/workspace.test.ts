@@ -3,7 +3,7 @@ import type { MainWindow } from '../../src/core/contracts';
 import type { ItemTargetSet } from '../../src/core/item-target';
 import { ModuleHost } from '../../src/core/module-host';
 import type { PickerOpenOptions } from '../../src/main/picker/types';
-import type { NavigationResult } from '../../src/navigation/types';
+import type { NavigationResult } from '../../src/core/navigation';
 import { createWorkspaceModule, type WorkspaceModuleHost } from '../../src/modules/workspace';
 
 function harness() {

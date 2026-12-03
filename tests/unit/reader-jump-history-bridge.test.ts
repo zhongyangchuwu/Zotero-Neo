@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-import type { ReaderJumpLocation } from '../../src/core/contracts';
+import type { ReaderJumpLocation } from '../../src/core/navigation';
 import type {
   HistoryDecision,
   NavigationAttempt,
   NavigationOutcome,
   NavigationPort,
   NativeNavigationReceipt,
-} from '../../src/navigation/types';
+} from '../../src/core/navigation';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import {
   ReaderJumpHistoryBridge,

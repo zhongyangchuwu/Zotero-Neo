@@ -2,10 +2,10 @@ import type {
   ReaderControllerApi,
   ReaderControllerDependencies,
   MainWindow,
-  ReaderJumpLocation,
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
 } from '../core/contracts';
+import type { ReaderJumpLocation } from '../core/navigation';
 import { CleanupFailure } from '../core/cleanup';
 import { reportDiagnosticError } from '../core/logging';
 import { resolveBindings } from '../input/bindings';
@@ -25,7 +25,8 @@ import {
   type ReaderEventListener,
 } from '../toolkit';
 import { ReaderSession } from './session';
-import type { ReaderEventRuntime, ReaderRuntime, ReaderTimer } from './types';
+import type { ReaderRuntime } from './types';
+import type { ReaderEventRuntime, ReaderTimer } from '../toolkit/reader';
 
 interface PendingInjection {
   timer: ReaderTimer | undefined;

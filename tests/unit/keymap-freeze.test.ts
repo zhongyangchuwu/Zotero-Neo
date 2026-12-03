@@ -8,9 +8,8 @@ import {
   migrateLegacyBindingOverrides,
   parseBindingKey,
   resolveBindings,
-  type BindingMap,
-  type BindingContext,
 } from '../../src/input/bindings';
+import type { BindingMap, BindingContext } from '../../src/core/binding-types';
 import { advanceInput, resolveInputTimeout } from '../../src/input/engine';
 import {
   bindingSequenceIsStrictPrefix,

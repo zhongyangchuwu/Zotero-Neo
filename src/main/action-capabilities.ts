@@ -1,4 +1,4 @@
-import type { ActionId } from '../input/actions';
+import type { ActionId } from '../core/actions';
 import { TAG_MAIN_ACTIONS } from '../modules/tags/capabilities';
 import { EXTENSIONS_SURFACE_ACTIONS } from '../modules/extensions/capabilities';
 import { COLLECTION_MAIN_ACTIONS } from '../modules/collections/capabilities';

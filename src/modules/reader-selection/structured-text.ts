@@ -1,6 +1,7 @@
 import type { DocumentRegion } from '../../document-analysis/contracts';
 import type { ReaderLocalLayout } from '../../reader/local-layout';
-import type { PdfWindow, Pointer } from '../../reader/types';
+import type { PdfWindow } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 import { readerReadingMode, readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
 import { mapDocumentParagraphs } from './paragraph-mapping';
 import type { MappedTextIndex } from './token-boundaries';

@@ -3,9 +3,9 @@ import type { MainWindow } from '../../core/contracts';
 import type { ItemTargetSet } from '../../core/item-target';
 import type { Logger } from '../../core/logging';
 import type { ModuleHost } from '../../core/module-host';
-import type { ActionId } from '../../input/actions';
-import type { BindingContext } from '../../input/bindings';
-import type { KeyGuideLanguage } from '../../input/key-guide-config';
+import type { ActionId } from '../../core/actions';
+import type { BindingContext } from '../../core/binding-types';
+import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import type {
@@ -15,7 +15,7 @@ import type {
   NavigationOperation,
   NavigationResult,
   NavigationSurface,
-} from '../../navigation/types';
+} from '../../core/navigation';
 import { copyCitekeys } from '../../operations/citekeys';
 import {
   focusMainQuickSearch,

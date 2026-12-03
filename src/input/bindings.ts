@@ -1,4 +1,5 @@
-import { isActionId, type ActionId } from './actions';
+import { isActionId, type ActionId } from '../core/actions';
+import { BINDING_CONTEXTS, type BindingContext, type BindingMap } from '../core/binding-types';
 import {
   bindingSequenceTokens,
   canonicalBindingSequence,
@@ -6,24 +7,7 @@ import {
   serializeBindingTokens,
 } from './key-sequence';
 
-export const BINDING_CONTEXTS = [
-  'reader-normal',
-  'reader-select',
-  'main-normal',
-  'main-select',
-  'reader-outline',
-  'reader-marks',
-  'reader-annotations',
-  'reader-thumbnails',
-  'picker-input',
-  'picker-list',
-  'plugins-input',
-  'plugins-list',
-] as const;
-
-export type BindingContext = (typeof BINDING_CONTEXTS)[number];
 type BindingKey = `${BindingContext}:${string}`;
-export type BindingMap = Readonly<Record<string, ActionId>>;
 
 /** An executable binding occupies a complete sequence, never a namespace. */
 interface ActionBinding {

@@ -1,4 +1,4 @@
-import type { Pointer } from '../../reader/types';
+import type { Pointer } from '../../toolkit/reader';
 
 export interface SourceTextSegment {
   readonly textNode: Text;

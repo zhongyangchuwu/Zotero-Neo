@@ -1,4 +1,4 @@
-import type { ReaderLinkPosition } from '../../reader/types';
+import type { ReaderLinkPosition } from './contracts';
 import { currentReaderPresentation } from './presentation';
 
 interface ReadingTextBlock {

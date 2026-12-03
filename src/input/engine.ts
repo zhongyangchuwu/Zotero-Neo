@@ -1,5 +1,5 @@
-import type { ActionId } from './actions';
-import type { BindingMap, BindingContext } from './bindings';
+import type { ActionId } from '../core/actions';
+import type { BindingMap, BindingContext } from '../core/binding-types';
 import {
   appendInputKey,
   bindingEqualsInput,

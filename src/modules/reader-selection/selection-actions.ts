@@ -3,7 +3,7 @@ import { t, type AppLanguage, type TranslationKey } from '../../i18n';
 import { compositionOwnsKey } from '../../input/composition';
 import { isDeadObject } from '../../platform/cross-compartment';
 import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../ui/react/types';
+import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { SelectionActionsReactCommand, SelectionActionsReactModel } from './react-model';
 import type {
   ReaderSelectionActionDefinition,

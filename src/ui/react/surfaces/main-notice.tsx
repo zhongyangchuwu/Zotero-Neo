@@ -1,6 +1,6 @@
 import { React } from '../runtime';
 import { createReactView } from '../view';
-import type { ReactView } from '../types';
+import type { ReactView } from '../../../platform/native-ui-contracts';
 import type { MainNoticeReactModel } from '../../../main/notice-react-model';
 
 export const MAIN_NOTICE_REACT_CSS = `

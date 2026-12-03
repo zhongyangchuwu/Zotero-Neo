@@ -23,7 +23,7 @@ import {
 import { t } from '../i18n';
 import type { ThemeManager } from '../ui/theme';
 import { SETTINGS_BACKDROP_STYLE, SETTINGS_PANEL_STYLE } from '../ui/react/shells/main';
-import type { NativeReactView } from '../ui/react/types';
+import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { InteractionAppearanceManager } from './interaction-appearance';
 import { SettingsAdvanced } from './settings-advanced';
 import { SettingsAppearance, type SettingsAppearanceState } from './settings-appearance';

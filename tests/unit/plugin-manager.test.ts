@@ -5,7 +5,8 @@ import { PluginManagerRuntime } from '../../src/modules/extensions/runtime';
 import { ModuleHost } from '../../src/core/module-host';
 import { createExtensionsModule } from '../../src/modules/extensions';
 import type { InstalledPlugin } from '../../src/modules/extensions/host';
-import { DEFAULT_BINDINGS, resolveBindings, type BindingMap } from '../../src/input/bindings';
+import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
+import type { BindingMap } from '../../src/core/binding-types';
 import { ZOTERO_NEO_PLUGIN_ID } from '../../src/modules/extensions/host';
 import {
   ExtensionSourceWriteError,

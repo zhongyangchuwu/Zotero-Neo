@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { MainWindow } from '../../src/core/contracts';
-import type { NavigationCause } from '../../src/navigation/types';
+import type { NavigationCause } from '../../src/core/navigation';
 import { MainLocalFind, findVisibleMainItemRow } from '../../src/modules/library/local-find';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 

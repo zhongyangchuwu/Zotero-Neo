@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { React, createRoot, flushSync } from './runtime';
-import type { ReactView } from './types';
+import type { ReactView } from '../../platform/native-ui-contracts';
 
 /**
  * Keeps legacy host input/focus code synchronous with committed React DOM.
