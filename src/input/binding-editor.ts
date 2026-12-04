@@ -1,7 +1,12 @@
 import type { ActionId } from '../core/actions';
-import type { BindingContext, BindingMap } from '../core/binding-types';
-import { canonicalBindingSequence, bindingSequenceIsStrictPrefix } from './key-sequence';
-import { nativeReservation } from './shortcut-catalog';
+import type {
+  BindingContext,
+  BindingEntry,
+  BindingSnapshot,
+  KeyToken,
+} from '../core/binding-types';
+import { tokenPrefix } from './key-sequence';
+import { nativeTokenReservation } from './shortcut-catalog';
 
 export interface BindingEditTarget {
   readonly context: BindingContext;
@@ -9,43 +14,32 @@ export interface BindingEditTarget {
   readonly previous: string | null;
 }
 
-interface ShortcutConflict {
-  readonly sequence: string;
-  readonly action: ActionId;
-}
-
 /** Validate only the proposed binding. Existing unrelated overrides cannot block this edit. */
 export function inspectShortcut(
-  bindings: BindingMap,
+  bindings: BindingSnapshot,
   target: BindingEditTarget,
-  expression: string,
+  tokens: readonly KeyToken[],
 ):
-  | { readonly problem: 'empty' | 'malformed' | 'native' }
+  | { readonly problem: 'empty' | 'native' }
   | {
-      readonly sequence: string;
       readonly exact: ActionId | undefined;
-      readonly prefixes: readonly ShortcutConflict[];
+      readonly prefixes: readonly BindingEntry[];
     } {
-  if (!expression) return { problem: 'empty' };
-  const sequence = canonicalBindingSequence(expression);
-  if (!sequence) return { problem: 'malformed' };
+  if (!tokens.length) return { problem: 'empty' };
   const { context, previous } = target;
-  if (nativeReservation(context, sequence)) return { problem: 'native' };
-  const prefix = `${context}:`;
-  const prefixes: ShortcutConflict[] = [];
-  for (const [key, action] of Object.entries(bindings)) {
-    if (!key.startsWith(prefix)) continue;
-    const other = key.slice(prefix.length);
-    if (other === previous || other === sequence) continue;
-    if (
-      bindingSequenceIsStrictPrefix(other, sequence) ||
-      bindingSequenceIsStrictPrefix(sequence, other)
-    )
-      prefixes.push({ action, sequence: other });
+  // Native continuations cancel the surface matcher just like native first keys.
+  if (tokens.some((token) => nativeTokenReservation(context, token))) return { problem: 'native' };
+
+  let exact: ActionId | undefined;
+  const prefixes: BindingEntry[] = [];
+  for (const entry of bindings.entries) {
+    if (entry.mode !== context || entry.sequence === previous) continue;
+    const other = entry.tokens;
+    const samePrefix =
+      other.length < tokens.length ? tokenPrefix(other, tokens) : tokenPrefix(tokens, other);
+    if (!samePrefix) continue;
+    if (other.length === tokens.length) exact = entry.action;
+    else prefixes.push(entry);
   }
-  return {
-    sequence,
-    exact: previous === sequence ? undefined : bindings[`${context}:${sequence}`],
-    prefixes,
-  };
+  return { exact, prefixes };
 }

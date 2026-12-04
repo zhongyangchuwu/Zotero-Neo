@@ -62,6 +62,25 @@ type ActivePage =
   | { readonly section: 'Modules'; readonly controller: SettingsModules }
   | { readonly section: 'Advanced'; readonly controller: SettingsAdvanced };
 
+// Gecko can return client rects for controls hidden inside a closed disclosure.
+function insideClosedDetails(node: Element, panel: Element): boolean {
+  let child = node;
+  for (
+    let parent = child.parentElement;
+    parent && parent !== panel;
+    parent = parent.parentElement
+  ) {
+    if (
+      parent.localName === 'details' &&
+      parent.getAttribute('open') === null &&
+      child.localName !== 'summary'
+    )
+      return true;
+    child = parent;
+  }
+  return false;
+}
+
 /** One Main-window-owned React Settings workspace; page policies remain headless controllers. */
 export class SettingsCenter {
   readonly #window: MainWindow;
@@ -243,15 +262,19 @@ export class SettingsCenter {
   #keyDown(event: KeyboardEvent): void {
     const panel = this.#panel;
     if (!panel || compositionOwnsKey(event, this.#composing)) return;
+    const { key } = event;
+    if (key !== 'Tab' && key !== 'Escape') return;
     const target = asElement(event.target);
-    if (event.key === 'Escape' && target?.closest('[data-neo-ui-key-scope="recorder"]')) return;
-    if (event.key === 'Escape') {
+    const active = panel.ownerDocument.activeElement;
+    // One literal keystroke belongs to the focused recorder, before modal navigation.
+    if (target === active && target?.matches('[data-neo-ui-record-next]')) return;
+    if (key === 'Escape') {
+      if (target?.closest('[data-neo-ui-key-scope="recorder"]')) return;
       event.preventDefault();
       event.stopPropagation();
       this.close();
       return;
     }
-    if (event.key !== 'Tab') return;
     const focusable: HTMLElement[] = [];
     for (const candidate of Array.from(
       panel.querySelectorAll(
@@ -265,13 +288,13 @@ export class SettingsCenter {
         node.tabIndex >= 0 &&
         !(node as HTMLButtonElement).disabled &&
         node.getClientRects().length > 0 &&
+        !insideClosedDetails(node, panel) &&
         this.#window.getComputedStyle(node)?.visibility !== 'hidden'
       )
         focusable.push(node);
     }
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    const active = this.#window.document.activeElement;
     if (!first || !last) {
       event.preventDefault();
       panel.focus();

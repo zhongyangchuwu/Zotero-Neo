@@ -13,6 +13,7 @@ import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
 import { LANGUAGE_PREFERENCE_KEY } from '../../src/core/preferences';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
+import { recordableKey } from '../../src/input/keys';
 import { LibraryNavigation } from '../../src/modules/library/navigation';
 
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
@@ -1719,13 +1720,28 @@ describe('Main Settings Center shell', () => {
         emit(type: string, event: Partial<KeyboardEvent>): void;
       };
       const first = host.window.document.createElementNS('http://www.w3.org/1999/xhtml', 'button');
+      const details = host.window.document.createElementNS(
+        'http://www.w3.org/1999/xhtml',
+        'details',
+      );
       const disclosure = host.window.document.createElementNS(
         'http://www.w3.org/1999/xhtml',
         'summary',
       );
       const last = host.window.document.createElementNS('http://www.w3.org/1999/xhtml', 'button');
-      panel.append(first, disclosure, last);
+      details.append(disclosure, last);
+      panel.append(first, details);
       const preventDefault = vi.fn();
+      disclosure.focus();
+      panel.emit('keydown', { key: 'Tab', target: disclosure, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(host.window.document.activeElement).toBe(first);
+      preventDefault.mockClear();
+      panel.emit('keydown', { key: 'Tab', shiftKey: true, target: first, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(host.window.document.activeElement).toBe(disclosure);
+      preventDefault.mockClear();
+      details.setAttribute('open', '');
       last.focus();
       panel.emit('keydown', { key: 'Tab', target: last, preventDefault });
       expect(preventDefault).toHaveBeenCalledOnce();
@@ -1741,12 +1757,41 @@ describe('Main Settings Center shell', () => {
       expect(host.window.document.activeElement).toBe(disclosure);
       const recorder = host.window.document.createElementNS(
         'http://www.w3.org/1999/xhtml',
-        'input',
-      );
+        'div',
+      ) as HTMLElement;
+      recorder.setAttribute('tabindex', '0');
       recorder.setAttribute('data-neo-ui-key-scope', 'recorder');
       panel.append(recorder);
-      preventDefault.mockClear();
+      recorder.focus();
       panel.emit('keydown', { key: 'Escape', target: recorder, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(host.drawer()).toBe(panel);
+      panel.emit('keydown', { key: 'Tab', target: recorder, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(host.window.document.activeElement).toBe(first);
+
+      recorder.setAttribute('data-neo-ui-record-next', '');
+      recorder.focus();
+      preventDefault.mockClear();
+      panel.emit('keydown', { key: 'Tab', target: recorder, preventDefault });
+      panel.emit('keydown', { key: 'Escape', target: recorder, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(host.window.document.activeElement).toBe(recorder);
+      expect(host.drawer()).toBe(panel);
+
+      first.focus();
+      panel.emit('keydown', { key: 'Tab', shiftKey: true, target: recorder, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(host.window.document.activeElement).toBe(recorder);
+
+      const nested = host.window.document.createElementNS('http://www.w3.org/1999/xhtml', 'input');
+      recorder.append(nested);
+      nested.focus();
+      preventDefault.mockClear();
+      panel.emit('keydown', { key: 'Tab', target: nested, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(host.window.document.activeElement).toBe(first);
+      preventDefault.mockClear();
       panel.emit('keydown', { key: 'Escape', target: first, isComposing: true, preventDefault });
       expect(preventDefault).not.toHaveBeenCalled();
       expect(host.drawer()).toBe(panel);
@@ -1798,13 +1843,15 @@ describe('Main Settings Center shell', () => {
         command: { type: 'record', context: 'main-normal', action: 'mainNavDown', previous: 'j' },
       });
       const stale = host.model().generation;
-      host.dispatch({
-        type: 'keybindings',
-        command: {
-          type: 'record-key',
-          event: { key: 'F8', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false },
-        },
+      const token = recordableKey({
+        key: 'F8',
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        shiftKey: false,
       });
+      if (!token) throw new Error('F8 should be recordable');
+      host.dispatch({ type: 'keybindings', command: { type: 'record-key', token } });
       host
         .native()
         .dispatch({ generation: stale, type: 'keybindings', command: { type: 'save-edit' } });

@@ -2,6 +2,8 @@ import { React } from '../runtime';
 import type { KeyboardEvent } from 'react';
 import { KEY_GUIDE_NUMBER_SPECS, normalizeKeyGuideNumber } from '../../../core/preferences';
 import { compositionOwnsKey } from '../../../input/composition';
+import { serializeBindingToken } from '../../../input/key-sequence';
+import { recordableKey } from '../../../input/keys';
 import type { ShortcutCatalogEntry } from '../../../input/shortcut-catalog';
 import type {
   KeybindingsPageCommand,
@@ -15,23 +17,162 @@ interface KeybindingsPageProps {
 
 type ShortcutEdit = NonNullable<KeybindingsPageModel['edit']>;
 
+// The modal reads this during native capture, before React's keydown handler.
+const RECORD_NEXT = 'data-neo-ui-record-next';
+
+function ShortcutRecorder({
+  edit,
+  text,
+  dispatch,
+}: {
+  readonly edit: ShortcutEdit;
+  readonly text: (key: string) => string;
+  readonly dispatch: KeybindingsPageProps['dispatch'];
+}) {
+  const target = React.useRef<HTMLDivElement>(null);
+  const recordButton = React.useRef<HTMLButtonElement>(null);
+  const composing = React.useRef(false);
+  const [armed, setArmed] = React.useState(false);
+  const hintId = React.useId();
+
+  React.useLayoutEffect(() => {
+    const node = target.current!;
+    node.focus();
+    return () => node.removeAttribute(RECORD_NEXT);
+  }, []);
+
+  const disarm = (node: HTMLDivElement) => {
+    node.removeAttribute(RECORD_NEXT);
+    setArmed(false);
+  };
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const raw = event.nativeEvent;
+    if (compositionOwnsKey(raw, composing.current) || raw.getModifierState('AltGraph')) return;
+    const { key, ctrlKey, altKey, metaKey, shiftKey, repeat } = event;
+    const plain = !ctrlKey && !altKey && !metaKey && !shiftKey;
+    const node = target.current!;
+
+    if (event.target === node && node.hasAttribute(RECORD_NEXT)) {
+      const token = recordableKey(raw);
+      if (!token) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (repeat) return;
+      disarm(node);
+      dispatch({ type: 'record-key', token });
+      recordButton.current?.focus();
+      return;
+    }
+
+    // Leave native activation alone except repeats: a captured Enter or Space
+    // can still be held when focus returns to the record button.
+    if (event.target === recordButton.current && repeat && (key === 'Enter' || key === ' ')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    let command: KeybindingsPageCommand;
+    if (key === 'Escape' && plain) command = { type: 'cancel-edit' };
+    else if (event.target !== node || (key === 'Tab' && !ctrlKey && !altKey && !metaKey)) return;
+    else if (key === 'Enter' && plain) command = { type: 'save-edit' };
+    else if (key === 'Backspace' && plain) command = { type: 'pop-key' };
+    else {
+      const token = recordableKey(raw);
+      if (!token) return;
+      command = { type: 'record-key', token };
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (!repeat || command.type === 'pop-key') dispatch(command);
+  };
+
+  const overwrite = edit.exact;
+  return (
+    <div
+      className="kb-recorder"
+      data-neo-ui-key-scope="recorder"
+      onKeyDown={keyDown}
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={() => {
+        composing.current = false;
+      }}
+    >
+      <p id={hintId} aria-live="polite">
+        {text(
+          armed
+            ? 'Press one key to record it.'
+            : 'Type the shortcut. Backspace removes a key; Enter saves; Esc cancels.',
+        )}
+      </p>
+      <div
+        ref={target}
+        className="kb-recorder-target"
+        tabIndex={0}
+        role="group"
+        aria-label={text('Record keys')}
+        aria-describedby={hintId}
+        onBlur={(event) => {
+          composing.current = false;
+          if (event.currentTarget.hasAttribute(RECORD_NEXT)) disarm(event.currentTarget);
+        }}
+      >
+        {edit.tokens.length
+          ? edit.tokens.map((token, index) => <kbd key={index}>{serializeBindingToken(token)}</kbd>)
+          : '—'}
+      </div>
+      <div role="status">
+        {edit.error && <p className="kb-error">{edit.error}</p>}
+        {edit.warning && <p className="kb-warning">{edit.warning}</p>}
+      </div>
+      <div className="kb-row">
+        <button
+          ref={recordButton}
+          type="button"
+          onClick={() => {
+            const node = target.current!;
+            // The modal's native capture listener reads this before React handles keydown.
+            node.setAttribute(RECORD_NEXT, '');
+            setArmed(true);
+            node.focus();
+          }}
+        >
+          {text('Record next key')}
+        </button>
+        <button type="button" onClick={() => dispatch({ type: 'pop-key' })}>
+          {text('Remove last key')}
+        </button>
+        <button type="button" onClick={() => dispatch({ type: 'clear-keys' })}>
+          {text('Clear shortcut draft')}
+        </button>
+        <button
+          type="button"
+          disabled={!overwrite && !edit.canSave}
+          onClick={() =>
+            dispatch(overwrite ? { type: 'save-edit', overwrite } : { type: 'save-edit' })
+          }
+        >
+          {text(overwrite ? 'Overwrite existing shortcut' : 'Save shortcut')}
+        </button>
+        <button type="button" onClick={() => dispatch({ type: 'cancel-edit' })}>
+          {text('Cancel')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
   const [query, setQuery] = React.useState('');
   const [context, setContext] = React.useState('all');
   const [group, setGroup] = React.useState('all');
   const [availability, setAvailability] = React.useState('all');
   const searchInput = React.useRef<HTMLInputElement>(null);
-  const editorInput = React.useRef<HTMLElement | null>(null);
   const returnFocus = React.useRef<{ trigger: HTMLElement; summary: HTMLElement | null } | null>(
     null,
   );
-  const composing = React.useRef(false);
-  const hintId = React.useId();
-  const focusInput = React.useCallback((node: HTMLElement | null) => {
-    editorInput.current = node;
-    composing.current = false;
-    node?.focus();
-  }, []);
   React.useLayoutEffect(() => {
     if (model.edit || !returnFocus.current) return;
     const { trigger, summary } = returnFocus.current;
@@ -75,107 +216,6 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
       (context === 'all' || entry.context === context) &&
       matches([entry.key, entry.label, entry.context, contextName(entry.context)]),
   );
-  const renderEdit = (edit: ShortcutEdit) => {
-    const recording = edit.mode === 'recording';
-    const hint = text(
-      recording
-        ? 'Type the shortcut. Backspace removes a key; Enter saves; Esc cancels.'
-        : 'Type a key sequence such as <Space>ff. Enter saves; Esc cancels.',
-    );
-    const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-      if (compositionOwnsKey(event.nativeEvent, composing.current)) return;
-      const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
-      const key = event.key;
-      let command: KeybindingsPageCommand;
-      if (key === 'Escape' && plain) command = { type: 'cancel-edit' };
-      else if (
-        event.target !== editorInput.current ||
-        (key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey)
-      )
-        return;
-      else if (key === 'Enter' && plain) command = { type: 'save-edit' };
-      else if (recording && key === 'Backspace' && plain) command = { type: 'pop-key' };
-      else if (recording)
-        command = {
-          type: 'record-key',
-          event: {
-            key,
-            ctrlKey: event.ctrlKey,
-            altKey: event.altKey,
-            metaKey: event.metaKey,
-            shiftKey: event.shiftKey,
-          },
-        };
-      else return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat || command.type === 'pop-key') dispatch(command);
-    };
-    const overwrite = edit.exact;
-    return (
-      <div
-        className="kb-recorder"
-        data-neo-ui-key-scope="recorder"
-        onKeyDown={keyDown}
-        onCompositionStart={() => {
-          composing.current = true;
-        }}
-        onCompositionEnd={() => {
-          composing.current = false;
-        }}
-      >
-        <p id={hintId}>{hint}</p>
-        {recording ? (
-          <div
-            ref={focusInput}
-            className="kb-recorder-target"
-            tabIndex={0}
-            role="group"
-            aria-describedby={hintId}
-          >
-            <code>{edit.sequence || '—'}</code>
-          </div>
-        ) : (
-          <input
-            ref={focusInput}
-            className="kb-recorder-target"
-            type="text"
-            aria-label={text('Edit expression')}
-            aria-describedby={hintId}
-            aria-invalid={!!edit.error}
-            value={edit.sequence}
-            spellCheck={false}
-            onChange={(event) => dispatch({ type: 'expression', value: event.currentTarget.value })}
-          />
-        )}
-        <div role="status">
-          {edit.error && <p className="kb-error">{edit.error}</p>}
-          {edit.warning && <p className="kb-warning">{edit.warning}</p>}
-        </div>
-        <div className="kb-row">
-          <button type="button" onClick={() => dispatch({ type: 'toggle-expression' })}>
-            {text(recording ? 'Edit expression' : 'Record keys')}
-          </button>
-          {overwrite ? (
-            <button type="button" onClick={() => dispatch({ type: 'save-edit', overwrite })}>
-              {text('Overwrite existing shortcut')}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!edit.canSave}
-              onClick={() => dispatch({ type: 'save-edit' })}
-            >
-              {text('Save shortcut')}
-            </button>
-          )}
-          <button type="button" onClick={() => dispatch({ type: 'cancel-edit' })}>
-            {text('Cancel')}
-          </button>
-        </div>
-      </div>
-    );
-  };
   const renderEntry = (entry: ShortcutCatalogEntry) => {
     const { context, action } = entry;
     const edit =
@@ -245,7 +285,9 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
                   {text('Delete binding')}
                 </button>
               </div>
-              {edit?.previous === key && renderEdit(edit)}
+              {edit?.previous === key && (
+                <ShortcutRecorder edit={edit} text={text} dispatch={dispatch} />
+              )}
             </div>
           ))}
           <div className="kb-row">
@@ -262,7 +304,9 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
               {text('Reset this action')}
             </button>
           </div>
-          {edit?.previous === null && renderEdit(edit)}
+          {edit?.previous === null && (
+            <ShortcutRecorder edit={edit} text={text} dispatch={dispatch} />
+          )}
           {notice && (
             <p role="status" className="kb-error">
               {notice.text}
@@ -441,7 +485,7 @@ export const KEYBINDINGS_REACT_CSS = `
 .neo-settings-keybindings .kb-detail { padding:.55em 0; border-top:1px solid var(--zotero-neo-border); }
 .neo-settings-keybindings .kb-detail h5, .neo-settings-keybindings .kb-detail p { margin:.2em 0; }
 .neo-settings-keybindings .kb-row { margin:.35em 0; }
-.neo-settings-keybindings .kb-recorder-target { box-sizing:border-box; min-height:2.3em; width:100%; padding:.35em .55em; border:1px solid var(--zotero-neo-border); }
+.neo-settings-keybindings .kb-recorder-target { box-sizing:border-box; display:flex; align-items:center; flex-wrap:wrap; gap:.35em; min-height:2.3em; width:100%; padding:.35em .55em; border:1px solid var(--zotero-neo-border); }
 .neo-settings-keybindings .kb-error { color:var(--zotero-neo-error); }
 .neo-settings-keybindings .kb-warning { color:var(--zotero-neo-warning); }
 .neo-settings-keybindings .kb-guide { margin:1em 0 1.5em; }
