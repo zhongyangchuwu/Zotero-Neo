@@ -67,8 +67,7 @@ export function createCollectionsModule(
       },
     });
     const bindMembership = (source: 'main' | 'reader', present: boolean) =>
-      host.bind<CollectionTargetRequest>(
-        scope,
+      scope.bind<CollectionTargetRequest>(
         source === 'main' ? 'main-normal' : 'reader-normal',
         present ? 'addToCollection' : 'removeFromCollection',
         (request) => actions.open(request, present),
@@ -78,20 +77,17 @@ export function createCollectionsModule(
     return {
       add: (request) => add[request.source](request),
       remove: (request) => remove[request.source](request),
-      moveItems: host.bind<CollectionTargetRequest>(
-        scope,
-        'main-normal',
-        'moveToCollection',
-        (request) => actions.moveItems(request),
+      moveItems: scope.bind<CollectionTargetRequest>('main-normal', 'moveToCollection', (request) =>
+        actions.moveItems(request),
       ),
-      find: host.bind<void>(scope, 'main-normal', 'findCollections', () => actions.find()),
-      addItems: host.bind<void>(scope, 'main-normal', 'addItemsToCurrentCollection', () =>
+      find: scope.bind<void>('main-normal', 'findCollections', () => actions.find()),
+      addItems: scope.bind<void>('main-normal', 'addItemsToCurrentCollection', () =>
         actions.addItems(),
       ),
-      move: host.bind<void>(scope, 'main-normal', 'moveCollection', () => actions.move()),
-      create: host.bind<void>(scope, 'main-normal', 'createCollection', () => actions.create()),
-      rename: host.bind<void>(scope, 'main-normal', 'renameCollection', () => actions.rename()),
-      removeCollection: host.bind<void>(scope, 'main-normal', 'deleteCollection', () =>
+      move: scope.bind<void>('main-normal', 'moveCollection', () => actions.move()),
+      create: scope.bind<void>('main-normal', 'createCollection', () => actions.create()),
+      rename: scope.bind<void>('main-normal', 'renameCollection', () => actions.rename()),
+      removeCollection: scope.bind<void>('main-normal', 'deleteCollection', () =>
         actions.removeCollection(),
       ),
     };

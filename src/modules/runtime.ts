@@ -16,7 +16,7 @@ const builtinModulePolicy = {
 export function createBuiltinModuleRuntime(
   preferences: PreferenceReader,
   logger: Logger,
-  applied?: ModuleFlags,
+  applied: ModuleFlags,
 ): BuiltinModuleRuntime {
   return new BuiltinModuleRuntime(preferences, logger, builtinModulePolicy, applied);
 }

@@ -1,6 +1,7 @@
 import { CleanupScope } from '../core/cleanup';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
+import type { PreferencePresenceReader } from '../core/preferences';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import { ThemeManager } from '../ui/theme';
 import { InteractionAppearanceManager } from './interaction-appearance';
@@ -14,7 +15,11 @@ export class ZoteroWindowRuntime {
   readonly interactionAppearance: InteractionAppearanceManager;
   readonly settings: SettingsCenter;
 
-  constructor(window: MainWindow, preferences: PreferenceStore, modules: BuiltinModuleRuntime) {
+  constructor(
+    window: MainWindow,
+    preferences: PreferenceStore & PreferencePresenceReader,
+    modules: BuiltinModuleRuntime,
+  ) {
     this.window = window;
     this.theme = new ThemeManager(window, preferences);
     this.interactionAppearance = new InteractionAppearanceManager(preferences, this.theme);

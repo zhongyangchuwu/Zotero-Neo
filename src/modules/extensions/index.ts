@@ -38,8 +38,8 @@ export function createExtensionsModule(
     });
     scope.add(() => panel.close());
     const open = {
-      'main-normal': host.bind<void>(scope, 'main-normal', 'managePlugins', () => panel.open()),
-      'reader-normal': host.bind<void>(scope, 'reader-normal', 'managePlugins', () => panel.open()),
+      'main-normal': scope.bind<void>('main-normal', 'managePlugins', () => panel.open()),
+      'reader-normal': scope.bind<void>('reader-normal', 'managePlugins', () => panel.open()),
     };
     return {
       get isOpen() {

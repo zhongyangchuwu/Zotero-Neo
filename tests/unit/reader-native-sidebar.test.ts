@@ -331,9 +331,9 @@ function harness(
     capturePresentation: () => () => current,
     preferences: {
       get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback,
-      has: () => false,
       set: () => {},
       clear: () => {},
+      observe: () => () => {},
     },
     itemForReader: () => null,
     schedule: () => {},
@@ -349,12 +349,12 @@ function harness(
   const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => current);
   const figures = vi.fn(async () => []);
   const sidebar = host.activate(
-    'sidebar-test',
+    'reader-navigation',
     (scope) =>
       new ReaderNativeSidebar({
         bindAction: (context, action, run) => {
           let result = false;
-          const invoke = host.bind<KeyboardEvent | null>(scope, context, action, (event) => {
+          const invoke = scope.bind<KeyboardEvent | null>(context, action, (event) => {
             result = run(event);
           });
           return (event) => {

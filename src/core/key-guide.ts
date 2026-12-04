@@ -1,7 +1,10 @@
 export type KeyGuideLanguage = 'en' | 'zh-CN';
 
-export function keyGuideLanguage(configured: string, hostLocale: string): KeyGuideLanguage {
-  if (configured === 'en' || configured === 'zh-CN') return configured;
+export function keyGuideLanguage(
+  configured: '' | KeyGuideLanguage,
+  hostLocale: string,
+): KeyGuideLanguage {
+  if (configured !== '') return configured;
   return /^zh/i.test(hostLocale) ? 'zh-CN' : 'en';
 }
 

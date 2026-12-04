@@ -1,3 +1,4 @@
+import type { ObservablePreferenceReader } from '../core/preference-store';
 import type { PreferenceReader } from '../core/preferences';
 import type { ResolvedTheme } from '../ui/theme';
 
@@ -52,10 +53,6 @@ export interface CustomInteractionTheme {
 interface CustomInteractionThemeStore {
   readonly version: 2;
   readonly themes: readonly CustomInteractionTheme[];
-}
-
-export interface InteractionAppearancePreferenceSource extends PreferenceReader {
-  observe?(key: string, listener: () => void): () => void;
 }
 
 export interface InteractionAppearanceThemeSource {
@@ -655,7 +652,7 @@ function sameAppearance(left: InteractionAppearance, right: InteractionAppearanc
 
 /** Resolves and observes Main-only interaction appearance for one Zotero window. */
 export class InteractionAppearanceManager {
-  readonly #preferences: InteractionAppearancePreferenceSource;
+  readonly #preferences: ObservablePreferenceReader;
   readonly #theme: InteractionAppearanceThemeSource;
   readonly #listeners = new Set<(appearance: InteractionAppearance) => void>();
   readonly #cleanups: Array<() => void> = [];
@@ -663,10 +660,7 @@ export class InteractionAppearanceManager {
   #disposed = false;
   #draft: CustomInteractionTheme | null = null;
 
-  constructor(
-    preferences: InteractionAppearancePreferenceSource,
-    theme: InteractionAppearanceThemeSource,
-  ) {
+  constructor(preferences: ObservablePreferenceReader, theme: InteractionAppearanceThemeSource) {
     this.#preferences = preferences;
     this.#theme = theme;
     this.#appearance = resolveInteractionAppearance(preferences, theme.theme);
@@ -678,8 +672,7 @@ export class InteractionAppearanceManager {
       INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY,
     ]) {
       try {
-        const cleanup = preferences.observe?.(key, () => this.refresh());
-        if (cleanup) this.#cleanups.push(cleanup);
+        this.#cleanups.push(preferences.observe(key, () => this.refresh()));
       } catch {}
     }
     this.#cleanups.push(theme.observe(() => this.refresh()));

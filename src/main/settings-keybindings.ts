@@ -117,19 +117,21 @@ export class SettingsKeybindings {
       KEY_GUIDE_DELAY_PREFERENCE_KEY,
       KEY_GUIDE_FONT_SIZE_PREFERENCE_KEY,
     ]) {
-      const cleanup = preferences.observe?.(key, () => {
-        this.#guideError = '';
-        this.#publish();
-      });
-      if (cleanup) this.#cleanups.push(cleanup);
+      this.#cleanups.push(
+        preferences.observe(key, () => {
+          this.#guideError = '';
+          this.#publish();
+        }),
+      );
     }
-    const bindingsCleanup = preferences.observe?.(BINDINGS_PREFERENCE_KEY, () => {
-      if (this.#edit && !currentTarget(bindingsFromPreferences(preferences), this.#edit))
-        this.#edit = null;
-      this.#notice = null;
-      this.#publish();
-    });
-    if (bindingsCleanup) this.#cleanups.push(bindingsCleanup);
+    this.#cleanups.push(
+      preferences.observe(BINDINGS_PREFERENCE_KEY, () => {
+        if (this.#edit && !currentTarget(bindingsFromPreferences(preferences), this.#edit))
+          this.#edit = null;
+        this.#notice = null;
+        this.#publish();
+      }),
+    );
   }
 
   #publish(): void {

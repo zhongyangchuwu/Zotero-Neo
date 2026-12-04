@@ -9,11 +9,14 @@ export class CleanupFailure {
     try {
       cleanup();
     } catch (error) {
-      if (!this.#failed) {
-        this.#failed = true;
-        this.#error = error;
-      }
+      this.record(error);
     }
+  }
+
+  record(error: unknown): void {
+    if (this.#failed) return;
+    this.#failed = true;
+    this.#error = error;
   }
 
   rethrow(): void {
@@ -53,7 +56,7 @@ export class CleanupScope {
     this.#disposed = true;
     for (let index = this.#cleanups.length - 1; index >= 0; index -= 1) {
       try {
-        this.#cleanups[index]?.();
+        this.#cleanups[index]();
       } catch {
         // Cleanup is best-effort; remaining resources must still be released.
       }

@@ -51,10 +51,10 @@ export function createReaderHintsModule(
     return {
       copy,
       links,
-      followLink: host.bind<PdfWindow>(scope, 'reader-normal', 'followLink', (window) =>
+      followLink: scope.bind<PdfWindow>('reader-normal', 'followLink', (window) =>
         links.open(window),
       ),
-      copyTarget: host.bind<PdfWindow>(scope, 'reader-normal', 'copyTarget', (window) =>
+      copyTarget: scope.bind<PdfWindow>('reader-normal', 'copyTarget', (window) =>
         copy.open(window),
       ),
     };

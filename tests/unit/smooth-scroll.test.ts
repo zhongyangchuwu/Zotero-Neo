@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { PreferenceReader } from '../../src/core/preferences';
 import {
   ReaderSmoothScroller,
   smoothScrollSpec,
@@ -65,7 +64,7 @@ function createHarness(values: Readonly<Record<string, boolean | number | string
     get<T extends boolean | number | string>(key: string, fallback: T): T {
       return (values[key] ?? fallback) as T;
     },
-  } as PreferenceReader;
+  };
   const scrollBy = vi.fn();
   const scroller = new ReaderSmoothScroller({ preferences, scrollBy });
   return { scroller, scrollBy };

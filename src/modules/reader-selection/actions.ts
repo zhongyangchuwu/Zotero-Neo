@@ -1,4 +1,4 @@
-import type { ModuleHost, ModuleScope } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import type { ActionId } from '../../core/actions';
 import type { PdfWindow } from '../../reader/types';
 
@@ -42,7 +42,6 @@ export function isReaderSelectionAction(action: ActionId): action is ReaderSelec
 
 /** Registers actual supported contexts, independent of the current default keymap. */
 export function bindReaderSelectionActions(
-  host: ModuleHost,
   scope: ModuleScope,
   run: (action: ReaderSelectionAction, window: PdfWindow) => void,
 ): (action: ReaderSelectionAction, window: PdfWindow) => boolean {
@@ -50,12 +49,12 @@ export function bindReaderSelectionActions(
   for (const action of READER_SELECTION_NORMAL_ACTIONS)
     handlers.set(
       action,
-      host.bind<PdfWindow>(scope, 'reader-normal', action, (window) => run(action, window)),
+      scope.bind<PdfWindow>('reader-normal', action, (window) => run(action, window)),
     );
   for (const action of READER_SELECTION_SELECT_ACTIONS)
     handlers.set(
       action,
-      host.bind<PdfWindow>(scope, 'reader-select', action, (window) => run(action, window)),
+      scope.bind<PdfWindow>('reader-select', action, (window) => run(action, window)),
     );
   return (action, window) => handlers.get(action)?.(window) ?? false;
 }

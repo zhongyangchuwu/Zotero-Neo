@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BINDING_SCHEMA_VERSION } from '../../src/core/preferences';
+import {
+  BINDING_SCHEMA_VERSION,
+  scrollModeFromPreferences,
+  type PreferencePresenceReader,
+} from '../../src/core/preferences';
 import {
   MAX_SETTINGS_BYTES,
   exportSettingsJSON,
@@ -94,6 +98,19 @@ describe('Neo settings JSON', () => {
     expect(dest.writes).toEqual([]);
     expect(prepared.apply(dest.port)).toEqual({ applied: 1 });
     expect(Object.fromEntries(dest.values)).toEqual({ 'tags.separator': '/' });
+  });
+
+  it('uses the legacy Reader scrolling mode immediately after a JSON reset', () => {
+    const dest = preferences({ 'scroll.mode': 'follow', smoothScroll: false });
+    const reader: PreferencePresenceReader = {
+      has: (key) => dest.values.has(key),
+      get: <T extends Value>(key: string, fallback: T): T => (dest.port.read(key) ?? fallback) as T,
+    };
+    expect(scrollModeFromPreferences(reader)).toBe('follow');
+    expect(prepareSettingsImport(neo(reset('scroll.mode'))).apply(dest.port)).toEqual({
+      applied: 1,
+    });
+    expect(scrollModeFromPreferences(reader)).toBe('step');
   });
 
   it.each([

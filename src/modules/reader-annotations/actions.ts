@@ -1,4 +1,4 @@
-import type { ModuleHost, ModuleScope } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import type { ActionId } from '../../core/actions';
 import type { PdfWindow } from '../../reader/types';
 
@@ -39,7 +39,6 @@ export function isReaderAnnotationAction(action: ActionId): action is ReaderAnno
 }
 
 export function bindReaderAnnotationActions(
-  host: ModuleHost,
   scope: ModuleScope,
   run: (action: ReaderAnnotationAction, window: PdfWindow) => void,
 ): (action: ReaderAnnotationAction, window: PdfWindow) => boolean {
@@ -47,12 +46,12 @@ export function bindReaderAnnotationActions(
   for (const action of READER_ANNOTATION_NORMAL_ACTIONS)
     handlers.set(
       action,
-      host.bind<PdfWindow>(scope, 'reader-normal', action, (window) => run(action, window)),
+      scope.bind<PdfWindow>('reader-normal', action, (window) => run(action, window)),
     );
   for (const action of READER_ANNOTATION_SELECT_ACTIONS)
     handlers.set(
       action,
-      host.bind<PdfWindow>(scope, 'reader-select', action, (window) => run(action, window)),
+      scope.bind<PdfWindow>('reader-select', action, (window) => run(action, window)),
     );
   return (action, window) => handlers.get(action)?.(window) ?? false;
 }

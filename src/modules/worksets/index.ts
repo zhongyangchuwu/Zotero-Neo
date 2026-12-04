@@ -95,45 +95,44 @@ export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost
       has: (ref: ItemRef) => scope.isCurrent() && store.has(ref),
       visualRange: () => (scope.isCurrent() ? visual.visualRange(window) : undefined),
     });
-    const manageSelection = host.bind<void>(scope, 'main-normal', 'manageSelection', () => {
+    const manageSelection = scope.bind<void>('main-normal', 'manageSelection', () => {
       if (visual.isVisual(window)) visual.cancel(window, store);
       ports.prepareSelectionPanel();
       if (scope.isCurrent()) panel.open(window, state);
     });
-    const toggleCurrentTarget = host.bind<boolean>(
-      scope,
+    const toggleCurrentTarget = scope.bind<boolean>(
       'main-normal',
       'mainToggleSelection',
       (debounce) => {
         visual.toggleCurrentTarget(window, store, debounce);
       },
     );
-    const clearSelection = host.bind<void>(scope, 'main-normal', 'mainClearSelection', () => {
+    const clearSelection = scope.bind<void>('main-normal', 'mainClearSelection', () => {
       visual.clearSelection(window, store);
     });
-    const enter = host.bind<void>(scope, 'main-normal', 'mainEnterSelect', () => {
+    const enter = scope.bind<void>('main-normal', 'mainEnterSelect', () => {
       visual.enter(window, store);
     });
     type Motion = { count: number; shouldDebounce?: boolean };
-    const down = host.bind<Motion>(scope, 'main-select', 'mainSelectDown', (request) =>
+    const down = scope.bind<Motion>('main-select', 'mainSelectDown', (request) =>
       visual.extend(window, 1, request.count, store, request.shouldDebounce),
     );
-    const up = host.bind<Motion>(scope, 'main-select', 'mainSelectUp', (request) =>
+    const up = scope.bind<Motion>('main-select', 'mainSelectUp', (request) =>
       visual.extend(window, -1, request.count, store, request.shouldDebounce),
     );
-    const first = host.bind<Motion>(scope, 'main-select', 'mainSelectFirst', (request) =>
+    const first = scope.bind<Motion>('main-select', 'mainSelectFirst', (request) =>
       visual.extend(window, 'first', request.count, store, request.shouldDebounce),
     );
-    const last = host.bind<Motion>(scope, 'main-select', 'mainSelectLast', (request) =>
+    const last = scope.bind<Motion>('main-select', 'mainSelectLast', (request) =>
       visual.extend(window, 'last', request.count, store, request.shouldDebounce),
     );
-    const swapEnds = host.bind<void>(scope, 'main-select', 'mainSelectSwapEnds', () =>
+    const swapEnds = scope.bind<void>('main-select', 'mainSelectSwapEnds', () =>
       visual.swapEnds(window, store),
     );
-    const finish = host.bind<void>(scope, 'main-select', 'mainSelectFinish', () => {
+    const finish = scope.bind<void>('main-select', 'mainSelectFinish', () => {
       visual.finish(window, store);
     });
-    const cancel = host.bind<void>(scope, 'main-select', 'mainSelectCancel', () =>
+    const cancel = scope.bind<void>('main-select', 'mainSelectCancel', () =>
       visual.cancel(window, store),
     );
     const motions = { 1: down, '-1': up, first, last };

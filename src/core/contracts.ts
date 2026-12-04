@@ -3,6 +3,7 @@ import type { BindingMap, BindingContext } from './binding-types';
 import type { ItemTargetSet } from './item-target';
 import type { Logger } from './logging';
 import type { PreferenceStore } from './preference-store';
+import type { PreferencePresenceReader } from './preferences';
 import type { BuiltinModuleRuntime } from './module-runtime';
 import type { NavigationPort, ReaderJumpLocation } from './navigation';
 
@@ -67,8 +68,8 @@ export interface ReaderMainOperations {
     showStatus: (message: string) => void,
   ): void;
   openSettingsFromReader(ownerWindow: MainWindow | null): void;
-  navigateBackFromReader(ownerWindow: MainWindow | null, count?: number): void;
-  navigateForwardFromReader(ownerWindow: MainWindow | null, count?: number): void;
+  navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void;
+  navigateForwardFromReader(ownerWindow: MainWindow | null, count: number): void;
   navigationForReader(ownerWindow: MainWindow | null): NavigationPort | null;
   openTabPicker(ownerWindow: MainWindow | null): void;
   closeReaderTab(ownerWindow: MainWindow | null): void;
@@ -110,18 +111,18 @@ export interface MainWindowControllerApi extends ReaderMainOperations {
 
 export interface ReaderControllerDependencies {
   readonly modules: BuiltinModuleRuntime;
-  readonly preferences: PreferenceStore;
+  readonly preferences: PreferenceStore & PreferencePresenceReader;
   readonly logger: Logger;
   readonly main: ReaderMainOperations;
 }
 
 export interface MainWindowControllerDependencies {
   readonly modules: BuiltinModuleRuntime;
-  readonly preferences: PreferenceStore;
+  readonly preferences: PreferenceStore & PreferencePresenceReader;
   readonly logger: Logger;
   readonly reader: Pick<
     ReaderControllerApi,
     'rescan' | 'deactivateInactive' | 'forwardKey' | 'captureJumpLocation' | 'restoreJumpLocation'
   >;
-  readonly mayClaimInitialLibraryFocus?: () => boolean;
+  readonly mayClaimInitialLibraryFocus: () => boolean;
 }

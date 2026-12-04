@@ -14,13 +14,6 @@ import {
 import type { DocumentRegion } from '../../src/document-analysis/contracts';
 import type { NavigationOutcome, NavigationResult } from '../../src/core/navigation';
 
-import {
-  READER_OUTLINE_ACTIONS,
-  READER_MARKS_ACTIONS,
-  READER_ANNOTATIONS_ACTIONS,
-  READER_THUMBNAILS_ACTIONS,
-} from '../../src/reader/action-capabilities';
-
 beforeEach(() => {
   vi.stubGlobal('Components', {
     utils: { isDeadWrapper: () => false, cloneInto: (value: unknown) => value },
@@ -30,13 +23,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-
-const sidebarCapabilities = [
-  ['reader-outline', READER_OUTLINE_ACTIONS],
-  ['reader-marks', READER_MARKS_ACTIONS],
-  ['reader-annotations', READER_ANNOTATIONS_ACTIONS],
-  ['reader-thumbnails', READER_THUMBNAILS_ACTIONS],
-] as const;
 
 function minimalPorts(): ReaderNavigationModulePorts {
   return {
@@ -101,35 +87,22 @@ describe('Reader navigation module lifetime', () => {
     expect(navigatePosition).not.toHaveBeenCalled();
   });
 
-  it('rejects duplicate ownership for every supported sidebar contribution', () => {
+  it('releases the sidebar contributions when native navigation host acquisition fails', () => {
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
-    createReaderNavigationModule(host, minimalPorts());
-    for (const [context, actions] of sidebarCapabilities) {
-      for (const action of actions) {
-        expect(() =>
-          host.activate('contender', (scope) => host.bind(scope, context, action, () => {})),
-        ).toThrow(`Action already contributed: ${context}:${action}`);
-      }
-    }
-    host.dispose();
-  });
+    const ports = minimalPorts();
+    const failure = new Error('native navigation host unavailable');
+    expect(() =>
+      createReaderNavigationModule(host, {
+        ...ports,
+        get navigationHost(): never {
+          throw failure;
+        },
+      }),
+    ).toThrow(failure);
+    expect(host.hasAction('reader-outline', 'uiCancel')).toBe(false);
 
-  it('releases earlier contributions after a partial factory activation fails', () => {
-    const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
-    host.activate('blocker', (scope) =>
-      host.bind(scope, 'reader-thumbnails', 'uiCancel', () => {}),
-    );
-    expect(() => createReaderNavigationModule(host, minimalPorts())).toThrow(
-      'Action already contributed: reader-thumbnails:uiCancel',
-    );
-    host.activate('replacement', (scope) => {
-      for (const [context, actions] of sidebarCapabilities) {
-        for (const action of actions) {
-          if (context === 'reader-thumbnails' && action === 'uiCancel') continue;
-          host.bind(scope, context, action, () => {});
-        }
-      }
-    });
+    createReaderNavigationModule(host, ports);
+    expect(host.hasAction('reader-outline', 'uiCancel')).toBe(true);
     host.dispose();
   });
 

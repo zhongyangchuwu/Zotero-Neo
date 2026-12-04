@@ -472,7 +472,7 @@ export class ReaderMarks {
     if (!this.isCurrent()) return;
     this.#reader = reader;
     if (!this.#stopObserving) {
-      this.#stopObserving = this.#host.preferences.observe?.('marks.persist', () => {
+      this.#stopObserving = this.#host.preferences.observe('marks.persist', () => {
         if (!this.isCurrent() || !this.#reader) return;
         if (readerMarksPersist(this.#host.preferences)) this.load(this.#reader);
         else {

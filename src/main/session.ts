@@ -1,7 +1,7 @@
 import { CleanupScope } from '../core/cleanup';
 import { InputRuntime } from '../input/runtime';
 import type { MainWindow } from '../core/contracts';
-import { mainStartupFocus } from '../core/preferences';
+import { mainStartupFocus, type PreferencePresenceReader } from '../core/preferences';
 import type { PreferenceStore } from '../core/preference-store';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
@@ -36,7 +36,7 @@ export class MainWindowSession {
   itemDecoration: MainItemDecorationRegistration | null = null;
   constructor(
     window: MainWindow,
-    preferences: PreferenceStore,
+    preferences: PreferenceStore & PreferencePresenceReader,
     modules: BuiltinModuleRuntime,
     mayClaimInitialLibraryFocus = false,
   ) {

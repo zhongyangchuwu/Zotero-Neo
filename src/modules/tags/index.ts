@@ -45,7 +45,7 @@ export function createTagModule(host: ModuleHost, ports: TagModuleHost): TagModu
       () => scope.isCurrent(),
     );
     const bindItems = (context: BindingContext, present: boolean) =>
-      host.bind<ItemTargetSet>(scope, context, present ? 'addTag' : 'removeTag', (targets) => {
+      scope.bind<ItemTargetSet>(context, present ? 'addTag' : 'removeTag', (targets) => {
         if (present) actions.add(targets);
         else actions.remove(targets);
       });
@@ -60,10 +60,10 @@ export function createTagModule(host: ModuleHost, ports: TagModuleHost): TagModu
     return {
       add: (targets) => add[targets.source](targets),
       remove: (targets) => remove[targets.source](targets),
-      toggleFilter: host.bind<void>(scope, 'main-normal', 'toggleTagFilter', () =>
+      toggleFilter: scope.bind<void>('main-normal', 'toggleTagFilter', () =>
         actions.toggleFilter(),
       ),
-      clearFilters: host.bind<void>(scope, 'main-normal', 'clearTagFilters', () =>
+      clearFilters: scope.bind<void>('main-normal', 'clearTagFilters', () =>
         actions.clearFilters(),
       ),
     };

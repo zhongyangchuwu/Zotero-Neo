@@ -436,7 +436,7 @@ export function createReaderAnnotationsModule(
       requestCommentFocus(window, key);
       return true;
     };
-    const execute = bindReaderAnnotationActions(host, scope, (action, window) => {
+    const execute = bindReaderAnnotationActions(scope, (action, window) => {
       if (!capturePresentation(window)()) return;
       switch (action) {
         case 'editAnnotation':

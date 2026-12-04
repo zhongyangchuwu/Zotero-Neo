@@ -2,7 +2,7 @@ import manifest from '../../manifest.json';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
-import { LANGUAGE_PREFERENCE_KEY } from '../core/preferences';
+import { LANGUAGE_PREFERENCE_KEY, type PreferencePresenceReader } from '../core/preferences';
 import { CleanupFailure } from '../core/cleanup';
 import { ZoteroLogger } from '../platform/zotero-logger';
 import { isDeadObject } from '../platform/cross-compartment';
@@ -67,7 +67,7 @@ export class SettingsCenter {
   readonly #window: MainWindow;
   readonly #theme: ThemeManager;
   readonly #appearance: InteractionAppearanceManager;
-  readonly #preferences: PreferenceStore;
+  readonly #preferences: PreferenceStore & PreferencePresenceReader;
   readonly #modules: BuiltinModuleRuntime;
   readonly #logger = new ZoteroLogger();
   #panel: HTMLElement | null = null;
@@ -94,7 +94,7 @@ export class SettingsCenter {
     window: MainWindow,
     theme: ThemeManager,
     appearance: InteractionAppearanceManager,
-    preferences: PreferenceStore,
+    preferences: PreferenceStore & PreferencePresenceReader,
     modules: BuiltinModuleRuntime,
   ) {
     this.#window = window;
@@ -170,10 +170,9 @@ export class SettingsCenter {
     listen(panel, 'keydown', (event) => this.#keyDown(event as KeyboardEvent), true);
     // Let React/native defaults inside the owned root run, but not unrelated host commands.
     listen(panel, 'keydown', (event) => event.stopPropagation());
-    const languageCleanup = this.#preferences.observe?.(LANGUAGE_PREFERENCE_KEY, () =>
-      this.#render(true),
+    this.#listeners.push(
+      this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(true)),
     );
-    if (languageCleanup) this.#listeners.push(languageCleanup);
     (doc.body ?? doc.documentElement).append(backdrop, panel);
     const removeBackdropTheme = this.#theme.add(backdrop);
     const removePanelTheme = this.#theme.add(panel);

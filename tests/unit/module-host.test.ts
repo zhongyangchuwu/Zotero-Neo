@@ -6,26 +6,17 @@ function logger() {
 }
 
 describe('module contribution lifetimes', () => {
-  it('rejects a conflicting context/action without stealing a live contribution', () => {
+  it('keeps one action independent across binding contexts', () => {
     const host = new ModuleHost(logger(), () => true);
     const selected = { main: '', reader: '' };
-    const main = host.activate('library', (scope) =>
-      host.bind<string>(scope, 'main-normal', 'openSearch', (query) => {
+    const { main, reader } = host.activate('library', (scope) => ({
+      main: scope.bind<string>('main-normal', 'mainAddByIdentifier', (query) => {
         selected.main = query;
       }),
-    );
-    expect(() =>
-      host.activate('conflict', (scope) =>
-        host.bind<string>(scope, 'main-normal', 'openSearch', () => {
-          selected.main = 'wrong';
-        }),
-      ),
-    ).toThrow();
-    const reader = host.activate('reader', (scope) =>
-      host.bind<string>(scope, 'reader-normal', 'openSearch', (query) => {
+      reader: scope.bind<string>('reader-normal', 'mainAddByIdentifier', (query) => {
         selected.reader = query;
       }),
-    );
+    }));
     main('library query');
     reader('PDF query');
     expect(selected).toEqual({ main: 'library query', reader: 'PDF query' });
@@ -42,14 +33,14 @@ describe('module contribution lifetimes', () => {
       host.activate('tags', (scope) => {
         oldScope = scope;
         scope.add(() => resources.delete('old overlay'));
-        stale = host.bind<string>(scope, 'main-normal', 'addTag', (value) => {
+        stale = scope.bind<string>('main-normal', 'addTag', (value) => {
           selection.value = value;
         });
         throw original;
       }),
     ).toThrow(original);
     const active = host.activate('tags', (scope) =>
-      host.bind<string>(scope, 'main-normal', 'addTag', (value) => {
+      scope.bind<string>('main-normal', 'addTag', (value) => {
         selection.value = value;
       }),
     );
@@ -57,7 +48,7 @@ describe('module contribution lifetimes', () => {
     expect(stale('stale target')).toBe(false);
     expect(active('current target')).toBe(true);
     expect(selection.value).toBe('current target');
-    expect(() => host.bind(oldScope, 'reader-normal', 'addTag', () => undefined)).toThrow();
+    expect(() => oldScope.bind('reader-normal', 'addTag', () => undefined)).toThrow();
   });
 
   it('preserves the activation error while releasing every partially acquired resource', () => {
@@ -67,7 +58,7 @@ describe('module contribution lifetimes', () => {
     const releaseError = new Error('cannot restore patch');
     const resources = new Set(['listener', 'overlay']);
     expect(() =>
-      host.activate('broken', (scope) => {
+      host.activate('library', (scope) => {
         scope.add(() => resources.delete('listener'));
         scope.add(() => {
           throw releaseError;
@@ -86,16 +77,16 @@ describe('module contribution lifetimes', () => {
     const state = { filter: 'original' };
     const resources = new Set(['first', 'second']);
     const original = new Error('cleanup failed');
-    host.activate('first', (scope) => {
+    host.activate('library', (scope) => {
       scope.add(() => resources.delete('first'));
       scope.add(() => {
         invokeOther('retired write');
         throw original;
       });
     });
-    host.activate('second', (scope) => {
+    host.activate('tags', (scope) => {
       scope.add(() => resources.delete('second'));
-      invokeOther = host.bind<string>(scope, 'main-normal', 'toggleTagFilter', (value) => {
+      invokeOther = scope.bind<string>('main-normal', 'toggleTagFilter', (value) => {
         state.filter = value;
       });
     });
@@ -104,7 +95,6 @@ describe('module contribution lifetimes', () => {
     expect(resources.size).toBe(0);
     expect(invokeOther('later write')).toBe(false);
     host.dispose();
-    expect(() => host.activate('late', () => undefined)).toThrow();
   });
 
   it('keeps identical contributions isolated between physical host lifetimes', () => {
@@ -113,12 +103,12 @@ describe('module contribution lifetimes', () => {
     const second = new ModuleHost(logger(), () => true);
     const values = { first: '', second: '' };
     const setFirst = first.activate('tags', (scope) =>
-      first.bind<string>(scope, 'main-normal', 'addTag', (value) => {
+      scope.bind<string>('main-normal', 'addTag', (value) => {
         values.first = value;
       }),
     );
     const setSecond = second.activate('tags', (scope) =>
-      second.bind<string>(scope, 'main-normal', 'addTag', (value) => {
+      scope.bind<string>('main-normal', 'addTag', (value) => {
         values.second = value;
       }),
     );

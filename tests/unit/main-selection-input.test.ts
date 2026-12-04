@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MainWindow, MainWindowControllerDependencies } from '../../src/core/contracts';
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
+import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
 import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
 
 vi.mock('../../src/platform/native-ui', () => ({
@@ -12,10 +13,17 @@ vi.mock('../../src/platform/native-ui', () => ({
   }),
 }));
 
-function createController(dependencies: Omit<MainWindowControllerDependencies, 'modules'>) {
+function createController(
+  dependencies: Omit<MainWindowControllerDependencies, 'modules' | 'mayClaimInitialLibraryFocus'>,
+) {
   return composeMainWindowController({
     ...dependencies,
-    modules: createBuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
+    modules: createBuiltinModuleRuntime(
+      dependencies.preferences,
+      dependencies.logger,
+      OPTIONAL_MODULE_DEFAULTS,
+    ),
+    mayClaimInitialLibraryFocus: () => false,
   });
 }
 
@@ -181,6 +189,7 @@ function harness(
       get: (key, fallback) => (key === 'bindings' ? bindingOverrides : fallback),
       set: () => {},
       clear: () => {},
+      observe: () => () => {},
     },
     logger: { debug: () => {}, diagnostic: () => {} },
     reader: {
@@ -192,7 +201,7 @@ function harness(
       captureJumpLocation: () => null,
       restoreJumpLocation: async () => null,
     },
-  } as Omit<MainWindowControllerDependencies, 'modules'>);
+  } as Parameters<typeof createController>[0]);
   controller.addWindow(window);
 
   const press = (key: string, options: Partial<KeyboardEvent> = {}) => {

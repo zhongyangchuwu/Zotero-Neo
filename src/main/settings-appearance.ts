@@ -99,12 +99,10 @@ export class SettingsAppearance {
       INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY,
       INTERACTION_COLOR_PRESET_PREFERENCE_KEY,
     ]) {
-      const cleanup = preferences.observe?.(key, () => this.#refresh());
-      if (cleanup) this.#cleanups.push(cleanup);
+      this.#cleanups.push(preferences.observe(key, () => this.#refresh()));
     }
     for (const key of [APPEARANCE_PRESET_KEY, APPEARANCE_CUSTOM_CSS_KEY]) {
-      const cleanup = preferences.observe?.(key, () => this.#notify());
-      if (cleanup) this.#cleanups.push(cleanup);
+      this.#cleanups.push(preferences.observe(key, () => this.#notify()));
     }
     if (state.view === 'editor' && state.editingThemeId) {
       const theme = findCustomInteractionTheme(this.#store(), state.editingThemeId);
