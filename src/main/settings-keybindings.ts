@@ -13,34 +13,54 @@ import { ACTION_LABELS } from '../input/action-labels';
 import type { ActionId } from '../core/actions';
 import { actionsForBindingMode } from '../input/binding-capabilities';
 import { inspectShortcut, type BindingEditTarget } from '../input/binding-editor';
-import { DEFAULT_BINDINGS, encodeBindingOverrides, parseBindingKey } from '../input/bindings';
-import { BINDING_CONTEXTS, type BindingMap } from '../core/binding-types';
+import {
+  DEFAULT_BINDING_SNAPSHOT,
+  bindingEntry,
+  encodeBindingOverrides,
+  parseBindingKey,
+} from '../input/bindings';
+import {
+  BINDING_CONTEXTS,
+  BindingSnapshot,
+  type BindingEntry,
+  type BindingMap,
+  type KeyToken,
+} from '../core/binding-types';
 import {
   ACTION_GROUPS,
   contextLabel,
   groupLabel,
   nativeShortcutCatalog,
   shortcutCatalog,
-  shortcutsForAction,
 } from '../input/shortcut-catalog';
 import { keyString } from '../input/keys';
-import { bindingSequenceTokens, serializeBindingTokens } from '../input/key-sequence';
+import {
+  bindingSequenceTokens,
+  serializeBindingToken,
+  serializeBindingTokens,
+} from '../input/key-sequence';
 import { settingsText, type SettingsLanguage, type SettingsMessage } from './settings-i18n';
 import type { KeybindingsPageCommand, KeybindingsPageModel } from './settings-keybindings-model';
 
 type ShortcutEdit = BindingEditTarget &
   (
-    | { readonly mode: 'recording'; readonly tokens: readonly string[] }
+    | { readonly mode: 'recording'; readonly tokens: readonly KeyToken[] }
     | { readonly mode: 'expression'; readonly value: string }
   );
+
+function inspectEdit(bindings: BindingSnapshot, edit: ShortcutEdit, sequence: string) {
+  // The text editor enumerates present rows; the sparse snapshot never stores undefined values.
+  return inspectShortcut(bindings.bindings as BindingMap, edit, sequence);
+}
 
 function expression(edit: ShortcutEdit): string {
   return edit.mode === 'recording' ? serializeBindingTokens(edit.tokens) : edit.value;
 }
 
-function currentTarget(bindings: BindingMap, target: BindingEditTarget): boolean {
+function currentTarget(snapshot: BindingSnapshot, target: BindingEditTarget): boolean {
   return (
-    target.previous === null || bindings[`${target.context}:${target.previous}`] === target.action
+    target.previous === null ||
+    snapshot.bindings[`${target.context}:${target.previous}`] === target.action
   );
 }
 
@@ -146,24 +166,23 @@ export class SettingsKeybindings {
       contexts: BINDING_CONTEXTS.map((value) => ({ value, label: contextLabel(value, language) })),
       groups: ACTION_GROUPS.map((value) => ({ value, label: groupLabel(value, language) })),
       catalog: shortcutCatalog(bindings, language),
-      native: nativeShortcutCatalog(undefined, language),
-      unavailable: Object.entries(bindings).flatMap(([key, action]) => {
-        const parsed = parseBindingKey(key);
-        return parsed && !actionsForBindingMode(parsed.mode).includes(action)
-          ? [{ context: parsed.mode, previous: parsed.sequence, action }]
-          : [];
-      }),
+      native: nativeShortcutCatalog(language),
+      unavailable: bindings.entries.flatMap(({ mode, sequence, action }) =>
+        actionsForBindingMode(mode).includes(action)
+          ? []
+          : [{ context: mode, previous: sequence, action }],
+      ),
       edit: this.#editModel(bindings),
       notice: this.#notice,
       guide: { ...guide, error: this.#guideError },
     };
   }
 
-  #editModel(bindings: BindingMap): KeybindingsPageModel['edit'] {
+  #editModel(bindings: BindingSnapshot): KeybindingsPageModel['edit'] {
     const edit = this.#edit;
     if (!edit) return null;
     const sequence = expression(edit);
-    const check = inspectShortcut(bindings, edit, sequence);
+    const check = inspectEdit(bindings, edit, sequence);
     let error = this.#editError;
     let warning = '';
     let exact: ActionId | undefined;
@@ -249,8 +268,8 @@ export class SettingsKeybindings {
       case 'record-key': {
         if (edit?.mode !== 'recording') return;
         const key = keyString(command.event);
-        if (!key || !serializeBindingTokens([key])) return;
-        this.#edit = { ...edit, tokens: [...edit.tokens, key] };
+        if (!key || serializeBindingToken(key) === null) return;
+        this.#edit = { ...edit, tokens: Object.freeze([...edit.tokens, key]) };
         break;
       }
       case 'pop-key':
@@ -293,8 +312,8 @@ export class SettingsKeybindings {
         return;
       case 'delete-row': {
         if (!currentTarget(bindings, command)) return;
-        const next = { ...bindings };
-        delete next[`${command.context}:${command.previous}`];
+        const key = `${command.context}:${command.previous}`;
+        const next = new BindingSnapshot(bindings.entries.filter((entry) => entry.key !== key));
         this.#saveAction(next, command);
         return;
       }
@@ -308,8 +327,8 @@ export class SettingsKeybindings {
     this.#publish();
   }
 
-  #saveEdit(bindings: BindingMap, edit: ShortcutEdit, overwrite: ActionId | undefined): void {
-    const check = inspectShortcut(bindings, edit, expression(edit));
+  #saveEdit(bindings: BindingSnapshot, edit: ShortcutEdit, overwrite: ActionId | undefined): void {
+    const check = inspectEdit(bindings, edit, expression(edit));
     if ('problem' in check) {
       if (check.problem === 'empty') this.#editError = this.#labels['Enter a key sequence.'];
       return;
@@ -318,11 +337,21 @@ export class SettingsKeybindings {
     this.#edit = null;
     this.#editError = '';
     if (check.sequence === edit.previous) return;
-    const next = { ...bindings };
-    if (edit.previous !== null) delete next[`${edit.context}:${edit.previous}`];
-    next[`${edit.context}:${check.sequence}`] = edit.action;
+    const { context: mode, action } = edit;
+    const { sequence } = check;
+    const key = `${mode}:${sequence}` as const;
+    const previous = edit.previous === null ? null : `${mode}:${edit.previous}`;
+    const next = bindings.entries.filter((entry) => entry.key !== key && entry.key !== previous);
+    const normalized =
+      edit.mode === 'recording'
+        ? { key, mode, sequence, tokens: edit.tokens }
+        : parseBindingKey(key)!;
+    next.push(bindingEntry(normalized, action));
     try {
-      this.#preferences.set(BINDINGS_PREFERENCE_KEY, encodeBindingOverrides(next));
+      this.#preferences.set(
+        BINDINGS_PREFERENCE_KEY,
+        encodeBindingOverrides(new BindingSnapshot(next)),
+      );
     } catch {
       this.#edit = edit;
       this.#editError = this.#labels['Could not save bindings.'];
@@ -330,24 +359,29 @@ export class SettingsKeybindings {
   }
 
   #updateAction(
-    bindings: BindingMap,
+    bindings: BindingSnapshot,
     command: Extract<KeybindingsPageCommand, { type: 'reset-action' | 'unbind' }>,
   ): void {
     const { context, action } = command;
-    const next = { ...bindings };
+    const forAction = (entry: BindingEntry) => entry.mode === context && entry.action === action;
     const defaults =
-      command.type === 'reset-action' ? shortcutsForAction(DEFAULT_BINDINGS, context, action) : [];
+      command.type === 'reset-action'
+        ? DEFAULT_BINDING_SNAPSHOT.entries
+            .filter(forAction)
+            .sort((left, right) => left.sequence.localeCompare(right.sequence))
+        : [];
     const occupied = new Set<string>();
-    const available = defaults.filter((key) => {
-      const owner = bindings[`${context}:${key}`];
+    const available = defaults.filter(({ key }) => {
+      const owner = bindings.bindings[key];
       if (!owner || owner === action) return true;
       occupied.add(ACTION_LABELS[owner][this.#language]);
       return false;
     });
+    let next = bindings;
     if (!defaults.length || available.length) {
-      for (const key of shortcutsForAction(bindings, context, action))
-        delete next[`${context}:${key}`];
-      for (const key of available) next[`${context}:${key}`] = action;
+      const entries = bindings.entries.filter((entry) => !forAction(entry));
+      entries.push(...available);
+      next = new BindingSnapshot(entries);
     }
     this.#saveAction(
       next,
@@ -361,7 +395,7 @@ export class SettingsKeybindings {
   }
 
   #saveAction(
-    next: BindingMap,
+    next: BindingSnapshot,
     { context, action }: Pick<BindingEditTarget, 'context' | 'action'>,
     text = '',
   ): void {

@@ -6,8 +6,13 @@ import {
   LANGUAGE_PREFERENCE_KEY,
 } from '../../src/core/preferences';
 import { bindingsFromPreferences } from '../../src/input/binding-preferences';
-import { DEFAULT_BINDINGS, encodeBindingOverrides } from '../../src/input/bindings';
+import {
+  DEFAULT_BINDINGS,
+  compileBindings,
+  encodeBindingOverrides,
+} from '../../src/input/bindings';
 import type { BindingMap } from '../../src/core/binding-types';
+import type { KeyEventLike } from '../../src/input/keys';
 import { shortcutsForAction } from '../../src/input/shortcut-catalog';
 import { SettingsKeybindings } from '../../src/main/settings-keybindings';
 
@@ -46,12 +51,16 @@ class MemoryPreferences implements PreferenceStore {
 function setup(bindings: BindingMap = DEFAULT_BINDINGS) {
   const preferences = new MemoryPreferences();
   preferences.set(LANGUAGE_PREFERENCE_KEY, 'en');
-  preferences.set(BINDINGS_PREFERENCE_KEY, encodeBindingOverrides(bindings));
+  preferences.set(BINDINGS_PREFERENCE_KEY, encodeBindingOverrides(compileBindings(bindings)));
   const page = new SettingsKeybindings(preferences, 'en', () => {});
   return { page, preferences };
 }
 
 const SCROLL = { context: 'reader-normal', action: 'scrollDown' } as const;
+
+function keyEvent(key: string, modifiers?: Partial<Omit<KeyEventLike, 'key'>>): KeyEventLike {
+  return { key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...modifiers };
+}
 
 describe('Settings keybindings controller', () => {
   it('replaces one shortcut on confirmation without touching the same key in another context', () => {
@@ -60,19 +69,19 @@ describe('Settings keybindings controller', () => {
       'main-normal:<S-Space>ff': 'mainNavDown',
     });
     page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
-    page.dispatch({ type: 'record-key', event: { key: ' ', shiftKey: true } });
-    page.dispatch({ type: 'record-key', event: { key: 'F8', ctrlKey: true } });
+    page.dispatch({ type: 'record-key', event: keyEvent(' ', { shiftKey: true }) });
+    page.dispatch({ type: 'record-key', event: keyEvent('F8', { ctrlKey: true }) });
     page.dispatch({ type: 'pop-key' });
-    page.dispatch({ type: 'record-key', event: { key: 'f' } });
-    page.dispatch({ type: 'record-key', event: { key: 'f' } });
+    page.dispatch({ type: 'record-key', event: keyEvent('f') });
+    page.dispatch({ type: 'record-key', event: keyEvent('f') });
     expect(page.model().edit?.sequence).toBe('<S-Space>ff');
-    expect(bindingsFromPreferences(preferences)['reader-normal:j']).toBe('scrollDown');
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:j']).toBe('scrollDown');
     page.dispatch({ type: 'save-edit' });
-    expect(bindingsFromPreferences(preferences)).toMatchObject({
+    expect(bindingsFromPreferences(preferences).bindings).toMatchObject({
       'reader-normal:<S-Space>ff': 'scrollDown',
       'main-normal:<S-Space>ff': 'mainNavDown',
     });
-    expect(bindingsFromPreferences(preferences)['reader-normal:j']).toBeUndefined();
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:j']).toBeUndefined();
     expect(page.model().edit).toBeNull();
     page.dispose();
   });
@@ -80,10 +89,10 @@ describe('Settings keybindings controller', () => {
   it('names an exact conflict immediately and does not block unrelated changes', () => {
     const { page, preferences } = setup();
     page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
-    page.dispatch({ type: 'record-key', event: { key: 'k' } });
+    page.dispatch({ type: 'record-key', event: keyEvent('k') });
     expect(page.model().edit?.error).toContain('Scroll up');
     page.dispatch({ type: 'save-edit' });
-    expect(bindingsFromPreferences(preferences)).toMatchObject({
+    expect(bindingsFromPreferences(preferences).bindings).toMatchObject({
       'reader-normal:j': 'scrollDown',
       'reader-normal:k': 'scrollUp',
     });
@@ -93,9 +102,9 @@ describe('Settings keybindings controller', () => {
       action: 'lastPage',
       previous: 'G',
     });
-    expect(bindingsFromPreferences(preferences)['reader-normal:G']).toBeUndefined();
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:G']).toBeUndefined();
     page.dispatch({ type: 'save-edit', overwrite: 'scrollUp' });
-    const saved = bindingsFromPreferences(preferences);
+    const { bindings: saved } = bindingsFromPreferences(preferences);
     expect(saved['reader-normal:k']).toBe('scrollDown');
     expect(saved['reader-normal:j']).toBeUndefined();
     expect(saved['reader-normal:G']).toBeUndefined();
@@ -105,16 +114,15 @@ describe('Settings keybindings controller', () => {
   it('rechecks current conflict ownership before allowing overwrite', () => {
     const { page, preferences } = setup();
     page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
-    page.dispatch({ type: 'record-key', event: { key: 'k' } });
+    page.dispatch({ type: 'record-key', event: keyEvent('k') });
     preferences.set(
       BINDINGS_PREFERENCE_KEY,
-      encodeBindingOverrides({
-        ...DEFAULT_BINDINGS,
-        'reader-normal:k': 'firstPage',
-      }),
+      encodeBindingOverrides(
+        compileBindings({ ...DEFAULT_BINDINGS, 'reader-normal:k': 'firstPage' }),
+      ),
     );
     page.dispatch({ type: 'save-edit', overwrite: 'scrollUp' });
-    expect(bindingsFromPreferences(preferences)['reader-normal:k']).toBe('firstPage');
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:k']).toBe('firstPage');
     expect(page.model().edit?.exact).toBe('firstPage');
     page.dispose();
   });
@@ -125,9 +133,9 @@ describe('Settings keybindings controller', () => {
     page.dispatch({ type: 'toggle-expression' });
     page.dispatch({ type: 'expression', value: '<F8><Enter><Esc><BS>' });
     page.dispatch({ type: 'save-edit' });
-    expect(bindingsFromPreferences(preferences)['reader-normal:<F8><Enter><Esc><BS>']).toBe(
-      'scrollDown',
-    );
+    expect(
+      bindingsFromPreferences(preferences).bindings['reader-normal:<F8><Enter><Esc><BS>'],
+    ).toBe('scrollDown');
     page.dispatch({
       type: 'record',
       context: 'reader-outline',
@@ -138,14 +146,14 @@ describe('Settings keybindings controller', () => {
     page.dispatch({ type: 'expression', value: '<Enter>' });
     expect(page.model().edit?.error).toContain('reserved');
     page.dispatch({ type: 'save-edit' });
-    expect(bindingsFromPreferences(preferences)['reader-outline:<Enter>']).toBeUndefined();
+    expect(bindingsFromPreferences(preferences).bindings['reader-outline:<Enter>']).toBeUndefined();
     page.dispose();
   });
 
   it('leaves the old binding on cancel and reports write failures in the editing row', () => {
     const { page, preferences } = setup();
     page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
-    page.dispatch({ type: 'record-key', event: { key: 'F8', altKey: true } });
+    page.dispatch({ type: 'record-key', event: keyEvent('F8', { altKey: true }) });
     preferences.fail = true;
     page.dispatch({ type: 'save-edit' });
     expect(page.model().edit).toMatchObject({
@@ -153,7 +161,7 @@ describe('Settings keybindings controller', () => {
       error: 'Could not save bindings.',
     });
     page.dispatch({ type: 'cancel-edit' });
-    expect(bindingsFromPreferences(preferences)).toEqual(DEFAULT_BINDINGS);
+    expect(bindingsFromPreferences(preferences).bindings).toEqual(DEFAULT_BINDINGS);
     page.dispose();
   });
 
@@ -161,13 +169,13 @@ describe('Settings keybindings controller', () => {
     const { page, preferences } = setup({ ...DEFAULT_BINDINGS, 'reader-normal:j': 'scrollUp' });
     page.dispatch({ type: 'reset-action', ...SCROLL });
     expect(page.model().notice?.text).toContain('Scroll up');
-    expect(bindingsFromPreferences(preferences)['reader-normal:j']).toBe('scrollUp');
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:j']).toBe('scrollUp');
     page.dispatch({ type: 'unbind', context: 'reader-normal', action: 'scrollUp' });
     expect(
       shortcutsForAction(bindingsFromPreferences(preferences), 'reader-normal', 'scrollUp'),
     ).toEqual([]);
     page.dispatch({ type: 'reset-action', ...SCROLL });
-    expect(bindingsFromPreferences(preferences)['reader-normal:j']).toBe('scrollDown');
+    expect(bindingsFromPreferences(preferences).bindings['reader-normal:j']).toBe('scrollDown');
     page.dispose();
   });
 
@@ -177,7 +185,7 @@ describe('Settings keybindings controller', () => {
       const { page, preferences } = setup();
       const launch = { context, action: 'openZoteroBases' } as const;
       page.dispatch({ type: 'record', ...launch, previous: '<Space>ob' });
-      page.dispatch({ type: 'record-key', event: { key: 'F8' } });
+      page.dispatch({ type: 'record-key', event: keyEvent('F8') });
       page.dispatch({ type: 'save-edit' });
       expect(
         shortcutsForAction(bindingsFromPreferences(preferences), context, launch.action),
@@ -187,7 +195,9 @@ describe('Settings keybindings controller', () => {
         shortcutsForAction(bindingsFromPreferences(preferences), context, launch.action),
       ).toEqual([]);
       const other = context === 'main-normal' ? 'reader-normal' : 'main-normal';
-      expect(bindingsFromPreferences(preferences)[`${other}:<Space>ob`]).toBe('openZoteroBases');
+      expect(bindingsFromPreferences(preferences).bindings[`${other}:<Space>ob`]).toBe(
+        'openZoteroBases',
+      );
       page.dispose();
     },
   );

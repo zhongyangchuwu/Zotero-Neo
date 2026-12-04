@@ -18,8 +18,13 @@ import type { NavigationIntent, NavigationPort } from '../../src/core/navigation
 import { ReaderController } from '../../src/reader/controller';
 import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
-import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
-import type { BindingMap } from '../../src/core/binding-types';
+import {
+  DEFAULT_BINDINGS,
+  DEFAULT_BINDING_SNAPSHOT,
+  compileBindings,
+  resolveBindings,
+} from '../../src/input/bindings';
+import { BindingSnapshot, type BindingMap } from '../../src/core/binding-types';
 import type { AnnotationRuntime } from '../../src/reader/types';
 import type {
   ReaderEventRuntime,
@@ -832,13 +837,14 @@ describe('Reader event lifecycle', () => {
 function createHistorySession(
   internal: InternalReaderRuntime = {},
   mainOperations: Partial<ReaderMainOperations> = {},
-  bindings: BindingMap = DEFAULT_BINDINGS,
+  bindings: BindingMap | BindingSnapshot = DEFAULT_BINDING_SNAPSHOT,
   openCommandPalette: ReaderMainOperations['openCommandPalette'] = () => {},
   preferenceValues: Readonly<Record<string, boolean | number | string>> = {},
   openReaderTagPicker: ReaderMainOperations['openReaderTagPicker'] = () => {},
   openReaderCollectionPicker: ReaderMainOperations['openReaderCollectionPicker'] = () => {},
   start = true,
 ) {
+  const snapshot = bindings instanceof BindingSnapshot ? bindings : compileBindings(bindings);
   const debug: string[] = [];
   const diagnostics: string[] = [];
   const nodes = new Map<string, { id: string; dataset?: Record<string, string> }>();
@@ -1036,7 +1042,7 @@ function createHistorySession(
     createExtensionsModule(mainScope.host, {
       window: ownerWindow,
       logger,
-      bindings: () => bindings,
+      bindings: () => snapshot,
       themeRoot: () => () => {},
       language: () => 'en',
     }),
@@ -1072,7 +1078,7 @@ function createHistorySession(
     host,
     reader,
     firstPdfWindow: pdfWindow,
-    bindings: () => bindings,
+    bindings: () => snapshot,
     release: () => {},
     jumpHost: new ReaderJumpHostAdapter(),
   } as unknown as ConstructorParameters<typeof ReaderSession>[0]);
@@ -1821,7 +1827,7 @@ describe('Reader annotation creation ownership', () => {
       expect(selection.toString()).toBe('beta');
       expect(selection.removeAllRanges).not.toHaveBeenCalled();
       expect(created.session.mode).toBe('visual');
-      expect(created.session.input.keyBuffer).toBe('z');
+      expect(created.session.input.keyBuffer).toEqual(['z']);
       expect(created.session.state.selectionParams?.annotation.text).toBe('beta');
       expect(native.select).not.toHaveBeenCalled();
       expect(native.open).not.toHaveBeenCalled();
@@ -2495,7 +2501,7 @@ describe('Reader module configuration', () => {
     expect(key.preventDefault).toHaveBeenCalledOnce();
     expect(openAddByIdentifier).toHaveBeenCalledExactlyOnceWith(created.ownerWindow);
     expect(openAllItemsPicker).not.toHaveBeenCalled();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     Reflect.set(created.ownerWindow, 'closed', true);
     const closed = readerKey('x');
     created.session.focusAndHandle(closed.event);
@@ -2568,7 +2574,7 @@ describe('Reader module configuration', () => {
     const key = readerKey('x');
     created.session.focusAndHandle(key.event);
     expect(zoomIn).toHaveBeenCalledOnce();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
 });
@@ -2684,7 +2690,7 @@ describe('reader keymap forwarding', () => {
     expect(container.scrollBy).toHaveBeenCalledWith(-2000 / 120, 0);
     expect(originalKeyDown).toHaveBeenNthCalledWith(1, expect.objectContaining({ key: 'J' }));
     expect(originalKeyDown).toHaveBeenNthCalledWith(2, expect.objectContaining({ key: 'K' }));
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
 });
@@ -3425,7 +3431,7 @@ describe('Reader item-tag operation', () => {
     const targets = { source: 'reader', items: [item], total: 1, missing: 0 };
     expect(openTag).toHaveBeenNthCalledWith(1, created.reader._window, targets, true);
     expect(openTag).toHaveBeenNthCalledWith(2, created.reader._window, targets, false);
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
 });
@@ -3807,7 +3813,7 @@ describe('Reader leader timer guards', () => {
       }
       vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
       expect(openAllItemsPicker).not.toHaveBeenCalled();
-      expect(created.session.input.keyBuffer).toBe('');
+      expect(created.session.input.keyBuffer).toEqual([]);
       created.session.dispose();
     },
   );
@@ -3832,7 +3838,7 @@ describe('Reader leader timer guards', () => {
     blur({ target: created.pdfWindow } as unknown as Event);
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
     expect(openAllItemsPicker).not.toHaveBeenCalled();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
   it('keeps counted leader cancellation while invalidating timed Reader commands on mode change', () => {
@@ -3847,17 +3853,17 @@ describe('Reader leader timer guards', () => {
     press('f');
     press('Backspace');
     press('Escape');
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     press('L');
     expect(cycleReaderTab).toHaveBeenCalledWith(created.reader._window, 1);
 
     press('3');
     press('g');
-    expect(created.session.input.keyBuffer).toBe('g');
+    expect(created.session.input.keyBuffer).toEqual(['g']);
     created.session.acceptSelectionParams({ annotation: {} });
     expect(created.session.mode).toBe('visual');
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     vi.advanceTimersByTime(800);
     expect(cycleReaderTab).toHaveBeenCalledOnce();
@@ -3873,14 +3879,14 @@ describe('Reader leader timer guards', () => {
     const created = createHistorySession();
     const press = (key: string): void => created.session.focusAndHandle(readerKey(key).event);
     press('m');
-    expect(created.session.input.keyBuffer).toBe('m');
+    expect(created.session.input.keyBuffer).toEqual(['m']);
     vi.advanceTimersByTime(1200);
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     press('d');
     press('m');
-    expect(created.session.input.keyBuffer).toBe('dm');
+    expect(created.session.input.keyBuffer).toEqual(['d', 'm']);
     vi.advanceTimersByTime(1200);
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     created.session.dispose();
   });
@@ -3892,23 +3898,23 @@ describe('Reader leader timer guards', () => {
     press('m');
     press('a');
     expect(created.session.marks.a).toBeDefined();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     press('`');
-    expect(created.session.input.keyBuffer).toBe('`');
+    expect(created.session.input.keyBuffer).toEqual(['`']);
     press('z');
     expect(created.indicator.textContent).toBe('✗ mark z not set');
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
 
     press('d');
     vi.advanceTimersByTime(600);
     press('m');
     vi.advanceTimersByTime(600);
-    expect(created.session.input.keyBuffer).toBe('dm');
+    expect(created.session.input.keyBuffer).toEqual(['d', 'm']);
     press('a');
     expect(created.session.marks.a).toBeUndefined();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     vi.advanceTimersByTime(1200);
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
 
@@ -3916,12 +3922,12 @@ describe('Reader leader timer guards', () => {
     const created = createHistorySession();
     created.session.acceptSelectionParams({ annotation: {} });
     created.session.focusAndHandle(readerKey('z').event);
-    expect(created.session.input.keyBuffer).toBe('z');
+    expect(created.session.input.keyBuffer).toEqual(['z']);
 
     created.session.deactivateInteraction();
 
     expect(created.session.mode).toBe('normal');
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     created.session.dispose();
   });
@@ -3955,7 +3961,7 @@ describe('Reader leader timer guards', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(created.session.mode).toBe('normal');
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     created.session.dispose();
   });
@@ -3968,9 +3974,9 @@ describe('Reader leader timer guards', () => {
     created.session.focusAndHandle(backspace.event);
     expect(escape.preventDefault).not.toHaveBeenCalled();
     expect(backspace.preventDefault).not.toHaveBeenCalled();
-    expect(created.session.input.keyBuffer).toBe(' ');
+    expect(created.session.input.keyBuffer).toEqual([' ']);
     created.session.focusAndHandle(readerKey('Escape').event);
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
 
     created.session.focusAndHandle(readerKey('i').event);
     const insertEscape = readerKey('Escape', { isComposing: true });
@@ -4207,13 +4213,13 @@ describe('Reader native passthrough ownership', () => {
       try {
         const bridge = startReaderDocumentKeydown(created);
         created.session.focusAndHandle(readerKey(']').event);
-        expect(created.session.input.keyBuffer).toBe(']');
+        expect(created.session.input.keyBuffer).toEqual([']']);
         const target = nativeSidebarTarget(bridge.document, 'input');
         Reflect.set(bridge.document, 'activeElement', target);
         const nativeKey = readerKey('j', { target });
         if (handoff === 'native key') bridge.dispatch(nativeKey.event);
         else bridge.dispatch({ type: handoff, target } as unknown as Event);
-        expect(created.session.input.keyBuffer).toBe('');
+        expect(created.session.input.keyBuffer).toEqual([]);
         vi.advanceTimersByTime(1000);
         bridge.dispatch(nativeKey.event);
         expect(zoomIn).not.toHaveBeenCalled();
@@ -4341,7 +4347,7 @@ describe('Reader native passthrough ownership', () => {
     expect(zoomIn).not.toHaveBeenCalled();
     expect(navigateBackFromReader).not.toHaveBeenCalled();
     expect(openCommandPalette).not.toHaveBeenCalled();
-    expect(created.session.input.keyBuffer).toBe('');
+    expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     expect(created.bodyChildren).toEqual([]);
     created.session.dispose();
@@ -4713,13 +4719,13 @@ describe('Reader smooth horizontal pan', () => {
     created.session.focusAndHandle(readerKey('j').event);
     created.session.focusAndHandle(readerKey(' ').event);
     created.session.focusAndHandle(readerKey('f').event);
-    expect(created.session.input.keyBuffer).toBe(' f');
+    expect(created.session.input.keyBuffer).toEqual([' ', 'f']);
     const repeat = readerKey('j');
     created.session.focusAndHandle(repeat.event);
     expect(repeat.preventDefault).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
     expect(openTabPicker).not.toHaveBeenCalled();
-    expect(created.session.input.keyBuffer).toBe(' f');
+    expect(created.session.input.keyBuffer).toEqual([' ', 'f']);
     releaseSmoothHold(created, 'j');
     created.session.dispose();
   });

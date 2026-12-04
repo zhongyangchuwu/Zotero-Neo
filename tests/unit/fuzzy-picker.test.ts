@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { isActionId, type ActionId } from '../../src/core/actions';
-import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
-import type { BindingMap } from '../../src/core/binding-types';
+import {
+  compileBindings,
+  DEFAULT_BINDING_SNAPSHOT,
+  resolveBindings,
+} from '../../src/input/bindings';
 import { MAIN_EXECUTABLE_ACTIONS } from '../../src/main/action-capabilities';
 import { READER_NORMAL_ACTIONS } from '../../src/reader/action-capabilities';
 import type { CommandPaletteContext, MainWindow } from '../../src/core/contracts';
@@ -19,7 +22,7 @@ import { createItemsProvider, isFuzzyPickerItem } from '../../src/modules/librar
 import { createTabsProvider } from '../../src/modules/workspace/tabs-provider';
 import { citationKey } from '../../src/platform/better-bibtex';
 import { createPickerHarness, pickerKey } from './feature-panel-harness';
-import { actionGroup, groupLabel, shortcutsForAction } from '../../src/input/shortcut-catalog';
+import { actionGroup, groupLabel } from '../../src/input/shortcut-catalog';
 import { deferNextPickerReady, pickerModel } from './native-picker-host';
 
 vi.mock('../../src/platform/native-ui', async () => import('./native-picker-host'));
@@ -721,7 +724,7 @@ describe('command palette provider', () => {
       mode: 'main',
       bindingMode: 'main-normal',
       actions: ['nextTab'],
-      bindings: DEFAULT_BINDINGS,
+      bindings: DEFAULT_BINDING_SNAPSHOT,
       language: 'en',
       execute: () => {},
       actionsTagsTarget: { itemIDs: [4], isCurrent: () => true },
@@ -793,12 +796,12 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: ['findAllItems', 'findAllItems', 'nextTab', 'mainOpenPDF', 'openCommandPalette'],
       language: 'en',
-      bindings: {
+      bindings: compileBindings({
         'main-normal::': 'openCommandPalette',
         'main-normal:x': 'findAllItems',
         'main-normal:y': 'findAllItems',
         'main-normal:z': 'nextTab',
-      },
+      }),
       execute: (action, count) => {
         actions.push([action, count]);
         if (action === 'findAllItems')
@@ -859,7 +862,7 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: ['findAllItems', 'mainOpenPDF'],
       language: 'en',
-      bindings: { 'main-normal:x': 'findAllItems' },
+      bindings: compileBindings({ 'main-normal:x': 'findAllItems' }),
       execute,
     };
 
@@ -897,7 +900,7 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: ['mainOpenPDF'],
       language: 'zh-CN',
-      bindings: {},
+      bindings: compileBindings({}),
       execute: () => {},
     };
 
@@ -921,11 +924,11 @@ describe('command palette provider', () => {
       bindingMode: 'reader-normal',
       actions: READER_NORMAL_ACTIONS,
       language: 'en',
-      bindings: {
+      bindings: compileBindings({
         'reader-normal:z': 'zoomIn',
         'reader-normal:m': 'findAllItems',
         'reader-normal:v': 'highlightYellow',
-      },
+      }),
       execute: () => {},
     };
 
@@ -942,11 +945,11 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: MAIN_EXECUTABLE_ACTIONS,
       language: 'en',
-      bindings: {
+      bindings: compileBindings({
         'main-normal:x': 'findAllItems',
         'main-normal:y': 'zoomIn',
         'main-normal:z': 'toggleMarksExplorer',
-      },
+      }),
       execute: () => {},
     };
     await picker.open(window, session, 'commands', commandPickerOptions(mainContext));
@@ -965,7 +968,7 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: ['nextTab'],
       language: 'en',
-      bindings: { 'main-normal:x': 'nextTab' },
+      bindings: compileBindings({ 'main-normal:x': 'nextTab' }),
       execute: () => {},
     };
     const restore = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
@@ -990,7 +993,7 @@ describe('command palette provider', () => {
       bindingMode: 'main-normal',
       actions: ['nextTab'],
       language: 'en',
-      bindings: { 'main-normal:x': 'nextTab' },
+      bindings: compileBindings({ 'main-normal:x': 'nextTab' }),
       execute,
     };
     const picker = createFuzzyPicker();
@@ -1431,7 +1434,6 @@ describe('Picker owner lifetime', () => {
     ) as HTMLElement & { focus(): void };
     previousElement.focus();
     const restoreFocus = vi.spyOn(previousElement, 'focus');
-    const bindingFailure = new Error('binding disposal failed');
     const inputFailure = new Error('input cleanup failed');
     const themeFailure = new Error('theme cleanup failed');
     const themeLeases = new Map<Element, () => void>();
@@ -1459,12 +1461,6 @@ describe('Picker owner lifetime', () => {
     expect(session.picker.previousElement).toBe(previousElement);
     expect(session.picker.previousWindow).toBe(previousWindow);
     const overlay = session.picker.overlay!;
-    const bindings = session.picker.localBindings!;
-    const dispose = bindings.dispose.bind(bindings);
-    vi.spyOn(bindings, 'dispose').mockImplementation(() => {
-      dispose();
-      throw bindingFailure;
-    });
     const inputCleanup = session.picker.inputCleanup!;
     const cleanupInput = vi.fn(() => {
       inputCleanup();
@@ -1477,7 +1473,6 @@ describe('Picker owner lifetime', () => {
 
     expect(onClose).toHaveBeenCalledWith('cancel');
     expect(onClose).toHaveBeenCalledOnce();
-    expect(bindings.dispose).toHaveBeenCalledOnce();
     expect(cleanupInput).toHaveBeenCalledOnce();
     expect(themeLeases.size).toBe(4); // Both the first and the reentrant Picker own a backdrop and panel.
     for (const release of themeLeases.values()) expect(release).toHaveBeenCalledOnce();
@@ -1497,7 +1492,7 @@ describe('Picker owner lifetime', () => {
     expect(session.picker.onClose).toBeNull();
     expect(session.picker.items).toEqual([]);
     expect(session.picker.filtered).toEqual([]);
-    expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining(bindingFailure.message));
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining(inputFailure.message));
   });
 });
 
@@ -1751,7 +1746,7 @@ describe('configurable picker contexts', () => {
   it('rebinds execution and discovery while leaving query letters, editing and unrelated events native', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();
-    let bindings: BindingMap = resolveBindings(
+    let bindings = resolveBindings(
       JSON.stringify({
         'picker-input:<Down>': null,
         'picker-input:<C-j>': null,
@@ -1783,14 +1778,14 @@ describe('configurable picker contexts', () => {
     expect(session.picker.selected).toBe(1);
     expect(pickerModel(session).shortcutHelp).toContain('<C-l>');
     expect(pickerModel(session).shortcutHelp).not.toContain('<C-j>');
-    bindings = {
-      ...bindings,
+    bindings = compileBindings({
+      ...bindings.bindings,
       'picker-input:j': 'uiNext',
       'picker-input:<BS>': 'uiCancel',
       'picker-input:<C-M-l>': 'uiNext',
       'picker-input:<C-Insert>': 'uiCancel',
       'picker-input:<S-Insert>': 'uiFocusList',
-    };
+    });
     const altGraph = Object.assign(pickerKey('l', input, { ctrl: true }), {
       altKey: true,
       getModifierState: (modifier: string) => modifier === 'AltGraph',
@@ -1831,6 +1826,33 @@ describe('configurable picker contexts', () => {
     await session.picker.queue;
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ tagName: 'beta' }), false);
     expect(session.picker.open).toBe(false);
+  });
+
+  it('executes a short search binding immediately when its saved continuation is native text', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const bindings = resolveBindings(
+      '{"picker-input:<F1>":"uiNext","picker-input:<F1>j":"uiPrevious"}',
+    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
+    await picker.open(window, session, 'notes', {
+      source: candidateSource([
+        { id: 'first', title: 'First', search: 'first' },
+        { id: 'second', title: 'Second', search: 'second' },
+      ]),
+    });
+    vi.advanceTimersByTime(30);
+    const short = pickerKey('F1', session.picker.input);
+    picker.onKeyDown(short, window, session);
+    expect(short.preventDefault).toHaveBeenCalledOnce();
+    expect(session.picker.selected).toBe(1);
+
+    const native = pickerKey('j', session.picker.input);
+    picker.onKeyDown(native, window, session);
+    expect(native.preventDefault).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2000);
+    expect(session.picker.selected).toBe(1);
+    picker.close(session);
   });
 
   it('cancels exact-prefix waits on focus, IME, close and disposal and rejects retired input events', async () => {
@@ -2114,8 +2136,6 @@ describe('picker admitted confirmation safety', () => {
     });
     const retiredInput = session.picker.input as HTMLInputElement & EmittingElement;
     const overlay = session.picker.overlay as EmittingElement;
-    const bindings = session.picker.localBindings!;
-    const dispose = vi.spyOn(bindings, 'dispose');
     picker.onKeyDown(pickerKey('Enter', retiredInput), window, session);
     const admitted = session.picker.queue;
     await started.promise;
@@ -2129,7 +2149,6 @@ describe('picker admitted confirmation safety', () => {
     cleanups[0]!();
     expect(session.picker.open).toBe(false);
     expect(overlay.isConnected).toBe(false);
-    expect(dispose).toHaveBeenCalledOnce();
     for (const release of themeLeases.values()) expect(release).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
     picker.close(session);

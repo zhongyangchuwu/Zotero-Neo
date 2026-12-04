@@ -1,3 +1,4 @@
+import type { KeyToken } from '../../core/binding-types';
 import { CleanupFailure } from '../../core/cleanup';
 import { compositionOwnsKey } from '../../input/composition';
 import { keyString } from '../../input/keys';
@@ -12,7 +13,7 @@ import type {
 interface ReaderHostKeyBridgeDependencies {
   readonly reader: ReaderRuntime;
   readonly nativeEditableFocused: () => boolean;
-  readonly consumesKey: (key: string, pdfWindow: PdfWindow | undefined) => boolean;
+  readonly consumesKey: (key: KeyToken, pdfWindow: PdfWindow | undefined) => boolean;
   readonly debug: (message: string) => void;
 }
 
@@ -76,7 +77,8 @@ export class ReaderHostKeyBridge {
       if (!patch.active) return original.call(view, event);
       if (this.#dependencies.nativeEditableFocused()) return undefined;
       if (compositionOwnsKey(event, false)) return original.call(view, event);
-      if (this.#dependencies.consumesKey(keyString(event), view._iframeWindow)) return undefined;
+      const key = keyString(event);
+      if (key && this.#dependencies.consumesKey(key, view._iframeWindow)) return undefined;
       return original.call(view, event);
     };
     const patch = { original, wrapper, active: true };

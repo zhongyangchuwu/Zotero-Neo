@@ -2,67 +2,64 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_BINDINGS,
+  DEFAULT_BINDING_SNAPSHOT,
   DEFAULT_PREFIX_BINDINGS,
-  bindingNodesFromActions,
   bindingsForMode,
-  migrateLegacyBindingOverrides,
+  compileBindings,
+  migrateBindingOverrides,
   parseBindingKey,
   resolveBindings,
 } from '../../src/input/bindings';
-import type { BindingMap, BindingContext } from '../../src/core/binding-types';
+import type { BindingContext, BindingSnapshot } from '../../src/core/binding-types';
 import { advanceInput, resolveInputTimeout } from '../../src/input/engine';
+import { guideEntries } from '../../src/input/key-guide';
 import {
-  bindingSequenceIsStrictPrefix,
   bindingSequenceTokens,
   serializeBindingTokens,
+  tokenPrefix,
 } from '../../src/input/key-sequence';
 
-function strictPrefixPairs(bindings: BindingMap): string[] {
-  const byMode = new Map<BindingContext, string[]>();
-  for (const key of Object.keys(bindings)) {
-    const parsed = parseBindingKey(key);
-    if (!parsed) continue;
-    const sequences = byMode.get(parsed.mode) ?? [];
-    sequences.push(parsed.sequence);
-    byMode.set(parsed.mode, sequences);
-  }
-
+function strictPrefixPairs(bindings: BindingSnapshot): string[] {
   const pairs: string[] = [];
-  for (const [mode, sequences] of byMode) {
-    for (const exact of sequences) {
-      for (const longer of sequences) {
-        if (bindingSequenceIsStrictPrefix(exact, longer))
-          pairs.push(`${mode}:${exact} -> ${longer}`);
-      }
+  for (const exact of bindings.entries) {
+    for (const longer of bindings.entries) {
+      if (
+        exact.mode === longer.mode &&
+        exact.tokens.length < longer.tokens.length &&
+        tokenPrefix(exact.tokens, longer.tokens)
+      )
+        pairs.push(`${exact.key} -> ${longer.sequence}`);
     }
   }
   return pairs.sort();
 }
 
-function press(mode: BindingContext, key: string, bindings: BindingMap = resolveBindings('')) {
+const token = (sequence: string) => bindingSequenceTokens(sequence)![0];
+
+function press(mode: BindingContext, sequence: string, bindings = DEFAULT_BINDING_SNAPSHOT) {
   return advanceInput(
     {
       mode,
-      keyBuffer: '',
+      keyBuffer: [],
       countBuffer: '',
       bindings,
       allowCountPrefix: mode === 'reader-normal' || mode === 'main-normal',
     },
-    key,
+    token(sequence),
   );
 }
 
 describe('0.1.0 default keymap freeze', () => {
   it('contains no exact default binding that is also a longer-command prefix', () => {
-    expect(strictPrefixPairs(DEFAULT_BINDINGS)).toEqual([]);
+    expect(strictPrefixPairs(DEFAULT_BINDING_SNAPSHOT)).toEqual([]);
 
-    const mainSelect = bindingsForMode(DEFAULT_BINDINGS, 'main-select');
+    const mainSelect = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
     expect(strictPrefixPairs(mainSelect)).toEqual([]);
   });
 
   it('keeps non-Normal mode keymaps exact with no sibling-mode inheritance', () => {
-    const mainVisual = bindingsForMode(DEFAULT_BINDINGS, 'main-select');
-    const readerVisual = bindingsForMode(DEFAULT_BINDINGS, 'reader-select');
+    const mainVisual = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
+    const readerVisual = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'reader-select');
 
     expect(press('main-select', ':', mainVisual)).toMatchObject({ kind: 'pass' });
     expect(press('main-select', 'd', mainVisual)).toMatchObject({ kind: 'pass' });
@@ -72,18 +69,21 @@ describe('0.1.0 default keymap freeze', () => {
   it('keeps Main native View search actions under the shared Space Find group', () => {
     expect(DEFAULT_BINDINGS['main-normal:<Space>fq']).toBe('mainQuickSearch');
     expect(DEFAULT_BINDINGS['main-normal:<Space>fa']).toBe('mainAdvancedSearch');
-    expect(press('main-normal', ' ')).toMatchObject({ kind: 'pending' });
+    expect(press('main-normal', '<Space>')).toMatchObject({ kind: 'pending' });
   });
 
   it('keeps Reader Find available without dispatching the former references shortcut', () => {
     const bindings = bindingsForMode(resolveBindings(''), 'reader-normal');
-    const leader = press('reader-normal', ' ', bindings);
+    const leader = press('reader-normal', '<Space>', bindings);
     expect(leader.kind).toBe('pending');
-    const find = advanceInput({ ...leader.state, bindings, allowCountPrefix: true }, 'f');
+    const find = advanceInput({ ...leader.state, bindings, allowCountPrefix: true }, token('f'));
     expect(find.kind).toBe('pending');
     const context = { ...find.state, bindings, allowCountPrefix: true };
-    expect(advanceInput(context, 'r')).toMatchObject({ kind: 'pass' });
-    expect(advanceInput(context, 'f')).toMatchObject({ kind: 'execute', action: 'findAllItems' });
+    expect(advanceInput(context, token('r'))).toMatchObject({ kind: 'pass' });
+    expect(advanceInput(context, token('f'))).toMatchObject({
+      kind: 'execute',
+      action: 'findAllItems',
+    });
   });
 
   it('resolves Space p s to Neo Settings in Main and Reader without a strict-prefix collision', () => {
@@ -93,14 +93,14 @@ describe('0.1.0 default keymap freeze', () => {
     expect(DEFAULT_BINDINGS['reader-normal:<Space>ps']).toBe('openNeoSettings');
     const bindings = resolveBindings('');
     for (const mode of ['main-normal', 'reader-normal'] as const) {
-      const start = advanceInput(
-        { mode, keyBuffer: '', countBuffer: '', bindings, allowCountPrefix: true },
-        ' ',
+      const start = press(mode, '<Space>', bindings);
+      const prefix = advanceInput(
+        { ...start.state, mode, bindings, allowCountPrefix: true },
+        token('p'),
       );
-      const prefix = advanceInput({ ...start.state, mode, bindings, allowCountPrefix: true }, 'p');
       expect(prefix.kind).toBe('pending');
       expect(
-        advanceInput({ ...prefix.state, mode, bindings, allowCountPrefix: true }, 's'),
+        advanceInput({ ...prefix.state, mode, bindings, allowCountPrefix: true }, token('s')),
       ).toMatchObject({ kind: 'execute', action: 'openNeoSettings' });
     }
   });
@@ -112,21 +112,21 @@ describe('0.1.0 default keymap freeze', () => {
 
   it('opens Zotero Bases under Space o without changing item bindings', () => {
     const bindings = resolveBindings('{"main-normal:q":"openCommandPalette"}');
-    const nodes = bindingNodesFromActions(bindings);
     for (const mode of ['main-normal', 'reader-normal'] as const) {
-      expect(nodes[`${mode}:<Space>o`]).toEqual({
-        kind: 'prefix',
-        label: { en: 'Open', 'zh-CN': '打开' },
+      expect(guideEntries(bindings, mode, bindingSequenceTokens('<Space>')!, 'en')).toContainEqual({
+        key: 'o',
+        label: 'Open',
+        isGroup: true,
       });
-      expect(bindings[`${mode}:<Space>ob`]).toBe('openZoteroBases');
+      expect(bindings.bindings[`${mode}:<Space>ob`]).toBe('openZoteroBases');
     }
-    expect(bindings['main-normal:o']).toBe('mainOpenPDF');
+    expect(bindings.bindings['main-normal:o']).toBe('mainOpenPDF');
   });
 
   it('keeps newly added defaults on first resolution with existing compact overrides', () => {
     const bindings = resolveBindings('{"main-normal:q":"openCommandPalette"}');
-    expect(bindings['main-normal:<Space>ps']).toBe('openNeoSettings');
-    expect(bindings['reader-normal:<Space>ps']).toBe('openNeoSettings');
+    expect(bindings.bindings['main-normal:<Space>ps']).toBe('openNeoSettings');
+    expect(bindings.bindings['reader-normal:<Space>ps']).toBe('openNeoSettings');
   });
 
   it('shares collection membership keys with Reader item context', () => {
@@ -137,7 +137,7 @@ describe('0.1.0 default keymap freeze', () => {
   it('shares collection membership under the Space c group', () => {
     expect(DEFAULT_BINDINGS['main-normal:<Space>ca']).toBe('addToCollection');
     expect(DEFAULT_BINDINGS['main-normal:<Space>cr']).toBe('removeFromCollection');
-    expect(press('main-normal', ' ')).toMatchObject({ kind: 'pending' });
+    expect(press('main-normal', '<Space>')).toMatchObject({ kind: 'pending' });
   });
 
   it('preserves explicit gr overrides without reinstating the old defaults', () => {
@@ -150,10 +150,12 @@ describe('0.1.0 default keymap freeze', () => {
     for (const mode of ['reader-normal', 'main-normal'] as const) {
       const pending = press(mode, 'g', bindings);
       expect(
-        advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, 'r'),
+        advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, token('r')),
       ).toMatchObject({ kind: 'execute', action: 'navigateBack' });
     }
-    expect(resolveBindings('{"reader-normal:gr":null}')['reader-normal:gr']).toBeUndefined();
+    expect(
+      resolveBindings('{"reader-normal:gr":null}').bindings['reader-normal:gr'],
+    ).toBeUndefined();
   });
 
   it('reserves Vim-style Main local find keys without colliding with direct prefixes', () => {
@@ -181,35 +183,35 @@ describe('0.1.0 default keymap freeze', () => {
       kind: 'execute',
       action: 'mainToggleSelection',
     });
-    expect(press('main-normal', 'escape')).toMatchObject({
+    expect(press('main-normal', '<Esc>')).toMatchObject({
       kind: 'execute',
       action: 'mainCancelTarget',
     });
-    expect(press('main-normal', ' ')).toMatchObject({ kind: 'pending' });
+    expect(press('main-normal', '<Space>')).toMatchObject({ kind: 'pending' });
 
-    const visualBindings = bindingsForMode(DEFAULT_BINDINGS, 'main-select');
+    const visualBindings = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
     expect(press('main-select', 's', visualBindings)).toMatchObject({
       kind: 'execute',
       action: 'mainSelectFinish',
     });
-    expect(visualBindings['main-select:<Space>ia']).toBeUndefined();
+    expect(visualBindings.bindings['main-select:<Space>ia']).toBeUndefined();
   });
 
   it('does not confuse named keys with printable prefixes', () => {
-    const bindings: BindingMap = {
+    const bindings = compileBindings({
       'main-normal:e': 'mainFocusTree',
       'main-normal:<Enter>': 'mainActivate',
       'main-normal:<Esc>': 'mainSelectCancel',
       'main-normal:d': 'mainNavDown',
       'main-normal:<Del>': 'mainTrashItems',
-    };
+    });
 
     expect(strictPrefixPairs(bindings)).toEqual([]);
     expect(press('main-normal', 'e', bindings)).toMatchObject({
       kind: 'execute',
       action: 'mainFocusTree',
     });
-    expect(press('main-normal', 'enter', bindings)).toMatchObject({
+    expect(press('main-normal', '<Enter>', bindings)).toMatchObject({
       kind: 'execute',
       action: 'mainActivate',
     });
@@ -217,7 +219,7 @@ describe('0.1.0 default keymap freeze', () => {
       kind: 'execute',
       action: 'mainNavDown',
     });
-    expect(press('main-normal', 'delete', bindings)).toMatchObject({
+    expect(press('main-normal', '<Del>', bindings)).toMatchObject({
       kind: 'execute',
       action: 'mainTrashItems',
     });
@@ -247,7 +249,8 @@ describe('0.1.0 default keymap freeze', () => {
   });
 
   it('retires development-era yy defaults instead of preserving them as overrides', () => {
-    const migrated = migrateLegacyBindingOverrides(
+    const migrated = migrateBindingOverrides(
+      0,
       JSON.stringify({
         'reader-normal:yy': 'yankAnnotationComment',
         'reader-select:yy': 'yankParagraph',
@@ -256,119 +259,82 @@ describe('0.1.0 default keymap freeze', () => {
 
     expect(migrated).toBe('');
     const bindings = resolveBindings(migrated);
-    expect(bindings['reader-normal:Y']).toBe('yankAnnotationComment');
-    expect(bindings['reader-normal:yy']).toBeUndefined();
-    expect(bindings['reader-select:yy']).toBeUndefined();
+    expect(bindings.bindings['reader-normal:Y']).toBe('yankAnnotationComment');
+    expect(bindings.bindings['reader-normal:yy']).toBeUndefined();
+    expect(bindings.bindings['reader-select:yy']).toBeUndefined();
   });
 });
 
-describe('first-class binding nodes', () => {
-  it('represents every built-in strict prefix as a named, non-executing node', () => {
-    const nodes = bindingNodesFromActions(DEFAULT_BINDINGS);
-    for (const [key, action] of Object.entries(DEFAULT_BINDINGS)) {
-      expect(nodes[key]).toEqual({ kind: 'action', action });
-      const parsed = parseBindingKey(key);
-      if (!parsed) throw new Error(`Invalid default binding: ${key}`);
-      const tokens = bindingSequenceTokens(parsed.sequence);
-      if (!tokens) throw new Error(`Invalid default sequence: ${key}`);
+describe('default prefix namespaces', () => {
+  it('names every built-in strict prefix and gives each label an executable descendant', () => {
+    for (const { mode, tokens } of DEFAULT_BINDING_SNAPSHOT.entries) {
       for (let length = 1; length < tokens.length; length += 1) {
-        const prefix = `${parsed.mode}:${serializeBindingTokens(tokens.slice(0, length))}`;
+        const prefix = `${mode}:${serializeBindingTokens(tokens.slice(0, length))}`;
         expect(
           Object.hasOwn(DEFAULT_PREFIX_BINDINGS, prefix),
           `Missing explicit label: ${prefix}`,
         ).toBe(true);
-        expect(nodes[prefix], `Missing namespace for ${key}`).toMatchObject({ kind: 'prefix' });
       }
     }
     for (const [key, node] of Object.entries(DEFAULT_PREFIX_BINDINGS)) {
-      expect(nodes[key]).toBe(node);
       expect(node.label.en).not.toBe('');
       const parsed = parseBindingKey(key);
       if (!parsed) throw new Error(`Invalid default prefix: ${key}`);
       expect(
-        Object.keys(DEFAULT_BINDINGS).some((childKey) => {
-          const child = parseBindingKey(childKey);
-          return (
-            child?.mode === parsed?.mode &&
-            bindingSequenceIsStrictPrefix(parsed.sequence, child.sequence)
-          );
-        }),
+        DEFAULT_BINDING_SNAPSHOT.entries.some(
+          (child) =>
+            child.mode === parsed.mode &&
+            child.tokens.length > parsed.tokens.length &&
+            tokenPrefix(parsed.tokens, child.tokens),
+        ),
       ).toBe(true);
     }
   });
 
-  it('waits on a PrefixBinding without executing, then executes its child ActionBinding', () => {
-    const bindings = resolveBindings('');
-    const nodes = bindingNodesFromActions(bindings);
-    expect(nodes['main-normal:<Space>f']).toEqual({
-      kind: 'prefix',
-      label: { en: 'Find', 'zh-CN': '查找' },
-    });
-    let pending = press('main-normal', ' ', bindings);
+  it('waits on a named prefix without executing, then executes its child action', () => {
+    const bindings = DEFAULT_BINDING_SNAPSHOT;
+    let pending = press('main-normal', '<Space>', bindings);
     expect(pending).toMatchObject({ kind: 'pending', timeoutAction: null });
     if (pending.kind !== 'pending') throw new Error('Expected Space prefix');
     expect(resolveInputTimeout(pending)).toMatchObject({ kind: 'pass' });
-    pending = advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, 'f');
+    pending = advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, token('f'));
     expect(pending).toMatchObject({ kind: 'pending', timeoutAction: null });
     if (pending.kind !== 'pending') throw new Error('Expected Find prefix');
     expect(resolveInputTimeout(pending)).toMatchObject({ kind: 'pass' });
-    expect(advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, 'q')).toMatchObject(
-      {
-        kind: 'execute',
-        action: 'mainQuickSearch',
-      },
-    );
-    expect(nodes['main-normal:<Space>fq']).toEqual({ kind: 'action', action: 'mainQuickSearch' });
+    expect(
+      advanceInput({ ...pending.state, bindings, allowCountPrefix: true }, token('q')),
+    ).toMatchObject({ kind: 'execute', action: 'mainQuickSearch' });
   });
 
-  it('keeps mode ownership and override unbindings in the adapted nodes', () => {
+  it('keeps unbindings and new shortcuts within their own modes', () => {
     const bindings = resolveBindings(
       JSON.stringify({
         'main-select:gg': null,
         'reader-normal:<Space>fq': 'scrollDown',
       }),
     );
-    const nodes = bindingNodesFromActions(bindings);
-    expect(nodes['main-select:g']).toBeUndefined();
-    expect(nodes['main-normal:g']).toMatchObject({ kind: 'prefix' });
-    expect(nodes['reader-normal:<Space>fq']).toEqual({ kind: 'action', action: 'scrollDown' });
-    expect(nodes['main-normal:<Space>fq']).toEqual({ kind: 'action', action: 'mainQuickSearch' });
+    expect(bindings.bindings['reader-normal:<Space>fq']).toBe('scrollDown');
+    expect(bindings.bindings['main-normal:<Space>fq']).toBe('mainQuickSearch');
     expect(press('main-select', 'g', bindings)).toMatchObject({ kind: 'pass' });
     expect(press('main-normal', 'g', bindings)).toMatchObject({ kind: 'pending' });
   });
 
-  it('names every custom strict prefix without borrowing another mode namespace', () => {
+  it('matches every step of a custom strict prefix only in its own mode', () => {
     const bindings = resolveBindings(
       JSON.stringify({ 'main-select:<Space>xy': 'mainSelectFinish' }),
     );
-    const nodes = bindingNodesFromActions(bindings);
-    expect(nodes['main-select:<Space>x']).toEqual({
-      kind: 'prefix',
-      label: { en: 'Prefix <Space>x', 'zh-CN': '前缀 <Space>x' },
-    });
-    expect(nodes['main-select:<Space>xy']).toEqual({
-      kind: 'action',
-      action: 'mainSelectFinish',
-    });
-    expect(nodes['main-normal:<Space>']).toBe(DEFAULT_PREFIX_BINDINGS['main-normal:<Space>']);
-    expect(nodes['reader-select:<Space>']).toBeUndefined();
-
-    const start = press('main-select', ' ', bindings);
+    const start = press('main-select', '<Space>', bindings);
     expect(start).toMatchObject({ kind: 'pending', timeoutAction: null });
-    const next = advanceInput({ ...start.state, bindings, allowCountPrefix: false }, 'x');
+    const next = advanceInput({ ...start.state, bindings, allowCountPrefix: false }, token('x'));
     expect(next).toMatchObject({ kind: 'pending', timeoutAction: null });
-    expect(advanceInput({ ...next.state, bindings, allowCountPrefix: false }, 'y')).toMatchObject({
-      kind: 'execute',
-      action: 'mainSelectFinish',
-    });
-    expect(press('reader-select', ' ', bindings)).toMatchObject({ kind: 'pass' });
+    expect(
+      advanceInput({ ...next.state, bindings, allowCountPrefix: false }, token('y')),
+    ).toMatchObject({ kind: 'execute', action: 'mainSelectFinish' });
+    expect(press('reader-select', '<Space>', bindings)).toMatchObject({ kind: 'pass' });
   });
 
-  it('rejects action leaves with children without changing legacy ambiguous overrides', () => {
+  it('keeps legacy ambiguous overrides available on timeout', () => {
     const bindings = resolveBindings(JSON.stringify({ 'main-normal:g': 'mainNavFirst' }));
-    expect(() => bindingNodesFromActions(bindings)).toThrow(
-      'Action binding cannot be a prefix: main-normal:g',
-    );
     expect(press('main-normal', 'g', bindings)).toMatchObject({
       kind: 'pending',
       timeoutAction: 'mainNavFirst',

@@ -1,5 +1,5 @@
 import type { ActionId } from './actions';
-import type { BindingMap, BindingContext } from './binding-types';
+import type { BindingSnapshot, BindingContext } from './binding-types';
 import type { ItemTargetSet } from './item-target';
 import type { Logger } from './logging';
 import type { PreferenceStore } from './preference-store';
@@ -16,7 +16,7 @@ export interface CommandPaletteContext {
   readonly mode: CommandPaletteMode;
   readonly bindingMode: BindingContext;
   readonly actions: readonly ActionId[];
-  readonly bindings: BindingMap;
+  readonly bindings: BindingSnapshot;
   readonly language: 'en' | 'zh-CN';
   readonly execute: (action: ActionId, count: number) => void;
   /** Exact initiating targets and lifetime for optional Actions & Tags commands. */

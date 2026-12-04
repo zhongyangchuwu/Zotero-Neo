@@ -15,7 +15,7 @@ import {
 } from '../../toolkit/reader';
 import { CleanupFailure } from '../../core/cleanup';
 import { t } from '../../i18n';
-import type { BindingMap, BindingContext } from '../../core/binding-types';
+import type { BindingSnapshot, BindingContext } from '../../core/binding-types';
 import type { ActionId } from '../../core/actions';
 import { compositionOwnsKey } from '../../input/composition';
 import {
@@ -25,6 +25,8 @@ import {
   READER_THUMBNAILS_ACTIONS,
 } from '../../reader/action-capabilities';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
+import { keyString } from '../../input/keys';
+import { nativeTokenReservation } from '../../input/shortcut-catalog';
 import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
@@ -53,7 +55,7 @@ export interface ReaderNativeSidebarHost {
     action: ActionId,
     run: (event: KeyboardEvent | null) => boolean,
   ) => (event: KeyboardEvent | null) => boolean;
-  readonly bindings: () => BindingMap;
+  readonly bindings: () => BindingSnapshot;
   readonly language: () => string;
   readonly activePdfWindow: () => PdfWindow | null;
   readonly onDocumentAction: (
@@ -250,17 +252,13 @@ export class ReaderNativeSidebar {
       return;
     }
     const context = this.contextForTarget(target);
-    if (
-      !context ||
-      event.key === 'Tab' ||
-      event.key.startsWith('Arrow') ||
-      (context === 'reader-outline' && (event.key === 'Enter' || event.key === 'Return'))
-    ) {
+    const key = keyString(event);
+    if (!context || (key && nativeTokenReservation(context, key))) {
       this.#local.deactivate();
       return;
     }
     this.#localContext = context;
-    if (this.#local.handle(event, context)) this.consume(event);
+    if (this.#local.handle(event, context, key)) this.consume(event);
   }
 
   private contextForTarget(target: Element): BindingContext | null {
@@ -672,7 +670,7 @@ export class ReaderNativeSidebar {
     this.#disposed = true;
     this.#focusRequest = null;
     const failure = new CleanupFailure();
-    failure.run(() => this.#local.dispose());
+    failure.run(() => this.#local.deactivate());
     for (const timer of this.#localTimers.values()) failure.run(() => this.#host.clearTimer(timer));
     this.#localTimers.clear();
     const document = this.#document;

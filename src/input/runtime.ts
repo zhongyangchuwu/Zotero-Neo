@@ -1,4 +1,4 @@
-import type { BindingMap, BindingContext } from '../core/binding-types';
+import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
 import {
   advanceInput,
   backspacePendingInput,
@@ -6,26 +6,31 @@ import {
   resolveInputTimeout,
   type InputDecision,
   type InputState,
+  type ResolvedInputDecision,
+  type TimedInputDecision,
 } from './engine';
 
 export interface InputTimerHost {
+  /** Schedules a one-shot callback that cannot run before this call returns. */
   setTimeout(callback: () => void, delayMs: number): number;
+  /** Prevents delivery of a callback that has not started. Undefined is a no-op. */
   clearTimeout(timer: number | undefined): void;
 }
+
+const EMPTY_KEYS: readonly KeyToken[] = [];
 
 /** Owns pending input bookkeeping; the pure engine still decides what each key means. */
 export class InputRuntime {
   readonly #timers: InputTimerHost;
-  #keyBuffer = '';
+  #keyBuffer = EMPTY_KEYS;
   #countBuffer = '';
   #timer: number | undefined;
-  #revision = 0;
 
   constructor(timers: InputTimerHost) {
     this.#timers = timers;
   }
 
-  get keyBuffer(): string {
+  get keyBuffer(): readonly KeyToken[] {
     return this.#keyBuffer;
   }
 
@@ -43,18 +48,15 @@ export class InputRuntime {
   }
 
   /** Replaces pending input for host-owned key grammars outside the binding engine. */
-  replace(keyBuffer: string, countBuffer: string): void {
+  replace(keyBuffer: readonly KeyToken[], countBuffer: string): void {
     this.#keyBuffer = keyBuffer;
     this.#countBuffer = countBuffer;
-    this.#revision += 1;
     this.#clearTimer();
   }
 
   #arm(delayMs: number, task: () => void): void {
     this.#clearTimer();
-    const revision = ++this.#revision;
     this.#timer = this.#timers.setTimeout(() => {
-      if (revision !== this.#revision) return;
       this.#timer = undefined;
       task();
     }, delayMs);
@@ -76,8 +78,8 @@ export class InputRuntime {
 
   advance(
     mode: BindingContext,
-    bindings: BindingMap,
-    key: string,
+    bindings: BindingSnapshot,
+    key: KeyToken,
     allowCountPrefix: boolean,
   ): InputDecision {
     const decision = advanceInput({ ...this.#state(mode), bindings, allowCountPrefix }, key);
@@ -87,9 +89,9 @@ export class InputRuntime {
 
   /** Arms only the current pending decision; later input, reset, or disposal invalidates it. */
   schedule(
-    pending: Extract<InputDecision, { readonly kind: 'pending' }>,
+    pending: TimedInputDecision,
     delayMs: number,
-    onTimeout: (resolved: InputDecision) => void,
+    onTimeout: (resolved: ResolvedInputDecision) => void,
   ): void {
     this.#arm(delayMs, () => {
       const resolved = resolveInputTimeout(pending);
@@ -108,7 +110,7 @@ export class InputRuntime {
   }
 
   reset(): void {
-    this.replace('', '');
+    this.replace(EMPTY_KEYS, '');
   }
 
   dispose(): void {

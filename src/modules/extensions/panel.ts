@@ -3,12 +3,11 @@ import type { MainWindow } from '../../core/contracts';
 import { reportDiagnosticError, type Logger } from '../../core/logging';
 import { ACTION_LABELS } from '../../input/action-labels';
 import type { ActionId } from '../../core/actions';
-import type { BindingContext, BindingMap } from '../../core/binding-types';
+import type { BindingContext, BindingSnapshot } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
-import { nativeReservation, shortcutsForAction } from '../../input/shortcut-catalog';
+import { nativeTokenReservation, shortcutsForAction } from '../../input/shortcut-catalog';
 import { keyString } from '../../input/keys';
-import { serializeBindingTokens } from '../../input/key-sequence';
 import {
   bindCompositionState,
   compositionOwnsKey,
@@ -62,7 +61,7 @@ interface PluginManagerPanelHost {
   readonly window: MainWindow;
   readonly state: PluginManagerRuntime;
   readonly logger: Logger;
-  readonly bindings: () => BindingMap;
+  readonly bindings: () => BindingSnapshot;
   readonly themeRoot: (root: HTMLElement) => Cleanup;
   readonly isCurrent: () => boolean;
   readonly language: () => KeyGuideLanguage;
@@ -152,11 +151,8 @@ export class PluginManagerPanel {
       state.sourceComposition = { active: false };
       state.localBindings = new LocalBindingRuntime({
         bindings: this.#host.bindings,
-        execute: (action, event) =>
-          this.#host.isCurrent() &&
-          state.open &&
-          state.overlay === overlay &&
-          this.execute(action, event),
+        execute: (action) =>
+          this.#host.isCurrent() && state.open && state.overlay === overlay && this.execute(action),
         schedule: (callback, delay) => window.setTimeout(callback, delay),
         clearTimer: (timer) => window.clearTimeout(timer),
       });
@@ -298,7 +294,7 @@ export class PluginManagerPanel {
     state.footer = null;
     const failure = new CleanupFailure();
     failure.run(() => this.abortOperation(operation));
-    failure.run(() => localBindings?.dispose());
+    failure.run(() => localBindings?.deactivate());
     failure.run(() => inputCleanup?.());
     failure.run(() => sourceInputCleanup?.());
     failure.run(() => view?.dispose());
@@ -383,21 +379,21 @@ export class PluginManagerPanel {
     }
     const context = target === state.input ? 'plugins-input' : 'plugins-list';
     const key = keyString(event);
-    if (key && nativeReservation(context, serializeBindingTokens([key])) === 'exclusive') {
+    if (key && nativeTokenReservation(context, key)) {
       state.localBindings?.deactivate();
       event.stopPropagation();
       return;
     }
     this.renderFooter(context);
     if (!this.isOpenView(overlay)) return;
-    if (state.localBindings?.handle(event, context)) {
+    if (state.localBindings?.handle(event, context, key)) {
       event.preventDefault();
       event.stopImmediatePropagation?.();
     }
     event.stopPropagation();
   }
 
-  private execute(action: ActionId, _event: KeyboardEvent | null): boolean {
+  private execute(action: ActionId): boolean {
     const state = this.#host.state;
     if (!this.isOpenView(state.overlay) || state.inline) return false;
     switch (action) {
@@ -1055,7 +1051,7 @@ export class PluginManagerPanel {
         this.stopOperation();
         return;
       case 'action':
-        this.execute(command.action, null);
+        this.execute(command.action);
         return;
       case 'inline-submit':
         this.submitInline();
@@ -1221,7 +1217,7 @@ export class PluginManagerPanel {
     this.#view?.update(this.model(context));
   }
 
-  private footer(bindings: BindingMap, context?: BindingContext): string {
+  private footer(bindings: BindingSnapshot, context?: BindingContext): string {
     const state = this.#host.state;
     if (state.inline) {
       return state.inline.kind === 'choose'
@@ -1250,7 +1246,11 @@ export class PluginManagerPanel {
       .join(' · ');
   }
 
-  private hint(bindings: BindingMap, context: BindingContext, action: ActionId): string | null {
+  private hint(
+    bindings: BindingSnapshot,
+    context: BindingContext,
+    action: ActionId,
+  ): string | null {
     const keys = shortcutsForAction(bindings, context, action);
     const language = this.#host.language();
     return keys.length ? `${keys.join('/')} ${ACTION_LABELS[action][language]}` : null;

@@ -1,187 +1,116 @@
 import type { ActionId } from '../core/actions';
-import type { BindingMap, BindingContext } from '../core/binding-types';
-import {
-  appendInputKey,
-  bindingEqualsInput,
-  bindingMatchesInputPrefix,
-  bindingTokenCount,
-  inputStartsWithKey,
-  inputTokenCount,
-  popInputKey,
-} from './key-sequence';
+import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
+import { tokenPrefix } from './key-sequence';
 
 export interface InputState {
   readonly mode: BindingContext;
-  readonly keyBuffer: string;
+  readonly keyBuffer: readonly KeyToken[];
   readonly countBuffer: string;
 }
 
 export interface InputContext extends InputState {
-  readonly bindings: BindingMap;
+  readonly bindings: BindingSnapshot;
   readonly allowCountPrefix: boolean;
 }
 
-export type InputDecision =
-  | {
-      readonly kind: 'pass';
-      readonly state: InputState;
-    }
-  | {
-      readonly kind: 'pending';
-      readonly state: InputState;
-      readonly consumed: true;
-      readonly timeoutMs: number | null;
-      readonly timeoutAction: ActionId | null;
-    }
+export type TimedInputDecision = {
+  readonly kind: 'pending';
+  readonly state: InputState;
+  readonly timeoutMs: number;
+  readonly timeoutAction: ActionId | null;
+};
+
+export type ResolvedInputDecision =
+  | { readonly kind: 'pass'; readonly state: InputState }
   | {
       readonly kind: 'execute';
       readonly state: InputState;
-      readonly consumed: true;
       readonly action: ActionId;
       readonly count: number;
     };
 
-type InputTransition = InputDecision;
+export type InputDecision =
+  | ResolvedInputDecision
+  | TimedInputDecision
+  | { readonly kind: 'count'; readonly state: InputState };
+
+const EMPTY_KEYS: readonly KeyToken[] = [];
 
 function resetState(state: InputState): InputState {
-  return { ...state, keyBuffer: '', countBuffer: '' };
+  return { mode: state.mode, keyBuffer: EMPTY_KEYS, countBuffer: '' };
 }
 
 function countValue(buffer: string): number {
   return buffer ? Number.parseInt(buffer, 10) : 0;
 }
 
-interface MatchSummary {
-  readonly exact: ActionId | undefined;
-  readonly longer: boolean;
-}
-
-function summarizeMatches(
-  bindings: BindingMap,
-  mode: BindingContext,
-  buffer: string,
-): MatchSummary {
-  const inputLength = inputTokenCount(buffer);
-  if (inputLength === null) return { exact: undefined, longer: false };
-
-  let exact: ActionId | undefined;
+function matchInput(
+  state: InputState,
+  bindings: BindingSnapshot,
+  buffer: readonly KeyToken[],
+): TimedInputDecision | ResolvedInputDecision | null {
+  let exact: ActionId | null = null;
   let longer = false;
-  const modePrefix = `${mode}:`;
-  for (const [bindingKey, action] of Object.entries(bindings)) {
-    if (!bindingKey.startsWith(modePrefix)) continue;
-    const sequence = bindingKey.slice(modePrefix.length);
-    if (!bindingMatchesInputPrefix(sequence, buffer)) continue;
-
-    const length = bindingTokenCount(sequence);
-    if (length === null) continue;
-    if (bindingEqualsInput(sequence, buffer)) exact = action;
-    else if (length > inputLength) longer = true;
-  }
-  return { exact, longer };
-}
-
-function processMatch(state: InputState, buffer: string, match: MatchSummary): InputDecision {
-  if (match.exact && !match.longer) {
-    return {
-      kind: 'execute',
-      state: resetState(state),
-      consumed: true,
-      action: match.exact,
-      count: countValue(state.countBuffer),
-    };
+  for (const { mode, tokens, action } of bindings.entries) {
+    if (mode !== state.mode || !tokenPrefix(buffer, tokens)) continue;
+    if (tokens.length === buffer.length) exact = action;
+    else longer = true;
+    if (exact && longer) break;
   }
 
-  if (match.exact) {
+  if (longer) {
     return {
       kind: 'pending',
       state: { ...state, keyBuffer: buffer },
-      consumed: true,
-      timeoutMs: 800,
-      timeoutAction: match.exact,
+      timeoutMs: exact ? 800 : 1200,
+      timeoutAction: exact,
     };
   }
+  return exact ? execute(state, exact) : null;
+}
 
+function execute(state: InputState, action: ActionId): ResolvedInputDecision {
   return {
-    kind: 'pending',
-    state: { ...state, keyBuffer: buffer },
-    consumed: true,
-    timeoutMs: 1200,
-    timeoutAction: null,
+    kind: 'execute',
+    state: resetState(state),
+    action,
+    count: countValue(state.countBuffer),
   };
 }
 
-export function advanceInput(context: InputContext, key: string): InputTransition {
+export function advanceInput(context: InputContext, key: KeyToken): InputDecision {
   const { mode, keyBuffer, countBuffer, bindings, allowCountPrefix } = context;
   const state: InputState = { mode, keyBuffer, countBuffer };
-  if (!key) return { kind: 'pass', state };
-
-  if (
-    allowCountPrefix &&
-    !state.keyBuffer &&
-    /^\d$/.test(key) &&
-    (key !== '0' || state.countBuffer)
-  ) {
-    return {
-      kind: 'pending',
-      state: { ...state, countBuffer: `${state.countBuffer}${key}` },
-      consumed: true,
-      timeoutMs: null,
-      timeoutAction: null,
-    };
+  if (allowCountPrefix && !keyBuffer.length && /^\d$/.test(key) && (key !== '0' || countBuffer)) {
+    return { kind: 'count', state: { ...state, countBuffer: `${countBuffer}${key}` } };
   }
 
-  const nextBuffer = appendInputKey(state.keyBuffer, key);
-  const nextMatch = summarizeMatches(bindings, mode, nextBuffer);
-  if (nextMatch.exact || nextMatch.longer) {
-    return processMatch(state, nextBuffer, nextMatch);
+  if (keyBuffer.length) {
+    const continuation = matchInput(state, bindings, [...keyBuffer, key]);
+    if (continuation) return continuation;
+    // A failed continuation drops the old prefix and its count before retrying at the root.
+    const root = resetState(state);
+    return matchInput(root, bindings, [key]) ?? { kind: 'pass', state: root };
   }
 
-  const fallbackState = resetState(state);
-  const fallbackBuffer = appendInputKey('', key);
-  const fallbackMatch = summarizeMatches(bindings, mode, fallbackBuffer);
-  if (!fallbackMatch.exact && !fallbackMatch.longer) {
-    return { kind: 'pass', state: fallbackState };
-  }
-  return processMatch(fallbackState, fallbackBuffer, fallbackMatch);
+  return matchInput(state, bindings, [key]) ?? { kind: 'pass', state: resetState(state) };
 }
 
-export function resolveInputTimeout(
-  pending: Extract<InputTransition, { readonly kind: 'pending' }>,
-): InputTransition {
-  if (pending.timeoutAction) {
-    return {
-      kind: 'execute',
-      state: resetState(pending.state),
-      consumed: true,
-      action: pending.timeoutAction,
-      count: countValue(pending.state.countBuffer),
-    };
-  }
-  return { kind: 'pass', state: resetState(pending.state) };
-}
-
-export function inputWouldConsume(context: InputContext, key: string): boolean {
-  return advanceInput(context, key).kind !== 'pass';
+export function resolveInputTimeout(pending: TimedInputDecision): ResolvedInputDecision {
+  return pending.timeoutAction
+    ? execute(pending.state, pending.timeoutAction)
+    : { kind: 'pass', state: resetState(pending.state) };
 }
 
 export function cancelPendingInput(state: InputState): InputState | null {
-  if (!state.keyBuffer && !state.countBuffer) return null;
+  if (!state.keyBuffer.length && !state.countBuffer) return null;
   return resetState(state);
 }
 
 export function backspacePendingInput(state: InputState): InputState | null {
-  if (!state.keyBuffer) {
+  if (!state.keyBuffer.length) {
     return state.countBuffer ? { ...state, countBuffer: state.countBuffer.slice(0, -1) } : null;
   }
-  return { ...state, keyBuffer: popInputKey(state.keyBuffer) };
-}
-
-export function cancelLeaderInput(state: InputState): InputState | null {
-  if (!inputStartsWithKey(state.keyBuffer, ' ')) return null;
-  return { ...state, keyBuffer: '' };
-}
-
-export function backspaceLeaderInput(state: InputState): InputState | null {
-  if (!inputStartsWithKey(state.keyBuffer, ' ')) return null;
-  return { ...state, keyBuffer: popInputKey(state.keyBuffer) };
+  const buffer = state.keyBuffer;
+  return { ...state, keyBuffer: buffer.length === 1 ? EMPTY_KEYS : buffer.slice(0, -1) };
 }

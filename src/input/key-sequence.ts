@@ -1,4 +1,7 @@
-const RUNTIME_TOKEN_SEPARATOR = '\u001f';
+import type { KeyToken } from '../core/binding-types';
+
+// Kept outside saved notation for compatibility with the old runtime framing.
+const RESERVED_KEY_CHARACTER = '\u001f';
 
 const MODIFIER_ORDER = ['ctrl', 'alt', 'shift'] as const;
 type Modifier = (typeof MODIFIER_ORDER)[number];
@@ -87,13 +90,13 @@ const LEGACY_NAMED_KEYS = [
   'tab',
 ] as const;
 
-function codePointAt(value: string, index: number): string {
-  const point = value.codePointAt(index);
-  return point === undefined ? '' : String.fromCodePoint(point);
+function codePointAt(value: string, index: number): KeyToken {
+  return String.fromCodePoint(value.codePointAt(index)!) as KeyToken;
 }
 
 export function isSingleKeyCharacter(value: string): boolean {
-  return [...value].length === 1;
+  const point = value.codePointAt(0);
+  return point !== undefined && value.length === (point > 0xffff ? 2 : 1);
 }
 
 function functionKeyToken(value: string): string | null {
@@ -102,7 +105,14 @@ function functionKeyToken(value: string): string | null {
 }
 
 function normalizeSpecialKey(value: string): string | null {
-  return SPECIAL_KEY_ALIASES[value.toLowerCase()] ?? functionKeyToken(value);
+  return ownName(SPECIAL_KEY_ALIASES, value.toLowerCase()) ?? functionKeyToken(value);
+}
+
+function ownName(
+  names: Readonly<Partial<Record<string, string>>>,
+  name: string,
+): string | undefined {
+  return Object.hasOwn(names, name) ? names[name] : undefined;
 }
 
 function normalizeModifiers(values: readonly Modifier[]): readonly Modifier[] {
@@ -123,13 +133,11 @@ function normalizeShiftedPrintable(
   return { terminal: value, modifiers: withoutShift };
 }
 
-function parseNotationToken(source: string): string | null {
-  if (!source) return null;
-
+function parseNotationToken(source: string): KeyToken | null {
   const modifiers: Modifier[] = [];
   let terminalSource = source;
   while (terminalSource.length >= 2 && terminalSource[1] === '-') {
-    const modifier = terminalSource[0]?.toLowerCase();
+    const modifier = terminalSource[0]!.toLowerCase();
     if (modifier === 'c') modifiers.push('ctrl');
     else if (modifier === 'm') modifiers.push('alt');
     else if (modifier === 's') modifiers.push('shift');
@@ -141,21 +149,23 @@ function parseNotationToken(source: string): string | null {
   const special = normalizeSpecialKey(terminalSource);
   if (special !== null) {
     const prefix = normalizeModifiers(modifiers);
-    return prefix.length ? `${prefix.join('+')}+${special}` : special;
+    return joinKeyToken(special, prefix);
   }
 
   if (!isSingleKeyCharacter(terminalSource) || modifiers.length === 0) return null;
   const shifted = normalizeShiftedPrintable(terminalSource, normalizeModifiers(modifiers));
   if (!shifted) return null;
-  return shifted.modifiers.length
-    ? `${shifted.modifiers.join('+')}+${shifted.terminal}`
-    : shifted.terminal;
+  return joinKeyToken(shifted.terminal, shifted.modifiers);
+}
+
+function joinKeyToken(terminal: string, modifiers: readonly Modifier[]): KeyToken {
+  return (modifiers.length ? `${modifiers.join('+')}+${terminal}` : terminal) as KeyToken;
 }
 
 function notationTokenAt(
   sequence: string,
   index: number,
-): { readonly token: string; readonly end: number } | null {
+): { readonly token: KeyToken; readonly end: number } | null {
   let close = sequence.indexOf('>', index + 1);
   while (close >= 0) {
     const token = parseNotationToken(sequence.slice(index + 1, close));
@@ -165,9 +175,9 @@ function notationTokenAt(
   return null;
 }
 
-export function bindingSequenceTokens(sequence: string): readonly string[] | null {
-  if (!sequence || sequence.includes(RUNTIME_TOKEN_SEPARATOR)) return null;
-  const tokens: string[] = [];
+export function bindingSequenceTokens(sequence: string): readonly KeyToken[] | null {
+  if (!sequence || sequence.includes(RESERVED_KEY_CHARACTER)) return null;
+  const tokens: KeyToken[] = [];
   let index = 0;
   while (index < sequence.length) {
     if (sequence[index] === '<') {
@@ -178,131 +188,58 @@ export function bindingSequenceTokens(sequence: string): readonly string[] | nul
       continue;
     }
     const token = codePointAt(sequence, index);
-    if (!token) return null;
     tokens.push(token);
     index += token.length;
   }
   return tokens;
 }
 
-function encodeRuntimeToken(token: string): string {
-  return isSingleKeyCharacter(token)
-    ? token
-    : `${RUNTIME_TOKEN_SEPARATOR}${token}${RUNTIME_TOKEN_SEPARATOR}`;
-}
-
-export function appendInputKey(buffer: string, key: string): string {
-  return key ? `${buffer}${encodeRuntimeToken(key)}` : buffer;
-}
-
-export function inputBufferTokens(buffer: string): readonly string[] | null {
-  const tokens: string[] = [];
-  let index = 0;
-  while (index < buffer.length) {
-    if (buffer[index] !== RUNTIME_TOKEN_SEPARATOR) {
-      const token = codePointAt(buffer, index);
-      if (!token) return null;
-      tokens.push(token);
-      index += token.length;
-      continue;
-    }
-    const close = buffer.indexOf(RUNTIME_TOKEN_SEPARATOR, index + 1);
-    if (close < 0 || close === index + 1) return null;
-    tokens.push(buffer.slice(index + 1, close));
-    index = close + 1;
-  }
-  return tokens;
-}
-
-function tokenPrefix(prefix: readonly string[], candidate: readonly string[]): boolean {
+export function tokenPrefix(prefix: readonly string[], candidate: readonly string[]): boolean {
   return (
     prefix.length <= candidate.length && prefix.every((token, index) => candidate[index] === token)
   );
 }
 
-export function bindingMatchesInputPrefix(sequence: string, buffer: string): boolean {
-  const binding = bindingSequenceTokens(sequence);
-  const input = inputBufferTokens(buffer);
-  return Boolean(binding && input && tokenPrefix(input, binding));
-}
-
-export function bindingEqualsInput(sequence: string, buffer: string): boolean {
-  const binding = bindingSequenceTokens(sequence);
-  const input = inputBufferTokens(buffer);
-  return Boolean(
-    binding &&
-      input &&
-      binding.length === input.length &&
-      binding.every((token, index) => input[index] === token),
-  );
-}
-
-export function bindingTokenCount(sequence: string): number | null {
-  return bindingSequenceTokens(sequence)?.length ?? null;
-}
-
-export function inputTokenCount(buffer: string): number | null {
-  return inputBufferTokens(buffer)?.length ?? null;
-}
-
-export function nextBindingToken(sequence: string, buffer: string): string | null {
-  const binding = bindingSequenceTokens(sequence);
-  const input = inputBufferTokens(buffer);
-  if (!binding || !input || !tokenPrefix(input, binding) || binding.length <= input.length) {
-    return null;
-  }
-  return binding[input.length] ?? null;
-}
-
-export function popInputKey(buffer: string): string {
-  const tokens = inputBufferTokens(buffer);
-  if (!tokens?.length) return '';
-  return tokens.slice(0, -1).map(encodeRuntimeToken).join('');
-}
-
-export function inputStartsWithKey(buffer: string, key: string): boolean {
-  return inputBufferTokens(buffer)?.[0] === key;
-}
-
-function renderSpecialToken(token: string): string | null {
-  const named = INTERNAL_KEY_NAMES[token];
-  if (named) return `<${named}>`;
-  const functionKey = functionKeyToken(token);
-  return functionKey ? `<${functionKey.toUpperCase()}>` : null;
-}
-
-function renderToken(token: string): string | null {
-  const direct = renderSpecialToken(token);
-  if (direct) return direct;
-  if (isSingleKeyCharacter(token)) return token;
-
-  const parts = token.split('+');
-  const terminal = parts.pop();
-  if (!terminal) return null;
-
-  const renderedModifiers: string[] = [];
-  for (const modifier of parts) {
-    if (modifier === 'ctrl') renderedModifiers.push('C');
-    else if (modifier === 'alt') renderedModifiers.push('M');
-    else if (modifier === 'shift') renderedModifiers.push('S');
+/** Render a runtime token only if it can be represented in saved notation. */
+export function serializeBindingToken(token: string): string | null {
+  let terminal = token;
+  let prefix = '';
+  for (let separator = terminal.indexOf('+'); separator > 0; separator = terminal.indexOf('+')) {
+    const modifier = terminal.slice(0, separator);
+    if (modifier === 'ctrl') prefix += 'C-';
+    else if (modifier === 'alt') prefix += 'M-';
+    else if (modifier === 'shift') prefix += 'S-';
     else return null;
+    terminal = terminal.slice(separator + 1);
   }
-
-  const namedTerminal = INTERNAL_KEY_NAMES[terminal] ?? functionKeyToken(terminal)?.toUpperCase();
-  const renderedTerminal = namedTerminal ?? (isSingleKeyCharacter(terminal) ? terminal : null);
-  return renderedTerminal ? `<${[...renderedModifiers, renderedTerminal].join('-')}>` : null;
+  const named = ownName(INTERNAL_KEY_NAMES, terminal) ?? functionKeyToken(terminal)?.toUpperCase();
+  if (named) return `<${prefix}${named}>`;
+  if (terminal === RESERVED_KEY_CHARACTER || !isSingleKeyCharacter(terminal)) return null;
+  return prefix ? `<${prefix}${terminal}>` : terminal;
 }
 
 export function serializeBindingTokens(tokens: readonly string[]): string {
-  const rendered = tokens.map(renderToken);
-  return rendered.every((token): token is string => token !== null) ? rendered.join('') : '';
+  let sequence = '';
+  for (const token of tokens) {
+    const rendered = serializeBindingToken(token);
+    if (rendered === null) return '';
+    sequence += rendered;
+  }
+  return sequence;
+}
+
+interface ParsedSequence {
+  readonly sequence: string;
+  readonly tokens: readonly KeyToken[];
+}
+
+export function parseBindingSequence(sequence: string): ParsedSequence | null {
+  const tokens = bindingSequenceTokens(sequence);
+  return tokens && { sequence: serializeBindingTokens(tokens), tokens: Object.freeze(tokens) };
 }
 
 export function canonicalBindingSequence(sequence: string): string | null {
-  const tokens = bindingSequenceTokens(sequence);
-  if (!tokens) return null;
-  const canonical = serializeBindingTokens(tokens);
-  return canonical || null;
+  return parseBindingSequence(sequence)?.sequence ?? null;
 }
 
 export function bindingSequenceIsStrictPrefix(left: string, right: string): boolean {
@@ -314,7 +251,7 @@ export function bindingSequenceIsStrictPrefix(left: string, right: string): bool
 
 function legacyNamedKeyAt(value: string, index: number): string | null {
   const remaining = value.slice(index).toLowerCase();
-  const functionKey = /^f(?:[1-9]|1\d|2[0-4])/.exec(remaining)?.[0] ?? null;
+  const functionKey = /^f(?:2[0-4]|1\d|[1-9])/.exec(remaining)?.[0] ?? null;
   let winner = functionKey;
   for (const name of LEGACY_NAMED_KEYS) {
     if (remaining.startsWith(name) && (!winner || name.length > winner.length)) winner = name;
@@ -325,7 +262,11 @@ function legacyNamedKeyAt(value: string, index: number): string | null {
 function legacyModifiedTokenAt(
   value: string,
   index: number,
-): { readonly token: string; readonly end: number } | null {
+): {
+  readonly terminal: string;
+  readonly modifiers: readonly Modifier[];
+  readonly end: number;
+} | null {
   const modifiers: Modifier[] = [];
   let cursor = index;
   while (true) {
@@ -343,18 +284,15 @@ function legacyModifiedTokenAt(
       break;
     }
   }
-  if (!modifiers.length) return null;
+  if (!modifiers.length || cursor === value.length) return null;
 
-  const named = legacyNamedKeyAt(value, cursor);
-  const terminal = named ?? codePointAt(value, cursor);
-  if (!terminal) return null;
-  const end = cursor + terminal.length;
-  return { token: `${normalizeModifiers(modifiers).join('+')}+${terminal}`, end };
+  const terminal = legacyNamedKeyAt(value, cursor) ?? codePointAt(value, cursor);
+  return { terminal, modifiers: normalizeModifiers(modifiers), end: cursor + terminal.length };
 }
 
-export function migrateLegacyKeySequence(sequence: string): string | null {
-  if (!sequence || sequence.includes(RUNTIME_TOKEN_SEPARATOR)) return null;
-  const tokens: string[] = [];
+export function parseLegacyBindingSequence(sequence: string): ParsedSequence | null {
+  if (!sequence || sequence.includes(RESERVED_KEY_CHARACTER)) return null;
+  const tokens: KeyToken[] = [];
   let index = 0;
 
   while (index < sequence.length) {
@@ -369,7 +307,13 @@ export function migrateLegacyKeySequence(sequence: string): string | null {
 
     const modified = legacyModifiedTokenAt(sequence, index);
     if (modified) {
-      tokens.push(modified.token);
+      const { terminal, modifiers } = modified;
+      const shifted =
+        terminal !== ' ' && isSingleKeyCharacter(terminal)
+          ? normalizeShiftedPrintable(terminal, modifiers)
+          : modified;
+      if (!shifted) return null;
+      tokens.push(joinKeyToken(shifted.terminal, shifted.modifiers));
       index = modified.end;
       continue;
     }
@@ -381,18 +325,17 @@ export function migrateLegacyKeySequence(sequence: string): string | null {
     if (index === 0) {
       const named = legacyNamedKeyAt(sequence, 0);
       if (named && named.length === sequence.length) {
-        tokens.push(named);
+        tokens.push(named as KeyToken);
         index = sequence.length;
         continue;
       }
     }
 
     const token = codePointAt(sequence, index);
-    if (!token) return null;
     tokens.push(token);
     index += token.length;
   }
 
   const canonical = serializeBindingTokens(tokens);
-  return canonical || null;
+  return canonical ? { sequence: canonical, tokens: Object.freeze(tokens) } : null;
 }

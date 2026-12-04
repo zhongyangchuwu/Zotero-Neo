@@ -1,147 +1,171 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { BindingMap } from '../../src/core/binding-types';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compileBindings } from '../../src/input/bindings';
+import { keyGuideTimeout } from '../../src/input/key-guide-config';
+import { keyString } from '../../src/input/keys';
 import { InputRuntime, type InputTimerHost } from '../../src/input/runtime';
 
-const bindings: BindingMap = {
+const fixture = {
   'main-normal:gg': 'mainNavFirst',
   'main-normal:x': 'nextTab',
   'main-normal:xy': 'previousTab',
   'main-select:gg': 'mainSelectFirst',
+} as const;
+const bindings = compileBindings(fixture);
+
+const timers: InputTimerHost = {
+  setTimeout: (task, delay) => setTimeout(task, delay) as unknown as number,
+  clearTimeout: (timer) => clearTimeout(timer),
 };
 
-function clock() {
-  const callbacks: Array<() => void> = [];
-  const cancelled: number[] = [];
-  const timers: InputTimerHost = {
-    setTimeout(callback) {
-      callbacks.push(callback);
-      return callbacks.length;
-    },
-    clearTimeout(timer) {
-      if (timer !== undefined) cancelled.push(timer);
-    },
-  };
-  return { timers, callbacks, cancelled };
+function token(key: string) {
+  const result = keyString({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false });
+  if (!result) throw new Error(`Expected a token for ${key}`);
+  return result;
 }
 
 describe('InputRuntime lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('keeps counts across backspace, clears them on cancel, and executes exact-mode continuation', () => {
-    const runtime = new InputRuntime(clock().timers);
-    expect(runtime.advance('main-normal', bindings, '3', true)).toMatchObject({
-      kind: 'pending',
-      timeoutMs: null,
-    });
-    runtime.advance('main-normal', bindings, 'g', true);
-    expect(runtime.keyBuffer).toBe('g');
+    const runtime = new InputRuntime(timers);
+    expect(runtime.advance('main-normal', bindings, token('3'), true).kind).toBe('count');
+    vi.advanceTimersByTime(5000);
+    runtime.advance('main-normal', bindings, token('g'), true);
+    expect(runtime.keyBuffer).toEqual(['g']);
     expect(runtime.countBuffer).toBe('3');
     expect(runtime.backspace('main-normal')).toBe(true);
-    expect(runtime.keyBuffer).toBe('');
+    expect(runtime.keyBuffer).toEqual([]);
     expect(runtime.countBuffer).toBe('3');
-    runtime.advance('main-normal', bindings, 'g', true);
-    expect(runtime.advance('main-normal', bindings, 'g', true)).toMatchObject({
+    runtime.advance('main-normal', bindings, token('g'), true);
+    expect(runtime.advance('main-normal', bindings, token('g'), true)).toMatchObject({
       kind: 'execute',
       action: 'mainNavFirst',
       count: 3,
     });
-    runtime.advance('main-normal', bindings, 'g', true);
+    runtime.advance('main-normal', bindings, token('g'), true);
     expect(runtime.cancel('main-normal')).toBe(true);
     expect(runtime.cancel('main-normal')).toBe(false);
-    expect(runtime.keyBuffer).toBe('');
+    expect(runtime.keyBuffer).toEqual([]);
     expect(runtime.countBuffer).toBe('');
     runtime.dispose();
   });
 
   it('invalidates queued timeouts on continuation, reset and disposal', () => {
-    const { timers, callbacks, cancelled } = clock();
+    const x = token('x');
     const runtime = new InputRuntime(timers);
     const fired = vi.fn();
-    const first = runtime.advance('main-normal', bindings, 'x', true);
+    const first = runtime.advance('main-normal', bindings, x, true);
     if (first.kind !== 'pending') throw new Error('Expected ambiguous x');
-    runtime.schedule(first, 800, fired);
-    expect(runtime.advance('main-normal', bindings, 'y', true)).toMatchObject({
+    runtime.schedule(first, keyGuideTimeout(first), fired);
+    expect(runtime.advance('main-normal', bindings, token('y'), true)).toMatchObject({
       kind: 'execute',
       action: 'previousTab',
     });
-    callbacks[0](); // A queued callback may run even after clearTimeout.
+    vi.advanceTimersByTime(800);
     expect(fired).not.toHaveBeenCalled();
-    expect(cancelled).toContain(1);
 
-    const second = runtime.advance('main-normal', bindings, 'x', true);
+    const second = runtime.advance('main-normal', bindings, x, true);
     if (second.kind !== 'pending') throw new Error('Expected ambiguous x');
-    runtime.schedule(second, 800, fired);
+    runtime.schedule(second, keyGuideTimeout(second), fired);
     runtime.reset();
-    callbacks[1]();
+    vi.advanceTimersByTime(800);
     expect(fired).not.toHaveBeenCalled();
-    expect(runtime.keyBuffer).toBe('');
+    expect(runtime.keyBuffer).toEqual([]);
 
-    const third = runtime.advance('main-normal', bindings, 'x', true);
+    const third = runtime.advance('main-normal', bindings, x, true);
     if (third.kind !== 'pending') throw new Error('Expected ambiguous x');
-    runtime.schedule(third, 800, fired);
-    callbacks[2]();
+    runtime.schedule(third, keyGuideTimeout(third), fired);
+    vi.advanceTimersByTime(799);
+    expect(fired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(fired).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'execute', action: 'nextTab' }),
     );
-    expect(runtime.keyBuffer).toBe('');
+    expect(runtime.keyBuffer).toEqual([]);
 
-    const fourth = runtime.advance('main-normal', bindings, 'x', true);
+    const fourth = runtime.advance('main-normal', bindings, x, true);
     if (fourth.kind !== 'pending') throw new Error('Expected ambiguous x');
-    runtime.schedule(fourth, 800, fired);
+    runtime.schedule(fourth, keyGuideTimeout(fourth), fired);
     runtime.dispose();
-    callbacks[3]();
+    vi.advanceTimersByTime(800);
     expect(fired).toHaveBeenCalledTimes(1);
   });
 
   it('resets before mode changes and reads replacement bindings on continuation', () => {
-    const { timers, callbacks } = clock();
+    const g = token('g');
     const runtime = new InputRuntime(timers);
     const fired = vi.fn();
-    const main = runtime.advance('main-normal', bindings, 'g', true);
+    const main = runtime.advance('main-normal', bindings, g, true);
     if (main.kind !== 'pending') throw new Error('Expected goto prefix');
-    runtime.schedule(main, 1200, fired);
+    runtime.schedule(main, keyGuideTimeout(main), fired);
     runtime.reset();
-    callbacks[0]();
+    vi.advanceTimersByTime(5000);
     expect(fired).not.toHaveBeenCalled();
 
-    runtime.advance('main-select', bindings, 'g', false);
-    expect(runtime.advance('main-select', bindings, 'g', false)).toMatchObject({
+    runtime.advance('main-select', bindings, g, false);
+    expect(runtime.advance('main-select', bindings, g, false)).toMatchObject({
       kind: 'execute',
       action: 'mainSelectFirst',
     });
-    runtime.advance('main-normal', bindings, 'g', true);
-    expect(
-      runtime.advance('main-normal', { ...bindings, 'main-normal:gg': 'nextTab' }, 'g', true),
-    ).toMatchObject({ kind: 'execute', action: 'nextTab' });
+    runtime.advance('main-normal', bindings, g, true);
+    const replacement = compileBindings({ ...fixture, 'main-normal:gg': 'nextTab' });
+    expect(runtime.advance('main-normal', replacement, g, true)).toMatchObject({
+      kind: 'execute',
+      action: 'nextTab',
+    });
   });
+
+  it('expires a namespace after five seconds rather than the ambiguous-action delay', () => {
+    const runtime = new InputRuntime(timers);
+    const elapsed = vi.fn();
+    const decision = runtime.advance('main-normal', bindings, token('g'), true);
+    if (decision.kind !== 'pending') throw new Error('Expected a namespace prefix');
+    runtime.schedule(decision, keyGuideTimeout(decision), elapsed);
+    vi.advanceTimersByTime(4999);
+    expect(runtime.keyBuffer).toEqual(['g']);
+    expect(elapsed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(runtime.keyBuffer).toEqual([]);
+    expect(elapsed).toHaveBeenCalledWith(expect.objectContaining({ kind: 'pass' }));
+  });
+
   it('expires a host-owned pending sequence and ignores stale replacement timers', () => {
-    const { timers, callbacks } = clock();
+    const m = token('m');
     const runtime = new InputRuntime(timers);
     const expired = vi.fn();
-    runtime.replace('m', '');
+    runtime.replace([m], '');
     runtime.scheduleReset(1200, expired);
-    runtime.replace('dm', '4');
+    vi.advanceTimersByTime(1000);
+    runtime.replace([token('d'), m], '4');
     runtime.scheduleReset(1200, expired);
-    callbacks[0]();
-    expect(runtime.keyBuffer).toBe('dm');
+    vi.advanceTimersByTime(200);
+    expect(runtime.keyBuffer).toEqual(['d', 'm']);
     expect(runtime.countBuffer).toBe('4');
     expect(expired).not.toHaveBeenCalled();
-    callbacks[1]();
-    expect(runtime.keyBuffer).toBe('');
+    vi.advanceTimersByTime(1000);
+    expect(runtime.keyBuffer).toEqual([]);
     expect(runtime.countBuffer).toBe('');
     expect(expired).toHaveBeenCalledOnce();
-    runtime.replace('`', '');
+    runtime.replace([token('`')], '');
     runtime.scheduleReset(1200, expired);
+    vi.advanceTimersByTime(1000);
     runtime.scheduleReset(1200, expired);
-    callbacks[2](); // Cancellation may not retract an already queued callback.
-    expect(runtime.keyBuffer).toBe('`');
+    vi.advanceTimersByTime(200);
+    expect(runtime.keyBuffer).toEqual(['`']);
     expect(expired).toHaveBeenCalledOnce();
-    callbacks[3]();
-    expect(runtime.keyBuffer).toBe('');
+    vi.advanceTimersByTime(1000);
+    expect(runtime.keyBuffer).toEqual([]);
     expect(expired).toHaveBeenCalledTimes(2);
 
-    runtime.replace('m', '');
+    runtime.replace([m], '');
     runtime.scheduleReset(1200, expired);
     runtime.dispose();
-    callbacks[4]();
+    vi.advanceTimersByTime(1200);
     expect(expired).toHaveBeenCalledTimes(2);
   });
 });

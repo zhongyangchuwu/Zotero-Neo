@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReaderNativeSidebar } from '../../src/modules/reader-navigation/native-sidebar';
 import { ReaderMarks } from '../../src/modules/reader-navigation/marks';
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
-import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
-import type { BindingMap } from '../../src/core/binding-types';
+import { DEFAULT_BINDING_SNAPSHOT, resolveBindings } from '../../src/input/bindings';
+import type { BindingSnapshot } from '../../src/core/binding-types';
 import { ModuleHost } from '../../src/core/module-host';
 import type { PdfWindow, ReaderRuntime } from '../../src/reader/types';
 import type { ReaderNativeOutlineEntry } from '../../src/toolkit/reader';
@@ -61,7 +61,7 @@ afterEach(() => {
 
 /** Native DOM boundary only: production sidebar and common matcher run unchanged. */
 function harness(
-  bindings: BindingMap = DEFAULT_BINDINGS,
+  bindings: BindingSnapshot = DEFAULT_BINDING_SNAPSHOT,
   options: {
     readonly onDocumentAction?: (
       action: 'prevHeading' | 'nextHeading',
@@ -428,7 +428,7 @@ function harness(
     setCurrent: (value: boolean) => {
       current = value;
     },
-    setBindings: (next: BindingMap) => {
+    setBindings: (next: BindingSnapshot) => {
       currentBindings = next;
     },
   };
@@ -528,33 +528,36 @@ describe('native Reader sidebar consumers', () => {
     }
   });
 
-  it('leaves native Outline Enter immediate despite conflicting persisted bindings and cancels local pending work', () => {
-    const test = harness(
-      resolveBindings(
-        JSON.stringify({
-          'reader-outline:<Enter>': 'uiCancel',
-          'reader-outline:<Enter>x': 'uiNext',
-          'reader-outline:a': 'uiCancel',
-          'reader-outline:ab': 'uiNext',
-        }),
-      ),
-    );
-    try {
-      test.sidebar.focus('outline', test.pdf);
-      test.key('a');
-      const nativeEnter = test.key('Enter');
-      expect(nativeEnter.preventDefault).not.toHaveBeenCalled();
-      expect(nativeEnter.stopImmediatePropagation).not.toHaveBeenCalled();
-      test.key('x');
-      vi.advanceTimersByTime(2000);
-      expect(test.state.sidebarOpen).toBe(true);
-      expect(test.document.activeElement).toBe(test.outline);
-      expect(test.nativeNavigate).not.toHaveBeenCalled();
-      expect(test.key('Enter', { ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
-    } finally {
-      test.sidebar.dispose();
-    }
-  });
+  it.each(['Enter', 'Return'])(
+    'leaves native Outline %s immediate despite conflicting persisted bindings and cancels pending work',
+    (key) => {
+      const test = harness(
+        resolveBindings(
+          JSON.stringify({
+            [`reader-outline:<${key}>`]: 'uiCancel',
+            [`reader-outline:<${key}>x`]: 'uiNext',
+            'reader-outline:a': 'uiCancel',
+            'reader-outline:ab': 'uiNext',
+          }),
+        ),
+      );
+      try {
+        test.sidebar.focus('outline', test.pdf);
+        test.key('a');
+        const nativeKey = test.key(key);
+        expect(nativeKey.preventDefault).not.toHaveBeenCalled();
+        expect(nativeKey.stopImmediatePropagation).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(2000);
+        expect(test.key('x').preventDefault).not.toHaveBeenCalled();
+        expect(test.state.sidebarOpen).toBe(true);
+        expect(test.document.activeElement).toBe(test.outline);
+        expect(test.nativeNavigate).not.toHaveBeenCalled();
+        expect(test.key(key, { ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
+      } finally {
+        test.sidebar.dispose();
+      }
+    },
+  );
 
   it.each(['outline', 'marks', 'annotations', 'thumbnails'] as const)(
     'limits configured controls to the focused %s context',

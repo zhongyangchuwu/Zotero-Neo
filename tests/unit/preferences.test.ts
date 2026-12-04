@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { advanceInput } from '../../src/input/engine';
-import { DEFAULT_BINDINGS, bindingsForMode } from '../../src/input/bindings';
+import { DEFAULT_BINDINGS } from '../../src/input/bindings';
+import { bindingSequenceTokens } from '../../src/input/key-sequence';
 
 import {
   BINDING_SCHEMA_VERSION,
@@ -292,7 +293,7 @@ describe('binding preferences', () => {
     migrateBindingPreferences(preferences);
     expect(JSON.parse(preferences.get('bindings', ''))).toEqual(retained);
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(Object.keys(resolved).some((key) => key.startsWith('reader-insert:'))).toBe(false);
     expect(resolved['reader-normal:j']).toBe('scrollUp');
     expect(resolved['reader-normal:k']).toBeUndefined();
@@ -328,7 +329,7 @@ describe('binding preferences', () => {
       }),
     });
     migrateBindingPreferences(preferences);
-    const bindings = bindingsFromPreferences(preferences);
+    const { bindings } = bindingsFromPreferences(preferences);
     expect(bindings).toEqual({ ...DEFAULT_BINDINGS, 'main-normal:<F12>': 'findNotes' });
   });
 
@@ -337,7 +338,7 @@ describe('binding preferences', () => {
       bindings: JSON.stringify({ 'reader-normal:j': 'scrollUp', 'main-normal:x': 'mainActivate' }),
     });
 
-    const bindings = bindingsFromPreferences(preferences);
+    const { bindings } = bindingsFromPreferences(preferences);
     expect(bindings['reader-normal:j']).toBe('scrollUp');
     expect(bindings['reader-normal:k']).toBe('scrollUp');
     expect(bindings['main-normal:x']).toBe('mainActivate');
@@ -346,12 +347,12 @@ describe('binding preferences', () => {
   it('falls back to default bindings when the preference is malformed', () => {
     const preferences = new TestPreferences({ bindings: '{"reader-normal:j":' });
 
-    const bindings = bindingsFromPreferences(preferences);
+    const { bindings } = bindingsFromPreferences(preferences);
     expect(bindings).toEqual(DEFAULT_BINDINGS);
   });
 
   it('canonicalizes pre-release Tag action aliases without changing custom key sequences', () => {
-    const bindings = bindingsFromPreferences(
+    const { bindings } = bindingsFromPreferences(
       new TestPreferences({
         bindings: JSON.stringify({
           'reader-normal: custom-add': 'mainTagEditor',
@@ -385,7 +386,7 @@ describe('binding preferences', () => {
     expect(JSON.parse(preferences.get('bindings', ''))).toEqual({
       'main-normal:x': 'mainActivate',
     });
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['main-normal: legacy-search']).toBeUndefined();
     expect(resolved['main-normal: old-advanced']).toBeUndefined();
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
@@ -413,8 +414,8 @@ describe('binding preferences', () => {
     migrateBindingPreferences(exact);
     expect(JSON.parse(exact.get('bindings', ''))).toEqual({ 'main-normal:x': 'mainActivate' });
     expect(exact.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    expect(bindingsFromPreferences(exact)['reader-normal:H']).toBe('previousTab');
-    expect(bindingsFromPreferences(exact)['reader-normal:zh']).toBe('scrollLeft');
+    expect(bindingsFromPreferences(exact).bindings['reader-normal:H']).toBe('previousTab');
+    expect(bindingsFromPreferences(exact).bindings['reader-normal:zh']).toBe('scrollLeft');
 
     const custom = new TestPreferences({
       'bindings.schemaVersion': 5,
@@ -437,8 +438,8 @@ describe('binding preferences', () => {
       'main-normal:K': 'previousTab',
     });
     expect(custom.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    expect(bindingsFromPreferences(custom)['reader-normal:H']).toBe('scrollRight');
-    expect(bindingsFromPreferences(custom)['main-normal:J']).toBe('nextTab');
+    expect(bindingsFromPreferences(custom).bindings['reader-normal:H']).toBe('scrollRight');
+    expect(bindingsFromPreferences(custom).bindings['main-normal:J']).toBe('nextTab');
   });
   it('moves schema-10 explicit unbindings to the final semantic leader keys', () => {
     const preferences = new TestPreferences({
@@ -466,7 +467,7 @@ describe('binding preferences', () => {
       'reader-normal:<Space>,': null,
       'reader-normal:<Space>q': null,
     });
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['reader-normal:<Space>,']).toBeUndefined();
     expect(resolved['reader-normal:<Space>q']).toBeUndefined();
     expect(resolved['main-normal:<Space>,']).toBeUndefined();
@@ -476,7 +477,7 @@ describe('binding preferences', () => {
     expect(resolved['main-normal:<Space>ta']).toBe('addTag');
   });
 
-  it('carries schema-11 Main default unbindings through the restored Space leader', () => {
+  it('preserves schema-11 literal keys and carries Main unbindings through the restored leader', () => {
     const preferences = new TestPreferences({
       'bindings.schemaVersion': 11,
       bindings: JSON.stringify({
@@ -485,6 +486,8 @@ describe('binding preferences', () => {
         'main-normal: q': null,
         'main-normal: e': null,
         'main-normal: custom': 'nextTab',
+        'normal:<': 'scrollDown',
+        'main:ctrl+F10': 'mainActivate',
       }),
     });
 
@@ -496,15 +499,18 @@ describe('binding preferences', () => {
       'main-normal:<Space>ta': null,
       'main-normal:custom': 'nextTab',
       'main-normal:e': null,
+      'main-normal:<C-F10>': 'mainActivate',
+      'reader-normal:<lt>': 'scrollDown',
     });
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['main-normal:<Space>ff']).toBeUndefined();
     expect(resolved['main-normal:<Space>ta']).toBeUndefined();
     expect(resolved['main-normal:<Space>q']).toBeUndefined();
     expect(resolved['main-normal:e']).toBeUndefined();
     expect(resolved['main-normal:<Space>fc']).toBe('findCollectionItems');
     expect(resolved['reader-normal:<Space>ff']).toBe('findAllItems');
+    expect(resolved['reader-normal:<lt>']).toBe('scrollDown');
   });
 
   it('migrates schema-12 flat key strings to Neovim notation', () => {
@@ -548,7 +554,7 @@ describe('binding preferences', () => {
     });
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
 
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['main-normal:<Space>']).toBeUndefined();
     expect(resolved['main-normal:s']).toBe('mainToggleSelection');
     expect(resolved['main-normal:<Space>zx']).toBeUndefined();
@@ -581,7 +587,7 @@ describe('binding preferences', () => {
       'main-normal:s': 'previousTab',
       'main-select:s': null,
     });
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['main-normal:<Space>ff']).toBeUndefined();
     expect(resolved['main-normal:<Space>ta']).toBeUndefined();
     expect(resolved['main-normal:<Space>q']).toBeUndefined();
@@ -602,16 +608,18 @@ describe('binding preferences', () => {
       'main-normal:<Space>sc': null,
       'main-normal:<Space>ss': null,
     });
-    const bindings = bindingsForMode(bindingsFromPreferences(exact), 'main-normal');
+    const bindings = bindingsFromPreferences(exact);
     const leader = advanceInput(
-      { mode: 'main-normal', keyBuffer: '', countBuffer: '', bindings, allowCountPrefix: true },
-      ' ',
+      { mode: 'main-normal', keyBuffer: [], countBuffer: '', bindings, allowCountPrefix: true },
+      bindingSequenceTokens('<Space>')![0]!,
     );
     expect(leader.kind).toBe('pending');
-    expect(advanceInput({ ...leader.state, bindings, allowCountPrefix: true }, 's')).toMatchObject({
-      kind: 'execute',
-      action: 'nextTab',
-    });
+    expect(
+      advanceInput(
+        { ...leader.state, bindings, allowCountPrefix: true },
+        bindingSequenceTokens('s')![0]!,
+      ),
+    ).toMatchObject({ kind: 'execute', action: 'nextTab' });
 
     const descendants = new TestPreferences({
       'bindings.schemaVersion': 15,
@@ -658,7 +666,7 @@ describe('binding preferences', () => {
       'reader-normal:Y': null,
     });
     expect(unbound.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    const resolvedUnbound = bindingsFromPreferences(unbound);
+    const { bindings: resolvedUnbound } = bindingsFromPreferences(unbound);
     expect(resolvedUnbound['reader-normal:Y']).toBeUndefined();
     expect(resolvedUnbound['reader-normal:yy']).toBeUndefined();
     expect(resolvedUnbound['reader-select:y']).toBe('copySelection');
@@ -681,7 +689,7 @@ describe('binding preferences', () => {
       'reader-select:yy': 'searchSelection',
     });
     expect(custom.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    const resolvedCustom = bindingsFromPreferences(custom);
+    const { bindings: resolvedCustom } = bindingsFromPreferences(custom);
     expect(resolvedCustom['reader-normal:Y']).toBeUndefined();
     expect(resolvedCustom['reader-normal:yy']).toBe('scrollDown');
     expect(resolvedCustom['reader-select:yy']).toBe('searchSelection');
@@ -720,7 +728,7 @@ describe('binding preferences', () => {
     expect(preferences.writes[1]).toEqual(['bindings.schemaVersion', BINDING_SCHEMA_VERSION]);
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
 
-    const resolved = bindingsFromPreferences(preferences);
+    const { bindings: resolved } = bindingsFromPreferences(preferences);
     expect(resolved['reader-normal:H']).toBe('scrollRight');
     expect(resolved['reader-normal:L']).toBe('scrollLeft');
     expect(resolved['reader-normal:J']).toBe('nextTab');
@@ -829,11 +837,16 @@ describe('binding schema migrations', () => {
       'reader-select:j': 'extendDown',
       'reader-select:q': 'extendRight',
       future: { untouched: true },
+      'constructor:j': 'scrollDown',
+      'main-normal:x': 'constructor',
     });
     const preferences = new TestPreferences({ 'bindings.schemaVersion': 19, bindings: raw });
     migrateBindingPreferences(preferences);
     const saved = JSON.parse(preferences.get('bindings', ''));
     expect(saved).toEqual({ ...JSON.parse(raw), 'reader-select:H': null });
+    const { bindings } = bindingsFromPreferences(preferences);
+    expect(Object.hasOwn(bindings, 'constructor:j')).toBe(false);
+    expect(bindings['main-normal:x']).toBe('mainTrashItems');
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
     const writes = preferences.writes.length;
     migrateBindingPreferences(preferences);
@@ -846,6 +859,17 @@ describe('binding schema migrations', () => {
     migrateBindingPreferences(preferences);
     expect(preferences.get('bindings', '')).toBe(raw);
     expect(preferences.writes).toEqual([['bindings.schemaVersion', BINDING_SCHEMA_VERSION]]);
+  });
+
+  it('keeps malformed late-schema binding JSON intact while applying effective defaults', () => {
+    const raw = '{"reader-select:h":';
+    const preferences = new TestPreferences({ 'bindings.schemaVersion': 19, bindings: raw });
+
+    migrateBindingPreferences(preferences);
+
+    expect(preferences.get('bindings', '')).toBe(raw);
+    expect(preferences.writes).toEqual([['bindings.schemaVersion', BINDING_SCHEMA_VERSION]]);
+    expect(bindingsFromPreferences(preferences).bindings).toEqual(DEFAULT_BINDINGS);
   });
 
   it('preserves accepted legacy context aliases and explicit fallback overrides during migration', () => {
@@ -893,13 +917,13 @@ describe('binding schema migrations', () => {
       'reader-normal:x': 'focusReaderOutline',
     });
     const bindings = bindingsFromPreferences(preferences);
-    expect(bindings['reader-normal:<Space>ro']).toBeUndefined();
-    expect(bindings['reader-normal:<Space>rm']).toBeUndefined();
-    expect(bindings['reader-normal:[a']).toBe('nextPage');
-    expect(bindings['reader-normal:]a']).toBe('nextAnnotation');
+    expect(bindings.bindings['reader-normal:<Space>ro']).toBeUndefined();
+    expect(bindings.bindings['reader-normal:<Space>rm']).toBeUndefined();
+    expect(bindings.bindings['reader-normal:[a']).toBe('nextPage');
+    expect(bindings.bindings['reader-normal:]a']).toBe('nextAnnotation');
     const pending = advanceInput(
-      { mode: 'reader-normal', keyBuffer: '', countBuffer: '', bindings, allowCountPrefix: true },
-      ']',
+      { mode: 'reader-normal', keyBuffer: [], countBuffer: '', bindings, allowCountPrefix: true },
+      bindingSequenceTokens(']')![0]!,
     );
     expect(pending).toMatchObject({ kind: 'pending', timeoutAction: 'scrollDown', timeoutMs: 800 });
     const writes = preferences.writes.length;
@@ -927,11 +951,10 @@ describe('binding schema migrations', () => {
       'reader-normal:[': 'prevAnnotation',
       'reader-normal:]a': null,
     });
-    expect(bindingsFromPreferences(preferences)['reader-normal:<Space>e']).toBe(
-      'toggleReaderSidebarOutline',
-    );
-    expect(bindingsFromPreferences(preferences)['reader-normal:[']).toBe('prevAnnotation');
-    expect(bindingsFromPreferences(preferences)['reader-normal:]a']).toBeUndefined();
+    const { bindings } = bindingsFromPreferences(preferences);
+    expect(bindings['reader-normal:<Space>e']).toBe('toggleReaderSidebarOutline');
+    expect(bindings['reader-normal:[']).toBe('prevAnnotation');
+    expect(bindings['reader-normal:]a']).toBeUndefined();
   });
 
   it('does not advance schema or erase overrides after a write failure and resumes safely', () => {
@@ -976,7 +999,9 @@ describe('binding schema migrations', () => {
     });
     const preferences = new TestPreferences({ 'bindings.schemaVersion': 18, bindings: raw });
 
-    const unmigrated = bindingsFromPreferences(new TestPreferences({ bindings: raw }));
+    const { bindings: unmigrated } = bindingsFromPreferences(
+      new TestPreferences({ bindings: raw }),
+    );
     expect(unmigrated['reader-normal:gc']).toBeUndefined();
     expect(unmigrated['reader-normal:gf']).toBeUndefined();
     migrateBindingPreferences(preferences);
@@ -990,7 +1015,7 @@ describe('binding schema migrations', () => {
       'reader-normal:<C-y>': null,
     });
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
-    const bindings = bindingsFromPreferences(preferences);
+    const { bindings } = bindingsFromPreferences(preferences);
     expect(bindings['reader-normal:y']).toBe('yankAnnotation');
     expect(bindings['reader-normal:Y']).toBe('yankAnnotationComment');
     expect(bindings['reader-normal:gc']).toBe('copyTarget');
@@ -1035,7 +1060,7 @@ describe('binding schema migrations', () => {
       }),
     });
     migrateBindingPreferences(preferences);
-    const bindings = bindingsFromPreferences(preferences);
+    const { bindings } = bindingsFromPreferences(preferences);
     expect(bindings['reader-normal:x']).toBe('focusReaderOutline');
     expect(bindings['reader-normal:gc']).toBe('copyTarget');
     expect(bindings['reader-normal:gf']).toBe('followLink');

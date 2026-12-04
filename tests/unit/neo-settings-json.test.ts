@@ -140,6 +140,14 @@ describe('Neo settings JSON', () => {
     ['dangerous value', set('future.setting', { ['constructor']: 1 })],
     ['credential URL', set('appearance.customCss', 'url(https://user:private@test.invalid/file)')],
     ['unknown binding action', bindings(BINDING_SCHEMA_VERSION, '{"main-normal:x":"constructor"}')],
+    ['broken binding JSON', bindings(11, '{"reader-normal:<":"scrollDown')],
+    ['unknown binding mode', bindings(11, '{"constructor:<":"scrollDown"}')],
+    ['modern literal <', bindings(BINDING_SCHEMA_VERSION, '{"reader-normal:<":"scrollDown"}')],
+    ['unknown inactive action', bindings(11, '{"reader-insert:<":"notAnAction"}')],
+    [
+      'duplicate binding after legacy normalization',
+      bindings(11, '{"normal:<":null,"reader-normal:<lt>":null}'),
+    ],
     [
       'duplicate binding key',
       bindings(BINDING_SCHEMA_VERSION, '{"main-normal:x":null,"main-normal:x":null}'),
@@ -187,6 +195,38 @@ describe('Neo settings JSON', () => {
     expect(prepareSettingsImport(neo(reset('bindings'))).apply(copy.port)).toEqual({ applied: 1 });
     expect(copy.values.has('bindings')).toBe(false);
     expect(copy.values.has('bindings.schemaVersion')).toBe(false);
+  });
+
+  it('reads schema-11 keys with the old grammar on both import and export', () => {
+    const overrides =
+      '{"normal:<":"scrollDown","normal:ctrl+F10":"scrollUp","reader-insert:<":null,"main: ff":null}';
+    const source = preferences({ 'bindings.schemaVersion': 11, bindings: overrides });
+    for (const input of [neo(bindings(11, overrides)), exportSettingsJSON(versions, source.port)]) {
+      const dest = preferences();
+      expect(prepareSettingsImport(input).apply(dest.port)).toEqual({ applied: 1 });
+      expect(dest.values.get('bindings.schemaVersion')).toBe(BINDING_SCHEMA_VERSION);
+      expect(JSON.parse(String(dest.values.get('bindings')))).toEqual({
+        'reader-normal:<lt>': 'scrollDown',
+        'reader-normal:<C-F10>': 'scrollUp',
+        'main-normal:<Space>ff': null,
+      });
+    }
+    expect(source.values.get('bindings')).toBe(overrides);
+    expect(source.writes).toEqual([]);
+  });
+
+  it('recognizes retired action IDs even in a current-schema snapshot', () => {
+    const dest = preferences();
+    const raw =
+      '{"main-normal:x":"manageItemAttributes","main-normal:<F9>":"openSettingsTransfer","main-normal:j":null}';
+
+    expect(
+      prepareSettingsImport(neo(bindings(BINDING_SCHEMA_VERSION, raw))).apply(dest.port),
+    ).toEqual({ applied: 1 });
+    expect(JSON.parse(String(dest.values.get('bindings')))).toEqual({
+      'main-normal:<F9>': 'openSettingsSnapshots',
+      'main-normal:j': null,
+    });
   });
 
   it.each(['bindings', 'bindings.schemaVersion'])(

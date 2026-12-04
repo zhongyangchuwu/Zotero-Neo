@@ -11,10 +11,7 @@ import {
   READER_SCROLL_NUMBER_SPECS,
   isMainStartupFocus,
 } from '../core/preferences';
-import { migrateBindingPreferences } from '../input/binding-preferences';
-import { isActionId } from '../core/actions';
-import { migrateRetiredShortcutActions, parseBindingOverrides } from '../input/bindings';
-import { BINDING_CONTEXTS } from '../core/binding-types';
+import { preparePortableBindingOverrides } from '../input/bindings';
 import { OPTIONAL_MODULE_IDS } from '../core/module-catalog';
 
 type Primitive = boolean | number | string;
@@ -162,60 +159,13 @@ function plainValue(value: unknown): boolean {
   return value === null || typeof value === 'boolean';
 }
 
-function canonicalOverrides(raw: string): string {
-  if (raw === '') return raw;
-  const input = parse(raw);
-  if (!record(input)) invalid();
-  const canonical = parseBindingOverrides(raw);
-  if (Object.keys(canonical).length !== Object.keys(input).length) invalid();
-  for (const [key, action] of Object.entries(canonical)) {
-    if (!BINDING_CONTEXTS.some((mode) => key.startsWith(`${mode}:`))) invalid();
-    if (action !== null && !isActionId(action)) invalid();
-  }
-  return JSON.stringify(canonical);
-}
-
 function prepareBindings(version: unknown, raw: unknown): string {
   if (!range(version, 0, BINDING_SCHEMA_VERSION) || !portableText(raw)) invalid();
   if (raw === '') return raw;
-  const input = parse(raw);
-  if (!record(input)) invalid();
+  const overrides = preparePortableBindingOverrides(version, raw);
+  if (overrides === null) invalid();
   checkMembers(raw);
-  // Validate before migration can discard arbitrary actions. Recognize inactive historical rows.
-  const translated = migrateRetiredShortcutActions(raw);
-  const candidates = translated === raw ? input : (parse(translated) as Record<string, unknown>);
-  for (const [key, action] of Object.entries(input)) {
-    const inactive = version < 17 && /^(?:reader-)?insert:/u.test(key);
-    const dropped =
-      !Object.hasOwn(candidates, key) ||
-      (version < 7 &&
-        typeof action === 'string' &&
-        /^(?:mainFocusSearch|mainAdvancedSearch|yankParagraph)$/u.test(action));
-    if (!inactive && !dropped) continue;
-    const validKey = inactive ? key.replace(/^(?:reader-)?insert:/u, 'reader-normal:') : key;
-    canonicalOverrides(JSON.stringify({ [validKey]: dropped ? null : candidates[key] }));
-    delete candidates[key];
-  }
-  const canonical = canonicalOverrides(JSON.stringify(candidates));
-  if (version === BINDING_SCHEMA_VERSION) return canonical;
-  let overrides = raw;
-  const savedVersion = version;
-  function get(key: string, fallback: boolean): boolean;
-  function get(key: string, fallback: number): number;
-  function get(key: string, fallback: string): string;
-  function get(key: string, fallback: Primitive): Primitive {
-    return key === BINDINGS ? overrides : key === BINDING_VERSION_KEY ? savedVersion : fallback;
-  }
-  migrateBindingPreferences({
-    get,
-    set(key, value) {
-      if (key === BINDINGS && typeof value === 'string') overrides = value;
-    },
-    clear() {
-      overrides = '';
-    },
-  });
-  return canonicalOverrides(migrateRetiredShortcutActions(overrides));
+  return overrides;
 }
 
 export function exportSettingsJSON(

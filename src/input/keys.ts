@@ -1,11 +1,12 @@
+import type { KeyToken } from '../core/binding-types';
 import { isSingleKeyCharacter } from './key-sequence';
 
 export interface KeyEventLike {
-  readonly key?: string;
-  readonly ctrlKey?: boolean;
-  readonly metaKey?: boolean;
-  readonly altKey?: boolean;
-  readonly shiftKey?: boolean;
+  readonly key: string;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
 }
 
 const MODIFIER_KEY: Readonly<Record<string, true>> = {
@@ -16,10 +17,10 @@ const MODIFIER_KEY: Readonly<Record<string, true>> = {
   CapsLock: true,
 };
 
-export function keyString(event: KeyEventLike): string {
+export function keyString(event: KeyEventLike): KeyToken | '' {
   const key = event.key;
   if (!key || key === 'Dead' || key === 'Unidentified') return '';
-  if (MODIFIER_KEY[key]) return '';
+  if (Object.hasOwn(MODIFIER_KEY, key)) return '';
 
   const printable = isSingleKeyCharacter(key);
   const parts: string[] = [];
@@ -30,5 +31,5 @@ export function keyString(event: KeyEventLike): string {
   // Named keys such as Tab/ArrowDown also need an explicit Shift token.
   if (event.shiftKey && (!printable || key === ' ')) parts.push('shift');
   parts.push(printable ? key : key.toLowerCase());
-  return parts.join('+');
+  return parts.join('+') as KeyToken;
 }

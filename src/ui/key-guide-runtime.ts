@@ -1,4 +1,4 @@
-import type { BindingMap, BindingContext } from '../core/binding-types';
+import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { guideEntries, isGuidePrefix } from '../input/key-guide';
 import type { KeyGuideLanguage } from '../core/key-guide';
 import type { InputRuntime, InputTimerHost } from '../input/runtime';
@@ -7,7 +7,7 @@ import { KeyGuide, type KeyGuideThemeHost } from './key-guide';
 export interface PrefixGuideView {
   readonly input: InputRuntime;
   readonly mode: BindingContext;
-  readonly bindings: BindingMap;
+  readonly bindings: BindingSnapshot;
   readonly enabled: boolean;
   readonly language: KeyGuideLanguage;
   readonly delayMs: number;
@@ -21,24 +21,21 @@ export class PrefixGuideRuntime {
   readonly #timers: InputTimerHost;
   readonly #guide = new KeyGuide();
   #timer: number | undefined;
-  #generation = 0;
   #disposed = false;
 
   constructor(timers: InputTimerHost) {
     this.#timers = timers;
   }
 
-  #invalidate(): number {
-    this.#generation += 1;
+  #clearTimer(): void {
     this.#timers.clearTimeout(this.#timer);
     this.#timer = undefined;
-    return this.#generation;
   }
 
   /** Projects the current exact mode; delayed work cannot outlive a newer request. */
   refresh(currentView: () => PrefixGuideView): void {
     if (this.#disposed) return;
-    const generation = this.#invalidate();
+    this.#clearTimer();
     const view = currentView();
     const input = view.input;
     const mode = view.mode;
@@ -47,18 +44,13 @@ export class PrefixGuideRuntime {
       this.#guide.hide();
       return;
     }
-    const entries = guideEntries(view.bindings, mode, prefix, view.language);
-    if (!entries.length) {
-      this.#guide.hide();
-      return;
-    }
     if (!view.document) return;
     if (this.#guide.visible) {
+      const entries = guideEntries(view.bindings, mode, prefix, view.language);
       this.#guide.show(view.document, view.theme, prefix, entries, view.fontSizePx);
       return;
     }
     this.#timer = this.#timers.setTimeout(() => {
-      if (this.#disposed || generation !== this.#generation) return;
       this.#timer = undefined;
       const latest = currentView();
       if (
@@ -66,8 +58,7 @@ export class PrefixGuideRuntime {
         latest.mode !== mode ||
         latest.input.keyBuffer !== prefix ||
         !latest.enabled ||
-        !latest.document ||
-        !isGuidePrefix(latest.bindings, mode, prefix)
+        !latest.document
       )
         return;
       const currentEntries = guideEntries(latest.bindings, mode, prefix, latest.language);
@@ -77,7 +68,7 @@ export class PrefixGuideRuntime {
   }
 
   clear(): void {
-    this.#invalidate();
+    this.#clearTimer();
     this.#guide.hide();
   }
 
