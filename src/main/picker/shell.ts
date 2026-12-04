@@ -21,12 +21,11 @@ import type { PickerReactCommand, PickerReactModel, PickerReactRow } from './rea
 import { t, type AppLanguage } from '../../i18n';
 import type { ActionId } from '../../core/actions';
 
-import { DEFAULT_BINDINGS } from '../../input/bindings';
-import type { BindingContext, BindingMap } from '../../core/binding-types';
+import { DEFAULT_BINDING_SNAPSHOT } from '../../input/bindings';
+import type { BindingContext, BindingSnapshot } from '../../core/binding-types';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
-import { nativeReservation, shortcutsForAction } from '../../input/shortcut-catalog';
+import { nativeTokenReservation, shortcutsForAction } from '../../input/shortcut-catalog';
 import { keyString } from '../../input/keys';
-import { serializeBindingTokens } from '../../input/key-sequence';
 import { PICKER_INPUT_ACTIONS, PICKER_LIST_ACTIONS } from './action-capabilities';
 type HandledKey = KeyboardEvent & { _zvPickerHandled?: boolean };
 const H = 'http://www.w3.org/1999/xhtml';
@@ -96,7 +95,7 @@ export class FuzzyPicker {
   readonly #logger: Logger;
   readonly #navigation: MainNavigation;
   readonly #mouseEnabled: () => boolean;
-  readonly #bindings: () => BindingMap;
+  readonly #bindings: () => BindingSnapshot;
   readonly #isSessionCurrent: (session: MainWindowSession) => boolean;
   readonly #language: () => AppLanguage;
   readonly #projectedRows = new WeakMap<PickerItem[], readonly PickerReactRow[]>();
@@ -106,7 +105,7 @@ export class FuzzyPicker {
     logger: Logger,
     navigation: MainNavigation,
     mouseEnabled: () => boolean = () => false,
-    bindings: () => BindingMap = () => DEFAULT_BINDINGS,
+    bindings: () => BindingSnapshot = () => DEFAULT_BINDING_SNAPSHOT,
     isSessionCurrent: (session: MainWindowSession) => boolean,
     language: () => AppLanguage = () => 'en',
   ) {
@@ -344,7 +343,7 @@ export class FuzzyPicker {
         const { localBindings, inputCleanup, themeCleanup, overlay, onClose } = session.picker;
         this.retire(session, generation + 1);
         const cleanup = new CleanupFailure();
-        cleanup.run(() => localBindings?.dispose());
+        cleanup.run(() => localBindings?.deactivate());
         cleanup.run(() => inputCleanup?.());
         cleanup.run(() => themeCleanup?.());
         cleanup.run(() => orphanOverlay?.remove());
@@ -390,7 +389,7 @@ export class FuzzyPicker {
     this.retire(session, retiredGeneration);
 
     const cleanup = new CleanupFailure();
-    cleanup.run(() => localBindings?.dispose());
+    cleanup.run(() => localBindings?.deactivate());
     cleanup.run(() => inputCleanup?.());
     cleanup.run(() => view?.dispose());
     cleanup.run(() => themeCleanup?.());
@@ -499,7 +498,7 @@ export class FuzzyPicker {
     }
     const context = target === picker.input || sourceButtonFocused ? 'picker-input' : 'picker-list';
     const key = keyString(event);
-    if (key && nativeReservation(context, serializeBindingTokens([key])) === 'exclusive') {
+    if (key && nativeTokenReservation(context, key)) {
       picker.localBindings?.deactivate();
       event.stopPropagation();
       return;
@@ -509,7 +508,7 @@ export class FuzzyPicker {
         session,
         target === picker.input ? 'search' : target === picker.results ? 'list' : 'preview',
       );
-    if (picker.localBindings?.handle(event, context)) {
+    if (picker.localBindings?.handle(event, context, key)) {
       event.preventDefault();
       event.stopImmediatePropagation?.();
     }
@@ -517,11 +516,7 @@ export class FuzzyPicker {
     void window;
   }
 
-  private execute(
-    action: ActionId,
-    event: KeyboardEvent | null,
-    session: MainWindowSession,
-  ): boolean {
+  private execute(action: ActionId, event: KeyboardEvent, session: MainWindowSession): boolean {
     const picker = session.picker;
     const actions: readonly ActionId[] =
       picker.focusPane === 'search' ? PICKER_INPUT_ACTIONS : PICKER_LIST_ACTIONS;
@@ -540,8 +535,8 @@ export class FuzzyPicker {
         this.selectRow(session, picker.filtered.length - 1);
         break;
       case 'uiConfirm':
-        if (event?.repeat) break;
-        this.admitConfirmation(session, event?.shiftKey ?? false);
+        if (event.repeat) break;
+        this.admitConfirmation(session, event.shiftKey);
         break;
       case 'uiCancel':
         this.cancel(session);
@@ -1119,7 +1114,7 @@ export class FuzzyPicker {
     const bindings = this.#bindings();
     const key = (action: ActionId, preferred: string): string => {
       const sequence =
-        bindings[`${context}:${preferred}`] === action
+        bindings.bindings[`${context}:${preferred}`] === action
           ? preferred
           : shortcutsForAction(bindings, context, action)[0];
       if (sequence === '<Down>') return '↓';

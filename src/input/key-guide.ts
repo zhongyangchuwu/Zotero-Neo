@@ -1,46 +1,37 @@
 import { ACTION_LABELS } from './action-labels';
 import type { KeyGuideLanguage } from '../core/key-guide';
-import { bindingNodesFromActions, parseBindingKey, type Binding } from './bindings';
-import type { BindingMap, BindingContext } from '../core/binding-types';
-import {
-  bindingMatchesInputPrefix,
-  bindingSequenceTokens,
-  inputBufferTokens,
-  inputStartsWithKey,
-  inputTokenCount,
-  nextBindingToken,
-  serializeBindingTokens,
-} from './key-sequence';
+import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
+import { DEFAULT_PREFIX_BINDINGS } from './bindings';
+import { serializeBindingToken, serializeBindingTokens, tokenPrefix } from './key-sequence';
 
 export interface KeyGuideEntry {
-  readonly key: string;
+  readonly key: KeyToken;
   readonly label: string;
   readonly isGroup: boolean;
 }
 
-export function isLeaderPrefix(prefix: string): boolean {
-  return inputStartsWithKey(prefix, ' ');
+export function isGuidePrefix(
+  bindings: BindingSnapshot,
+  mode: BindingContext,
+  prefix: readonly KeyToken[],
+): boolean {
+  return (
+    prefix.length > 0 &&
+    bindings.entries.some(
+      (entry) =>
+        entry.mode === mode &&
+        entry.tokens.length > prefix.length &&
+        tokenPrefix(prefix, entry.tokens),
+    )
+  );
 }
 
-export function isGuidePrefix(bindings: BindingMap, mode: BindingContext, prefix: string): boolean {
-  const prefixLength = inputTokenCount(prefix);
-  if (!prefix || !prefixLength) return false;
-
-  return Object.keys(bindings).some((bindingKey) => {
-    const binding = parseBindingKey(bindingKey);
-    if (!binding || binding.mode !== mode || !bindingMatchesInputPrefix(binding.sequence, prefix))
-      return false;
-    return (bindingSequenceTokens(binding.sequence)?.length ?? 0) > prefixLength;
-  });
+export function formatGuideKey(key: KeyToken): string {
+  return key === ' ' ? 'SPC' : serializeBindingToken(key)!;
 }
 
-export function formatGuideKey(key: string): string {
-  if (key === ' ') return 'SPC';
-  return serializeBindingTokens([key]) || key;
-}
-
-export function formatGuidePrefix(prefix: string): string {
-  return (inputBufferTokens(prefix) ?? []).map(formatGuideKey).join(' › ');
+export function formatGuidePrefix(prefix: readonly KeyToken[]): string {
+  return prefix.map(formatGuideKey).join(' › ');
 }
 
 /**
@@ -49,47 +40,37 @@ export function formatGuidePrefix(prefix: string): string {
  * timeout; the guide displays their namespace rather than an action leaf.
  */
 export function guideEntries(
-  bindings: BindingMap,
+  bindings: BindingSnapshot,
   mode: BindingContext,
-  prefix: string,
+  prefix: readonly KeyToken[],
   language: KeyGuideLanguage,
 ): readonly KeyGuideEntry[] {
-  if (!isGuidePrefix(bindings, mode, prefix)) return [];
+  if (!prefix.length) return [];
 
-  const prefixLength = inputTokenCount(prefix);
-  if (!prefixLength) return [];
-
-  const candidates = new Map<string, Binding>();
-  const nodes = bindingNodesFromActions(bindings, 'prefer-prefix');
-  for (const [bindingKey, node] of Object.entries(nodes)) {
-    const binding = parseBindingKey(bindingKey);
-    if (!binding || binding.mode !== mode || !bindingMatchesInputPrefix(binding.sequence, prefix))
+  const candidates = new Map<KeyToken, KeyGuideEntry>();
+  let savedPrefix: string | undefined;
+  for (const entry of bindings.entries) {
+    if (
+      entry.mode !== mode ||
+      entry.tokens.length <= prefix.length ||
+      !tokenPrefix(prefix, entry.tokens)
+    )
       continue;
 
-    const tokens = bindingSequenceTokens(binding.sequence);
-    if (tokens?.length !== prefixLength + 1) continue;
-    const nextKey = nextBindingToken(binding.sequence, prefix);
-    if (!nextKey) continue;
-    if (node.kind === 'prefix' || candidates.get(nextKey)?.kind !== 'prefix') {
-      candidates.set(nextKey, node);
+    const key = entry.tokens[prefix.length];
+    if (candidates.get(key)?.isGroup) continue;
+    if (entry.tokens.length === prefix.length + 1) {
+      candidates.set(key, { key, label: ACTION_LABELS[entry.action][language], isGroup: false });
+    } else {
+      savedPrefix ??= serializeBindingTokens(prefix);
+      const sequence = `${savedPrefix}${serializeBindingToken(key)}`;
+      const bindingKey = `${mode}:${sequence}` as keyof typeof DEFAULT_PREFIX_BINDINGS;
+      const label =
+        DEFAULT_PREFIX_BINDINGS[bindingKey]?.label[language] ??
+        (language === 'en' ? `Prefix ${sequence}` : `前缀 ${sequence}`);
+      candidates.set(key, { key, label, isGroup: true });
     }
   }
 
-  return [...candidates.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, node]) => ({
-      key,
-      label: node.kind === 'prefix' ? node.label[language] : ACTION_LABELS[node.action][language],
-      isGroup: node.kind === 'prefix',
-    }));
-}
-
-/** Space-leader convenience wrapper over the generic pending-prefix guide. */
-export function leaderGuideEntries(
-  bindings: BindingMap,
-  mode: BindingContext,
-  prefix: string,
-  language: KeyGuideLanguage,
-): readonly KeyGuideEntry[] {
-  return isLeaderPrefix(prefix) ? guideEntries(bindings, mode, prefix, language) : [];
+  return [...candidates.values()].sort((left, right) => left.key.localeCompare(right.key));
 }

@@ -1798,7 +1798,13 @@ describe('Main Settings Center shell', () => {
         command: { type: 'record', context: 'main-normal', action: 'mainNavDown', previous: 'j' },
       });
       const stale = host.model().generation;
-      host.dispatch({ type: 'keybindings', command: { type: 'record-key', event: { key: 'F8' } } });
+      host.dispatch({
+        type: 'keybindings',
+        command: {
+          type: 'record-key',
+          event: { key: 'F8', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false },
+        },
+      });
       host
         .native()
         .dispatch({ generation: stale, type: 'keybindings', command: { type: 'save-edit' } });

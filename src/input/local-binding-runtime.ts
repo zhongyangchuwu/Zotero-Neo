@@ -1,33 +1,33 @@
 import type { ActionId } from '../core/actions';
-import type { BindingContext, BindingMap } from '../core/binding-types';
+import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
 import { actionsForBindingMode } from './binding-capabilities';
-import { keyString } from './keys';
+import { nativeTokenReservation } from './shortcut-catalog';
 import { InputRuntime } from './runtime';
 
 interface LocalBindingHost {
-  bindings(): BindingMap;
-  execute(action: ActionId, event: KeyboardEvent | null): boolean;
+  bindings(): BindingSnapshot;
+  execute(action: ActionId, event: KeyboardEvent): boolean;
   schedule(callback: () => void, delayMs: number): number;
   clearTimer(timer: number | undefined): void;
-  readonly timeoutMs?: number;
 }
 
-function sameBindings(left: BindingMap | null, right: BindingMap): boolean {
+function sameBindings(left: BindingSnapshot, right: BindingSnapshot): boolean {
   if (left === right) return true;
-  if (!left) return false;
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
+  if (left.entries.length !== right.entries.length) return false;
+  const lookup = right.bindings;
+  return left.entries.every(({ key, action }) => lookup[key] === action);
 }
 
 /** Surface owners qualify text/native keys before handing an event to this matcher. */
 export class LocalBindingRuntime {
   readonly #host: LocalBindingHost;
   readonly #runtime: InputRuntime;
-  #context: BindingContext | null = null;
-  #target: EventTarget | null = null;
-  #bindings: BindingMap | null = null;
-  #ownedBindings: BindingMap = {};
-  #disposed = false;
+  #active: {
+    readonly context: BindingContext;
+    readonly target: EventTarget | null;
+    readonly source: BindingSnapshot;
+    readonly owned: BindingSnapshot;
+  } | null = null;
 
   constructor(host: LocalBindingHost) {
     this.#host = host;
@@ -37,42 +37,42 @@ export class LocalBindingRuntime {
     });
   }
 
-  handle(event: KeyboardEvent, context: BindingContext): boolean {
-    if (this.#disposed) return false;
-    if (
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.key === 'Process' ||
-      event.key === 'Dead'
-    ) {
+  handle(event: KeyboardEvent, context: BindingContext, key: KeyToken | ''): boolean {
+    if (event.key === 'Dead') {
       this.deactivate();
       return false;
     }
     const bindings = this.#host.bindings();
+    let active = this.#active;
     if (
-      this.#context !== context ||
-      this.#target !== event.target ||
-      !sameBindings(this.#bindings, bindings)
+      !active ||
+      active.context !== context ||
+      active.target !== event.target ||
+      !sameBindings(active.source, bindings)
     ) {
-      this.deactivate();
-      this.#context = context;
-      this.#target = event.target;
-      this.#bindings = bindings;
+      this.#runtime.reset();
       const actions = actionsForBindingMode(context);
-      this.#ownedBindings = Object.fromEntries(
-        Object.entries(bindings).filter(
-          ([key, action]) => key.startsWith(`${context}:`) && actions.includes(action),
+      active = {
+        context,
+        target: event.target,
+        source: bindings,
+        owned: new BindingSnapshot(
+          bindings.entries.filter(
+            (entry) =>
+              entry.mode === context &&
+              actions.includes(entry.action) &&
+              entry.tokens.every((token) => !nativeTokenReservation(context, token)),
+          ),
         ),
-      );
+      };
+      this.#active = active;
     }
-    const key = keyString(event);
     if (!key) return false;
-    const decision = this.#runtime.advance(context, this.#ownedBindings, key, false);
+    const decision = this.#runtime.advance(context, active.owned, key, false);
     if (decision.kind === 'pass') return false;
     if (decision.kind === 'execute') return this.#host.execute(decision.action, event);
-    const delay = this.#host.timeoutMs ?? decision.timeoutMs;
-    if (delay !== null) {
-      this.#runtime.schedule(decision, delay, (resolved) => {
+    if (decision.kind === 'pending') {
+      this.#runtime.schedule(decision, decision.timeoutMs, (resolved) => {
         if (resolved.kind === 'execute' && sameBindings(bindings, this.#host.bindings())) {
           this.#host.execute(resolved.action, event);
         }
@@ -83,14 +83,6 @@ export class LocalBindingRuntime {
 
   deactivate(): void {
     this.#runtime.reset();
-    this.#context = null;
-    this.#target = null;
-    this.#bindings = null;
-    this.#ownedBindings = {};
-  }
-
-  dispose(): void {
-    this.#disposed = true;
-    this.deactivate();
+    this.#active = null;
   }
 }

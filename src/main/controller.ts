@@ -20,7 +20,7 @@ import {
 } from './action-capabilities';
 import { keyGuideConfig, neoCommandLanguage, pickerMouseEnabled } from '../core/preferences';
 import { bindingsForMode, resolveBindings } from '../input/bindings';
-import type { BindingMap, BindingContext } from '../core/binding-types';
+import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { compositionOwnsKey } from '../input/composition';
 import { actionsForBindingMode } from '../input/binding-capabilities';
 import { keyGuideTimeout } from '../input/key-guide-config';
@@ -944,13 +944,9 @@ class MainWindowController implements MainWindowControllerApi {
     return resolveBindings(this.#dependencies.preferences.get('bindings', ''));
   }
 
-  private sessionBindings(session: MainWindowSession): BindingMap {
+  private sessionBindings(session: MainWindowSession): BindingSnapshot {
     const bindings = this.bindings();
     return this.#modules.get(session)?.scope.filterBindings(bindings) ?? bindings;
-  }
-
-  private activeBindings(mode: BindingContext, session: MainWindowSession) {
-    return bindingsForMode(this.sessionBindings(session), mode);
   }
 
   private bindingMode(window: MainWindow): Extract<BindingContext, 'main-normal' | 'main-select'> {
@@ -1050,7 +1046,6 @@ class MainWindowController implements MainWindowControllerApi {
     const key = keyString(event);
     if (!key) return;
     const mode = this.bindingMode(window);
-    const bindings = this.activeBindings(mode, session);
     if (event.key.toLowerCase() === 'escape' && session.input.cancel(mode)) {
       event.preventDefault();
       event.stopPropagation();
@@ -1061,13 +1056,14 @@ class MainWindowController implements MainWindowControllerApi {
       event.preventDefault();
       event.stopPropagation();
       this.refreshKeyGuide(window, session);
-      if (session.input.keyBuffer) {
+      if (session.input.keyBuffer.length) {
         session.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () =>
           this.clearKeyGuide(window, session),
         );
       }
       return;
     }
+    const bindings = bindingsForMode(this.sessionBindings(session), mode);
     const decision = session.input.advance(mode, bindings, key, true);
     if (decision.kind === 'pass') {
       this.refreshKeyGuide(window, session);
@@ -1114,20 +1110,18 @@ class MainWindowController implements MainWindowControllerApi {
     event.preventDefault();
     event.stopPropagation();
     this.refreshKeyGuide(window, session);
-    const timeoutMs = keyGuideTimeout(decision);
-    if (timeoutMs !== null) {
-      session.input.schedule(decision, timeoutMs, (resolved) => {
-        this.clearKeyGuide(window, session);
-        if (resolved.kind !== 'execute') return;
-        if (!isMainExecutableAction(resolved.action)) return;
-        const direction = focusDirectionForAction(resolved.action);
-        if (direction) {
-          this.#navigation.focusDirection(window, session, direction);
-          return;
-        }
-        this.execute(resolved.action, window, session, resolved.count);
-      });
-    }
+    if (decision.kind === 'count') return;
+    session.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
+      this.clearKeyGuide(window, session);
+      if (resolved.kind !== 'execute') return;
+      if (!isMainExecutableAction(resolved.action)) return;
+      const direction = focusDirectionForAction(resolved.action);
+      if (direction) {
+        this.#navigation.focusDirection(window, session, direction);
+        return;
+      }
+      this.execute(resolved.action, window, session, resolved.count);
+    });
   }
 
   private clearKeyGuide(_window: MainWindow, session: MainWindowSession): void {
@@ -1141,7 +1135,7 @@ class MainWindowController implements MainWindowControllerApi {
       return {
         input: session.input,
         mode,
-        bindings: this.activeBindings(mode, session),
+        bindings: bindingsForMode(this.sessionBindings(session), mode),
         enabled: config.enabled,
         language: this.keyGuideLanguage(),
         delayMs: config.delayMs,
@@ -1176,7 +1170,7 @@ class MainWindowController implements MainWindowControllerApi {
     const tabID = selectedMainTabID(window);
     const reader = tabID ? mainReaderForTab(tabID) : null;
     const mode = reader ? 'reader-normal' : 'main-normal';
-    const direction = focusDirectionForAction(this.bindings()[`${mode}:<C-${event.key}>`]);
+    const direction = focusDirectionForAction(this.bindings().bindings[`${mode}:<C-${event.key}>`]);
     if (!direction) return;
 
     // Only synchronous focus movement can claim this native key event.

@@ -32,12 +32,12 @@ import { mountNativeReactView } from '../platform/native-ui';
 import { zoteroLocale } from '../platform/zotero-app';
 import { zoteroItem } from '../platform/zotero-items';
 import { compositionOwnsKey } from '../input/composition';
-import { advanceInput, inputWouldConsume } from '../input/engine';
+import { advanceInput } from '../input/engine';
 import { InputRuntime, type InputTimerHost } from '../input/runtime';
 import { keyGuideTimeout } from '../input/key-guide-config';
 import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
-import type { BindingMap, BindingContext } from '../core/binding-types';
+import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
 import {
   READER_NORMAL_ACTIONS,
@@ -138,7 +138,7 @@ interface SessionDependencies {
   readonly host: ReaderControllerDependencies;
   readonly reader: ReaderRuntime;
   readonly firstPdfWindow: PdfWindow;
-  readonly bindings: () => BindingMap;
+  readonly bindings: () => BindingSnapshot;
   readonly release: () => void;
   readonly jumpHost: ReaderJumpHostAdapter;
   readonly selection?: SessionSelectionBridge;
@@ -1031,7 +1031,7 @@ export class ReaderSession {
       event.stopImmediatePropagation();
       this.refreshKeyGuide();
       this.updateIndicator();
-      if (this.input.keyBuffer) {
+      if (this.input.keyBuffer.length) {
         this.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () => {
           this.#prefixGuide.clear();
           this.updateIndicator();
@@ -1041,14 +1041,16 @@ export class ReaderSession {
     }
     const key = keyString(event);
     if (!key) return;
-    if (this.handleMarkChord(event, key, pdfWindow)) return;
-    if (this.startSmoothHold(event, pdfWindow, key)) return;
-    const decision = this.input.advance(
-      mode,
-      this.availableBindings(),
-      key,
-      this.#surfaceMode === 'normal',
-    );
+    const bindings = this.availableBindings();
+    if (this.handleMarkChord(event, key, pdfWindow, bindings)) return;
+    if (this.#navigationModule?.smooth.isRepeat(event)) {
+      this.input.replace(this.input.keyBuffer, this.input.countBuffer);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    const hadCount = this.input.countBuffer !== '';
+    const decision = this.input.advance(mode, bindings, key, this.#surfaceMode === 'normal');
     if (decision.kind === 'pass') {
       this.refreshKeyGuide();
       this.updateIndicator();
@@ -1072,6 +1074,7 @@ export class ReaderSession {
       }
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (!hadCount && this.startSmoothHold(event, pdfWindow, decision.action)) return;
       this.executeAction(decision.action, decision.count, pdfWindow);
       return;
     }
@@ -1079,17 +1082,15 @@ export class ReaderSession {
     event.stopImmediatePropagation();
     this.refreshKeyGuide();
     this.updateIndicator();
-    const timeoutMs = keyGuideTimeout(decision);
-    if (timeoutMs !== null) {
-      const current = this.invocationCurrent(pdfWindow);
-      this.input.schedule(decision, timeoutMs, (resolved) => {
-        if (this.#scope.disposed) return;
-        this.#prefixGuide.clear();
-        this.updateIndicator();
-        if (resolved.kind === 'execute' && current())
-          this.executeAction(resolved.action, resolved.count, pdfWindow);
-      });
-    }
+    if (decision.kind === 'count') return;
+    const current = this.invocationCurrent(pdfWindow);
+    this.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
+      if (this.#scope.disposed) return;
+      this.#prefixGuide.clear();
+      this.updateIndicator();
+      if (resolved.kind === 'execute' && current())
+        this.executeAction(resolved.action, resolved.count, pdfWindow);
+    });
   }
 
   /** Retires prior presentation work before admitting a jump in the initiating PDF view. */
@@ -1100,55 +1101,61 @@ export class ReaderSession {
     return this.invocationCurrent(window);
   }
 
-  private handleMarkChord(event: KeyboardEvent, key: string, pdfWindow: PdfWindow): boolean {
+  private handleMarkChord(
+    event: KeyboardEvent,
+    key: KeyToken,
+    pdfWindow: PdfWindow,
+    bindings: BindingSnapshot,
+  ): boolean {
     const navigation = this.#navigationModule;
-    if (!navigation) return false;
-    const bindings = this.availableBindings();
-    if (
-      this.#surfaceMode !== 'normal' ||
-      bindings['reader-normal:m'] ||
-      bindings['reader-normal:`']
-    )
-      return false;
+    if (!navigation || this.#surfaceMode !== 'normal') return false;
+    if (bindings.bindings['reader-normal:m'] || bindings.bindings['reader-normal:`']) return false;
+    const { keyBuffer, countBuffer } = this.input;
+    const single = keyBuffer.length === 1 ? keyBuffer[0] : undefined;
     const consume = (): void => {
       this.#prefixGuide.clear();
       event.preventDefault();
       event.stopImmediatePropagation();
     };
-    if (!this.input.keyBuffer && (key === 'm' || key === '`')) {
-      this.input.replace(key, '');
+    if (!keyBuffer.length && (key === 'm' || key === '`')) {
+      this.input.replace([key], '');
       this.armMarkTimer();
       this.updateIndicator();
       consume();
       return true;
     }
-    if (this.input.keyBuffer === 'm' && /^[a-z0-9]$/.test(key)) {
-      this.input.replace('', this.input.countBuffer);
+    if (single === 'm' && /^[a-z0-9]$/.test(key)) {
+      this.input.replace([], countBuffer);
       void navigation.setMark(pdfWindow, key);
       consume();
       return true;
     }
-    if (this.input.keyBuffer === '`' && /^[a-z0-9]$/.test(key)) {
-      this.input.replace('', this.input.countBuffer);
+    if (single === '`' && /^[a-z0-9]$/.test(key)) {
+      this.input.replace([], countBuffer);
       void navigation.jumpMark(pdfWindow, key);
       consume();
       return true;
     }
-    if (this.input.keyBuffer === 'd' && key === 'm') {
-      this.input.replace('dm', this.input.countBuffer);
+    if (single === 'd' && key === 'm') {
+      this.input.replace([single, key], countBuffer);
       this.armMarkTimer();
       this.updateIndicator();
       consume();
       return true;
     }
-    if (this.input.keyBuffer === 'd' && key === 'M') {
-      this.input.replace('', this.input.countBuffer);
+    if (single === 'd' && key === 'M') {
+      this.input.replace([], countBuffer);
       void navigation.clearMarks();
       consume();
       return true;
     }
-    if (this.input.keyBuffer === 'dm' && /^[a-z0-9]$/.test(key)) {
-      this.input.replace('', this.input.countBuffer);
+    if (
+      keyBuffer.length === 2 &&
+      keyBuffer[0] === 'd' &&
+      keyBuffer[1] === 'm' &&
+      /^[a-z0-9]$/.test(key)
+    ) {
+      this.input.replace([], countBuffer);
       void navigation.deleteMark(key);
       consume();
       return true;
@@ -1159,8 +1166,7 @@ export class ReaderSession {
     this.input.scheduleReset(1200, () => this.updateIndicator());
   }
 
-  private readerConsumesKey(key: string, pdfWindow: PdfWindow | undefined): boolean {
-    if (!key) return false;
+  private readerConsumesKey(key: KeyToken, pdfWindow: PdfWindow | undefined): boolean {
     if (this.#nativeInput.ownsInput) return key === 'escape';
     const selection = this.#selection;
     const actions = selection?.actions;
@@ -1171,26 +1177,24 @@ export class ReaderSession {
       return true;
     if (this.#hints?.copy.hasHints && pdfWindow && this.#hints?.copy.ownsView(pdfWindow))
       return true;
+    const { keyBuffer, countBuffer } = this.input;
+    if ((keyBuffer.length || countBuffer) && (key === 'escape' || key === 'backspace')) return true;
     if (
-      (this.input.keyBuffer || this.input.countBuffer) &&
-      (key === 'escape' || key === 'backspace')
-    )
-      return true;
-    if (
-      this.input.keyBuffer === 'm' ||
-      this.input.keyBuffer === '`' ||
-      this.input.keyBuffer === 'dm'
+      (keyBuffer.length === 1 && (keyBuffer[0] === 'm' || keyBuffer[0] === '`')) ||
+      (keyBuffer.length === 2 && keyBuffer[0] === 'd' && keyBuffer[1] === 'm')
     )
       return /^[a-z0-9]$/.test(key);
-    const context = {
-      mode: readerBindingMode(this.#surfaceMode),
-      keyBuffer: this.input.keyBuffer,
-      countBuffer: this.input.countBuffer,
-      bindings: this.availableBindings(),
-      allowCountPrefix: this.#surfaceMode === 'normal',
-    };
-    if (!inputWouldConsume(context, key)) return false;
-    const transition = advanceInput(context, key);
+    const transition = advanceInput(
+      {
+        mode: readerBindingMode(this.#surfaceMode),
+        keyBuffer,
+        countBuffer,
+        bindings: this.availableBindings(),
+        allowCountPrefix: this.#surfaceMode === 'normal',
+      },
+      key,
+    );
+    if (transition.kind === 'pass') return false;
     if (transition.kind !== 'execute') return true;
     if (!isReaderActionForMode(this.#surfaceMode, transition.action)) return true;
     const direction = focusDirectionForAction(transition.action);
@@ -1483,15 +1487,16 @@ export class ReaderSession {
       this.renderIndicator(root, { visible: true, text: `-- ${label} --`, kind: 'insert' });
       return;
     }
-    if (this.mode === 'normal' && !this.input.keyBuffer && !this.input.countBuffer) {
+    const { keyBuffer, countBuffer } = this.input;
+    if (this.mode === 'normal' && !keyBuffer.length && !countBuffer) {
       if (this.#indicatorModel)
         this.renderIndicator(root, { ...this.#indicatorModel, visible: false });
       return;
     }
+    const pending = `${countBuffer}${keyBuffer.join('')}`;
     if (this.mode === 'visual') {
       const selected = annotationText(pdfWindow?.getSelection()?.toString() ?? '');
       const language = this.keyGuideLanguage();
-      const pending = `${this.input.countBuffer}${this.input.keyBuffer}`;
       const label = t(
         pdfWindow && readerSelectionIsFiltered(pdfWindow)
           ? 'reader.selection.bodyMode'
@@ -1511,7 +1516,7 @@ export class ReaderSession {
     }
     this.renderIndicator(root, {
       visible: true,
-      text: `-- ${this.mode.toUpperCase()} --${this.input.countBuffer || this.input.keyBuffer ? `  ${this.input.countBuffer}${this.input.keyBuffer}` : ''}`,
+      text: `-- ${this.mode.toUpperCase()} --${pending ? `  ${pending}` : ''}`,
       kind: 'normal',
     });
   }
@@ -1682,58 +1687,28 @@ export class ReaderSession {
     this.updateIndicator();
   }
 
-  private availableBindings(): BindingMap {
+  private availableBindings(): BindingSnapshot {
     return this.#modules.filterBindings(this.#dependencies.bindings());
   }
 
   /**
-   * Starts a smooth hold only for an executable resolved scroll action. The physical key may be
-   * direct (`j`/`k` or a custom single-key remap) or the continuation of a multi-key chord such
-   * as `zh`/`zl`; pending chord state is cleared before holding so repeated continuations cannot
-   * fall through to another Normal action.
+   * Starts a smooth hold after resolving a scroll action. The physical key may be direct
+   * (`j`/`k` or a custom remap) or the final key of a multi-key chord such as `zh`/`zl`.
    */
-  private startSmoothHold(event: KeyboardEvent, pdfWindow: PdfWindow, key: string): boolean {
+  private startSmoothHold(event: KeyboardEvent, pdfWindow: PdfWindow, action: ActionId): boolean {
     const navigation = this.#navigationModule;
-    if (!navigation) return false;
-    const { smooth } = navigation;
-    if (smooth.isRepeat(event)) {
-      this.input.replace(this.input.keyBuffer, this.input.countBuffer);
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return true;
-    }
     if (
-      smooth.mode === 'step' ||
+      !navigation ||
+      navigation.smooth.mode === 'step' ||
       this.#surfaceMode !== 'normal' ||
-      this.input.countBuffer ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey
     )
       return false;
-    const bindings = this.availableBindings();
-    const decision = advanceInput(
-      {
-        mode: 'reader-normal',
-        keyBuffer: this.input.keyBuffer,
-        countBuffer: this.input.countBuffer,
-        bindings,
-        allowCountPrefix: true,
-      },
-      key,
-    );
-    if (decision.kind !== 'execute') return false;
-    const spec = smoothScrollSpec(decision.action);
+    const spec = smoothScrollSpec(action);
     if (!spec) return false;
     navigation.startSmooth(pdfWindow, event.key, spec, this.invocationCurrent(pdfWindow, null));
-    const hadPendingSequence = !!this.input.keyBuffer;
-    this.input.reset();
-    if (hadPendingSequence) {
-      this.#prefixGuide.clear();
-      this.updateIndicator();
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
     return true;
   }
 

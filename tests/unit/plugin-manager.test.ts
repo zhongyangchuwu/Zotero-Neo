@@ -5,8 +5,12 @@ import { PluginManagerRuntime } from '../../src/modules/extensions/runtime';
 import { ModuleHost } from '../../src/core/module-host';
 import { createExtensionsModule } from '../../src/modules/extensions';
 import type { InstalledPlugin } from '../../src/modules/extensions/host';
-import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
-import type { BindingMap } from '../../src/core/binding-types';
+import {
+  compileBindings,
+  DEFAULT_BINDING_SNAPSHOT,
+  resolveBindings,
+} from '../../src/input/bindings';
+import type { BindingSnapshot } from '../../src/core/binding-types';
 import { ZOTERO_NEO_PLUGIN_ID } from '../../src/modules/extensions/host';
 import {
   ExtensionSourceWriteError,
@@ -239,7 +243,7 @@ function installManagerHost() {
 }
 
 function createPanelFixture(
-  bindings: () => BindingMap = () => DEFAULT_BINDINGS,
+  bindings: () => BindingSnapshot = () => DEFAULT_BINDING_SNAPSHOT,
   themeRoot?: (root: HTMLElement) => () => void,
   language: 'en' | 'zh-CN' = 'en',
 ) {
@@ -324,7 +328,7 @@ describe('configurable plugin manager contexts', () => {
 
   it('rebinds list/search/cancel independently and preserves native query editing and IME', async () => {
     installManagerHost();
-    let bindings: BindingMap = resolveBindings(
+    let bindings = resolveBindings(
       JSON.stringify({
         'plugins-list:j': null,
         'plugins-list:<Down>': null,
@@ -365,14 +369,14 @@ describe('configurable plugin manager contexts', () => {
     const input = state.input as HTMLInputElement & { emit(type: string): void };
     expect(window.document.activeElement).toBe(input);
     expect(state.footer?.textContent).toContain('<F4>');
-    bindings = {
-      ...bindings,
+    bindings = compileBindings({
+      ...bindings.bindings,
       'plugins-input:j': 'uiFocusList',
       'plugins-input:<BS>': 'uiFocusList',
       'plugins-input:<C-M-l>': 'uiFocusList',
       'plugins-input:<C-Insert>': 'uiFocusList',
       'plugins-input:<S-Insert>': 'uiFocusList',
-    };
+    });
     const altGraph = Object.assign(pickerKey('l', input, { ctrl: true }), {
       altKey: true,
       getModifierState: (modifier: string) => modifier === 'AltGraph',
@@ -831,7 +835,7 @@ function createModuleFixture(themeRoot?: (root: HTMLElement) => () => void) {
   const module = createExtensionsModule(host, {
     window,
     logger,
-    bindings: () => DEFAULT_BINDINGS,
+    bindings: () => DEFAULT_BINDING_SNAPSHOT,
     themeRoot: themeRoot ?? ((root) => session.theme.add(root)),
     language: () => 'en',
   });

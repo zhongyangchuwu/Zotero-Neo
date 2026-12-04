@@ -2,17 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { ACTION_IDS } from '../../src/core/actions';
 import {
   DEFAULT_BINDINGS,
-  DEFAULT_PREFIX_BINDINGS,
-  bindingNodesFromActions,
+  DEFAULT_BINDING_SNAPSHOT,
   parseBindingKey,
   resolveBindings,
 } from '../../src/input/bindings';
 import { BINDING_CONTEXTS } from '../../src/core/binding-types';
+import { bindingSequenceTokens } from '../../src/input/key-sequence';
 import { actionsForBindingMode } from '../../src/input/binding-capabilities';
 import {
   shortcutCatalog,
   nativeShortcutCatalog,
   nativeReservation,
+  nativeTokenReservation,
 } from '../../src/input/shortcut-catalog';
 import { guideEntries } from '../../src/input/key-guide';
 import { inspectShortcut } from '../../src/input/binding-editor';
@@ -50,7 +51,7 @@ describe('unified shortcut catalog consumers', () => {
       expect(actionsForBindingMode(parsed.mode)).toEqual(actions);
       expect(isReaderActionForMode('normal', 'uiNext')).toBe(false);
     }
-    const catalog = shortcutCatalog(DEFAULT_BINDINGS, 'en');
+    const catalog = shortcutCatalog(DEFAULT_BINDING_SNAPSHOT, 'en');
     for (const context of BINDING_CONTEXTS) {
       const actions = catalog
         .filter((entry) => entry.context === context)
@@ -58,18 +59,12 @@ describe('unified shortcut catalog consumers', () => {
       expect(new Set(actions)).toEqual(new Set(actionsForBindingMode(context)));
       expect(actions.every((action) => ACTION_IDS.includes(action))).toBe(true);
     }
-    for (const [key, action] of Object.entries(DEFAULT_BINDINGS)) {
-      const binding = parseBindingKey(key);
-      if (!binding) throw new Error(`Invalid default ${key}`);
-      expect(actionsForBindingMode(binding.mode)).toContain(action);
+    for (const { mode, action } of DEFAULT_BINDING_SNAPSHOT.entries) {
+      expect(actionsForBindingMode(mode)).toContain(action);
     }
   });
 
-  it('has no default exact-prefix collision and supplies an explicit namespace for every prefix', () => {
-    const nodes = bindingNodesFromActions(DEFAULT_BINDINGS);
-    for (const [key, node] of Object.entries(nodes)) {
-      if (node.kind === 'prefix') expect(key in DEFAULT_PREFIX_BINDINGS).toBe(true);
-    }
+  it('keeps retired Reader shortcuts out of the default bindings', () => {
     expect('reader-normal:[' in DEFAULT_BINDINGS).toBe(false);
     expect('reader-normal:]' in DEFAULT_BINDINGS).toBe(false);
     expect('reader-normal:<Space>e' in DEFAULT_BINDINGS).toBe(false);
@@ -111,18 +106,27 @@ describe('unified shortcut catalog consumers', () => {
     const entry = shortcutCatalog(modified, 'en').find(
       (candidate) => candidate.context === 'reader-marks' && candidate.action === 'uiFirst',
     );
-    expect(guideEntries(modified, 'reader-marks', 'z', 'en')).toEqual([
+    expect(guideEntries(modified, 'reader-marks', bindingSequenceTokens('z')!, 'en')).toEqual([
       { key: 'x', label: entry?.label, isGroup: false },
     ]);
-    expect(guideEntries(modified, 'reader-marks', 'g', 'en')).toEqual([]);
+    expect(guideEntries(modified, 'reader-marks', bindingSequenceTokens('g')!, 'en')).toEqual([]);
   });
 
   it('keeps native read-only controls outside the editable map', () => {
-    expect(nativeShortcutCatalog('reader-outline', 'en')).toContainEqual(
-      expect.objectContaining({ key: '<Down>', reservation: 'exclusive' }),
+    const native = nativeShortcutCatalog('en');
+    expect(native).toContainEqual(
+      expect.objectContaining({
+        context: 'reader-outline',
+        key: '<Down>',
+        reservation: 'exclusive',
+      }),
     );
-    expect(nativeShortcutCatalog('reader-outline', 'en')).toContainEqual(
-      expect.objectContaining({ key: '<Enter>', reservation: 'exclusive' }),
+    expect(native).toContainEqual(
+      expect.objectContaining({
+        context: 'reader-outline',
+        key: '<Enter>',
+        reservation: 'exclusive',
+      }),
     );
     expect('reader-outline:<Down>' in DEFAULT_BINDINGS).toBe(false);
     expect(nativeReservation('reader-outline', '<Down>x')).toBe('exclusive');
@@ -163,8 +167,38 @@ describe('unified shortcut catalog consumers', () => {
       ),
     ).toMatchObject({ sequence: '<F1><F2>' });
   });
-  it('rejects native Outline Enter overrides and prefixes while keeping alternate confirmation keys available', () => {
-    for (const key of ['<Enter>', '<Enter>x', '<F1><Enter>', '<C-Enter>']) {
+
+  it('still lists saved shortcuts whose native continuations make them locally unexecutable', () => {
+    const bindings = resolveBindings('{"picker-input:<F1>j":"uiPrevious"}');
+    const record = shortcutCatalog(bindings, 'en').find(
+      (entry) => entry.context === 'picker-input' && entry.action === 'uiPrevious',
+    );
+    expect(record?.keys).toContain('<F1>j');
+  });
+
+  it('reserves distinct native Outline Enter and Return tokens without reserving them globally', () => {
+    const [enter] = bindingSequenceTokens('<Enter>')!;
+    const [returnKey] = bindingSequenceTokens('<Return>')!;
+    expect(returnKey).not.toBe(enter);
+    expect(nativeShortcutCatalog('en')).toContainEqual(
+      expect.objectContaining({
+        context: 'reader-outline',
+        key: '<Return>',
+        reservation: 'exclusive',
+      }),
+    );
+    expect(nativeTokenReservation('reader-outline', returnKey)).toBe('exclusive');
+    expect(nativeTokenReservation('reader-marks', returnKey)).toBeNull();
+    for (const key of [
+      '<Enter>',
+      '<Enter>x',
+      '<F1><Enter>',
+      '<C-Enter>',
+      '<Return>',
+      '<Return>x',
+      '<F1><Return>',
+      '<C-Return>',
+    ]) {
       expect(
         inspectShortcut({}, { context: 'reader-outline', action: 'uiCancel', previous: null }, key),
       ).toEqual({ problem: 'native' });
@@ -177,7 +211,7 @@ describe('unified shortcut catalog consumers', () => {
       ),
     ).toMatchObject({ sequence: '<F2>' });
     expect(
-      shortcutCatalog(DEFAULT_BINDINGS, 'en').find(
+      shortcutCatalog(DEFAULT_BINDING_SNAPSHOT, 'en').find(
         (entry) => entry.context === 'reader-outline' && entry.action === 'uiConfirm',
       ),
     ).toMatchObject({ keys: [], defaultKeys: [], source: 'unbound' });

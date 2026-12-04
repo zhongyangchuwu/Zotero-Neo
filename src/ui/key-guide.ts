@@ -1,3 +1,4 @@
+import type { KeyToken } from '../core/binding-types';
 import type { KeyGuideEntry } from '../input/key-guide';
 import { formatGuideKey, formatGuidePrefix } from '../input/key-guide';
 import { mountNativeReactView } from '../platform/native-ui';
@@ -24,7 +25,7 @@ export class KeyGuide {
   show(
     document: Document,
     theme: KeyGuideThemeHost,
-    prefix: string,
+    prefix: readonly KeyToken[],
     entries: readonly KeyGuideEntry[],
     fontSizePx: number,
   ): void {

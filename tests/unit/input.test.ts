@@ -1,38 +1,43 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_IDS, isActionId, type ActionId } from '../../src/core/actions';
-import { ACTION_LABELS } from '../../src/input/action-labels';
-
+import type { BindingMap, KeyToken } from '../../src/core/binding-types';
 import {
   DEFAULT_BINDINGS,
   bindingsForMode,
+  compileBindings,
   encodeBindingOverrides,
-  migrateLegacyBindingOverrides,
-  migrateBindingModeOverrides,
-  migrateMainDirectPrefixOverrides,
-  migrateRetiredShortcutActions,
+  migrateBindingOverrides,
   parseBindingKey,
   parseBindingOverrides,
-  parseCustomBindings,
   resolveBindings,
 } from '../../src/input/bindings';
-import type { BindingMap } from '../../src/core/binding-types';
 import {
   advanceInput,
-  backspaceLeaderInput,
   backspacePendingInput,
-  cancelLeaderInput,
   cancelPendingInput,
-  inputWouldConsume,
   resolveInputTimeout,
   type InputContext,
   type InputDecision,
   type InputState,
 } from '../../src/input/engine';
-import { keyString } from '../../src/input/keys';
+import { bindingSequenceTokens } from '../../src/input/key-sequence';
+import { keyString, type KeyEventLike } from '../../src/input/keys';
+
+const lookup = (raw: string) => resolveBindings(raw).bindings;
+const key = (token: string) => token as KeyToken;
+const buffer = (notation: string) => bindingSequenceTokens(notation)!;
+const event = (key: string, modifiers: Partial<KeyEventLike> = {}): KeyEventLike => ({
+  key,
+  ctrlKey: false,
+  altKey: false,
+  metaKey: false,
+  shiftKey: false,
+  ...modifiers,
+});
 
 const normalState = (overrides: Partial<InputState> = {}): InputState => ({
   mode: 'reader-normal',
-  keyBuffer: '',
+  keyBuffer: [],
   countBuffer: '',
   ...overrides,
 });
@@ -41,7 +46,9 @@ const context = (
   state: InputState = normalState(),
   bindings: BindingMap = {},
   allowCountPrefix = true,
-): InputContext => ({ ...state, bindings, allowCountPrefix });
+): InputContext => ({ ...state, bindings: compileBindings(bindings), allowCountPrefix });
+
+const press = (context: InputContext, token: string) => advanceInput(context, key(token));
 
 function expectPending(decision: InputDecision): Extract<InputDecision, { kind: 'pending' }> {
   expect(decision.kind).toBe('pending');
@@ -53,23 +60,24 @@ function expectPending(decision: InputDecision): Extract<InputDecision, { kind: 
 
 describe('keyString', () => {
   it('normalizes platform and modifier chords into binding syntax', () => {
-    expect(keyString({ key: 'd', metaKey: true })).toBe('ctrl+d');
-    expect(keyString({ key: 'f', ctrlKey: true, altKey: true })).toBe('ctrl+alt+f');
-    expect(keyString({ key: 'ArrowDown' })).toBe('arrowdown');
-    expect(keyString({ key: 'Tab', shiftKey: true })).toBe('shift+tab');
-    expect(keyString({ key: ' ', shiftKey: true })).toBe('shift+ ');
-    expect(keyString({ key: 'ArrowDown', ctrlKey: true, shiftKey: true })).toBe(
+    expect(keyString(event('d', { metaKey: true }))).toBe('ctrl+d');
+    expect(keyString(event('f', { ctrlKey: true, altKey: true }))).toBe('ctrl+alt+f');
+    expect(keyString(event('ArrowDown'))).toBe('arrowdown');
+    expect(keyString(event('Tab', { shiftKey: true }))).toBe('shift+tab');
+    expect(keyString(event(' ', { shiftKey: true }))).toBe('shift+ ');
+    expect(keyString(event('ArrowDown', { ctrlKey: true, shiftKey: true }))).toBe(
       'ctrl+shift+arrowdown',
     );
   });
 
   it('preserves printable key case and ignores modifier-only or unusable events', () => {
-    expect(keyString({ key: 'G' })).toBe('G');
-    expect(keyString({ key: '🙂' })).toBe('🙂');
-    expect(keyString({ key: 'Control', ctrlKey: true })).toBe('');
-    expect(keyString({ key: 'Dead' })).toBe('');
-    expect(keyString({ key: 'Unidentified' })).toBe('');
-    expect(keyString({})).toBe('');
+    expect(keyString(event('G'))).toBe('G');
+    expect(keyString(event('🙂'))).toBe('🙂');
+    expect(keyString(event('Control', { ctrlKey: true }))).toBe('');
+    expect(keyString(event('Dead'))).toBe('');
+    expect(keyString(event('Unidentified'))).toBe('');
+    expect(keyString(event(''))).toBe('');
+    expect(keyString(event('constructor'))).toBe('constructor');
   });
 });
 
@@ -113,21 +121,17 @@ describe('binding parsing and overrides', () => {
       'reader-normal:<Space>ro': 'toggleBodySelection',
     });
     expect(isActionId('toggleBodySelection')).toBe(false);
-    expect(resolveBindings('')['reader-normal:<Space>rb']).toBeUndefined();
+    expect(lookup('')['reader-normal:<Space>rb']).toBeUndefined();
     expect(parseBindingOverrides(retired)).toEqual({});
-    expect(JSON.parse(migrateRetiredShortcutActions(retired))).toEqual({});
-    expect(migrateLegacyBindingOverrides(retired)).toBe('');
-    expect(resolveBindings(retired)['reader-normal:x']).toBeUndefined();
-    expect(resolveBindings(retired)['reader-normal:<Space>ro']).toBe('focusReaderOutline');
+    expect(migrateBindingOverrides(0, retired)).toBe('');
+    expect(lookup(retired)['reader-normal:x']).toBeUndefined();
+    expect(lookup(retired)['reader-normal:<Space>ro']).toBe('focusReaderOutline');
 
     const replacement = JSON.stringify({ 'reader-normal:<Space>rb': 'toggleReadingMode' });
     expect(parseBindingOverrides(replacement)).toEqual({
       'reader-normal:<Space>rb': 'toggleReadingMode',
     });
-    expect(JSON.parse(migrateRetiredShortcutActions(replacement))).toEqual({
-      'reader-normal:<Space>rb': 'toggleReadingMode',
-    });
-    expect(resolveBindings(replacement)['reader-normal:<Space>rb']).toBe('toggleReadingMode');
+    expect(lookup(replacement)['reader-normal:<Space>rb']).toBe('toggleReadingMode');
   });
 
   it('ignores saved reference and metadata actions without hiding surviving defaults', () => {
@@ -137,7 +141,7 @@ describe('binding parsing and overrides', () => {
       'main-normal:<Space>fc': 'inspectCollectionMetadata',
     });
     expect(parseBindingOverrides(retired)).toEqual({});
-    const bindings = resolveBindings(retired);
+    const bindings = lookup(retired);
     expect(bindings['reader-normal:<Space>fr']).toBeUndefined();
     expect(bindings['main-normal:<Space>ff']).toBe('findAllItems');
     expect(bindings['main-normal:<Space>fc']).toBe('findCollectionItems');
@@ -154,10 +158,10 @@ describe('binding parsing and overrides', () => {
       ['L', 'extendRight'],
     ]) {
       expect(
-        advanceInput(
+        press(
           {
             mode: 'reader-select',
-            keyBuffer: '',
+            keyBuffer: [],
             countBuffer: '',
             bindings,
             allowCountPrefix: false,
@@ -169,7 +173,8 @@ describe('binding parsing and overrides', () => {
   });
 
   it('does not freeze retired Select defaults when migrating full legacy tables', () => {
-    const migrated = migrateLegacyBindingOverrides(
+    const migrated = migrateBindingOverrides(
+      0,
       JSON.stringify({
         'visual:h': 'extendLeft',
         'visual:l': 'extendRight',
@@ -179,15 +184,15 @@ describe('binding parsing and overrides', () => {
       }),
     );
     expect(JSON.parse(migrated)).toEqual({ 'reader-select:q': 'extendLeft' });
-    expect(resolveBindings(migrated)['reader-select:h']).toBe('extendTokenBackward');
-    expect(resolveBindings(migrated)['reader-select:q']).toBe('extendLeft');
+    expect(lookup(migrated)['reader-select:h']).toBe('extendTokenBackward');
+    expect(lookup(migrated)['reader-select:q']).toBe('extendLeft');
   });
   it('parses known modes and retains complete key sequences', () => {
-    expect(parseBindingKey('reader-normal:<C-d>')).toEqual({
+    expect(parseBindingKey('reader-normal:<C-d>')).toMatchObject({
       mode: 'reader-normal',
       sequence: '<C-d>',
     });
-    expect(parseBindingKey('main-normal:<Space>gg')).toEqual({
+    expect(parseBindingKey('main-normal:<Space>gg')).toMatchObject({
       mode: 'main-normal',
       sequence: '<Space>gg',
     });
@@ -196,8 +201,11 @@ describe('binding parsing and overrides', () => {
   });
 
   it('parses colon command bindings without widening their mode', () => {
-    expect(parseBindingKey('reader-normal::')).toEqual({ mode: 'reader-normal', sequence: ':' });
-    expect(parseBindingKey('main-normal::')).toEqual({ mode: 'main-normal', sequence: ':' });
+    expect(parseBindingKey('reader-normal::')).toMatchObject({
+      mode: 'reader-normal',
+      sequence: ':',
+    });
+    expect(parseBindingKey('main-normal::')).toMatchObject({ mode: 'main-normal', sequence: ':' });
   });
 
   it('rejects malformed binding keys', () => {
@@ -220,6 +228,8 @@ describe('binding parsing and overrides', () => {
           'reader-normal:z': 42,
           'reader-normal:Z': false,
           'reader-normal:custom': { action: 'scrollDown' },
+          'constructor:x': 'scrollDown',
+          'reader-normal:W': 'constructor',
         }),
       ),
     ).toEqual({
@@ -229,31 +239,14 @@ describe('binding parsing and overrides', () => {
 
     expect(parseBindingOverrides(JSON.stringify(['reader-normal:j', 'scrollUp']))).toEqual({});
     expect(parseBindingOverrides(JSON.stringify(42))).toEqual({});
-    expect(parseBindingOverrides({ 'reader-normal:j': 'scrollUp' })).toEqual({});
-    expect(parseBindingOverrides(['reader-normal:j', 'scrollUp'])).toEqual({});
-    expect(parseBindingOverrides(null)).toEqual({});
-    expect(parseBindingOverrides(undefined)).toEqual({});
-  });
-
-  it('accepts only valid binding-action pairs from a custom mapping', () => {
-    const custom = parseCustomBindings(
-      JSON.stringify({
-        'reader-normal:x': 'scrollDown',
-        'reader-normal:': 'scrollUp',
-        'reader:j': 'scrollUp',
-        'reader-normal:q': 'notAnAction',
-      }),
-    );
-
-    expect(custom).toEqual({ 'reader-normal:x': 'scrollDown' });
+    expect(parseBindingOverrides('null')).toEqual({});
   });
 
   it('rejects malformed custom binding payloads and leaves defaults available', () => {
-    expect(parseCustomBindings('{')).toEqual({});
-    expect(parseCustomBindings('["reader-normal:j"]')).toEqual({});
-    expect(parseCustomBindings({ 'reader-normal:j': 'scrollUp' })).toEqual({});
+    expect(parseBindingOverrides('{')).toEqual({});
+    expect(lookup('{')['reader-normal:j']).toBe('scrollDown');
 
-    const bindings = resolveBindings(
+    const bindings = lookup(
       JSON.stringify({
         'reader-normal:j': 'scrollUp',
         'reader-normal:': 'scrollDown',
@@ -266,7 +259,7 @@ describe('binding parsing and overrides', () => {
     expect(bindings['reader-normal:x']).toBeUndefined();
   });
   it('applies overrides and treats null as an authoritative unbind', () => {
-    const bindings = resolveBindings(
+    const bindings = lookup(
       JSON.stringify({
         'reader-normal:j': null,
         'reader-normal:x': 'scrollDown',
@@ -292,39 +285,27 @@ describe('binding parsing and overrides', () => {
       [override, 'scrollUp'],
     ] as const) {
       const active = bindingsForMode(resolveBindings(raw), 'reader-normal');
-      const decision = advanceInput(context(normalState(), active), 'j');
+      const decision = press({ ...normalState(), bindings: active, allowCountPrefix: true }, 'j');
       if (expected === undefined) expect(decision.kind).toBe('pass');
       else expect(decision).toMatchObject({ kind: 'execute', action: expected });
     }
   });
 
-  it('keeps projections isolated by mode and refreshes mutable binding drafts', () => {
-    const draft: Record<string, ActionId> = {
+  it('projects only the requested mode', () => {
+    const bindings = compileBindings({
       'reader-normal:j': 'scrollDown',
       'main-normal:j': 'mainNavDown',
-    };
-    const check = (bindings: BindingMap) => {
-      const reader = bindingsForMode(bindings, 'reader-normal');
-      const main = bindingsForMode(bindings, 'main-normal');
-      expect(reader['main-normal:j']).toBeUndefined();
-      expect(main['reader-normal:j']).toBeUndefined();
-      expect(main['main-normal:j']).toBe('mainNavDown');
-      return reader;
-    };
-    expect(check(draft)['reader-normal:j']).toBe('scrollDown');
-    draft['reader-normal:j'] = 'scrollUp';
-    expect(check(draft)['reader-normal:j']).toBe('scrollUp');
-    delete draft['reader-normal:j'];
-    expect(check(draft)['reader-normal:j']).toBeUndefined();
-    expect(
-      check(Object.freeze({ ...draft, 'reader-normal:j': 'scrollDown' }))['reader-normal:j'],
-    ).toBe('scrollDown');
+    });
+    expect(bindingsForMode(bindings, 'reader-normal').bindings).toEqual({
+      'reader-normal:j': 'scrollDown',
+    });
+    expect(bindingsForMode(bindings, 'main-normal').bindings).toEqual({
+      'main-normal:j': 'mainNavDown',
+    });
   });
 
   it('honors explicit history-key overrides independently', () => {
-    const bindings = resolveBindings(
-      '{"reader-normal:<C-o>":"scrollDown","reader-normal:f":"scrollUp"}',
-    );
+    const bindings = lookup('{"reader-normal:<C-o>":"scrollDown","reader-normal:f":"scrollUp"}');
     expect(bindings['reader-normal:<C-o>']).toBe('scrollDown');
     expect(bindings['reader-normal:<C-i>']).toBe('navigateForward');
     expect(bindings['reader-normal:f']).toBe('scrollUp');
@@ -347,20 +328,19 @@ describe('binding parsing and overrides', () => {
     };
 
     expect(parseBindingOverrides(legacy)).toEqual(canonical);
-    expect(JSON.parse(migrateBindingModeOverrides(legacy))).toEqual(canonical);
-    expect(JSON.parse(migrateLegacyBindingOverrides(legacy))).toMatchObject({
+    expect(JSON.parse(migrateBindingOverrides(7, legacy))).toEqual(canonical);
+    expect(JSON.parse(migrateBindingOverrides(0, legacy))).toMatchObject({
       'main-normal:x': 'navigateBack',
       'reader-normal:z': 'scrollDown',
     });
-    const resolved = resolveBindings(legacy);
+    const resolved = lookup(legacy);
     expect(resolved['reader-normal:<C-o>']).toBe('navigateBack');
     expect(resolved['reader-normal:<C-i>']).toBe('navigateForward');
     expect(resolved['main-normal:<C-o>']).toBeUndefined();
     expect(resolved['main-normal:x']).toBe('navigateBack');
-    expect(resolved['note-normal:x']).toBeUndefined();
   });
   it('honors explicit Reader zoom overrides', () => {
-    const bindings = resolveBindings(
+    const bindings = lookup(
       JSON.stringify({
         'reader-normal:zI': 'zoomOut',
         'reader-normal:zO': 'zoomIn',
@@ -373,8 +353,9 @@ describe('binding parsing and overrides', () => {
     expect(bindings['reader-normal:z0']).toBe('zoomOut');
     expect(bindings['reader-normal:=']).toBe('zoomIn');
   });
-  it('migrates Main explicit unbindings to the v0.2 direct-prefix defaults', () => {
-    const migrated = migrateMainDirectPrefixOverrides(
+  it('carries Main explicit unbindings through the direct-prefix and Space leader migrations', () => {
+    const migrated = migrateBindingOverrides(
+      11,
       JSON.stringify({
         'main-normal: ff': null,
         'main-normal: ta': null,
@@ -386,17 +367,17 @@ describe('binding parsing and overrides', () => {
     );
 
     expect(JSON.parse(migrated)).toEqual({
-      'main-normal:<Space>custom': 'nextTab',
+      'main-normal:custom': 'nextTab',
       'main-normal:e': null,
-      'main-normal:ff': null,
-      'main-normal:q': null,
-      'main-normal:ta': null,
+      'main-normal:<Space>ff': null,
+      'main-normal:<Space>q': null,
+      'main-normal:<Space>ta': null,
       'reader-normal:<Space>ff': null,
     });
   });
 
   it('encodes compact deterministic deltas from the defaults', () => {
-    expect(encodeBindingOverrides(DEFAULT_BINDINGS)).toBe('');
+    expect(encodeBindingOverrides(compileBindings(DEFAULT_BINDINGS))).toBe('');
 
     const changed: Record<string, ActionId> = { ...DEFAULT_BINDINGS };
     changed['reader-normal:j'] = 'scrollUp';
@@ -409,23 +390,17 @@ describe('binding parsing and overrides', () => {
     };
     const expected = '{"reader-normal:j":"scrollUp","reader-normal:x":"zoomIn"}';
 
-    expect(encodeBindingOverrides(changed)).toBe(expected);
-    expect(encodeBindingOverrides(reordered)).toBe(expected);
-  });
-
-  it('canonicalizes symbolic aliases before encoding binding overrides', () => {
-    const aliases: Record<string, ActionId> = { ...DEFAULT_BINDINGS };
-    delete aliases['reader-normal:<Enter>'];
-    aliases['reader-normal:<CR>'] = 'editAnnotation';
-
-    expect(encodeBindingOverrides(aliases)).toBe('');
+    expect(encodeBindingOverrides(compileBindings(changed))).toBe(expected);
+    expect(encodeBindingOverrides(compileBindings(reordered))).toBe(expected);
   });
 
   it('encodes null tombstones for defaults missing from the effective map', () => {
     const missingDefault: Record<string, ActionId> = { ...DEFAULT_BINDINGS };
     delete missingDefault['reader-normal:j'];
 
-    expect(encodeBindingOverrides(missingDefault)).toBe('{"reader-normal:j":null}');
+    expect(encodeBindingOverrides(compileBindings(missingDefault))).toBe(
+      '{"reader-normal:j":null}',
+    );
   });
 
   it('migrates legacy tables to deterministic compact overrides without inferred tombstones', () => {
@@ -462,12 +437,12 @@ describe('binding parsing and overrides', () => {
     const reorderedLegacy = JSON.stringify(
       Object.fromEntries(Object.entries(legacyRows).reverse()),
     );
-    const migrated = migrateLegacyBindingOverrides(legacy);
+    const migrated = migrateBindingOverrides(0, legacy);
 
     expect(migrated).toBe('{"main-normal:x":"mainActivate","reader-normal:custom":"zoomIn"}');
-    expect(migrateLegacyBindingOverrides(reorderedLegacy)).toBe(migrated);
+    expect(migrateBindingOverrides(0, reorderedLegacy)).toBe(migrated);
 
-    const resolved = resolveBindings(migrated);
+    const resolved = lookup(migrated);
     expect(resolved['main-normal:x']).toBe('mainActivate');
     expect(resolved['reader-normal:custom']).toBe('zoomIn');
     expect(resolved['reader-normal:zh']).toBe('scrollLeft');
@@ -481,24 +456,24 @@ describe('binding parsing and overrides', () => {
   });
   it('retires historical gr defaults but preserves deliberate legacy remaps', () => {
     expect(
-      migrateLegacyBindingOverrides(
+      migrateBindingOverrides(
+        0,
         JSON.stringify({
           'reader-normal:gr': 'mainReturnContext',
           'main-normal:gr': 'nextTab',
         }),
       ),
     ).toBe('{"main-normal:gr":"nextTab"}');
-    const resolved = resolveBindings('{"main-normal:gr":"nextTab"}');
+    const resolved = lookup('{"main-normal:gr":"nextTab"}');
     expect(resolved['reader-normal:gr']).toBeUndefined();
     expect(resolved['main-normal:gr']).toBe('nextTab');
   });
   it('migrates explicit return-context overrides to Back', () => {
     const compact = '{"reader-normal:x":"mainReturnContext"}';
     expect(parseBindingOverrides(compact)).toEqual({ 'reader-normal:x': 'navigateBack' });
-    expect(migrateBindingModeOverrides(compact)).toBe('{"reader-normal:x":"navigateBack"}');
-    expect(resolveBindings(compact)['reader-normal:x']).toBe('navigateBack');
+    expect(lookup(compact)['reader-normal:x']).toBe('navigateBack');
     expect(
-      migrateLegacyBindingOverrides(JSON.stringify({ 'reader-normal:x': 'mainReturnContext' })),
+      migrateBindingOverrides(0, JSON.stringify({ 'reader-normal:x': 'mainReturnContext' })),
     ).toBe('{"reader-normal:x":"navigateBack"}');
   });
 });
@@ -507,13 +482,20 @@ describe('input matcher', () => {
   it('executes an unambiguous exact binding and clears input state', () => {
     const bindings: BindingMap = { 'reader-normal:x': 'scrollDown' };
 
-    expect(advanceInput(context(normalState(), bindings), 'x')).toEqual({
+    expect(press(context(normalState(), bindings), 'x')).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'scrollDown',
       count: 0,
     });
+  });
+
+  it('executes a saved modified plus binding with the native key token', () => {
+    const bindings = resolveBindings('{"reader-normal:<C-+>":"nextPage"}');
+    const token = keyString(event('+', { ctrlKey: true }));
+    expect(token).toBe('ctrl++');
+    const decision = press({ ...normalState(), bindings, allowCountPrefix: true }, token);
+    expect(decision).toMatchObject({ kind: 'execute', action: 'nextPage' });
   });
 
   it('waits for an exact binding that has a longer continuation, then resolves it on timeout', () => {
@@ -521,21 +503,17 @@ describe('input matcher', () => {
       'reader-normal:y': 'yankAnnotation',
       'reader-normal:yy': 'yankAnnotationComment',
     };
-    const first = expectPending(
-      advanceInput(context(normalState({ countBuffer: '12' }), bindings), 'y'),
-    );
+    const first = expectPending(press(context(normalState({ countBuffer: '12' }), bindings), 'y'));
 
     expect(first).toEqual({
       kind: 'pending',
-      state: normalState({ keyBuffer: 'y', countBuffer: '12' }),
-      consumed: true,
+      state: normalState({ keyBuffer: buffer('y'), countBuffer: '12' }),
       timeoutMs: 800,
       timeoutAction: 'yankAnnotation',
     });
     expect(resolveInputTimeout(first)).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'yankAnnotation',
       count: 12,
     });
@@ -546,14 +524,11 @@ describe('input matcher', () => {
       'reader-normal:y': 'yankAnnotation',
       'reader-normal:yy': 'yankAnnotationComment',
     };
-    const first = expectPending(
-      advanceInput(context(normalState({ countBuffer: '3' }), bindings), 'y'),
-    );
+    const first = expectPending(press(context(normalState({ countBuffer: '3' }), bindings), 'y'));
 
-    expect(advanceInput(context(first.state, bindings), 'y')).toEqual({
+    expect(press(context(first.state, bindings), 'y')).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'yankAnnotationComment',
       count: 3,
     });
@@ -561,15 +536,15 @@ describe('input matcher', () => {
 
   it('matches named-key and modifier tokens inside multi-key sequences', () => {
     const special: BindingMap = { 'reader-normal:<Enter>g': 'firstPage' };
-    const firstSpecial = expectPending(advanceInput(context(normalState(), special), 'enter'));
-    expect(advanceInput(context(firstSpecial.state, special), 'g')).toMatchObject({
+    const firstSpecial = expectPending(press(context(normalState(), special), 'enter'));
+    expect(press(context(firstSpecial.state, special), 'g')).toMatchObject({
       kind: 'execute',
       action: 'firstPage',
     });
 
     const chord: BindingMap = { 'reader-normal:<C-d>g': 'lastPage' };
-    const firstChord = expectPending(advanceInput(context(normalState(), chord), 'ctrl+d'));
-    expect(advanceInput(context(firstChord.state, chord), 'g')).toMatchObject({
+    const firstChord = expectPending(press(context(normalState(), chord), 'ctrl+d'));
+    expect(press(context(firstChord.state, chord), 'g')).toMatchObject({
       kind: 'execute',
       action: 'lastPage',
     });
@@ -578,12 +553,11 @@ describe('input matcher', () => {
 
   it('keeps a prefix-only binding pending longer and passes after its timeout', () => {
     const bindings: BindingMap = { 'reader-normal:gg': 'firstPage' };
-    const pending = expectPending(advanceInput(context(normalState(), bindings), 'g'));
+    const pending = expectPending(press(context(normalState(), bindings), 'g'));
 
     expect(pending).toEqual({
       kind: 'pending',
-      state: normalState({ keyBuffer: 'g' }),
-      consumed: true,
+      state: normalState({ keyBuffer: buffer('g') }),
       timeoutMs: 1200,
       timeoutAction: null,
     });
@@ -596,10 +570,9 @@ describe('input matcher', () => {
       'reader-normal:x': 'scrollDown',
     };
 
-    expect(advanceInput(context(normalState({ keyBuffer: 'g' }), bindings), 'x')).toEqual({
+    expect(press(context(normalState({ keyBuffer: buffer('g') }), bindings), 'x')).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'scrollDown',
       count: 0,
     });
@@ -607,20 +580,16 @@ describe('input matcher', () => {
 
   it('accumulates a count prefix and supplies it to the following action', () => {
     const bindings: BindingMap = { 'reader-normal:j': 'scrollDown' };
-    const first = expectPending(advanceInput(context(normalState(), bindings), '3'));
-    const second = expectPending(advanceInput(context(first.state, bindings), '2'));
+    const first = press(context(normalState(), bindings), '3');
+    const second = press(context(first.state, bindings), '2');
 
     expect(second).toEqual({
-      kind: 'pending',
+      kind: 'count',
       state: normalState({ countBuffer: '32' }),
-      consumed: true,
-      timeoutMs: null,
-      timeoutAction: null,
     });
-    expect(advanceInput(context(second.state, bindings), 'j')).toEqual({
+    expect(press(context(second.state, bindings), 'j')).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'scrollDown',
       count: 32,
     });
@@ -632,45 +601,23 @@ describe('input matcher', () => {
       'reader-normal:<M-d>': 'scrollDown',
     };
 
-    expect(advanceInput(context(normalState(), bindings), 'd')).toEqual({
+    expect(press(context(normalState(), bindings), 'd')).toEqual({
       kind: 'pass',
       state: normalState(),
     });
-    expect(advanceInput(context(normalState(), bindings), 'ctrl+d')).toEqual({
+    expect(press(context(normalState(), bindings), 'ctrl+d')).toEqual({
       kind: 'execute',
       state: normalState(),
-      consumed: true,
       action: 'halfPageDown',
       count: 0,
     });
   });
 
-  it('preflight matches reducer consumption without mutating the input context', () => {
-    const bindings: BindingMap = {
-      'reader-normal:gg': 'firstPage',
-      'reader-normal:x': 'scrollDown',
-    };
-    const initial = context(normalState({ keyBuffer: 'g' }), bindings);
-
-    expect(inputWouldConsume(initial, 'g')).toBe(true);
-    expect(inputWouldConsume(initial, 'x')).toBe(true);
-    expect(inputWouldConsume(context(normalState(), bindings), 'z')).toBe(false);
-    expect(initial).toEqual(context(normalState({ keyBuffer: 'g' }), bindings));
-    expect(inputWouldConsume(initial, 'g')).toBe(advanceInput(initial, 'g').kind !== 'pass');
-  });
-
-  it('keeps leader-only helpers and supports generic pending-prefix cancellation', () => {
-    const leader = normalState({ keyBuffer: ' ff', countBuffer: '2' });
-    expect(cancelLeaderInput(leader)).toEqual(normalState({ countBuffer: '2' }));
-    expect(backspaceLeaderInput(leader)).toEqual(
-      normalState({ keyBuffer: ' f', countBuffer: '2' }),
-    );
-    expect(cancelLeaderInput(normalState({ keyBuffer: 'g' }))).toBeNull();
-
-    const direct = normalState({ keyBuffer: 'ff', countBuffer: '2' });
-    expect(cancelPendingInput(direct)).toEqual(normalState());
-    expect(backspacePendingInput(direct)).toEqual(
-      normalState({ keyBuffer: 'f', countBuffer: '2' }),
+  it('clears counts and removes the last whole pending token', () => {
+    const pending = normalState({ keyBuffer: buffer('g<C-d>'), countBuffer: '2' });
+    expect(cancelPendingInput(pending)).toEqual(normalState());
+    expect(backspacePendingInput(pending)).toEqual(
+      normalState({ keyBuffer: buffer('g'), countBuffer: '2' }),
     );
     expect(backspacePendingInput(normalState())).toBeNull();
   });

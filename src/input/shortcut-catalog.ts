@@ -2,9 +2,14 @@ import { t } from '../i18n';
 import { ACTION_LABELS } from './action-labels';
 import type { ActionId } from '../core/actions';
 import { actionsForBindingMode } from './binding-capabilities';
-import { DEFAULT_BINDINGS, parseBindingKey } from './bindings';
-import { BINDING_CONTEXTS, type BindingContext, type BindingMap } from '../core/binding-types';
-import { bindingSequenceTokens } from './key-sequence';
+import { DEFAULT_BINDING_SNAPSHOT } from './bindings';
+import {
+  BINDING_CONTEXTS,
+  type BindingContext,
+  type BindingSnapshot,
+  type KeyToken,
+} from '../core/binding-types';
+import { bindingSequenceTokens, isSingleKeyCharacter } from './key-sequence';
 
 type ShortcutLanguage = 'en' | 'zh-CN';
 export const ACTION_GROUPS = [
@@ -47,32 +52,28 @@ export function groupLabel(group: ActionGroup, language: ShortcutLanguage): stri
 }
 
 export function shortcutsForAction(
-  bindings: BindingMap,
+  bindings: BindingSnapshot,
   context: BindingContext,
   action: ActionId,
 ): readonly string[] {
-  return Object.entries(bindings)
-    .flatMap(([key, candidate]) => {
-      if (candidate !== action || !key.startsWith(`${context}:`)) return [];
-      const parsed = parseBindingKey(key);
-      return parsed?.mode === context ? [parsed.sequence] : [];
-    })
-    .sort((left, right) => left.localeCompare(right));
+  const keys: string[] = [];
+  for (const entry of bindings.entries) {
+    if (entry.mode === context && entry.action === action) keys.push(entry.sequence);
+  }
+  return keys.sort((left, right) => left.localeCompare(right));
 }
 
-function indexShortcuts(bindings: BindingMap): Readonly<Record<string, readonly string[]>> {
+function indexShortcuts(bindings: BindingSnapshot): Readonly<Record<string, readonly string[]>> {
   const index: Record<string, string[]> = {};
-  for (const [key, action] of Object.entries(bindings)) {
-    const parsed = parseBindingKey(key);
-    if (!parsed) continue;
-    const slot = `${parsed.mode}:${action}`;
-    (index[slot] ?? (index[slot] = [])).push(parsed.sequence);
+  for (const { mode, sequence, action } of bindings.entries) {
+    const slot = `${mode}:${action}`;
+    (index[slot] ?? (index[slot] = [])).push(sequence);
   }
   for (const keys of Object.values(index)) keys.sort((left, right) => left.localeCompare(right));
   return index;
 }
 
-const DEFAULT_SHORTCUTS = indexShortcuts(DEFAULT_BINDINGS);
+const DEFAULT_SHORTCUTS = indexShortcuts(DEFAULT_BINDING_SNAPSHOT);
 
 export interface ShortcutCatalogEntry {
   readonly context: BindingContext;
@@ -86,10 +87,11 @@ export interface ShortcutCatalogEntry {
 
 /** Includes owner-supported actions without bindings; incompatible bindings are validated separately. */
 export function shortcutCatalog(
-  bindings: BindingMap,
+  bindings: BindingSnapshot,
   language: ShortcutLanguage,
 ): readonly ShortcutCatalogEntry[] {
-  const effective = bindings === DEFAULT_BINDINGS ? DEFAULT_SHORTCUTS : indexShortcuts(bindings);
+  const effective =
+    bindings === DEFAULT_BINDING_SNAPSHOT ? DEFAULT_SHORTCUTS : indexShortcuts(bindings);
   return BINDING_CONTEXTS.flatMap((context) =>
     actionsForBindingMode(context).map((action) => {
       const slot = `${context}:${action}`;
@@ -121,7 +123,16 @@ export interface NativeShortcutEntry {
 }
 
 const NATIVE_KEYS: Partial<Record<BindingContext, readonly string[]>> = {
-  'reader-outline': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>', '<Enter>'],
+  'reader-outline': [
+    '<Down>',
+    '<Up>',
+    '<Left>',
+    '<Right>',
+    '<Tab>',
+    '<S-Tab>',
+    '<Enter>',
+    '<Return>',
+  ],
   'reader-marks': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
   'reader-annotations': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
   'reader-thumbnails': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
@@ -166,16 +177,13 @@ const NATIVE_KEYS: Partial<Record<BindingContext, readonly string[]>> = {
 };
 
 /** Native records are disclosures, not editable BindingMap defaults. */
-export function nativeShortcutCatalog(
-  context: BindingContext | undefined,
-  language: ShortcutLanguage,
-): readonly NativeShortcutEntry[] {
-  return (context ? [context] : BINDING_CONTEXTS).flatMap((owner) => {
+export function nativeShortcutCatalog(language: ShortcutLanguage): readonly NativeShortcutEntry[] {
+  return BINDING_CONTEXTS.flatMap((owner) => {
     const entries: NativeShortcutEntry[] = (NATIVE_KEYS[owner] ?? []).map((key) => ({
       context: owner,
       key,
       label: t(
-        owner === 'reader-outline' && key === '<Enter>'
+        owner === 'reader-outline' && (key === '<Enter>' || key === '<Return>')
           ? 'native.outlineActivate'
           : 'native.navigationEditing',
         language,
@@ -197,7 +205,13 @@ export function nativeShortcutCatalog(
 const NATIVE_TOKENS: Partial<Record<BindingContext, ReadonlySet<string>>> = Object.fromEntries(
   Object.entries(NATIVE_KEYS).map(([context, keys]) => [
     context,
-    new Set(keys.flatMap((key) => bindingSequenceTokens(key) ?? [])),
+    new Set(
+      keys.map((key) => {
+        const tokens = bindingSequenceTokens(key);
+        if (tokens?.length !== 1) throw new Error(`Invalid native key for ${context}: ${key}`);
+        return tokens[0];
+      }),
+    ),
   ]),
 );
 const NATIVE_NAVIGATION_TOKENS = new Set([
@@ -211,22 +225,26 @@ const NATIVE_NAVIGATION_TOKENS = new Set([
   'home',
   'end',
   'enter',
+  'return',
 ]);
 
-function nativeTokenReservation(context: BindingContext, token: string): 'exclusive' | null {
+export function nativeTokenReservation(
+  context: BindingContext,
+  token: KeyToken,
+): 'exclusive' | null {
   const nativeTokens = NATIVE_TOKENS[context];
+  if (!nativeTokens) return null;
+  if (nativeTokens.has(token)) return 'exclusive';
+
   const terminal = token.slice(token.lastIndexOf('+') + 1);
-  if (
-    nativeTokens?.has(token) ||
-    (nativeTokens?.has(terminal) && NATIVE_NAVIGATION_TOKENS.has(terminal))
-  )
-    return 'exclusive';
+  if (nativeTokens.has(terminal) && NATIVE_NAVIGATION_TOKENS.has(terminal)) return 'exclusive';
   if (context === 'picker-input' || context === 'plugins-input') {
-    if ([...token].length === 1 || (token.startsWith('shift+') && [...terminal].length === 1))
+    if (
+      isSingleKeyCharacter(token) ||
+      (token.startsWith('shift+') && isSingleKeyCharacter(terminal)) ||
+      /^ctrl\+(?:alt\+)?(?:shift\+)?[acvxyz]$/i.test(token)
+    )
       return 'exclusive';
-    if (['backspace', 'delete', 'arrowleft', 'arrowright', 'home', 'end'].includes(terminal))
-      return 'exclusive';
-    if (/^ctrl\+(?:alt\+)?(?:shift\+)?[acvxyz]$/i.test(token)) return 'exclusive';
   }
   return null;
 }

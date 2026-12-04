@@ -2,7 +2,7 @@ import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import type { ModuleHost } from '../../core/module-host';
-import type { BindingMap } from '../../core/binding-types';
+import type { BindingSnapshot } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { PluginManagerPanel } from './panel';
 import { PluginManagerRuntime } from './runtime';
@@ -12,7 +12,7 @@ type ExtensionsContext = 'main-normal' | 'reader-normal';
 interface ExtensionsModuleHost {
   readonly window: MainWindow;
   readonly logger: Logger;
-  readonly bindings: () => BindingMap;
+  readonly bindings: () => BindingSnapshot;
   readonly themeRoot: (root: HTMLElement) => Cleanup;
   readonly language: () => KeyGuideLanguage;
 }

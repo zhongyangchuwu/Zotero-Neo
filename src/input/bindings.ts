@@ -1,28 +1,15 @@
 import { isActionId, type ActionId } from '../core/actions';
-import { BINDING_CONTEXTS, type BindingContext, type BindingMap } from '../core/binding-types';
 import {
-  bindingSequenceTokens,
-  canonicalBindingSequence,
-  migrateLegacyKeySequence,
-  serializeBindingTokens,
-} from './key-sequence';
-
-type BindingKey = `${BindingContext}:${string}`;
-
-/** An executable binding occupies a complete sequence, never a namespace. */
-interface ActionBinding {
-  readonly kind: 'action';
-  readonly action: ActionId;
-}
-
-/** A named, non-executing namespace for longer sequences in the same mode. */
-interface PrefixBinding {
-  readonly kind: 'prefix';
-  readonly label: Readonly<{ en: string; 'zh-CN': string }>;
-}
-
-export type Binding = ActionBinding | PrefixBinding;
-type BindingNodes = Readonly<Record<string, Binding>>;
+  BINDING_CONTEXTS,
+  BindingSnapshot,
+  type BindingContext,
+  type BindingEntry,
+  type BindingKey,
+  type BindingMap,
+  type BindingSequence,
+} from '../core/binding-types';
+import { BINDING_SCHEMA_VERSION } from '../core/preferences';
+import { parseBindingSequence, parseLegacyBindingSequence, tokenPrefix } from './key-sequence';
 
 const LEGACY_MODE_ALIASES: Readonly<Record<string, BindingContext>> = {
   normal: 'reader-normal',
@@ -32,7 +19,41 @@ const LEGACY_MODE_ALIASES: Readonly<Record<string, BindingContext>> = {
 
 function canonicalMode(value: string): BindingContext | null {
   if ((BINDING_CONTEXTS as readonly string[]).includes(value)) return value as BindingContext;
-  return LEGACY_MODE_ALIASES[value] ?? null;
+  return Object.hasOwn(LEGACY_MODE_ALIASES, value) ? (LEGACY_MODE_ALIASES[value] ?? null) : null;
+}
+
+function bindingKey(mode: BindingContext, sequence: string): BindingKey {
+  return `${mode}:${sequence}`;
+}
+
+function sequenceInMode(
+  mode: BindingContext,
+  parsed: Pick<BindingSequence, 'sequence' | 'tokens'>,
+): BindingSequence {
+  return { ...parsed, mode, key: bindingKey(mode, parsed.sequence) };
+}
+
+export function parseBindingKey(value: string): BindingSequence | null {
+  const separator = value.indexOf(':');
+  if (separator < 1) return null;
+  const mode = canonicalMode(value.slice(0, separator));
+  if (!mode) return null;
+  const parsed = parseBindingSequence(value.slice(separator + 1));
+  return parsed ? sequenceInMode(mode, parsed) : null;
+}
+
+export function bindingEntry(sequence: BindingSequence, action: ActionId): BindingEntry {
+  return Object.freeze({ ...sequence, action });
+}
+
+export function compileBindings(bindings: BindingMap): BindingSnapshot {
+  const entries = new Map<BindingKey, BindingEntry>();
+  for (const [key, action] of Object.entries(bindings)) {
+    const sequence = parseBindingKey(key);
+    if (!sequence) throw new Error(`Invalid authored binding: ${key}`);
+    entries.set(sequence.key, bindingEntry(sequence, action));
+  }
+  return new BindingSnapshot([...entries.values()]);
 }
 
 export const DEFAULT_BINDINGS = {
@@ -309,6 +330,9 @@ export const DEFAULT_BINDINGS = {
   'plugins-list:L': 'pluginsGitLog',
 } as const satisfies BindingMap;
 
+export const DEFAULT_BINDING_SNAPSHOT = compileBindings(DEFAULT_BINDINGS);
+const defaultActions = DEFAULT_BINDING_SNAPSHOT.bindings;
+
 const PREFIX_LABELS = {
   commands: { en: 'Commands', 'zh-CN': '命令' },
   add: { en: 'Add', 'zh-CN': '添加' },
@@ -329,8 +353,8 @@ const PREFIX_LABELS = {
   next: { en: 'Next target', 'zh-CN': '下一个目标' },
 } as const;
 
-function prefix(label: keyof typeof PREFIX_LABELS): PrefixBinding {
-  return { kind: 'prefix', label: PREFIX_LABELS[label] };
+function prefix(label: keyof typeof PREFIX_LABELS) {
+  return { kind: 'prefix', label: PREFIX_LABELS[label] } as const;
 }
 
 /** Explicit, non-executing namespaces; keys include their owning mode. */
@@ -383,67 +407,11 @@ export const DEFAULT_PREFIX_BINDINGS = {
   'reader-annotations:<Space>r': prefix('reader'),
   'reader-thumbnails:<Space>': prefix('commands'),
   'reader-thumbnails:<Space>r': prefix('reader'),
-} as const satisfies Readonly<Record<BindingKey, PrefixBinding>>;
+} as const satisfies Partial<
+  Record<BindingKey, { readonly label: Readonly<Record<'en' | 'zh-CN', string>> }>
+>;
 
-/**
- * Projects the legacy action-only map into explicit nodes without changing
- * preference serialization or dispatch. Ambiguous action prefixes cannot be
- * represented as action leaves; Guide prefers the namespace in that case while
- * the legacy matcher retains its exact-action timeout.
- */
-export function bindingNodesFromActions(
-  bindings: BindingMap,
-  collision: 'reject' | 'prefer-prefix' = 'reject',
-): BindingNodes {
-  const nodes: Record<string, Binding> = {};
-  const strictPrefixes = new Set<string>();
-  for (const [key, action] of Object.entries(bindings)) {
-    const parsed = parseBindingKey(key);
-    if (!parsed) continue;
-    const tokens = bindingSequenceTokens(parsed.sequence);
-    if (!tokens) continue;
-    for (let length = 1; length < tokens.length; length += 1) {
-      strictPrefixes.add(`${parsed.mode}:${serializeBindingTokens(tokens.slice(0, length))}`);
-    }
-    nodes[key] = { kind: 'action', action };
-  }
-
-  if (collision === 'reject') {
-    for (const key of Object.keys(nodes)) {
-      if (strictPrefixes.has(key)) throw new Error(`Action binding cannot be a prefix: ${key}`);
-    }
-  }
-  for (const key of strictPrefixes) {
-    const builtIn = DEFAULT_PREFIX_BINDINGS[key as keyof typeof DEFAULT_PREFIX_BINDINGS];
-    if (builtIn) {
-      nodes[key] = builtIn;
-    } else {
-      const sequence = key.slice(key.indexOf(':') + 1);
-      nodes[key] = {
-        kind: 'prefix',
-        label: { en: `Prefix ${sequence}`, 'zh-CN': `前缀 ${sequence}` },
-      };
-    }
-  }
-  return Object.freeze(nodes);
-}
-
-interface ParsedBindingKey {
-  mode: BindingContext;
-  sequence: string;
-}
-
-export function parseBindingKey(value: string): ParsedBindingKey | null {
-  const separator = value.indexOf(':');
-  if (separator < 1) return null;
-  const mode = canonicalMode(value.slice(0, separator));
-  const sequence = value.slice(separator + 1);
-  if (!mode || !sequence || canonicalBindingSequence(sequence) === null) return null;
-  return { mode, sequence };
-}
-
-type BindingOverride = ActionId | null;
-type BindingOverrides = Readonly<Record<string, BindingOverride>>;
+type Overrides = Map<BindingKey, BindingEntry | null>;
 
 const LEGACY_ACTION_ALIASES: Readonly<Record<string, ActionId>> = {
   mainFuzzyAll: 'findAllItems',
@@ -460,41 +428,42 @@ const LEGACY_ACTION_ALIASES: Readonly<Record<string, ActionId>> = {
   historyForward: 'navigateForward',
 };
 
-function canonicalAction(value: unknown): ActionId | null {
-  if (isActionId(value)) return value;
-  return typeof value === 'string' ? (LEGACY_ACTION_ALIASES[value] ?? null) : null;
+function canonicalAction(value: unknown): ActionId | null | undefined {
+  if (value === null || isActionId(value)) return value;
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_ACTION_ALIASES, value))
+    return LEGACY_ACTION_ALIASES[value];
+  return undefined;
 }
 
-function parseBindingEntries(raw: unknown): [string, unknown][] {
-  if (typeof raw !== 'string' || raw === '') return [];
-  let parsed: unknown;
+function bindingRecord(raw: string): Record<string, unknown> | null {
+  if (raw === '') return null;
   try {
-    parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
-    return [];
+    return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-  return Object.entries(parsed);
 }
 
-export function parseBindingOverrides(raw: unknown): Record<string, BindingOverride> {
-  const result: Record<string, BindingOverride> = {};
-  for (const [key, action] of parseBindingEntries(raw)) {
-    const binding = parseBindingKey(key);
-    const normalized = action === null ? null : canonicalAction(action);
-    const sequence = binding ? canonicalBindingSequence(binding.sequence) : null;
-    if (!binding || !sequence || (action !== null && !normalized)) continue;
-    result[`${binding.mode}:${sequence}`] = normalized;
+function currentOverrides(raw: string): Overrides {
+  const overrides: Overrides = new Map();
+  const source = bindingRecord(raw);
+  if (!source) return overrides;
+  for (const [key, value] of Object.entries(source)) {
+    const sequence = parseBindingKey(key);
+    const action = canonicalAction(value);
+    if (sequence && action !== undefined)
+      overrides.set(sequence.key, action === null ? null : bindingEntry(sequence, action));
   }
-  return result;
+  return overrides;
 }
 
-export function parseCustomBindings(raw: unknown): Record<string, ActionId> {
-  const result: Record<string, ActionId> = {};
-  for (const [key, action] of Object.entries(parseBindingOverrides(raw))) {
-    if (action !== null) result[key] = action;
-  }
-  return result;
+export function parseBindingOverrides(
+  raw: string,
+): Readonly<Partial<Record<BindingKey, ActionId | null>>> {
+  return Object.fromEntries(actionRows(currentOverrides(raw)));
 }
 
 const RETIRED_DEFAULT_BINDINGS = {
@@ -532,279 +501,142 @@ const RETIRED_DEFAULT_BINDINGS = {
   'main-normal:ctrl+u': 'mainRestoreTrashedItems',
 } as const;
 
-const REMOVED_ACTIONS: Readonly<Record<string, true>> = {
-  mainFocusSearch: true,
-  mainAdvancedSearch: true,
-  yankParagraph: true,
-};
-
-function stringifyBindingOverrides(overrides: BindingOverrides): string {
-  const sorted = Object.fromEntries(
-    Object.entries(overrides).sort(([left], [right]) => left.localeCompare(right)),
-  );
-  return Object.keys(sorted).length ? JSON.stringify(sorted) : '';
+function actionRows(overrides: Overrides): [BindingKey, ActionId | null][] {
+  return Array.from(overrides, ([key, entry]) => [key, entry?.action ?? null]);
 }
 
-/** Preserve explicit old character-motion unbindings when adding their H/L fallback defaults. */
-export function migrateTokenSelectionOverrides(raw: string): string {
-  let overrides: Record<string, unknown>;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return raw;
-    overrides = parsed as Record<string, unknown>;
-  } catch {
-    return raw;
-  }
-  const canonical = new Map(
-    Object.entries(overrides).map(([key, value]) => {
-      const binding = parseBindingKey(key);
-      const sequence = binding && canonicalBindingSequence(binding.sequence);
-      return [binding && sequence ? `${binding.mode}:${sequence}` : key, value];
-    }),
-  );
+function stringifyOverrides(rows: [BindingKey, ActionId | null][]): string {
+  return rows.length
+    ? JSON.stringify(Object.fromEntries(rows.sort(([left], [right]) => left.localeCompare(right))))
+    : '';
+}
+
+/** Move inherited-default tombstones without overwriting explicit destinations. */
+function moveNulls(
+  overrides: Overrides,
+  moves: Iterable<readonly [BindingKey, BindingKey]>,
+): boolean {
   let changed = false;
-  for (const key of ['h', 'l']) {
-    const fallback = `reader-select:${key.toUpperCase()}`;
-    if (canonical.get(`reader-select:${key}`) === null && !canonical.has(fallback)) {
-      overrides[fallback] = null;
-      changed = true;
-    }
+  for (const [oldKey, newKey] of moves) {
+    if (overrides.get(oldKey) !== null) continue;
+    overrides.delete(oldKey);
+    if (!overrides.has(newKey)) overrides.set(newKey, null);
+    changed = true;
   }
-  return changed ? JSON.stringify(overrides) : raw;
+  return changed;
 }
 
-/** Converts the legacy full binding table into compact overrides without inferring deletions. */
-export function migrateLegacyBindingOverrides(raw: unknown): string {
-  const overrides: Record<string, ActionId> = {};
-  for (const [key, action] of parseBindingEntries(raw)) {
-    const binding = parseBindingKey(key);
-    const normalized = canonicalAction(action);
-    if (!binding || REMOVED_ACTIONS[String(action)] || !normalized) continue;
-    const canonicalKey = `${binding.mode}:${binding.sequence}`;
-    const retiredDefault =
-      RETIRED_DEFAULT_BINDINGS[canonicalKey as keyof typeof RETIRED_DEFAULT_BINDINGS];
-    if (
-      retiredDefault === normalized ||
-      (action === 'mainReturnContext' && retiredDefault === action)
-    )
-      continue;
+const SEMANTIC_LEADER_MOVES = [
+  ['reader-normal:<Space>ft', 'reader-normal:<Space>,'],
+  ['main-normal:<Space>ft', 'main-normal:<Space>,'],
+  ['reader-normal:<Space>td', 'reader-normal:<Space>q'],
+  ['main-normal:<Space>td', 'main-normal:<Space>q'],
+  ['main-normal:<Space>fT', 'main-normal:<Space>tf'],
+] as const;
 
-    const migratedSequence = migrateLegacyKeySequence(binding.sequence);
-    const currentKey = migratedSequence ? `${binding.mode}:${migratedSequence}` : canonicalKey;
-    if (DEFAULT_BINDINGS[currentKey as keyof typeof DEFAULT_BINDINGS] !== normalized)
-      overrides[canonicalKey] = normalized;
+const MAIN_DIRECT_KEYS = [
+  'ff',
+  'fc',
+  ',',
+  'ta',
+  'tr',
+  'tf',
+  'tc',
+  'q',
+  'fn',
+  'pp',
+  'e',
+  'yy',
+  'o',
+  'wh',
+  'wl',
+  'ww',
+] as const;
+const MAIN_LEADER_KEYS = [
+  'ff',
+  'fq',
+  'fa',
+  'fc',
+  ',',
+  'ta',
+  'tr',
+  'ca',
+  'cr',
+  'tf',
+  'tc',
+  'q',
+  'fn',
+  'pp',
+  'yy',
+] as const;
+const READER_SHORTCUT_MOVES = [
+  ['reader-normal:<Space>e', 'reader-normal:<Space>ro'],
+  ['reader-normal:<Space>m', 'reader-normal:<Space>rm'],
+  ['reader-normal:[', 'reader-normal:[a'],
+  ['reader-normal:]', 'reader-normal:]a'],
+] as const;
+
+/** Schema 14 released Main Space for Selection. Keep custom chords at their direct sequence. */
+function releaseMainSpace(overrides: Overrides): void {
+  const prefix = 'main-normal:<Space>';
+  for (const [key, entry] of [...overrides]) {
+    if (!key.startsWith(prefix)) continue;
+    overrides.delete(key);
+    const sequence = key.slice(prefix.length);
+    const next = bindingKey('main-normal', sequence);
+    if (!sequence || overrides.has(next)) continue;
+    overrides.set(
+      next,
+      entry
+        ? bindingEntry(
+            { key: next, mode: entry.mode, sequence, tokens: Object.freeze(entry.tokens.slice(1)) },
+            entry.action,
+          )
+        : null,
+    );
   }
-  return stringifyBindingOverrides(overrides);
 }
 
-/** Canonicalizes schema-7 compact overrides while preserving explicit unbindings. */
-export function migrateBindingModeOverrides(raw: unknown): string {
-  return stringifyBindingOverrides(parseBindingOverrides(raw));
-}
+const selectionSlots = DEFAULT_BINDING_SNAPSHOT.entries.filter(
+  ({ key }) => key === 'main-normal:s' || key === 'main-select:s',
+);
+const selectionCommands = DEFAULT_BINDING_SNAPSHOT.entries.filter(
+  ({ key }) => key === 'main-normal:<Space>ss' || key === 'main-normal:<Space>sc',
+);
 
-/**
- * Migrates the 0.1.0 Reader yank-key freeze without losing explicit unbindings.
- *
- * Schema 9 stored compact overrides, so the old default yy binding itself is normally absent.
- * A persisted null at reader-normal:yy therefore means the user explicitly unbound the old
- * comment-yank default and must follow that action to its new Y default. Custom yy actions remain
- * untouched. Select yy no longer has a default, so its obsolete null can simply be dropped.
- */
-export function migrateFrozenKeymapOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-  const oldCommentYank = 'reader-normal:yy';
-  const newCommentYank = 'reader-normal:Y';
-  if (overrides[oldCommentYank] === null) {
-    delete overrides[oldCommentYank];
-    if (!(newCommentYank in overrides)) overrides[newCommentYank] = null;
-  }
-  if (overrides['reader-select:yy'] === null) delete overrides['reader-select:yy'];
-  return stringifyBindingOverrides(overrides);
-}
-
-/**
- * Migrates the final 0.1.0 semantic leader re-freeze.
- *
- * Schema 10 compact overrides may contain null tombstones for defaults that moved. Carry those
- * explicit unbindings to the new semantic key instead of silently re-enabling the action.
- */
-export function migrateSemanticKeymapOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-  const moveNull = (oldKey: string, newKey: string): void => {
-    if (overrides[oldKey] !== null) return;
-    delete overrides[oldKey];
-    if (!(newKey in overrides)) overrides[newKey] = null;
-  };
-
-  moveNull('reader-normal:<Space>ft', 'reader-normal:<Space>,');
-  moveNull('main-normal:<Space>ft', 'main-normal:<Space>,');
-  moveNull('reader-normal:<Space>td', 'reader-normal:<Space>q');
-  moveNull('main-normal:<Space>td', 'main-normal:<Space>q');
-  moveNull('main-normal:<Space>fT', 'main-normal:<Space>tf');
-
-  return stringifyBindingOverrides(overrides);
-}
-
-/**
- * Migrates Main semantic defaults away from the Space leader for v0.2.
- *
- * Compact overrides normally omit defaults. Explicit null tombstones must follow
- * a moved default so an intentionally disabled command is not silently
- * re-enabled at its new direct prefix. Custom old Space-prefixed bindings are
- * preserved as custom bindings.
- */
-export function migrateMainDirectPrefixOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-  const moveNull = (oldKey: string, newKey: string): void => {
-    if (overrides[oldKey] !== null) return;
-    delete overrides[oldKey];
-    if (!(newKey in overrides)) overrides[newKey] = null;
-  };
-
-  for (const [oldKey, newKey] of [
-    ['main-normal:<Space>ff', 'main-normal:ff'],
-    ['main-normal:<Space>fc', 'main-normal:fc'],
-    ['main-normal:<Space>,', 'main-normal:,'],
-    ['main-normal:<Space>ta', 'main-normal:ta'],
-    ['main-normal:<Space>tr', 'main-normal:tr'],
-    ['main-normal:<Space>tf', 'main-normal:tf'],
-    ['main-normal:<Space>tc', 'main-normal:tc'],
-    ['main-normal:<Space>q', 'main-normal:q'],
-    ['main-normal:<Space>fn', 'main-normal:fn'],
-    ['main-normal:<Space>pp', 'main-normal:pp'],
-    ['main-normal:<Space>e', 'main-normal:e'],
-    ['main-normal:<Space>yy', 'main-normal:yy'],
-    ['main-normal:<Space>o', 'main-normal:o'],
-    ['main-normal:<Space>wh', 'main-normal:wh'],
-    ['main-normal:<Space>wl', 'main-normal:wl'],
-    ['main-normal:<Space>ww', 'main-normal:ww'],
-  ] as const) {
-    moveNull(oldKey, newKey);
-  }
-
-  return stringifyBindingOverrides(overrides);
-}
-
-/**
- * Releases Main Space completely for the v0.2 Selection toggle.
- *
- * Schema 13 may still contain custom Main <Space>... overrides preserved by the
- * direct-prefix migration. Move them to the equivalent direct sequence so the
- * exact <Space> selection action never acquires an 800 ms exact/prefix delay.
- * If an explicit direct override already exists, it wins and the stale
- * Space-prefixed override is dropped.
- */
-export function migrateMainSpaceSelectionOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-
-  for (const [key, action] of Object.entries({ ...overrides })) {
-    const binding = parseBindingKey(key);
-    if (binding?.mode !== 'main-normal') continue;
-
-    const tokens = bindingSequenceTokens(binding.sequence);
-    if (!tokens || tokens[0] !== ' ') continue;
-
-    // Main's exact Space is a new reserved semantic key in schema 14. Any
-    // historical exact override (including an explicit unbinding) must not
-    // shadow the Selection toggle after upgrade.
-    if (tokens.length === 1) {
-      delete overrides[key];
-      continue;
-    }
-
-    const directSequence = serializeBindingTokens(tokens.slice(1));
-    if (!directSequence) continue;
-    const directKey = `main-normal:${directSequence}`;
-
-    delete overrides[key];
-    if (!(directKey in overrides)) overrides[directKey] = action;
-  }
-
-  return stringifyBindingOverrides(overrides);
-}
-
-/**
- * Restores one Space-led command namespace across Main and Reader.
- *
- * Schema 14 used exact Main Space for Selection and direct Main semantic
- * prefixes. Schema 15 moves Selection/Visual commit to s and moves only
- * explicit default tombstones back to the Space-led defaults. Deliberate custom
- * direct bindings remain direct custom bindings.
- */
-export function migrateUnifiedSpaceLeaderOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-  const move = (oldKey: string, newKey: string, onlyNull = false): void => {
-    if (!(oldKey in overrides)) return;
-    const action = overrides[oldKey];
-    if (onlyNull && action !== null) return;
-    delete overrides[oldKey];
-    if (!(newKey in overrides)) overrides[newKey] = action;
-  };
-
-  for (const [oldKey, newKey] of [
-    ['main-normal:ff', 'main-normal:<Space>ff'],
-    ['main-normal:fq', 'main-normal:<Space>fq'],
-    ['main-normal:fa', 'main-normal:<Space>fa'],
-    ['main-normal:fc', 'main-normal:<Space>fc'],
-    ['main-normal:,', 'main-normal:<Space>,'],
-    ['main-normal:ta', 'main-normal:<Space>ta'],
-    ['main-normal:tr', 'main-normal:<Space>tr'],
-    ['main-normal:ca', 'main-normal:<Space>ca'],
-    ['main-normal:cr', 'main-normal:<Space>cr'],
-    ['main-normal:tf', 'main-normal:<Space>tf'],
-    ['main-normal:tc', 'main-normal:<Space>tc'],
-    ['main-normal:q', 'main-normal:<Space>q'],
-    ['main-normal:fn', 'main-normal:<Space>fn'],
-    ['main-normal:pp', 'main-normal:<Space>pp'],
-    ['main-normal:yy', 'main-normal:<Space>yy'],
-  ] as const) {
-    move(oldKey, newKey, true);
-  }
-
-  // Exact Space used to be the reserved persistent-set operation, so any
-  // explicit override belongs with that semantic slot rather than with the new
-  // leader root.
-  move('main-normal:<Space>', 'main-normal:s');
-  move('main-select:<Space>', 'main-select:s');
-
-  return stringifyBindingOverrides(overrides);
-}
-
-/** Preserves schema-15 custom dispatch timing around new Main Selection commands. */
-export function migrateMainSelectionCommandOverrides(raw: unknown): string {
-  const overrides = parseBindingOverrides(raw);
-  const newDefaults = ['main-normal:<Space>ss', 'main-normal:<Space>sc'] as const;
-  const strictPrefix = (left: readonly string[], right: readonly string[]): boolean =>
-    left.length < right.length && left.every((token, index) => token === right[index]);
-
-  for (const defaultKey of newDefaults) {
-    if (defaultKey in overrides) continue;
-    const defaultBinding = parseBindingKey(defaultKey);
-    const defaultTokens = defaultBinding ? bindingSequenceTokens(defaultBinding.sequence) : null;
-    if (!defaultBinding || !defaultTokens) continue;
-
-    const conflicts = Object.entries(overrides).some(([key, action]) => {
-      if (action === null) return false;
-      const binding = parseBindingKey(key);
-      const tokens = binding ? bindingSequenceTokens(binding.sequence) : null;
-      if (binding?.mode !== defaultBinding.mode || !tokens) return false;
-      return strictPrefix(tokens, defaultTokens) || strictPrefix(defaultTokens, tokens);
-    });
-    if (conflicts) overrides[defaultKey] = null;
-  }
-
-  return stringifyBindingOverrides(overrides);
-}
-
-/** Deletes inactive Reader Insert overrides, including explicit unbindings. */
-export function migrateRetiredReaderInsertOverrides(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const entries = parseBindingEntries(raw);
-  const retained = entries.filter(
-    ([key]) => !key.startsWith('reader-insert:') && !key.startsWith('insert:'),
+/** Schema 15 moved Selection's exact Space override to s and restored the leader. */
+function restoreMainLeader(overrides: Overrides): void {
+  moveNulls(
+    overrides,
+    MAIN_LEADER_KEYS.map((key) => [`main-normal:${key}`, `main-normal:<Space>${key}`] as const),
   );
-  if (retained.length === entries.length) return raw;
-  return retained.length ? JSON.stringify(Object.fromEntries(retained)) : '';
+  for (const slot of selectionSlots) {
+    const old = bindingKey(slot.mode, '<Space>');
+    const entry = overrides.get(old);
+    if (entry === undefined) continue;
+    overrides.delete(old);
+    if (!overrides.has(slot.key))
+      overrides.set(slot.key, entry ? bindingEntry(slot, entry.action) : null);
+  }
+}
+
+/** Keep schema-15 custom chords from acquiring a new timing conflict. */
+function protectSelectionCommands(overrides: Overrides): void {
+  for (const command of selectionCommands) {
+    if (overrides.has(command.key)) continue;
+    for (const entry of overrides.values()) {
+      if (entry?.mode !== command.mode) continue;
+      const tokens = entry.tokens;
+      const conflicts =
+        tokens.length < command.tokens.length
+          ? tokenPrefix(tokens, command.tokens)
+          : tokens.length > command.tokens.length && tokenPrefix(command.tokens, tokens);
+      if (conflicts) {
+        overrides.set(command.key, null);
+        break;
+      }
+    }
+  }
 }
 
 const RETIRED_SHORTCUT_ACTIONS = new Map<string, ActionId | null>([
@@ -817,121 +649,160 @@ const RETIRED_SHORTCUT_ACTIONS = new Map<string, ActionId | null>([
   ['toggleBodySelection', null],
 ]);
 
-/** Translate or remove persisted retired IDs before earlier schema steps parse ActionIds. */
-export function migrateRetiredShortcutActions(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const entries = parseBindingEntries(raw);
-  if (
-    !entries.some(
-      ([, action]) => typeof action === 'string' && RETIRED_SHORTCUT_ACTIONS.has(action),
-    )
-  )
-    return raw;
-  return JSON.stringify(
-    Object.fromEntries(
-      entries.flatMap(([key, action]) => {
-        const replacement =
-          typeof action === 'string' ? RETIRED_SHORTCUT_ACTIONS.get(action) : undefined;
-        return replacement === null ? [] : [[key, replacement ?? action]];
-      }),
-    ),
-  );
-}
-
-/** Relocates only inherited-default tombstones; explicit destinations always win. */
-export function migrateShortcutSystemOverrides(raw: unknown): string {
-  const renamed = migrateRetiredShortcutActions(raw);
-  const overrides = parseBindingOverrides(renamed);
-  let changed = false;
-  for (const [oldKey, newKey] of [
-    ['reader-normal:<Space>e', 'reader-normal:<Space>ro'],
-    ['reader-normal:<Space>m', 'reader-normal:<Space>rm'],
-    ['reader-normal:[', 'reader-normal:[a'],
-    ['reader-normal:]', 'reader-normal:]a'],
-  ] as const) {
-    if (overrides[oldKey] !== null) continue;
-    changed = true;
-    delete overrides[oldKey];
-    if (!(newKey in overrides)) overrides[newKey] = null;
-  }
-  return changed ? stringifyBindingOverrides(overrides) : renamed;
-}
-
-/** Canonicalizes token boundaries so persisted multi-key sequences are unambiguous. */
-export function migrateKeySequenceOverrides(raw: unknown): string {
-  const overrides: Record<string, BindingOverride> = {};
-  for (const [key, action] of parseBindingEntries(raw)) {
+function rewriteBindings(version: number, raw: string, portable: boolean): string | null {
+  if (raw === '') return '';
+  const source = bindingRecord(raw);
+  // Preferences before schema 16 always scrubbed invalid rows; later steps preserve untouched bytes.
+  if (!source) return portable ? null : version < 16 ? '' : raw;
+  const parseSequence = version < 13 ? parseLegacyBindingSequence : parseBindingSequence;
+  const overrides: Overrides = new Map();
+  // The late H/L migration historically checks destination *presence*, including unknown values.
+  const selectionRows =
+    !portable && version >= 16 && version < 20 ? new Map<BindingKey, unknown>() : null;
+  const seen = portable ? new Set<BindingKey>() : null;
+  let rawChanged = false;
+  let insertRemoved = false;
+  for (const [key, value] of Object.entries(source)) {
     const separator = key.indexOf(':');
-    if (separator < 1) continue;
-    const mode = canonicalMode(key.slice(0, separator));
-    const sequence = migrateLegacyKeySequence(key.slice(separator + 1));
-    const normalized = action === null ? null : canonicalAction(action);
-    if (!mode || !sequence || (action !== null && !normalized)) continue;
-    overrides[`${mode}:${sequence}`] = normalized;
+    const rawMode = separator < 1 ? '' : key.slice(0, separator);
+    const inactive = version < 17 && (rawMode === 'insert' || rawMode === 'reader-insert');
+    const mode = inactive ? 'reader-normal' : canonicalMode(rawMode);
+    const rawSequence = key.slice(separator + 1);
+    const needsSequence =
+      portable || version < 18 || (selectionRows !== null && mode === 'reader-select');
+    const parsed = mode && needsSequence ? parseSequence(rawSequence) : null;
+    const binding = mode && parsed ? sequenceInMode(mode, parsed) : null;
+    const translated = typeof value === 'string' ? RETIRED_SHORTCUT_ACTIONS.get(value) : undefined;
+    const retired = translated === undefined ? value : translated;
+    const discarded = translated === null;
+    // The original full table excluded then-native advanced search, still a current action.
+    const discardedFullTable =
+      version < 7 &&
+      (value === 'mainAdvancedSearch' ||
+        (portable && (value === 'mainFocusSearch' || value === 'yankParagraph')));
+    const action = canonicalAction(retired);
+
+    if (portable && (!binding || (action === undefined && !discardedFullTable))) return null;
+    if (inactive || discarded) {
+      delete source[key];
+      rawChanged = true;
+      insertRemoved ||= inactive && !discarded;
+      continue;
+    }
+    if (retired !== value) {
+      source[key] = retired;
+      rawChanged = true;
+    }
+    if (!binding || discardedFullTable) continue;
+    if (seen?.has(binding.key)) return null;
+    seen?.add(binding.key);
+    if (binding.mode === 'reader-select') selectionRows?.set(binding.key, retired);
+    if (action === undefined) continue;
+    if (version < 7) {
+      const exactKey = bindingKey(binding.mode, rawSequence);
+      const retiredDefault =
+        RETIRED_DEFAULT_BINDINGS[exactKey as keyof typeof RETIRED_DEFAULT_BINDINGS];
+      if (
+        action === null ||
+        retiredDefault === action ||
+        (value === 'mainReturnContext' && retiredDefault === value) ||
+        defaultActions[binding.key] === action
+      )
+        continue;
+    }
+    overrides.set(binding.key, action === null ? null : bindingEntry(binding, action));
   }
-  return stringifyBindingOverrides(overrides);
+
+  if (version < 10) {
+    moveNulls(overrides, [['reader-normal:yy', 'reader-normal:Y']]);
+    if (overrides.get('reader-select:yy') === null) overrides.delete('reader-select:yy');
+  }
+  if (version < 11) moveNulls(overrides, SEMANTIC_LEADER_MOVES);
+  if (version < 12) {
+    moveNulls(
+      overrides,
+      MAIN_DIRECT_KEYS.map((key) => [`main-normal:<Space>${key}`, `main-normal:${key}`] as const),
+    );
+  }
+  if (version < 14) releaseMainSpace(overrides);
+  if (version < 15) restoreMainLeader(overrides);
+  if (version < 16) protectSelectionCommands(overrides);
+  const shortcutChanged = version < 18 && moveNulls(overrides, READER_SHORTCUT_MOVES);
+  const canonical = version < 16 || shortcutChanged;
+  if (version < 20) {
+    const rows = (!canonical && selectionRows) || overrides;
+    for (const [key, fallback] of [
+      ['reader-select:h', 'reader-select:H'],
+      ['reader-select:l', 'reader-select:L'],
+    ] as const) {
+      if (rows.get(key) !== null || rows.has(fallback)) continue;
+      overrides.set(fallback, null);
+      source[fallback] = null;
+      rawChanged = true;
+    }
+  }
+  if (canonical) return stringifyOverrides(actionRows(overrides));
+  if (portable) {
+    return insertRemoved && !overrides.size
+      ? ''
+      : JSON.stringify(Object.fromEntries(actionRows(overrides)));
+  }
+  if (rawChanged)
+    return insertRemoved && Object.keys(source).length === 0 ? '' : JSON.stringify(source);
+  return raw;
 }
 
-export function encodeBindingOverrides(bindings: BindingMap): string {
-  const canonical: Record<string, ActionId> = {};
-  for (const [key, action] of Object.entries(bindings)) {
-    const binding = parseBindingKey(key);
-    const sequence = binding ? canonicalBindingSequence(binding.sequence) : null;
-    if (!binding || !sequence) continue;
-    canonical[`${binding.mode}:${sequence}`] = action;
-  }
+export function migrateBindingOverrides(version: number, raw: string): string {
+  return version >= BINDING_SCHEMA_VERSION ? raw : rewriteBindings(version, raw, false)!;
+}
 
-  const overrides: Record<string, BindingOverride> = {};
-  const keys = new Set([...Object.keys(DEFAULT_BINDINGS), ...Object.keys(canonical)]);
-  for (const key of keys) {
-    const action = canonical[key];
-    const defaultAction: ActionId | undefined =
-      DEFAULT_BINDINGS[key as keyof typeof DEFAULT_BINDINGS];
-    if (action === undefined) {
-      if (defaultAction !== undefined) overrides[key] = null;
-    } else if (action !== defaultAction) overrides[key] = action;
+/** Validate every source row before historical migration can discard known retired rows. */
+export function preparePortableBindingOverrides(version: number, raw: string): string | null {
+  return rewriteBindings(version, raw, true);
+}
+
+export function encodeBindingOverrides(bindings: BindingSnapshot): string {
+  if (bindings === DEFAULT_BINDING_SNAPSHOT) return '';
+  const rows: [BindingKey, ActionId | null][] = [];
+  for (const { key, action } of bindings.entries) {
+    if (defaultActions[key] !== action) rows.push([key, action]);
   }
-  return stringifyBindingOverrides(overrides);
+  const lookup = bindings.bindings;
+  for (const { key } of DEFAULT_BINDING_SNAPSHOT.entries) {
+    if (lookup[key] === undefined) rows.push([key, null]);
+  }
+  return stringifyOverrides(rows);
 }
 
 // Preferences are serialized; retain only the latest value, not an edit history.
-let lastSerializedBindings: string | undefined;
-let lastResolvedBindings: BindingMap | undefined;
-const MODE_BINDINGS = new WeakMap<BindingMap, Map<BindingContext, BindingMap>>();
+let lastSerializedBindings = '';
+let lastResolvedBindings = DEFAULT_BINDING_SNAPSHOT;
+const MODE_BINDINGS = new WeakMap<BindingSnapshot, Map<BindingContext, BindingSnapshot>>();
 
-export function resolveBindings(raw: unknown): BindingMap {
-  if (typeof raw === 'string' && raw === lastSerializedBindings && lastResolvedBindings) {
-    return lastResolvedBindings;
+export function resolveBindings(raw: string): BindingSnapshot {
+  if (raw === lastSerializedBindings) return lastResolvedBindings;
+  const overrides = currentOverrides(raw);
+  let resolved = DEFAULT_BINDING_SNAPSHOT;
+  if (overrides.size) {
+    const entries: BindingEntry[] = [];
+    for (const entry of DEFAULT_BINDING_SNAPSHOT.entries) {
+      const override = overrides.get(entry.key);
+      if (override !== null) entries.push(override ?? entry);
+      overrides.delete(entry.key);
+    }
+    for (const entry of overrides.values()) if (entry) entries.push(entry);
+    resolved = new BindingSnapshot(entries);
   }
-  const bindings: Record<string, ActionId> = { ...DEFAULT_BINDINGS };
-  for (const [key, action] of Object.entries(parseBindingOverrides(raw))) {
-    if (action === null) delete bindings[key];
-    else bindings[key] = action;
-  }
-  const resolved = Object.freeze(bindings);
-  if (typeof raw === 'string') {
-    lastSerializedBindings = raw;
-    lastResolvedBindings = resolved;
-  }
-  return resolved;
+  lastSerializedBindings = raw;
+  return (lastResolvedBindings = resolved);
 }
 
-/** Projects one explicit mode; mutable editor drafts are never cached. */
-export function bindingsForMode(bindings: BindingMap, mode: BindingContext): BindingMap {
-  const cacheable = Object.isFrozen(bindings);
-  let modes = cacheable ? MODE_BINDINGS.get(bindings) : undefined;
-  const cached = modes?.get(mode);
+export function bindingsForMode(bindings: BindingSnapshot, mode: BindingContext): BindingSnapshot {
+  let modes = MODE_BINDINGS.get(bindings);
+  if (!modes) MODE_BINDINGS.set(bindings, (modes = new Map()));
+  const cached = modes.get(mode);
   if (cached) return cached;
-  const result: Record<string, ActionId> = {};
-  for (const [key, action] of Object.entries(bindings)) {
-    const binding = parseBindingKey(key);
-    const sequence = binding ? canonicalBindingSequence(binding.sequence) : null;
-    if (binding?.mode === mode && sequence) result[`${mode}:${sequence}`] = action;
-  }
-  const projected = Object.freeze(result);
-  if (cacheable) {
-    if (!modes) MODE_BINDINGS.set(bindings, (modes = new Map()));
-    modes.set(mode, projected);
-  }
+  const projected = new BindingSnapshot(bindings.entries.filter((entry) => entry.mode === mode));
+  modes.set(mode, projected);
   return projected;
 }
