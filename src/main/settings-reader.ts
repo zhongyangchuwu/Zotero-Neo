@@ -11,20 +11,25 @@ import {
   readerMarksPersist,
   readerModeEnabled,
   readerScrollConfig,
+  type PreferencePresenceReader,
 } from '../core/preferences';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
 import type { ReaderPageCommand, ReaderPageModel } from './settings-reader-model';
 
 /** Owns Reader preferences for one open Settings page. */
 export class SettingsReader {
-  readonly #preferences: PreferenceStore;
+  readonly #preferences: PreferenceStore & PreferencePresenceReader;
   readonly #language: SettingsLanguage;
   readonly #changed: () => void;
   readonly #cleanups: Array<() => void> = [];
   #disposed = false;
   #status = '';
 
-  constructor(preferences: PreferenceStore, language: SettingsLanguage, changed: () => void) {
+  constructor(
+    preferences: PreferenceStore & PreferencePresenceReader,
+    language: SettingsLanguage,
+    changed: () => void,
+  ) {
     this.#preferences = preferences;
     this.#language = language;
     this.#changed = changed;
@@ -37,12 +42,13 @@ export class SettingsReader {
       ...Object.values(READER_SCROLL_NUMBER_SPECS).map((spec) => spec.key),
     ];
     for (const key of keys) {
-      const cleanup = preferences.observe?.(key, () => {
-        if (this.#disposed) return;
-        this.#status = '';
-        this.#changed();
-      });
-      if (cleanup) this.#cleanups.push(cleanup);
+      this.#cleanups.push(
+        preferences.observe(key, () => {
+          if (this.#disposed) return;
+          this.#status = '';
+          this.#changed();
+        }),
+      );
     }
   }
 

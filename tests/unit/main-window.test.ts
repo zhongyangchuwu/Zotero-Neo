@@ -9,6 +9,7 @@ import type {
 } from '../../src/core/contracts';
 import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
 import { BUILTIN_MODULES } from '../../src/modules';
+import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
 import { LANGUAGE_PREFERENCE_KEY } from '../../src/core/preferences';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
@@ -42,6 +43,7 @@ import {
   resetNativeHosts,
   setDeferredSettings,
 } from './native-settings-host';
+import { appliedModuleFlags } from '../fixtures/module-flags';
 
 vi.mock('../../src/platform/native-ui', async () => import('./native-settings-host'));
 beforeEach(() => resetNativeHosts());
@@ -56,20 +58,36 @@ const noopReader: MainWindowControllerDependencies['reader'] = {
   restoreJumpLocation: async () => null,
 };
 
+const defaultPreferences: MainWindowControllerDependencies['preferences'] = {
+  has: () => false,
+  get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback,
+  set: () => {},
+  clear: () => {},
+  observe: () => () => {},
+};
+
+type ControllerFixture = Omit<
+  MainWindowControllerDependencies,
+  'modules' | 'mayClaimInitialLibraryFocus'
+>;
+
 function createController(
-  dependencies: Omit<MainWindowControllerDependencies, 'modules'> = {
-    preferences: {
-      has: () => false,
-      get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback,
-      set: () => {},
-      clear: () => {},
-    },
+  dependencies: ControllerFixture = {
+    preferences: defaultPreferences,
     logger,
     reader: noopReader,
   },
-  modules = createBuiltinModuleRuntime(dependencies.preferences, dependencies.logger),
+  modules = createBuiltinModuleRuntime(
+    dependencies.preferences,
+    dependencies.logger,
+    appliedModuleFlags(dependencies.preferences),
+  ),
 ) {
-  return composeMainWindowController({ ...dependencies, modules });
+  return composeMainWindowController({
+    ...dependencies,
+    modules,
+    mayClaimInitialLibraryFocus: () => false,
+  });
 }
 
 function libraryNavigation(
@@ -968,12 +986,7 @@ describe('directional pane focus', () => {
       });
       const forwardKey = vi.fn();
       const controller = createController({
-        preferences: {
-          has: () => false,
-          get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback,
-          set: () => {},
-          clear: () => {},
-        },
+        preferences: defaultPreferences,
         logger,
         reader: {
           rescan: () => {},
@@ -1116,7 +1129,7 @@ function settingsMainHost(initial: Record<string, boolean | number | string> = {
       captureJumpLocation: () => null,
       restoreJumpLocation: async () => null,
     },
-  } as Omit<MainWindowControllerDependencies, 'modules'>);
+  } as ControllerFixture);
   controller.addWindow(host.window);
   const press = (
     key: string,
@@ -1175,7 +1188,7 @@ function settingsMainHost(initial: Record<string, boolean | number | string> = {
 describe('startup module configuration', () => {
   it('keeps core Main input and Settings available with every legacy module request off', () => {
     const disabled = Object.fromEntries(
-      BUILTIN_MODULES.map(({ id }) => [`modules.${id}.enabled`, false]),
+      Object.keys(BUILTIN_MODULES).map((id) => [`modules.${id}.enabled`, false]),
     );
     const host = settingsMainHost({
       ...disabled,
@@ -1388,12 +1401,7 @@ describe('Main retirement ownership', () => {
     let readerScans = 0;
     let readerDeactivations = 0;
     const dependencies = {
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
+      preferences: defaultPreferences,
       logger,
       reader: {
         rescan: () => {
@@ -1406,7 +1414,7 @@ describe('Main retirement ownership', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>;
+    } as ControllerFixture;
     const retired = createController(dependencies);
     const current = createController(dependencies);
     try {
@@ -1443,16 +1451,10 @@ describe('Main retirement ownership', () => {
   it('keeps newer Main feedback visible through an older deadline and cancels it on disposal', () => {
     vi.useFakeTimers();
     const host = pickerMainWindow();
-    const preferences = {
-      has: () => false,
-      get: (_key: string, fallback: boolean | number | string) => fallback,
-      set: () => {},
-      clear: () => {},
-    } as MainWindowControllerDependencies['preferences'];
     const session = new MainWindowSession(
       host.window,
-      preferences,
-      createBuiltinModuleRuntime(preferences, logger),
+      defaultPreferences,
+      createBuiltinModuleRuntime(defaultPreferences, logger, OPTIONAL_MODULE_DEFAULTS),
     );
     const navigation = new MainNavigation(logger, () => {});
     try {
@@ -2094,12 +2096,7 @@ describe('Main command palette', () => {
       const host = pickerMainWindow();
       const debug = vi.fn();
       const controller = createController({
-        preferences: {
-          has: () => false,
-          get: (_key, fallback) => fallback,
-          set: () => {},
-          clear: () => {},
-        },
+        preferences: defaultPreferences,
         logger: { debug, diagnostic: vi.fn() },
         reader: {
           start: () => {},
@@ -2112,7 +2109,7 @@ describe('Main command palette', () => {
           captureJumpLocation: () => null,
           restoreJumpLocation: async () => null,
         },
-      } as Omit<MainWindowControllerDependencies, 'modules'>);
+      } as ControllerFixture);
 
       controller.addWindow(host.window);
 
@@ -2147,12 +2144,7 @@ describe('Main command palette', () => {
     const failure = new Error('Reader injection context', { cause: original });
     let failed = true;
     const controller = createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
+      preferences: defaultPreferences,
       logger: { debug, diagnostic },
       reader: {
         start: () => {},
@@ -2165,7 +2157,7 @@ describe('Main command palette', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    } as ControllerFixture);
     try {
       controller.addWindow(host.window);
       expect(debug.mock.calls.map(([message]) => message).join('\n')).toContain(original.stack);
@@ -2293,12 +2285,6 @@ describe('Reader to Main integration', () => {
       unregisterEventListener: vi.fn(),
       getByTabID: vi.fn((tabID: string) => (tabID === 'reader-tab' ? reader : null)),
     };
-    const preferences = {
-      has: () => false,
-      get: (_key: string, fallback: boolean | number | string) => fallback,
-      set: () => {},
-      clear: () => {},
-    } as unknown as MainWindowControllerDependencies['preferences'];
     Reflect.set(globalThis, 'Zotero', {
       Reader: readerService,
       Items: { get: () => false, getAll: async () => [] },
@@ -2306,7 +2292,8 @@ describe('Reader to Main integration', () => {
       locale: 'en-US',
     });
 
-    const modules = createBuiltinModuleRuntime(preferences, logger);
+    const preferences = defaultPreferences;
+    const modules = createBuiltinModuleRuntime(preferences, logger, OPTIONAL_MODULE_DEFAULTS);
     const readerController = new ReaderController({
       modules,
       preferences,
@@ -2569,7 +2556,7 @@ describe('main pending-prefix key guide', () => {
       } as unknown as MainWindow;
       const controller = createController({
         preferences: {
-          has: () => false,
+          ...defaultPreferences,
           get: (key, fallback) =>
             key === 'bindings'
               ? JSON.stringify({
@@ -2580,8 +2567,6 @@ describe('main pending-prefix key guide', () => {
                   'main-normal:ff': 'previousTab',
                 })
               : fallback,
-          set: () => {},
-          clear: () => {},
         },
         logger,
         reader: {
@@ -2593,7 +2578,7 @@ describe('main pending-prefix key guide', () => {
           captureJumpLocation: () => null,
           restoreJumpLocation: async () => null,
         },
-      } as Omit<MainWindowControllerDependencies, 'modules'>);
+      } as ControllerFixture);
       controller.addWindow(window);
       const press = (key: string) => {
         const preventDefault = vi.fn();
@@ -2716,10 +2701,8 @@ describe('main pending-prefix key guide', () => {
     } as unknown as MainWindow;
     const controller = createController({
       preferences: {
-        has: () => false,
+        ...defaultPreferences,
         get: (key, fallback) => (key === 'keyGuide.fontSizePx' ? 18 : fallback),
-        set: () => {},
-        clear: () => {},
       },
       logger,
       reader: {
@@ -2731,7 +2714,7 @@ describe('main pending-prefix key guide', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    } as ControllerFixture);
     controller.addWindow(window);
 
     const press = (key: string): void =>
@@ -2833,12 +2816,7 @@ describe('Reader Show in Library and owner routing', () => {
     });
 
     const dependencies = {
-      preferences: {
-        has: () => false,
-        get: (_key: string, fallback: boolean | number | string) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
+      preferences: defaultPreferences,
       logger,
       reader: {
         start: () => {},
@@ -2849,8 +2827,12 @@ describe('Reader Show in Library and owner routing', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>;
-    const modules = createBuiltinModuleRuntime(dependencies.preferences, logger);
+    } as ControllerFixture;
+    const modules = createBuiltinModuleRuntime(
+      dependencies.preferences,
+      logger,
+      OPTIONAL_MODULE_DEFAULTS,
+    );
     const main = createController(dependencies, modules);
     main.addWindow(first.window);
     main.addWindow(second.window);
@@ -2932,12 +2914,7 @@ describe('Main jump history integration', () => {
 
   function historyController(logger: MainWindowControllerDependencies['logger']) {
     return createController({
-      preferences: {
-        has: () => false,
-        get: (_key, fallback) => fallback,
-        set: () => {},
-        clear: () => {},
-      },
+      preferences: defaultPreferences,
       logger,
       reader: {
         rescan: () => {},
@@ -2946,7 +2923,7 @@ describe('Main jump history integration', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    } as ControllerFixture);
   }
 
   it('starts a new tree history visit after native items/tree focus events without Neo focus commands', async () => {
@@ -3230,7 +3207,7 @@ describe('Main jump history integration', () => {
         missing: 0,
       });
       await vi.waitFor(() => expect(messages).toContain('Unable to show item in Library'));
-      controller.navigateBackFromReader(h.host.window);
+      controller.navigateBackFromReader(h.host.window, 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(h.selectItem).toHaveBeenCalledWith(target.id);
       expect(h.tabs.selectedID).toBe('source-tab');
@@ -3273,7 +3250,7 @@ describe('Main jump history integration', () => {
       await vi.waitFor(() => expect(messages).toContain('Shown in Library'));
       expect(h.tabs.selectedID).toBe('zotero-pane');
 
-      controller.navigateBackFromReader(h.host.window);
+      controller.navigateBackFromReader(h.host.window, 1);
       await vi.waitFor(() => expect(h.tabs.selectedID).toBe('source-tab'));
       expect(messages).toContain('✓ Back');
     } finally {
@@ -3311,7 +3288,7 @@ describe('Main jump history integration', () => {
         missing: 0,
       });
       await vi.waitFor(() => expect(messages).toContain('Shown in Library'));
-      controller.navigateBackFromReader(h.host.window);
+      controller.navigateBackFromReader(h.host.window, 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(h.tabs.selectedID).toBe('zotero-pane');
     } finally {
@@ -3356,7 +3333,7 @@ describe('Main jump history integration', () => {
       h.tabs.selectedID = 'zotero-pane';
       await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledOnce());
 
-      controller.navigateBackFromReader(h.host.window);
+      controller.navigateBackFromReader(h.host.window, 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(messages).not.toContain('Shown in Library');
     } finally {
@@ -3461,11 +3438,9 @@ describe('Main CurrentTarget routing', () => {
     });
     const controller = createController({
       preferences: {
-        has: () => false,
+        ...defaultPreferences,
         get: (key, fallback) =>
           key === 'bindings' ? JSON.stringify({ 'main-select:x': 'mainTrashItems' }) : fallback,
-        set: () => {},
-        clear: () => {},
       },
       logger,
       reader: {
@@ -3477,7 +3452,7 @@ describe('Main CurrentTarget routing', () => {
         captureJumpLocation: () => null,
         restoreJumpLocation: async () => null,
       },
-    } as Omit<MainWindowControllerDependencies, 'modules'>);
+    } as ControllerFixture);
     try {
       controller.addWindow(host.window);
       const press = (key: string) =>

@@ -5,11 +5,12 @@ import {
   appearanceCustomCss,
   appearancePreset,
 } from '../core/appearance-preferences';
+import type { ObservablePreferenceReader } from '../core/preference-store';
 import { readAppearanceProfileCss } from '../platform/appearance-profile-css';
 import { isDeadObject } from '../platform/cross-compartment';
 import { ZoteroLogger } from '../platform/zotero-logger';
 import { NEO_APPEARANCE_CSS, NEO_APPEARANCE_ROOT, NEO_CUSTOM_STYLE_ID } from './appearance-styles';
-import type { ThemePreferenceSource, ThemeRoot } from './theme';
+import type { ThemeRoot } from './theme';
 
 const HTML = 'http://www.w3.org/1999/xhtml';
 const documents = new WeakMap<Document, DocumentAppearance>();
@@ -94,7 +95,7 @@ class DocumentAppearance {
 
   constructor(
     document: Document,
-    readonly preferences: ThemePreferenceSource,
+    readonly preferences: ObservablePreferenceReader,
   ) {
     const base = document.createElementNS(HTML, 'style');
     base.textContent = NEO_APPEARANCE_CSS;
@@ -109,10 +110,8 @@ class DocumentAppearance {
       if (!isDeadObject(this.#custom)) this.#custom.remove();
     });
     try {
-      const stopPreset = preferences.observe?.(APPEARANCE_PRESET_KEY, () => this.#updatePreset());
-      if (stopPreset) this.#cleanup.add(stopPreset);
-      const stopCss = preferences.observe?.(APPEARANCE_CUSTOM_CSS_KEY, () => this.#refreshCss());
-      if (stopCss) this.#cleanup.add(stopCss);
+      this.#cleanup.add(preferences.observe(APPEARANCE_PRESET_KEY, () => this.#updatePreset()));
+      this.#cleanup.add(preferences.observe(APPEARANCE_CUSTOM_CSS_KEY, () => this.#refreshCss()));
     } catch (error) {
       this.#cleanup.dispose();
       throw error;
@@ -192,7 +191,7 @@ class DocumentAppearance {
 /** Register only roots owned by Neo; the containing document may belong to Zotero. */
 export function attachNeoAppearance(
   root: ThemeRoot,
-  preferences: ThemePreferenceSource,
+  preferences: ObservablePreferenceReader,
   changed?: () => void,
 ): () => void {
   const document = root.ownerDocument;

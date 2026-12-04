@@ -39,12 +39,13 @@ export class SettingsInteraction {
     this.#changed = changed;
 
     for (const key of [MAIN_STARTUP_FOCUS_PREFERENCE_KEY, PICKER_MOUSE_ENABLED_PREFERENCE_KEY]) {
-      const cleanup = preferences.observe?.(key, () => {
-        if (this.#disposed) return;
-        this.#status = undefined;
-        this.#changed();
-      });
-      if (cleanup) this.#cleanups.push(cleanup);
+      this.#cleanups.push(
+        preferences.observe(key, () => {
+          if (this.#disposed) return;
+          this.#status = undefined;
+          this.#changed();
+        }),
+      );
     }
   }
 

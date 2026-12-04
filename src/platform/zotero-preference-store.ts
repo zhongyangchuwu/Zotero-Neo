@@ -24,15 +24,22 @@ export class ZoteroPreferenceStore implements PreferenceStore {
   get(key: string, fallback: number): number;
   get(key: string, fallback: string): string;
   get(key: string, fallback: boolean | number | string): boolean | number | string {
+    if (typeof fallback === 'string') return this.getString(key) ?? fallback;
     try {
       const fullKey = this.#fullKey(key);
-      const type = Services.prefs.getPrefType(fullKey);
-      if (type === 0) return fallback;
-      if (type === 128) return Services.prefs.getBoolPref(fullKey);
-      if (type === 64) return Services.prefs.getIntPref(fullKey);
-      return Services.prefs.getStringPref(fullKey);
+      return typeof fallback === 'boolean'
+        ? Services.prefs.getBoolPref(fullKey)
+        : Services.prefs.getIntPref(fullKey);
     } catch {
       return fallback;
+    }
+  }
+
+  getString(key: string): string | undefined {
+    try {
+      return Services.prefs.getStringPref(this.#fullKey(key));
+    } catch {
+      return undefined;
     }
   }
 

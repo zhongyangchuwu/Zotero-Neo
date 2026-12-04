@@ -1,16 +1,13 @@
 export interface Logger {
+  // Host adapters isolate failures at each sink.
   debug(message: string): void;
   diagnostic(message: string): void;
 }
 
-/** Reports to independent sinks without letting a logging failure escape. */
+/** Sends the same diagnostic to both sinks. */
 export function reportDiagnostic(logger: Logger, message: string): void {
-  try {
-    logger.debug(message);
-  } catch {}
-  try {
-    logger.diagnostic(message);
-  } catch {}
+  logger.debug(message);
+  logger.diagnostic(message);
 }
 
 /** Preserves native stacks and bounded cause chains without inspecting DOM owners. */

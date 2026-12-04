@@ -1,5 +1,4 @@
-import type { PreferenceStore } from './preference-store';
-import type { PreferenceReader } from './preferences';
+import type { PreferencePresenceReader, PreferenceReader, PreferenceWriter } from './preferences';
 
 export const APPEARANCE_PRESETS = ['classic', 'terminal', 'modern'] as const;
 export type AppearancePreset = (typeof APPEARANCE_PRESETS)[number];
@@ -19,12 +18,14 @@ export function appearancePreset(preferences: PreferenceReader): AppearancePrese
 }
 
 export function appearanceCustomCss(preferences: PreferenceReader): string {
-  const value = preferences.get(APPEARANCE_CUSTOM_CSS_KEY, '');
-  return typeof value === 'string' ? value : '';
+  return preferences.get(APPEARANCE_CUSTOM_CSS_KEY, '');
 }
 
-/** Removes legacy values after copying them so resetting appearance cannot import them again. */
-export function migrateAppearancePreferences(preferences: PreferenceStore): void {
+/** Retires legacy values so resetting appearance cannot import them again. */
+export function migrateAppearancePreferences(
+  preferences: PreferencePresenceReader &
+    PreferenceWriter & { getString(key: string): string | undefined },
+): void {
   if (preferences.has(LEGACY_PICKER_PRESET_KEY)) {
     if (!preferences.has(APPEARANCE_PRESET_KEY)) {
       const preset = preferences.get(LEGACY_PICKER_PRESET_KEY, '');
@@ -34,8 +35,8 @@ export function migrateAppearancePreferences(preferences: PreferenceStore): void
   }
   if (preferences.has(LEGACY_PICKER_CSS_KEY)) {
     if (!preferences.has(APPEARANCE_CUSTOM_CSS_KEY)) {
-      const css = preferences.get(LEGACY_PICKER_CSS_KEY, '');
-      if (typeof css === 'string') preferences.set(APPEARANCE_CUSTOM_CSS_KEY, css);
+      const css = preferences.getString(LEGACY_PICKER_CSS_KEY);
+      if (css !== undefined) preferences.set(APPEARANCE_CUSTOM_CSS_KEY, css);
     }
     preferences.clear(LEGACY_PICKER_CSS_KEY);
   }

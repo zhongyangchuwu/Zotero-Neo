@@ -1,4 +1,4 @@
-import type { ModuleHost, ModuleScope } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import { t } from '../../i18n';
 import type { ActionId } from '../../core/actions';
 import type {
@@ -54,7 +54,6 @@ interface Request {
 }
 
 export function bindReaderNavigationActions(
-  host: ModuleHost,
   scope: ModuleScope,
   navigation: ReaderNavigation,
   marks: ReaderMarks,
@@ -68,7 +67,7 @@ export function bindReaderNavigationActions(
   for (const action of READER_NAVIGATION_ACTIONS) {
     handlers.set(
       action,
-      host.bind<Request>(scope, 'reader-normal', action, ({ window, count }) => {
+      scope.bind<Request>('reader-normal', action, ({ window, count }) => {
         const number = Math.max(1, count || 1);
         const motion = (intent: NavigationIntent, scroll: () => boolean): void => {
           ports.executeNavigation(window, intent, () => scroll(), {

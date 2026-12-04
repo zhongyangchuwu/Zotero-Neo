@@ -140,7 +140,7 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       failure.rethrow();
     });
     const bind = <Request>(action: ActionId, run: (request: Request) => void) =>
-      host.bind<Request>(scope, 'main-normal', action, run);
+      scope.bind<Request>('main-normal', action, run);
     const search = (direction?: 1 | -1) => {
       if (!mainTreeFocused(ports.window, 'items')) {
         status('✗ Focus the items list first');
@@ -179,7 +179,7 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       kind: 'all' | 'collection',
     ) => {
       const action = kind === 'all' ? 'findAllItems' : 'findCollectionItems';
-      return host.bind<void>(scope, context, action, () => {
+      return scope.bind<void>(context, action, () => {
         const release = ports.choose(kind, {
           source: createItemsProvider(ports.window, kind, ports.language()),
           confirm: async (candidate) => {
@@ -210,7 +210,7 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
       },
     };
     const identifier = (context: BindingContext) =>
-      host.bind<void>(scope, context, 'mainAddByIdentifier', () => {
+      scope.bind<void>(context, 'mainAddByIdentifier', () => {
         ports.prepareIdentifierLookup();
         if (!scope.isCurrent()) return;
         try {
@@ -224,7 +224,7 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
     const identifiers = { main: identifier('main-normal'), reader: identifier('reader-normal') };
     const copy = (targets: ItemTargetSet) =>
       status(batchStatus('citekeys', copyCitekeys(targets, ports.logger), ports.language()));
-    const yank = host.bind<ItemTargetSet<'main'>>(scope, 'main-normal', 'mainYankCitekey', copy);
+    const yank = scope.bind<ItemTargetSet<'main'>>('main-normal', 'mainYankCitekey', copy);
     const open = (item: Zotero.Item | null, action: 'mainOpenPDF' | 'mainActivate') => {
       execute(
         action === 'mainOpenPDF'
@@ -260,8 +260,8 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
         });
     };
     const trashBindings = {
-      'main-normal': host.bind(scope, 'main-normal', 'mainTrashItems', trash),
-      'main-select': host.bind(scope, 'main-select', 'mainTrashItems', trash),
+      'main-normal': scope.bind('main-normal', 'mainTrashItems', trash),
+      'main-select': scope.bind('main-select', 'mainTrashItems', trash),
     };
     const restore = bind<void>('mainRestoreTrashedItems', () => {
       void navigation.restoreLastTrashedItems(ports.language());

@@ -53,7 +53,7 @@ export function createWorkspaceModule(
 
     const bindSurface = (surface: NavigationSurface) => {
       const context = `${surface}-normal` as const;
-      const switchTab = host.bind<void>(scope, context, 'switchTab', () => {
+      const switchTab = scope.bind<void>(context, 'switchTab', () => {
         const previousRevision = chooserRevision;
         const previousWorkflow = workflowRevision;
         const revision = ++chooserRevision;
@@ -91,13 +91,13 @@ export function createWorkspaceModule(
         }
         releaseChooser = release;
       });
-      const closeTab = host.bind<void>(scope, context, 'closeCurrentTab', () => {
+      const closeTab = scope.bind<void>(context, 'closeCurrentTab', () => {
         workflowRevision += 1;
         ports.closeTab();
       });
       const bindCycle = (direction: -1 | 1) => {
         const action = direction === -1 ? 'previousTab' : 'nextTab';
-        return host.bind<void>(scope, context, action, () => {
+        return scope.bind<void>(context, action, () => {
           workflowRevision += 1;
           ports.navigate(
             action,
@@ -114,8 +114,7 @@ export function createWorkspaceModule(
       reader: bindSurface('reader'),
     };
 
-    const showInLibrary = host.bind<ItemTargetSet<'reader'>>(
-      scope,
+    const showInLibrary = scope.bind<ItemTargetSet<'reader'>>(
       'reader-normal',
       'showInLibrary',
       (targets) => {

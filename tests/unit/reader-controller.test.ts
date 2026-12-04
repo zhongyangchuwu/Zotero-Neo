@@ -36,6 +36,7 @@ import type {
 } from '../fixtures/reader-native-types';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import type * as NativeUI from '../../src/platform/native-ui';
+import { appliedModuleFlags } from '../fixtures/module-flags';
 
 // The Reader harness uses a lightweight PDF document, not Gecko's script loader.
 // Keep rendering at that boundary while exercising actual Reader input ownership.
@@ -197,7 +198,7 @@ function createReaderRegistryHarness(
   const dependencies: ReaderControllerDependencies = {
     preferences,
     logger,
-    modules: createBuiltinModuleRuntime(preferences, logger),
+    modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
     main: noopReaderMainOperations,
   };
   return { service, dependencies };
@@ -671,7 +672,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: createBuiltinModuleRuntime(preferences, logger),
+      modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -805,7 +806,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: createBuiltinModuleRuntime(preferences, logger),
+      modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -973,8 +974,12 @@ function createHistorySession(
     debug: (message: string) => debug.push(message),
     diagnostic: (message: string) => diagnostics.push(message),
   };
-  const modules = createBuiltinModuleRuntime(preferences, logger);
-  const mainScope = modules.createScope('main', ownerWindow, () => true);
+  const modules = createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences));
+  const mainScope = modules.createScope({
+    kind: 'main',
+    identity: ownerWindow,
+    isCurrent: () => true,
+  });
   const unavailable = (): never => {
     throw new Error('Unexpected Main fixture operation');
   };
@@ -2410,7 +2415,7 @@ describe('Reader module configuration', () => {
         .inspect(created.ownerWindow)
         .find(({ id }) => id === 'reader-navigation');
       expect(navigation?.status).toBe('failed');
-      expect(navigation?.instances[0]?.failure).toContain('native sidebar acquisition failed');
+      expect(created.diagnostics.join('\n')).toContain('native sidebar acquisition failed');
       expect(
         created.modules.inspect(created.ownerWindow).find(({ id }) => id === 'reader-selection')
           ?.status,

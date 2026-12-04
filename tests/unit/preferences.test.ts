@@ -203,7 +203,7 @@ describe('scroll preferences', () => {
       stopOnRelease: true,
     });
     expect(normalizeReaderScrollNumber('scrollStep', Number.NaN)).toBe(60);
-    expect(normalizeReaderScrollNumber('followSpeed', 1234.9)).toBe(1234);
+    expect(normalizeReaderScrollNumber('followSpeed', 1234.9)).toBe(1234.9);
   });
 
   it('normalizes Reader mode, marks, and highlight preferences', () => {

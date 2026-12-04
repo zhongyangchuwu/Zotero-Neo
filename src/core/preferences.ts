@@ -130,7 +130,7 @@ export function normalizeReaderScrollNumber(
   value: number,
 ): number {
   const spec = READER_SCROLL_NUMBER_SPECS[setting];
-  const finite = Number.isFinite(value) ? Math.trunc(value) : spec.defaultValue;
+  const finite = Number.isFinite(value) ? value : spec.defaultValue;
   return Math.max(spec.minimum, Math.min(spec.maximum, finite));
 }
 
@@ -197,10 +197,13 @@ export function keyGuideConfig(preferences: PreferenceReader): KeyGuideConfig {
 }
 
 export interface PreferenceReader {
-  has?(key: string): boolean;
   get(key: string, fallback: boolean): boolean;
   get(key: string, fallback: number): number;
   get(key: string, fallback: string): string;
+}
+
+export interface PreferencePresenceReader extends PreferenceReader {
+  has(key: string): boolean;
 }
 
 export interface PreferenceWriter extends PreferenceReader {
@@ -210,7 +213,7 @@ export interface PreferenceWriter extends PreferenceReader {
 
 /** Runs before binding migration so existing installs retain even their implicit interaction defaults. */
 export function migrateInteractionPreferences(
-  preferences: PreferenceWriter & { has(key: string): boolean },
+  preferences: PreferenceWriter & PreferencePresenceReader,
 ): void {
   if (preferences.get('interaction.defaultsVersion', 0) >= 1) return;
   const existingInstall = preferences.has('bindings.schemaVersion') || preferences.has('bindings');
@@ -220,26 +223,28 @@ export function migrateInteractionPreferences(
   preferences.set('interaction.defaultsVersion', 1);
 }
 
-export function scrollModeFromPreferences(preferences: PreferenceReader): ScrollMode {
+export function scrollModeFromPreferences(preferences: PreferencePresenceReader): ScrollMode {
   const configured = preferences.get(READER_SCROLL_MODE_PREFERENCE_KEY, '');
   if (isScrollMode(configured)) return configured;
-  if (preferences.has?.(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) {
+  if (preferences.has(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) {
     return preferences.get(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY, true) ? 'trapezoid' : 'step';
   }
   return 'follow';
 }
 
 /** Migrates retired Reader preferences before runtime consumers read canonical values. */
-export function migrateReaderPreferences(preferences: PreferenceWriter): void {
+export function migrateReaderPreferences(
+  preferences: PreferenceWriter & PreferencePresenceReader,
+): void {
   const configured = preferences.get(READER_SCROLL_MODE_PREFERENCE_KEY, '');
-  if (isScrollMode(configured) || !preferences.has?.(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) return;
+  if (isScrollMode(configured) || !preferences.has(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) return;
   preferences.set(
     READER_SCROLL_MODE_PREFERENCE_KEY,
     preferences.get(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY, true) ? 'trapezoid' : 'step',
   );
 }
 
-export function readerScrollConfig(preferences: PreferenceReader): ReaderScrollConfig {
+export function readerScrollConfig(preferences: PreferencePresenceReader): ReaderScrollConfig {
   const initialSpeed = readerScrollNumber(preferences, 'initialSpeed');
   return {
     mode: scrollModeFromPreferences(preferences),
@@ -257,7 +262,7 @@ export function readerScrollStep(preferences: PreferenceReader): number {
   return readerScrollNumber(preferences, 'scrollStep');
 }
 
-export function smoothScrollConfig(preferences: PreferenceReader): SmoothScrollConfig {
+export function smoothScrollConfig(preferences: PreferencePresenceReader): SmoothScrollConfig {
   const { scrollStep: _scrollStep, ...config } = readerScrollConfig(preferences);
   return config;
 }

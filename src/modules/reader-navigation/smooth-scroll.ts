@@ -1,7 +1,7 @@
 import { CleanupFailure } from '../../core/cleanup';
 import {
   smoothScrollConfig,
-  type PreferenceReader,
+  type PreferencePresenceReader,
   type ScrollMode,
   type SmoothScrollConfig,
 } from '../../core/preferences';
@@ -53,7 +53,7 @@ interface HoldState {
 }
 
 export interface ReaderSmoothScrollerHost {
-  readonly preferences: PreferenceReader;
+  readonly preferences: PreferencePresenceReader;
   readonly scrollBy: (pdfWindow: PdfWindow, x: number, y: number) => void;
 }
 

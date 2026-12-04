@@ -276,7 +276,7 @@ export function createReaderSelectionModule(
         }
       }
     };
-    const execute = bindReaderSelectionActions(host, scope, (action, window) => {
+    const execute = bindReaderSelectionActions(scope, (action, window) => {
       if (
         !readerSelectionIsFiltered(window) ||
         !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)

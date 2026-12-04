@@ -202,7 +202,7 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 `src/core/module-host.ts` 提供按 MainWindow 或 ReaderSession 隔离的模块宿主及独立模块作用域。同步激活失败会释放部分资源并保留原错误；动作贡献按 `(BindingContext, ActionId)` 唯一登记，返回有类型的调用入口。退出先使全部回调失效，再完成其余释放，即使某次清理失败也不会中断其他模块。
 
-`src/modules/index.ts` 是静态内置模块清单。`src/modules/runtime.ts` 将清单、动作归属与绑定解析提供给 Core，Core 在启动时校验模块 ID、依赖关系和上下文贡献。
+`src/modules/index.ts` 按模块 ID 定义完整的静态清单，并建立精确上下文与动作的归属索引。`src/modules/runtime.ts` 将两者与绑定解析一起提供给 Core；创建 Runtime 时不再遍历静态依赖图。
 
 MainWindow 组合标签、扩展、分类、工作集、Library、Notes 和 Workspace。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
 

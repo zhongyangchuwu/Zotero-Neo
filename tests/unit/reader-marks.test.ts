@@ -62,7 +62,6 @@ function harness() {
     preferences: {
       get: <T extends boolean | number | string>(key: string, fallback: T): T =>
         (preferenceValues.get(key) ?? fallback) as T,
-      has: (key: string) => preferenceValues.has(key),
       set: (key: string, value: boolean | number | string) => {
         preferenceValues.set(key, value);
         for (const listener of preferenceListeners.get(key) ?? []) listener();

@@ -1,8 +1,7 @@
-import type { PreferenceReader } from './preferences';
+import type { PreferenceReader, PreferenceWriter } from './preferences';
 
-export interface PreferenceStore extends PreferenceReader {
-  has(key: string): boolean;
-  set(key: string, value: boolean | number | string): void;
-  clear(key: string): void;
-  observe?(key: string, listener: () => void): () => void;
+export interface ObservablePreferenceReader extends PreferenceReader {
+  observe(key: string, listener: () => void): () => void;
 }
+
+export type PreferenceStore = PreferenceWriter & ObservablePreferenceReader;

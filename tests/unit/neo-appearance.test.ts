@@ -4,22 +4,21 @@ import {
   APPEARANCE_CUSTOM_CSS_KEY,
   APPEARANCE_PRESET_KEY,
 } from '../../src/core/appearance-preferences';
+import type { ObservablePreferenceReader } from '../../src/core/preference-store';
 import { readAppearanceProfileCss } from '../../src/platform/appearance-profile-css';
 import { PICKER_REACT_CSS } from '../../src/ui/react/surfaces/picker-styles';
-import {
-  APPEARANCE_PREFERENCE_KEY,
-  ThemeManager,
-  type ThemePreferenceSource,
-} from '../../src/ui/theme';
+import { APPEARANCE_PREFERENCE_KEY, ThemeManager } from '../../src/ui/theme';
 
 vi.mock('../../src/platform/appearance-profile-css', () => ({ readAppearanceProfileCss: vi.fn() }));
 
 function fixture() {
   const values = new Map<string, string>();
   const observers = new Map<string, Set<() => void>>();
-  const preferences: ThemePreferenceSource = {
+  const preferences: ObservablePreferenceReader = {
     get: ((key: string, fallback: string | number | boolean) =>
-      values.get(key) ?? fallback) as ThemePreferenceSource['get'],
+      typeof fallback === 'string'
+        ? (values.get(key) ?? fallback)
+        : fallback) as ObservablePreferenceReader['get'],
     observe(key, changed) {
       const set = observers.get(key) ?? new Set();
       observers.set(key, set);

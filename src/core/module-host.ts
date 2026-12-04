@@ -2,12 +2,18 @@ import { CleanupFailure, CleanupScope, type Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
 import type { ActionId } from './actions';
 import type { BindingContext } from './binding-types';
+import type { BuiltinModuleId } from './module-catalog';
 
 /** A module owns this child lifetime, never the containing window or another module. */
 export interface ModuleScope {
-  readonly id: string;
   isCurrent(): boolean;
   add(cleanup: Cleanup): Cleanup;
+  /** Contributes an existing command/context pair and returns its payload-typed invocation. */
+  bind<Request>(
+    context: BindingContext,
+    action: ActionId,
+    run: (request: Request) => void,
+  ): (request: Request) => boolean;
 }
 
 class ModuleLifetime implements ModuleScope {
@@ -15,20 +21,21 @@ class ModuleLifetime implements ModuleScope {
   readonly #failure = new CleanupFailure();
   readonly #logger: Logger;
   readonly #ownerIsCurrent: () => boolean;
-  #retired = false;
-  #disposed = false;
+  readonly #actions: Map<BindingContext, Set<ActionId>>;
 
   constructor(
-    readonly id: string,
+    readonly id: BuiltinModuleId,
     logger: Logger,
     ownerIsCurrent: () => boolean,
+    actions: Map<BindingContext, Set<ActionId>>,
   ) {
     this.#logger = logger;
     this.#ownerIsCurrent = ownerIsCurrent;
+    this.#actions = actions;
   }
 
   isCurrent(): boolean {
-    return !this.#retired && this.#ownerIsCurrent();
+    return !this.#cleanup.disposed && this.#ownerIsCurrent();
   }
 
   /** Releases late acquisitions immediately and makes every returned disposer one-shot. */
@@ -40,10 +47,8 @@ class ModuleLifetime implements ModuleScope {
       try {
         cleanup();
       } catch (error) {
+        this.#failure.record(error);
         reportDiagnosticError(this.#logger, `Module ${this.id} cleanup failed`, error);
-        this.#failure.run(() => {
-          throw error;
-        });
         throw error;
       }
     };
@@ -51,14 +56,31 @@ class ModuleLifetime implements ModuleScope {
     return release;
   }
 
-  retire(): void {
-    this.#retired = true;
+  bind<Request>(
+    context: BindingContext,
+    action: ActionId,
+    run: (request: Request) => void,
+  ): (request: Request) => boolean {
+    if (!this.isCurrent()) throw new Error(`Module is not attached: ${this.id}`);
+    let actions = this.#actions.get(context);
+    if (!actions) {
+      actions = new Set();
+      this.#actions.set(context, actions);
+    }
+    if (actions.has(action)) throw new Error(`Action already contributed: ${context}:${action}`);
+    actions.add(action);
+    this.add(() => {
+      actions.delete(action);
+      if (!actions.size) this.#actions.delete(context);
+    });
+    return (request) => {
+      if (!this.isCurrent()) return false;
+      run(request);
+      return true;
+    };
   }
 
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.retire();
     this.#cleanup.dispose();
     this.#failure.rethrow();
   }
@@ -69,8 +91,8 @@ class ModuleLifetime implements ModuleScope {
  * the host only enforces contribution identity and retirement, not business dispatch policy.
  */
 export class ModuleHost {
-  readonly #modules = new Map<string, ModuleLifetime>();
-  readonly #actions = new Map<BindingContext, Map<ActionId, object>>();
+  readonly #modules = new Map<BuiltinModuleId, ModuleLifetime>();
+  readonly #actions = new Map<BindingContext, Set<ActionId>>();
   readonly #logger: Logger;
   readonly #ownerIsCurrent: () => boolean;
   #disposed = false;
@@ -80,22 +102,22 @@ export class ModuleHost {
     this.#ownerIsCurrent = ownerIsCurrent;
   }
 
-  activate<Api>(id: string, activate: (scope: ModuleScope) => Api): Api {
-    if (this.#disposed) throw new Error('Module host is disposed');
-    if (this.#modules.has(id)) throw new Error(`Module already attached: ${id}`);
-    const scope = new ModuleLifetime(
-      id,
-      this.#logger,
-      () => !this.#disposed && this.#ownerIsCurrent(),
-    );
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
+  isCurrent(): boolean {
+    return !this.#disposed && this.#ownerIsCurrent();
+  }
+
+  activate<Api>(id: BuiltinModuleId, activate: (scope: ModuleScope) => Api): Api {
+    const scope = new ModuleLifetime(id, this.#logger, () => this.isCurrent(), this.#actions);
     this.#modules.set(id, scope);
     try {
       return activate(scope);
     } catch (error) {
-      scope.retire();
-      this.#modules.delete(id);
       try {
-        scope.dispose();
+        this.release(id);
       } catch {
         // Each failed release is already diagnosed; retain the original activation error.
       }
@@ -103,48 +125,14 @@ export class ModuleHost {
     }
   }
 
-  /** Contributes an existing command/context pair and returns its payload-typed invocation. */
-  bind<Request>(
-    scope: ModuleScope,
-    context: BindingContext,
-    action: ActionId,
-    run: (request: Request) => void,
-  ): (request: Request) => boolean {
-    if (this.#disposed || this.#modules.get(scope.id) !== scope)
-      throw new Error(`Module is not attached: ${scope.id}`);
-    let actions = this.#actions.get(context);
-    if (!actions) {
-      actions = new Map();
-      this.#actions.set(context, actions);
-    }
-    if (actions.has(action)) throw new Error(`Action already contributed: ${context}:${action}`);
-    const registrations = actions;
-    const registration = {};
-    registrations.set(action, registration);
-    scope.add(() => {
-      if (registrations.get(action) === registration) registrations.delete(action);
-      if (!registrations.size && this.#actions.get(context) === registrations)
-        this.#actions.delete(context);
-    });
-    return (request) => {
-      if (!scope.isCurrent() || registrations.get(action) !== registration) return false;
-      run(request);
-      return true;
-    };
-  }
-
-  /** Reports a live exact-context contribution without constructing command metadata. */
   hasAction(context: BindingContext, action: ActionId): boolean {
-    return (
-      !this.#disposed && this.#ownerIsCurrent() && this.#actions.get(context)?.has(action) === true
-    );
+    return this.#actions.get(context)?.has(action) ?? false;
   }
 
   /** Base lifecycle retirement when an owning host dependency disappears. */
-  release(id: string): void {
+  release(id: BuiltinModuleId): void {
     const scope = this.#modules.get(id);
     if (!scope) return;
-    scope.retire();
     this.#modules.delete(id);
     scope.dispose();
   }
@@ -153,11 +141,9 @@ export class ModuleHost {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    for (const scope of this.#modules.values()) scope.retire();
     this.#actions.clear();
     const failure = new CleanupFailure();
-    for (const scope of this.#modules.values()) failure.run(() => scope.dispose());
-    this.#modules.clear();
+    for (const id of this.#modules.keys()) failure.run(() => this.release(id));
     failure.rethrow();
   }
 }

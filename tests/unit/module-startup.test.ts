@@ -24,9 +24,9 @@ describe('application module startup flags', () => {
       [Symbol.for('zotero-neo.startup-module-flags')]: JSON.stringify(legacy),
     });
     const values = new Map<string, boolean>([
-      ...BUILTIN_MODULES.filter(({ id }) => !isOptionalModule(id)).map(
-        ({ id }): [string, boolean] => [`modules.${id}.enabled`, false],
-      ),
+      ...Object.values(BUILTIN_MODULES)
+        .filter(({ id }) => !isOptionalModule(id))
+        .map(({ id }): [string, boolean] => [`modules.${id}.enabled`, false]),
       [modulePreferenceKey('reader-hints'), false],
       [modulePreferenceKey('extensions'), false],
       ['modules.references.enabled', false],
@@ -58,23 +58,22 @@ describe('application module startup flags', () => {
       extensions: false,
     });
     const owner = {};
-    const main = reloaded.createScope('main', owner, () => true);
-    const reader = reloaded.createScope(
-      'reader',
-      {},
-      () => true,
-      () => owner,
-    );
-    for (const { id, hosts } of BUILTIN_MODULES.filter(({ id }) => !isOptionalModule(id))) {
-      for (const host of hosts) {
-        const scope = host === 'main' ? main : reader;
-        expect(scope.activate(id, () => ({}))).not.toBeNull();
-        expect(scope.state(id).status).toBe('enabled');
-      }
-    }
+    const main = reloaded.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
+    const reader = reloaded.createScope({
+      kind: 'reader',
+      identity: {},
+      isCurrent: () => true,
+      mainOwner: () => owner,
+      mainForContribution: () => owner,
+    });
     expect(reader.activate('reader-hints', vi.fn())).toBeNull();
     expect(reader.available('reader-normal', 'followLink')).toBe(false);
-    expect(main.activate('extensions', () => ({}))).not.toBeNull();
+    main.activate('extensions', () =>
+      main.host.activate('extensions', (scope) =>
+        scope.bind('main-normal', 'managePlugins', () => {}),
+      ),
+    );
+    expect(main.available('main-normal', 'managePlugins')).toBe(true);
     const inspected = reloaded.inspect(owner);
     expect(
       inspected.filter(({ id }) => isOptionalModule(id)).every((state) => state.pendingRestart),

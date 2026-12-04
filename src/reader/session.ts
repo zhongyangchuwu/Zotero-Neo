@@ -191,7 +191,7 @@ export class ReaderSession {
   readonly #navigationHost: ReaderNavigationHost;
   readonly #workspace: ReaderWorkspaceModule | null;
   readonly #annotationNavigation = new ReaderAnnotationNavigationState();
-  readonly #modules: BuiltinModuleScope;
+  readonly #modules: BuiltinModuleScope<'reader'>;
   readonly #library: ReaderLibraryModule | null;
   readonly #hints: ReaderHintsModule | null;
   readonly #annotations: ReaderAnnotationsModule | null;
@@ -216,16 +216,16 @@ export class ReaderSession {
       indicator: null,
       indicatorThemeCleanup: null,
     };
-    this.#modules = dependencies.host.modules.createScope(
-      'reader',
-      this,
-      () => !this.#scope.disposed,
-      () => readerOwnerWindow(dependencies.reader) ?? null,
-      (context, action) =>
+    this.#modules = dependencies.host.modules.createScope({
+      kind: 'reader',
+      identity: this,
+      isCurrent: () => !this.#scope.disposed,
+      mainOwner: () => readerOwnerWindow(dependencies.reader) ?? null,
+      mainForContribution: (context, action) =>
         context === 'reader-normal' && action === 'mainAddByIdentifier'
           ? (readerMainWindow(dependencies.reader) ?? null)
           : (readerOwnerWindow(dependencies.reader) ?? null),
-    );
+    });
     try {
       this.#library = this.#modules.activate('library', () =>
         createReaderLibraryModule(this.#modules.host, {

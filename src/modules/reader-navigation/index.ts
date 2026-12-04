@@ -112,7 +112,7 @@ export function createReaderNavigationModule(
       ...ports.sidebar,
       bindAction: (context, action, run) => {
         let result = false;
-        const invoke = host.bind<KeyboardEvent | null>(scope, context, action, (event) => {
+        const invoke = scope.bind<KeyboardEvent | null>(context, action, (event) => {
           result = run(event);
         });
         return (event) => {
@@ -145,7 +145,6 @@ export function createReaderNavigationModule(
       debug: ports.debug,
     });
     const executeAction = bindReaderNavigationActions(
-      host,
       scope,
       navigation,
       marks,

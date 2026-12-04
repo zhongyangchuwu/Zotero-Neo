@@ -1,3 +1,4 @@
+import type { ObservablePreferenceReader } from '../core/preference-store';
 import type { PreferenceReader } from '../core/preferences';
 import { isDeadObject } from '../platform/cross-compartment';
 import { attachNeoAppearance } from './appearance';
@@ -7,10 +8,6 @@ export const APPEARANCE_PREFERENCE_KEY = 'appearance.theme' as const;
 
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export type ResolvedTheme = Exclude<AppearanceMode, 'auto'>;
-
-export interface ThemePreferenceSource extends PreferenceReader {
-  observe?(key: string, listener: () => void): () => void;
-}
 
 export type ThemeRoot = Element & { readonly style: CSSStyleDeclaration };
 
@@ -255,7 +252,7 @@ export function applyTheme(
 /** Owns live host colors and light/dark updates, including roots in embedded documents. */
 export class ThemeManager {
   readonly #window: Window;
-  readonly #preferences: ThemePreferenceSource;
+  readonly #preferences: ObservablePreferenceReader;
   readonly #roots = new Map<ThemeRoot, (() => void) | null>();
   readonly #listeners = new Set<(theme: ResolvedTheme) => void>();
   readonly #media: MediaQueryList | null;
@@ -267,7 +264,7 @@ export class ThemeManager {
   #appearancePalette: Readonly<Record<string, string>> | undefined;
   #disposed = false;
 
-  constructor(window: Window, preferences: ThemePreferenceSource) {
+  constructor(window: Window, preferences: ObservablePreferenceReader) {
     this.#window = window;
     this.#preferences = preferences;
     this.#theme = resolveTheme(window, preferences);
@@ -356,7 +353,7 @@ export class ThemeManager {
 
   private createPreferenceObserver(): (() => void) | null {
     try {
-      return this.#preferences.observe?.(APPEARANCE_PREFERENCE_KEY, this.#mediaListener) ?? null;
+      return this.#preferences.observe(APPEARANCE_PREFERENCE_KEY, this.#mediaListener);
     } catch {
       return null;
     }

@@ -37,7 +37,12 @@ class Preferences implements PreferenceStore {
   get(key: string, fallback: number): number;
   get(key: string, fallback: string): string;
   get(key: string, fallback: boolean | number | string): boolean | number | string {
-    return this.data.get(key) ?? fallback;
+    const value = this.data.get(key);
+    return value !== undefined && typeof value === typeof fallback ? value : fallback;
+  }
+  getString(key: string): string | undefined {
+    const value = this.data.get(key);
+    return typeof value === 'string' ? value : undefined;
   }
   set(key: string, value: boolean | number | string): void {
     if (key === PRESET && this.failPreset) throw new Error('write failure');

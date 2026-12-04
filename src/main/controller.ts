@@ -89,7 +89,7 @@ class MainWindowController implements MainWindowControllerApi {
   readonly #modules = new WeakMap<
     MainWindowSession,
     {
-      readonly scope: BuiltinModuleScope;
+      readonly scope: BuiltinModuleScope<'main'>;
       readonly tags: TagModule | null;
       readonly extensions: ExtensionsModule | null;
       readonly collections: CollectionsModule | null;
@@ -130,11 +130,11 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private attachModules(window: MainWindow, session: MainWindowSession): void {
-    const scope = this.#dependencies.modules.createScope(
-      'main',
-      window,
-      () => this.#sessions.get(window) === session && !session.cleanup.disposed,
-    );
+    const scope = this.#dependencies.modules.createScope({
+      kind: 'main',
+      identity: window,
+      isCurrent: () => this.#sessions.get(window) === session && !session.cleanup.disposed,
+    });
     const host = scope.host;
     session.cleanup.add(() => scope.dispose());
     try {
@@ -452,7 +452,7 @@ class MainWindowController implements MainWindowControllerApi {
       window,
       this.#dependencies.preferences,
       this.#dependencies.modules,
-      this.#dependencies.mayClaimInitialLibraryFocus?.() ?? false,
+      this.#dependencies.mayClaimInitialLibraryFocus(),
     );
     this.#sessions.set(window, session);
     const isCurrent = (): boolean =>
@@ -802,13 +802,13 @@ class MainWindowController implements MainWindowControllerApi {
     this.withReaderWindow(ownerWindow, 'openNeoSettings', (window) => this.openSettings(window));
   }
 
-  navigateBackFromReader(ownerWindow: MainWindow | null, count = 1): void {
+  navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void {
     this.withReaderWindow(ownerWindow, 'navigateBack', (window, session) =>
       this.#navigationExecutor.traverse(window, session, 'navigateBack', 'reader', count),
     );
   }
 
-  navigateForwardFromReader(ownerWindow: MainWindow | null, count = 1): void {
+  navigateForwardFromReader(ownerWindow: MainWindow | null, count: number): void {
     this.withReaderWindow(ownerWindow, 'navigateForward', (window, session) =>
       this.#navigationExecutor.traverse(window, session, 'navigateForward', 'reader', count),
     );

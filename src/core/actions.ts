@@ -204,8 +204,8 @@ export function focusDirectionForAction(action: ActionId | undefined): FocusDire
   return action ? (FOCUS_DIRECTION_BY_ACTION[action] ?? null) : null;
 }
 
-const ACTION_ID_SET = new Set<string>(ACTION_IDS);
+const ACTION_ID_SET = new Set<unknown>(ACTION_IDS);
 
 export function isActionId(value: unknown): value is ActionId {
-  return typeof value === 'string' && ACTION_ID_SET.has(value);
+  return ACTION_ID_SET.has(value);
 }

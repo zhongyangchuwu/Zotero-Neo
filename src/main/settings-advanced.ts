@@ -36,12 +36,13 @@ export class SettingsAdvanced {
     this.#uiLanguage = language;
     this.#changed = changed;
 
-    const separatorCleanup = preferences.observe?.(TAG_SEPARATOR_PREFERENCE_KEY, () => {
-      if (this.#disposed) return;
-      this.#status = undefined;
-      this.#changed();
-    });
-    if (separatorCleanup) this.#cleanups.push(separatorCleanup);
+    this.#cleanups.push(
+      preferences.observe(TAG_SEPARATOR_PREFERENCE_KEY, () => {
+        if (this.#disposed) return;
+        this.#status = undefined;
+        this.#changed();
+      }),
+    );
   }
 
   model(): SettingsFormModel {

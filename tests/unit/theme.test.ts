@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ObservablePreferenceReader } from '../../src/core/preference-store';
 
 import {
   APPEARANCE_PREFERENCE_KEY,
@@ -8,11 +9,10 @@ import {
   cssColorIsDark,
   resolveThemeFromSignals,
   type AppearanceMode,
-  type ThemePreferenceSource,
   type ThemeRoot,
 } from '../../src/ui/theme';
 
-function preferences(initial: AppearanceMode | string): ThemePreferenceSource & {
+function preferences(initial: AppearanceMode | string): ObservablePreferenceReader & {
   set(value: string): void;
   listeners: Set<() => void>;
 } {
@@ -21,7 +21,7 @@ function preferences(initial: AppearanceMode | string): ThemePreferenceSource & 
   return {
     listeners,
     get: ((_key: string, fallback: boolean | number | string) =>
-      value || fallback) as ThemePreferenceSource['get'],
+      typeof fallback === 'string' ? value : fallback) as ObservablePreferenceReader['get'],
     set(next: string): void {
       value = next;
       for (const listener of listeners) listener();

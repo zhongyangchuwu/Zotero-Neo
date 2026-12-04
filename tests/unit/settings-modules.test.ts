@@ -9,6 +9,7 @@ import type { OptionalModuleId } from '../../src/core/module-catalog';
 import { SettingsModules } from '../../src/main/settings-modules';
 import { mountSettingsReactView } from '../../src/ui/react/surfaces/settings';
 import type { SettingsReactModel } from '../../src/main/settings-react-model';
+import { appliedModuleFlags } from '../fixtures/module-flags';
 
 class Preferences implements PreferenceStore {
   readonly values = new Map<string, boolean | number | string>();
@@ -61,10 +62,11 @@ class Preferences implements PreferenceStore {
 
 function mount(initial: Record<string, boolean | number | string> = {}, owner = {} as MainWindow) {
   const preferences = new Preferences(initial);
-  const modules = createBuiltinModuleRuntime(preferences, {
-    debug: () => {},
-    diagnostic: () => {},
-  });
+  const modules = createBuiltinModuleRuntime(
+    preferences,
+    { debug: () => {}, diagnostic: () => {} },
+    appliedModuleFlags(preferences),
+  );
   const changed = vi.fn();
   const page = new SettingsModules(owner, preferences, modules, 'en', changed);
   return { owner, preferences, modules, changed, page };
@@ -182,7 +184,11 @@ describe('headless module settings', () => {
     const test = mount();
     const other = {} as MainWindow;
     const pageB = new SettingsModules(other, test.preferences, test.modules, 'en', vi.fn());
-    const scope = test.modules.createScope('main', test.owner, () => true);
+    const scope = test.modules.createScope({
+      kind: 'main',
+      identity: test.owner,
+      isCurrent: () => true,
+    });
     scope.activate('extensions', () => {
       throw new Error('Only window A failed');
     });
@@ -204,10 +210,11 @@ describe('headless module settings', () => {
   it('cleans up earlier subscriptions if construction fails', () => {
     const preferences = new Preferences();
     preferences.failObserveKey = modulePreferenceKey('extensions');
-    const modules = createBuiltinModuleRuntime(preferences, {
-      debug: () => {},
-      diagnostic: () => {},
-    });
+    const modules = createBuiltinModuleRuntime(
+      preferences,
+      { debug: () => {}, diagnostic: () => {} },
+      appliedModuleFlags(preferences),
+    );
     expect(
       () => new SettingsModules({} as MainWindow, preferences, modules, 'en', vi.fn()),
     ).toThrow('Preference observer failed');

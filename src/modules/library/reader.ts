@@ -15,8 +15,7 @@ export function createReaderLibraryModule(
   ports: { status(message: string): void; language(): KeyGuideLanguage; logger: Logger },
 ): ReaderLibraryModule {
   return host.activate('library', (scope) => ({
-    yankCitekeys: host.bind<ItemTargetSet<'reader'>>(
-      scope,
+    yankCitekeys: scope.bind<ItemTargetSet<'reader'>>(
       'reader-normal',
       'mainYankCitekey',
       (targets) => {

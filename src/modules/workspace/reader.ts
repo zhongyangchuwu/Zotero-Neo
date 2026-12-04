@@ -53,7 +53,7 @@ export function createReaderWorkspaceModule(
     for (const action of READER_WORKSPACE_ACTIONS) {
       invokers.set(
         action,
-        host.bind<PdfWindow>(scope, 'reader-normal', action, (window) => {
+        scope.bind<PdfWindow>('reader-normal', action, (window) => {
           performAction(action, window);
         }),
       );

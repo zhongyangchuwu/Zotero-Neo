@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ObservablePreferenceReader } from '../../src/core/preference-store';
 import {
   DEFAULT_INTERACTION_COLOR_PRESET,
   INTERACTION_THEME_CATALOG,
@@ -23,13 +24,12 @@ import {
   serializeCustomInteractionThemes,
   upsertCustomInteractionTheme,
   type CustomInteractionTheme,
-  type InteractionAppearancePreferenceSource,
   type InteractionAppearanceThemeSource,
   type InteractionPalette8,
 } from '../../src/main/interaction-appearance';
 import type { ResolvedTheme } from '../../src/ui/theme';
 
-class Preferences implements InteractionAppearancePreferenceSource {
+class Preferences implements ObservablePreferenceReader {
   readonly values = new Map<string, boolean | number | string>();
   readonly listeners = new Map<string, Set<() => void>>();
   constructor(initial: Record<string, boolean | number | string> = {}) {

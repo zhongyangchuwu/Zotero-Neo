@@ -7,7 +7,6 @@ import {
   OPTIONAL_MODULE_IDS,
   isOptionalModule,
   modulePreferenceKey,
-  validateBuiltinModules,
   type BuiltinModuleDescriptor,
   type BuiltinModuleId,
   type ModuleActionContribution,
@@ -18,18 +17,17 @@ import { ModuleHost } from './module-host';
 import type { PreferenceReader } from './preferences';
 
 interface ModuleRuntimePolicy {
-  readonly descriptions: readonly BuiltinModuleDescriptor[];
+  readonly descriptions: Readonly<Record<BuiltinModuleId, BuiltinModuleDescriptor>>;
   actionContribution(context: BindingContext, action: ActionId): ModuleActionContribution | null;
   actionsForBindingMode(context: BindingContext): readonly ActionId[];
   parseBindingKey(key: string): { readonly mode: BindingContext } | null;
 }
 
-type ModuleStatus = 'enabled' | 'disabled' | 'blocked' | 'failed' | 'pending';
+type ActivationStatus = 'enabled' | 'failed' | 'pending';
+type ModuleStatus = ActivationStatus | 'disabled';
 interface ModuleInstanceState {
   readonly host: ModuleHostKind;
   readonly status: ModuleStatus;
-  readonly dependencyIds: readonly BuiltinModuleId[];
-  readonly failure: string | null;
 }
 interface ModuleSettingsState {
   readonly id: BuiltinModuleId;
@@ -37,22 +35,29 @@ interface ModuleSettingsState {
   readonly requested: boolean;
   readonly pendingRestart: boolean;
   readonly status: ModuleStatus;
-  readonly dependencyIds: readonly BuiltinModuleId[];
   readonly instances: readonly ModuleInstanceState[];
 }
-interface Activation {
-  attempted: boolean;
-  status: ModuleStatus;
-  failure: string | null;
-}
+type ModuleScopeOptions = {
+  readonly identity: object;
+  readonly isCurrent: () => boolean;
+} & (
+  | { readonly kind: 'main' }
+  | {
+      readonly kind: 'reader';
+      /** Owns Settings inspection and ordinary Main routing. */
+      readonly mainOwner: () => object | null;
+      /** Resolves the actual Main receiver of each contribution. */
+      readonly mainForContribution: (context: BindingContext, action: ActionId) => object | null;
+    }
+);
 
-/** One immutable applied graph per Neo startup; preference edits only change requested flags. */
+/** One immutable applied snapshot per Neo startup; preference edits only change requested flags. */
 export class BuiltinModuleRuntime {
   readonly applied: ModuleFlags;
   readonly #preferences: PreferenceReader;
   readonly #policy: ModuleRuntimePolicy;
   readonly logger: Logger;
-  readonly #scopes = new Set<BuiltinModuleScope>();
+  readonly #scopes = new Set<BuiltinModuleScope<ModuleHostKind>>();
   readonly #listeners = new Set<() => void>();
   #notifying = false;
   #changed = false;
@@ -66,74 +71,40 @@ export class BuiltinModuleRuntime {
     preferences: PreferenceReader,
     logger: Logger,
     policy: ModuleRuntimePolicy,
-    applied?: ModuleFlags,
+    applied: ModuleFlags,
   ) {
-    validateBuiltinModules(policy.descriptions);
     this.#preferences = preferences;
     this.#policy = policy;
     this.logger = logger;
-    const flags = applied ?? this.requested();
-    this.applied = Object.freeze(
-      Object.fromEntries(OPTIONAL_MODULE_IDS.map((id) => [id, flags[id] === true])) as ModuleFlags,
-    );
+    this.applied = applied;
   }
 
   requested(): ModuleFlags {
     return Object.fromEntries(
       OPTIONAL_MODULE_IDS.map((id) => [
         id,
-        this.#preferences.get(modulePreferenceKey(id), OPTIONAL_MODULE_DEFAULTS[id]) === true,
+        this.#preferences.get(modulePreferenceKey(id), OPTIONAL_MODULE_DEFAULTS[id]),
       ]),
     ) as ModuleFlags;
   }
 
-  /** Includes transitive disabled dependencies without changing any persisted request. */
-  blocked(id: BuiltinModuleId, flags: ModuleFlags = this.applied): BuiltinModuleId[] {
-    const missing = new Set<BuiltinModuleId>();
-    const visit = (current: BuiltinModuleId): void => {
-      const description = this.#policy.descriptions.find((entry) => entry.id === current)!;
-      for (const dependency of description.requires) {
-        if (isOptionalModule(dependency) && !flags[dependency]) missing.add(dependency);
-        visit(dependency);
-      }
-    };
-    visit(id);
-    return [...missing];
-  }
-
-  /**
-   * Registers one host lifetime. mainOwner owns dependencies and Settings inspection;
-   * mainForContribution may resolve a different actual receiver for a named Main action.
-   */
-  createScope(
-    kind: ModuleHostKind,
-    identity: object,
-    isCurrent: () => boolean,
-    mainOwner?: () => object | null,
-    mainForContribution?: (context: BindingContext, action: ActionId) => object | null,
-  ): BuiltinModuleScope {
-    const scope = new BuiltinModuleScope(
-      this,
-      this.#policy,
-      kind,
-      identity,
-      isCurrent,
-      mainOwner,
-      mainForContribution,
-    );
+  createScope<Kind extends ModuleHostKind>(
+    options: ModuleScopeOptions & { readonly kind: Kind },
+  ): BuiltinModuleScope<Kind> {
+    const scope = new BuiltinModuleScope<Kind>(this, this.#policy, options);
     this.#scopes.add(scope);
     this.changed();
     return scope;
   }
 
-  mainScope(identity: object | null): BuiltinModuleScope | null {
+  mainScope(identity: object | null): BuiltinModuleScope<ModuleHostKind> | null {
     if (!identity) return null;
     for (const scope of this.#scopes)
       if (scope.kind === 'main' && scope.identity === identity && scope.isCurrent()) return scope;
     return null;
   }
 
-  remove(scope: BuiltinModuleScope): void {
+  remove(scope: BuiltinModuleScope<ModuleHostKind>): void {
     this.#scopes.delete(scope);
     this.changed();
   }
@@ -170,38 +141,28 @@ export class BuiltinModuleRuntime {
 
   inspect(owner: object): ModuleSettingsState[] {
     const requested = this.requested();
-    return this.#policy.descriptions.map(({ id }) => {
+    const scopes = [...this.#scopes].filter(
+      (scope) => scope.isCurrent() && scope.mainOwner() === owner,
+    );
+    return Object.values(this.#policy.descriptions).map(({ id, hosts }) => {
       const applied = isOptionalModule(id) ? this.applied[id] : true;
       const requestedFlag = isOptionalModule(id) ? requested[id] : true;
-      const instances = [...this.#scopes]
-        .filter(
-          (scope) =>
-            scope.isCurrent() &&
-            (scope.kind === 'main' ? scope.identity === owner : scope.mainOwner() === owner),
-        )
-        .filter((scope) => scope.supports(id))
+      const instances = scopes
+        .filter((scope) => hosts.includes(scope.kind))
         .map((scope) => scope.state(id));
-      const dependencyIds = this.blocked(id);
       const status: ModuleStatus = !applied
         ? 'disabled'
-        : dependencyIds.length
-          ? 'blocked'
-          : instances.some((entry) => entry.status === 'failed')
-            ? 'failed'
-            : instances.some((entry) => entry.status === 'blocked')
-              ? 'blocked'
-              : instances.some((entry) => entry.status === 'enabled')
-                ? 'enabled'
-                : 'pending';
+        : instances.some((entry) => entry.status === 'failed')
+          ? 'failed'
+          : instances.some((entry) => entry.status === 'enabled')
+            ? 'enabled'
+            : 'pending';
       return {
         id,
         applied,
         requested: requestedFlag,
         pendingRestart: applied !== requestedFlag,
         status,
-        dependencyIds: [
-          ...new Set([...dependencyIds, ...instances.flatMap((entry) => entry.dependencyIds)]),
-        ],
         instances,
       };
     });
@@ -209,15 +170,12 @@ export class BuiltinModuleRuntime {
 }
 
 /** Base-owned attachment state; modules still receive only their existing named ports. */
-export class BuiltinModuleScope {
+export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly host: ModuleHost;
   readonly #runtime: BuiltinModuleRuntime;
   readonly #policy: ModuleRuntimePolicy;
-  readonly #ownerIsCurrent: () => boolean;
-  readonly #mainOwner: () => object | null;
-  readonly #mainForContribution: (context: BindingContext, action: ActionId) => object | null;
-  readonly #activations = new Map<BuiltinModuleId, Activation>();
-  #disposed = false;
+  readonly #options: ModuleScopeOptions;
+  readonly #activations = new Map<BuiltinModuleId, ActivationStatus>();
   #bindingCache: {
     source: BindingMap;
     revision: number;
@@ -228,74 +186,61 @@ export class BuiltinModuleScope {
   constructor(
     runtime: BuiltinModuleRuntime,
     policy: ModuleRuntimePolicy,
-    readonly kind: ModuleHostKind,
-    readonly identity: object,
-    isCurrent: () => boolean,
-    mainOwner?: () => object | null,
-    mainForContribution?: (context: BindingContext, action: ActionId) => object | null,
+    options: ModuleScopeOptions & { readonly kind: Kind },
   ) {
     this.#runtime = runtime;
     this.#policy = policy;
-    this.#ownerIsCurrent = isCurrent;
-    this.#mainOwner = mainOwner ?? (() => (kind === 'main' ? identity : null));
-    this.#mainForContribution = mainForContribution ?? this.#mainOwner;
-    this.host = new ModuleHost(runtime.logger, () => this.isCurrent());
+    this.#options = options;
+    this.host = new ModuleHost(runtime.logger, options.isCurrent);
+  }
+
+  get kind(): ModuleHostKind {
+    return this.#options.kind;
+  }
+
+  get identity(): object {
+    return this.#options.identity;
   }
 
   isCurrent(): boolean {
-    return !this.#disposed && this.#ownerIsCurrent();
+    return this.host.isCurrent();
   }
   mainOwner(): object | null {
-    return this.#mainOwner();
-  }
-  supports(id: BuiltinModuleId): boolean {
-    return this.#policy.descriptions.find((entry) => entry.id === id)!.hosts.includes(this.kind);
+    const options = this.#options;
+    return options.kind === 'main' ? options.identity : options.mainOwner();
   }
 
   state(id: BuiltinModuleId): ModuleInstanceState {
-    const activation = this.#activations.get(id);
-    if (isOptionalModule(id) && !this.#runtime.applied[id])
-      return { host: this.kind, status: 'disabled', dependencyIds: [], failure: null };
-    if (activation?.status === 'failed')
-      return { host: this.kind, status: 'failed', dependencyIds: [], failure: activation.failure };
-    const dependencyIds = this.#runtime.blocked(id);
-    return {
-      host: this.kind,
-      status: dependencyIds.length ? 'blocked' : (activation?.status ?? 'pending'),
-      dependencyIds,
-      failure: activation?.failure ?? null,
-    };
+    const status =
+      isOptionalModule(id) && !this.#runtime.applied[id]
+        ? 'disabled'
+        : (this.#activations.get(id) ?? 'pending');
+    return { host: this.kind, status };
   }
 
   enabled(id: BuiltinModuleId): boolean {
-    return this.isCurrent() && this.#activations.get(id)?.status === 'enabled';
-  }
-
-  canActivate(id: BuiltinModuleId): boolean {
-    return (
-      this.isCurrent() &&
-      this.supports(id) &&
-      (!isOptionalModule(id) || this.#runtime.applied[id]) &&
-      !this.#activations.get(id)?.attempted &&
-      this.#runtime.blocked(id).length === 0
-    );
+    return this.isCurrent() && this.#activations.get(id) === 'enabled';
   }
 
   /** A failed factory is isolated and never retried in this scope; ModuleHost rolls back acquisitions. */
-  activate<Api>(id: BuiltinModuleId, create: () => Api): Api | null {
-    if (!this.canActivate(id)) return null;
-    const activation: Activation = { attempted: true, status: 'pending', failure: null };
-    this.#activations.set(id, activation);
+  activate<Api>(id: BuiltinModuleId<Kind>, create: () => Api): Api | null {
+    if (
+      !this.isCurrent() ||
+      this.#activations.has(id) ||
+      (isOptionalModule(id) && !this.#runtime.applied[id])
+    )
+      return null;
+    this.#activations.set(id, 'pending');
     let result: Api | null = null;
     try {
       result = create();
-      if (this.isCurrent()) activation.status = 'enabled';
+      if (this.isCurrent()) this.#activations.set(id, 'enabled');
       else {
         this.host.release(id);
         result = null;
       }
     } catch (error) {
-      activation.status = 'failed';
+      this.#activations.set(id, 'failed');
       result = null;
       try {
         this.host.release(id);
@@ -305,11 +250,6 @@ export class BuiltinModuleScope {
           `Module ${id} activation cleanup failed`,
           cleanupError,
         );
-      }
-      try {
-        activation.failure = String(error);
-      } catch {
-        activation.failure = 'Activation failed';
       }
       reportDiagnosticError(
         this.#runtime.logger,
@@ -327,25 +267,29 @@ export class BuiltinModuleScope {
     const contribution = this.#policy.actionContribution(context, action);
     if (!contribution)
       return this.isCurrent() && this.#policy.actionsForBindingMode(context).includes(action);
+    const options = this.#options;
     const scope =
-      contribution.host === this.kind
+      contribution.host === options.kind
         ? this
-        : contribution.host === 'main'
-          ? this.#runtime.mainScope(this.#mainForContribution(context, action))
+        : contribution.host === 'main' && options.kind === 'reader'
+          ? this.#runtime.mainScope(options.mainForContribution(context, action))
           : null;
     return !!scope?.enabled(contribution.module) && scope.host.hasAction(context, action);
   }
 
   /** Rebuilds only when bindings or actual host availability change, before input prefix matching. */
   filterBindings(bindings: BindingMap): BindingMap {
+    const options = this.#options;
     const revision = this.#runtime.revision;
     const cache = this.#bindingCache;
     if (cache?.source === bindings && cache.revision === revision) {
       let current = true;
-      for (const [context, action, owner] of cache.receivers) {
-        if (this.#mainForContribution(context, action) !== owner) {
-          current = false;
-          break;
+      if (options.kind === 'reader') {
+        for (const [context, action, owner] of cache.receivers) {
+          if (options.mainForContribution(context, action) !== owner) {
+            current = false;
+            break;
+          }
         }
       }
       if (current) return cache.filtered;
@@ -356,10 +300,10 @@ export class BuiltinModuleScope {
       const parsed = this.#policy.parseBindingKey(key);
       if (
         parsed &&
-        this.kind !== 'main' &&
+        options.kind === 'reader' &&
         this.#policy.actionContribution(parsed.mode, action)?.host === 'main'
       )
-        receivers.push([parsed.mode, action, this.#mainForContribution(parsed.mode, action)]);
+        receivers.push([parsed.mode, action, options.mainForContribution(parsed.mode, action)]);
       if (parsed && this.available(parsed.mode, action)) filtered[key] = action;
     }
     const result = Object.freeze(filtered);
@@ -368,8 +312,7 @@ export class BuiltinModuleScope {
   }
 
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+    if (this.host.disposed) return;
     try {
       this.host.dispose();
     } finally {

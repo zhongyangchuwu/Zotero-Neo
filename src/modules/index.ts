@@ -1,8 +1,9 @@
 import type { ActionId } from '../core/actions';
 import type { BindingContext } from '../core/binding-types';
 import {
-  isOptionalModule,
+  OPTIONAL_MODULE_IDS,
   type BuiltinModuleDescriptor,
+  type BuiltinModuleId,
   type ModuleActionContribution,
   type OptionalModuleId,
 } from '../core/module-catalog';
@@ -32,14 +33,13 @@ const itemFind = ['findAllItems', 'findCollectionItems'] as const;
 const tabs = ['switchTab', 'closeCurrentTab', 'previousTab', 'nextTab'] as const;
 
 /** Static ownership only: importing this catalog never constructs feature modules. */
-export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
-  {
+export const BUILTIN_MODULES: {
+  readonly [Id in BuiltinModuleId]: BuiltinModuleDescriptor & { readonly id: Id };
+} = {
+  library: {
     id: 'library',
     names: { en: 'Library', 'zh-CN': '文库' },
     hosts: ['main', 'reader'],
-    scopes: ['Main window', 'Reader session'],
-    requires: [],
-    optional: ['worksets'],
     contributions: [
       {
         host: 'main',
@@ -75,16 +75,11 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
       { host: 'main', context: 'reader-normal', actions: [...itemFind, 'mainAddByIdentifier'] },
       { host: 'reader', context: 'reader-normal', actions: ['mainYankCitekey'] },
     ],
-    selectionActions: [],
-    ui: ['Item picker', 'Local find'],
   },
-  {
+  worksets: {
     id: 'worksets',
     names: { en: 'Worksets', 'zh-CN': '工作集' },
     hosts: ['main'],
-    scopes: ['Main window'],
-    requires: [],
-    optional: [],
     contributions: [
       {
         host: 'main',
@@ -98,44 +93,29 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
       },
       { host: 'main', context: 'main-select', actions: WORKSETS_SELECT_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Selection panel'],
   },
-  {
+  tags: {
     id: 'tags',
     names: { en: 'Tags', 'zh-CN': '标签' },
     hosts: ['main'],
-    scopes: ['Main window', 'Tag picker'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'main', context: 'main-normal', actions: TAG_MAIN_ACTIONS },
       { host: 'main', context: 'reader-normal', actions: TAG_ITEM_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Tag picker'],
   },
-  {
+  collections: {
     id: 'collections',
     names: { en: 'Collections', 'zh-CN': '分类' },
     hosts: ['main'],
-    scopes: ['Main window', 'Collection picker'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'main', context: 'main-normal', actions: COLLECTION_MAIN_ACTIONS },
       { host: 'main', context: 'reader-normal', actions: COLLECTION_MEMBERSHIP_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Collection picker'],
   },
-  {
+  'reader-navigation': {
     id: 'reader-navigation',
     names: { en: 'Reader Navigation', 'zh-CN': '阅读导航' },
     hosts: ['reader'],
-    scopes: ['Reader session', 'Reader view', 'Native sidebar'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'reader', context: 'reader-normal', actions: READER_NAVIGATION_ACTIONS },
       { host: 'reader', context: 'reader-outline', actions: READER_OUTLINE_ACTIONS },
@@ -143,109 +123,80 @@ export const BUILTIN_MODULES: readonly BuiltinModuleDescriptor[] = [
       { host: 'reader', context: 'reader-annotations', actions: READER_ANNOTATIONS_ACTIONS },
       { host: 'reader', context: 'reader-thumbnails', actions: READER_THUMBNAILS_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Reader sidebar', 'Marks'],
   },
-  {
+  'reader-selection': {
     id: 'reader-selection',
     names: { en: 'Reader Selection', 'zh-CN': '阅读选区' },
     hosts: ['reader'],
-    scopes: ['Reader session', 'Reader view', 'Selection action'],
-    requires: [],
-    optional: ['reader-annotations'],
     contributions: [
       { host: 'reader', context: 'reader-normal', actions: READER_SELECTION_NORMAL_ACTIONS },
       { host: 'reader', context: 'reader-select', actions: READER_SELECTION_SELECT_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Selection actions', 'Flash'],
   },
-  {
+  'reader-annotations': {
     id: 'reader-annotations',
     names: { en: 'Reader Annotations', 'zh-CN': '阅读批注' },
     hosts: ['reader'],
-    scopes: ['Reader session', 'Reader view', 'Comment editor'],
-    requires: [],
-    optional: ['reader-selection'],
     contributions: [
       { host: 'reader', context: 'reader-normal', actions: READER_ANNOTATION_NORMAL_ACTIONS },
       { host: 'reader', context: 'reader-select', actions: READER_ANNOTATION_SELECT_ACTIONS },
     ],
-    selectionActions: ['neo.underline', 'neo.add-note'],
-    ui: ['Comment editor', 'Annotation filter'],
   },
-  {
+  'reader-hints': {
     id: 'reader-hints',
     names: { en: 'Link and Copy Hints', 'zh-CN': '链接与复制提示' },
     hosts: ['reader'],
-    scopes: ['Reader session', 'Reader view', 'Hint overlay'],
-    requires: [],
-    optional: [],
     contributions: [{ host: 'reader', context: 'reader-normal', actions: READER_HINT_ACTIONS }],
-    selectionActions: [],
-    ui: ['Link hints', 'Copy hints'],
   },
-  {
+  notes: {
     id: 'notes',
     names: { en: 'Notes', 'zh-CN': '笔记' },
     hosts: ['main'],
-    scopes: ['Main window', 'Note picker'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'main', context: 'main-normal', actions: ['findNotes'] },
       { host: 'main', context: 'reader-normal', actions: ['findNotes'] },
     ],
-    selectionActions: [],
-    ui: ['Note picker'],
   },
-  {
+  workspace: {
     id: 'workspace',
     names: { en: 'Workspace', 'zh-CN': '工作区' },
     hosts: ['main', 'reader'],
-    scopes: ['Main window', 'Reader session', 'Tab picker'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'main', context: 'main-normal', actions: tabs },
       { host: 'main', context: 'reader-normal', actions: [...tabs, 'showInLibrary'] },
       { host: 'reader', context: 'reader-normal', actions: READER_WORKSPACE_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Tab picker', 'Reader split'],
   },
-  {
+  extensions: {
     id: 'extensions',
     names: { en: 'Plugin Manager', 'zh-CN': '扩展管理面板' },
     hosts: ['main'],
-    scopes: ['Main window', 'Plugin manager'],
-    requires: [],
-    optional: [],
     contributions: [
       { host: 'main', context: 'main-normal', actions: EXTENSIONS_SURFACE_ACTIONS },
       { host: 'main', context: 'reader-normal', actions: EXTENSIONS_SURFACE_ACTIONS },
     ],
-    selectionActions: [],
-    ui: ['Plugin manager'],
   },
-];
+};
 
 type OptionalModuleDescriptor = BuiltinModuleDescriptor & {
   readonly id: OptionalModuleId;
 };
 
 /** Settings and persisted startup requests contain enhancements, never core controls. */
-export const OPTIONAL_MODULES: readonly OptionalModuleDescriptor[] = BUILTIN_MODULES.filter(
-  (descriptor): descriptor is OptionalModuleDescriptor => isOptionalModule(descriptor.id),
+export const OPTIONAL_MODULES: readonly OptionalModuleDescriptor[] = OPTIONAL_MODULE_IDS.map(
+  (id) => BUILTIN_MODULES[id],
 );
 
 const contributionIndex = new Map<BindingContext, Map<ActionId, ModuleActionContribution>>();
-for (const description of BUILTIN_MODULES) {
+for (const description of Object.values(BUILTIN_MODULES)) {
   for (const contribution of description.contributions) {
     let context = contributionIndex.get(contribution.context);
     if (!context) contributionIndex.set(contribution.context, (context = new Map()));
-    for (const action of contribution.actions)
+    for (const action of contribution.actions) {
+      if (context.has(action))
+        throw new Error(`Duplicate contribution: ${contribution.context}:${action}`);
       context.set(action, { module: description.id, host: contribution.host });
+    }
   }
 }
 

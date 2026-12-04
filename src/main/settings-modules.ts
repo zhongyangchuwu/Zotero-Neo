@@ -48,8 +48,7 @@ export class SettingsModules {
     this.#changed = changed;
     try {
       for (const { id } of OPTIONAL_MODULES) {
-        const cleanup = preferences.observe?.(modulePreferenceKey(id), () => this.#notify());
-        if (cleanup) this.#cleanups.add(cleanup);
+        this.#cleanups.add(preferences.observe(modulePreferenceKey(id), () => this.#notify()));
       }
       this.#cleanups.add(modules.subscribe(() => this.#notify()));
     } catch (error) {
@@ -96,7 +95,7 @@ export class SettingsModules {
                 ? `启用${descriptor.names[language]}`
                 : `Enable ${descriptor.names[language]}`,
             value: requested[descriptor.id],
-            ...(state?.status === 'failed' || state?.status === 'blocked'
+            ...(state?.status === 'failed'
               ? { note: settingsText(language, 'This feature could not start in this window.') }
               : {}),
           },

@@ -1,7 +1,7 @@
 import type { MainWindow } from '../../core/contracts';
 import type { Cleanup } from '../../core/cleanup';
 import type { Logger } from '../../core/logging';
-import { ModuleHost } from '../../core/module-host';
+import type { ModuleHost } from '../../core/module-host';
 import type { AppLanguage } from '../../i18n';
 import type { PickerOpenOptions } from '../../main/picker/types';
 import type { NavigationResult, NavigationSurface } from '../../core/navigation';
@@ -41,7 +41,7 @@ export function createNotesModule(host: ModuleHost, ports: NotesModuleHost): Not
     });
 
     const bindFind = (surface: NavigationSurface) =>
-      host.bind<Zotero.Item | null>(scope, `${surface}-normal`, 'findNotes', (baseItem) => {
+      scope.bind<Zotero.Item | null>(`${surface}-normal`, 'findNotes', (baseItem) => {
         const previousRevision = chooserRevision;
         const revision = ++chooserRevision;
         let closed = false;
