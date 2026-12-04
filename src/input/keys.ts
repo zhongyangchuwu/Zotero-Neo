@@ -1,5 +1,5 @@
 import type { KeyToken } from '../core/binding-types';
-import { isSingleKeyCharacter } from './key-sequence';
+import { bindingSequenceTokens, isSingleKeyCharacter, serializeBindingToken } from './key-sequence';
 
 export interface KeyEventLike {
   readonly key: string;
@@ -32,4 +32,14 @@ export function keyString(event: KeyEventLike): KeyToken | '' {
   if (event.shiftKey && (!printable || key === ' ')) parts.push('shift');
   parts.push(printable ? key : key.toLowerCase());
   return parts.join('+') as KeyToken;
+}
+
+/** Admit a DOM key only if its runtime token survives the saved shortcut codec unchanged. */
+export function recordableKey(event: KeyEventLike): KeyToken | '' {
+  const token = keyString(event);
+  if (!token) return '';
+  const notation = serializeBindingToken(token);
+  if (notation === null) return '';
+  const decoded = bindingSequenceTokens(notation);
+  return decoded?.length === 1 && decoded[0] === token ? token : '';
 }

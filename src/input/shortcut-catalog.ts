@@ -248,13 +248,3 @@ export function nativeTokenReservation(
   }
   return null;
 }
-
-/** Every token must remain executable: native continuations cancel the surface matcher too. */
-export function nativeReservation(context: BindingContext, sequence: string): 'exclusive' | null {
-  const tokens = bindingSequenceTokens(sequence);
-  if (!tokens) return null;
-  for (const token of tokens) {
-    if (nativeTokenReservation(context, token) === 'exclusive') return 'exclusive';
-  }
-  return null;
-}

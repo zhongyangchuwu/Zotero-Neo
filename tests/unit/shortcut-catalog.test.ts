@@ -3,6 +3,7 @@ import { ACTION_IDS } from '../../src/core/actions';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
+  compileBindings,
   parseBindingKey,
   resolveBindings,
 } from '../../src/input/bindings';
@@ -12,7 +13,6 @@ import { actionsForBindingMode } from '../../src/input/binding-capabilities';
 import {
   shortcutCatalog,
   nativeShortcutCatalog,
-  nativeReservation,
   nativeTokenReservation,
 } from '../../src/input/shortcut-catalog';
 import { guideEntries } from '../../src/input/key-guide';
@@ -32,6 +32,12 @@ import {
   READER_THUMBNAILS_ACTIONS,
   isReaderActionForMode,
 } from '../../src/reader/action-capabilities';
+
+const EMPTY_BINDINGS = compileBindings({});
+
+function token(notation: string) {
+  return bindingSequenceTokens(notation)![0]!;
+}
 
 describe('unified shortcut catalog consumers', () => {
   it('projects owner capabilities for every context without creating Reader surface modes', () => {
@@ -129,13 +135,12 @@ describe('unified shortcut catalog consumers', () => {
       }),
     );
     expect('reader-outline:<Down>' in DEFAULT_BINDINGS).toBe(false);
-    expect(nativeReservation('reader-outline', '<Down>x')).toBe('exclusive');
-    expect(nativeReservation('reader-outline', '<C-S-Down>')).toBe('exclusive');
-    expect(nativeReservation('reader-marks', '<C-Tab>')).toBe('exclusive');
-    expect(nativeReservation('picker-input', 'xy')).toBe('exclusive');
-    expect(nativeReservation('picker-input', '<C-v>')).toBe('exclusive');
-    expect(nativeReservation('picker-input', '<Down>')).toBeNull();
-    expect(nativeReservation('picker-list', 'xy')).toBeNull();
+    expect(nativeTokenReservation('reader-outline', token('<C-S-Down>'))).toBe('exclusive');
+    expect(nativeTokenReservation('reader-marks', token('<C-Tab>'))).toBe('exclusive');
+    expect(nativeTokenReservation('picker-input', token('x'))).toBe('exclusive');
+    expect(nativeTokenReservation('picker-input', token('<C-v>'))).toBe('exclusive');
+    expect(nativeTokenReservation('picker-input', token('<Down>'))).toBeNull();
+    expect(nativeTokenReservation('picker-list', token('x'))).toBeNull();
   });
   it('rejects native continuation tokens while accepting configurable multi-key controls', () => {
     for (const key of [
@@ -149,23 +154,27 @@ describe('unified shortcut catalog consumers', () => {
       '<F1><S-Insert>',
     ]) {
       expect(
-        inspectShortcut({}, { context: 'picker-input', action: 'uiConfirm', previous: null }, key),
+        inspectShortcut(
+          EMPTY_BINDINGS,
+          { context: 'picker-input', action: 'uiConfirm', previous: null },
+          bindingSequenceTokens(key)!,
+        ),
       ).toEqual({ problem: 'native' });
       expect(
         inspectShortcut(
-          {},
+          EMPTY_BINDINGS,
           { context: 'plugins-input', action: 'uiFocusList', previous: null },
-          key,
+          bindingSequenceTokens(key)!,
         ),
       ).toEqual({ problem: 'native' });
     }
     expect(
       inspectShortcut(
-        {},
+        EMPTY_BINDINGS,
         { context: 'picker-input', action: 'uiConfirm', previous: null },
-        '<F1><F2>',
+        bindingSequenceTokens('<F1><F2>')!,
       ),
-    ).toMatchObject({ sequence: '<F1><F2>' });
+    ).toEqual({ exact: undefined, prefixes: [] });
   });
 
   it('still lists saved shortcuts whose native continuations make them locally unexecutable', () => {
@@ -177,8 +186,8 @@ describe('unified shortcut catalog consumers', () => {
   });
 
   it('reserves distinct native Outline Enter and Return tokens without reserving them globally', () => {
-    const [enter] = bindingSequenceTokens('<Enter>')!;
-    const [returnKey] = bindingSequenceTokens('<Return>')!;
+    const enter = token('<Enter>');
+    const returnKey = token('<Return>');
     expect(returnKey).not.toBe(enter);
     expect(nativeShortcutCatalog('en')).toContainEqual(
       expect.objectContaining({
@@ -200,16 +209,20 @@ describe('unified shortcut catalog consumers', () => {
       '<C-Return>',
     ]) {
       expect(
-        inspectShortcut({}, { context: 'reader-outline', action: 'uiCancel', previous: null }, key),
+        inspectShortcut(
+          EMPTY_BINDINGS,
+          { context: 'reader-outline', action: 'uiCancel', previous: null },
+          bindingSequenceTokens(key)!,
+        ),
       ).toEqual({ problem: 'native' });
     }
     expect(
       inspectShortcut(
-        {},
+        EMPTY_BINDINGS,
         { context: 'reader-outline', action: 'uiConfirm', previous: null },
-        '<F2>',
+        bindingSequenceTokens('<F2>')!,
       ),
-    ).toMatchObject({ sequence: '<F2>' });
+    ).toEqual({ exact: undefined, prefixes: [] });
     expect(
       shortcutCatalog(DEFAULT_BINDING_SNAPSHOT, 'en').find(
         (entry) => entry.context === 'reader-outline' && entry.action === 'uiConfirm',

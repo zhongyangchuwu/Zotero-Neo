@@ -1,12 +1,11 @@
 import type { BindingEditTarget } from '../input/binding-editor';
-import type { BindingContext } from '../core/binding-types';
+import type { BindingContext, KeyToken } from '../core/binding-types';
 import type { ActionId } from '../core/actions';
 import type {
   ActionGroup,
   NativeShortcutEntry,
   ShortcutCatalogEntry,
 } from '../input/shortcut-catalog';
-import type { KeyEventLike } from '../input/keys';
 
 export interface KeybindingsPageModel {
   readonly labels: Readonly<Record<string, string>>;
@@ -17,8 +16,7 @@ export interface KeybindingsPageModel {
   readonly unavailable: readonly (BindingEditTarget & { readonly previous: string })[];
   readonly edit:
     | (BindingEditTarget & {
-        readonly mode: 'recording' | 'expression';
-        readonly sequence: string;
+        readonly tokens: readonly KeyToken[];
         readonly error: string;
         readonly warning: string;
         readonly exact: ActionId | undefined;
@@ -40,9 +38,8 @@ export interface KeybindingsPageModel {
 
 export type KeybindingsPageCommand =
   | ({ readonly type: 'record' } & BindingEditTarget)
-  | { readonly type: 'record-key'; readonly event: KeyEventLike }
-  | { readonly type: 'pop-key' | 'toggle-expression' | 'cancel-edit' }
-  | { readonly type: 'expression'; readonly value: string }
+  | { readonly type: 'record-key'; readonly token: KeyToken }
+  | { readonly type: 'pop-key' | 'clear-keys' | 'cancel-edit' }
   | { readonly type: 'save-edit'; readonly overwrite?: ActionId }
   | {
       readonly type: 'unbind' | 'reset-action';
