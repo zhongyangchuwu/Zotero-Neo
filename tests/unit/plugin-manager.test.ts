@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { filterInstalledPlugins, PluginManagerPanel } from '../../src/modules/extensions/panel';
-import { PluginManagerRuntime } from '../../src/modules/extensions/runtime';
 import { ModuleHost } from '../../src/core/module-host';
 import { createExtensionsModule } from '../../src/modules/extensions';
 import type { InstalledPlugin } from '../../src/modules/extensions/host';
@@ -256,13 +255,11 @@ function createPanelFixture(
   language: 'en' | 'zh-CN' = 'en',
 ) {
   const { window, session } = createPickerHarness();
-  const state = new PluginManagerRuntime();
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
   const host = new ModuleHost(logger, () => true);
   const panel = host.activate('extensions', (scope) => {
     const instance = new PluginManagerPanel({
       window,
-      state,
       logger,
       bindings,
       themeRoot: themeRoot ?? ((root) => session.theme.add(root)),
@@ -272,7 +269,7 @@ function createPanelFixture(
     scope.add(() => instance.close());
     return instance;
   });
-  return { window, state, host, panel, logger };
+  return { window, host, panel, logger };
 }
 
 describe('configurable plugin manager contexts', () => {
@@ -296,26 +293,28 @@ describe('configurable plugin manager contexts', () => {
         'plugins-list:<F7>': 'pluginsRefresh',
       }),
     );
-    const { state, panel } = createPanelFixture(() => bindings);
+    const { panel } = createPanelFixture(() => bindings);
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const key = (value: string): void => panel.handleKey(pickerKey(value, state.overlay));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const key = (value: string): void => panel.handleKey(pickerKey(value, panel.state.overlay));
     for (const retired of ['e', 'd', 'p', 'o', 'R', 'L', 'r']) {
-      const event = pickerKey(retired, state.overlay);
+      const event = pickerKey(retired, panel.state.overlay);
       panel.handleKey(event);
       expect(event.preventDefault).not.toHaveBeenCalled();
     }
     expect(host.alpha.enable).not.toHaveBeenCalled();
-    expect(state.footer?.textContent).not.toContain('<F1>');
-    expect(state.footer?.textContent).toBe('k/j Move · / Filter · i Install · <Esc> Close');
-    expect(state.details?.textContent).toContain('<F1>');
+    expect(panel.state.view?.getElement('footer')?.textContent).not.toContain('<F1>');
+    expect(panel.state.view?.getElement('footer')?.textContent).toBe(
+      'k/j Move · / Filter · i Install · <Esc> Close',
+    );
+    expect(panel.state.view?.getElement('details')?.textContent).toContain('<F1>');
     key('F1');
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(host.alpha.enable).toHaveBeenCalledOnce();
-    expect(state.filtered[0]?.enabled).toBe(true);
-    expect(state.details?.textContent).toContain('<F2>');
+    expect(panel.state.filtered[0]?.enabled).toBe(true);
+    expect(panel.state.view?.getElement('details')?.textContent).toContain('<F2>');
     key('F2');
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(host.alpha.disable).toHaveBeenCalledOnce();
     key('F3');
     expect(host.openPreferences).toHaveBeenCalledWith('alpha-pane');
@@ -329,7 +328,7 @@ describe('configurable plugin manager contexts', () => {
     ]);
     const loads = host.manager.getAddonsByTypes.mock.calls.length;
     key('F7');
-    await vi.waitFor(() => expect(state.loading).toBe(false));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
     expect(host.manager.getAddonsByTypes).toHaveBeenCalledTimes(loads + 1);
     panel.close();
   });
@@ -354,29 +353,31 @@ describe('configurable plugin manager contexts', () => {
         'plugins-list:<F5>': 'uiCancel',
       }),
     );
-    const { window, state, panel } = createPanelFixture(() => bindings);
+    const { window, panel } = createPanelFixture(() => bindings);
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    expect(state.footer?.textContent).toBe('k/n Move · <F3> Filter · i Install · <F5> Close');
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    expect(panel.state.view?.getElement('footer')?.textContent).toBe(
+      'k/n Move · <F3> Filter · i Install · <F5> Close',
+    );
     for (const retired of ['j', 'ArrowDown', '/', 'Escape', 'q']) {
-      const event = pickerKey(retired, state.overlay);
+      const event = pickerKey(retired, panel.state.overlay);
       panel.handleKey(event);
       expect(event.preventDefault).not.toHaveBeenCalled();
     }
-    panel.handleKey(pickerKey('n', state.overlay));
-    expect(state.selected).toBe(1);
-    panel.handleKey(pickerKey('F2', state.overlay));
-    expect(state.filtered[state.selected]?.id).toBe(state.filtered.at(-1)?.id);
-    panel.handleKey(pickerKey('F1', state.overlay));
-    expect(state.selected).toBe(0);
-    panel.handleKey(pickerKey('d', state.overlay, { ctrl: true }));
-    expect(state.filtered[state.selected]?.id).toBe(state.filtered.at(-1)?.id);
-    panel.handleKey(pickerKey('u', state.overlay, { ctrl: true }));
-    expect(state.selected).toBe(0);
-    panel.handleKey(pickerKey('F3', state.overlay));
-    const input = state.input as HTMLInputElement & { emit(type: string): void };
+    panel.handleKey(pickerKey('n', panel.state.overlay));
+    expect(panel.state.selected).toBe(1);
+    panel.handleKey(pickerKey('F2', panel.state.overlay));
+    expect(panel.state.filtered[panel.state.selected]?.id).toBe(panel.state.filtered.at(-1)?.id);
+    panel.handleKey(pickerKey('F1', panel.state.overlay));
+    expect(panel.state.selected).toBe(0);
+    panel.handleKey(pickerKey('d', panel.state.overlay, { ctrl: true }));
+    expect(panel.state.filtered[panel.state.selected]?.id).toBe(panel.state.filtered.at(-1)?.id);
+    panel.handleKey(pickerKey('u', panel.state.overlay, { ctrl: true }));
+    expect(panel.state.selected).toBe(0);
+    panel.handleKey(pickerKey('F3', panel.state.overlay));
+    const input = panel.state.input as HTMLInputElement & { emit(type: string): void };
     expect(window.document.activeElement).toBe(input);
-    expect(state.footer?.textContent).toContain('<F4>');
+    expect(panel.state.view?.getElement('footer')?.textContent).toContain('<F4>');
     bindings = compileBindings({
       ...bindings.bindings,
       'plugins-input:j': 'uiFocusList',
@@ -408,7 +409,7 @@ describe('configurable plugin manager contexts', () => {
     const ime = pickerKey('F4', input);
     panel.handleKey(ime);
     expect(ime.preventDefault).not.toHaveBeenCalled();
-    expect(state.filtered.map(({ id }) => id)).toEqual([
+    expect(panel.state.filtered.map(({ id }) => id)).toEqual([
       'alpha@example.test',
       'beta@example.test',
       ZOTERO_NEO_PLUGIN_ID,
@@ -416,18 +417,18 @@ describe('configurable plugin manager contexts', () => {
     expect(window.document.activeElement).toBe(input);
     input.emit('compositionend');
     input.emit('input');
-    expect(state.filtered.map((plugin) => plugin.id)).toEqual(['beta@example.test']);
+    expect(panel.state.filtered.map((plugin) => plugin.id)).toEqual(['beta@example.test']);
     panel.handleKey(pickerKey('F4', input));
-    expect(window.document.activeElement).toBe(state.overlay);
+    expect(window.document.activeElement).toBe(panel.state.overlay);
     const outside = pickerKey(
       'F5',
       window.document.createElementNS('http://www.w3.org/1999/xhtml', 'div'),
     );
     panel.handleKey(outside);
     expect(outside.preventDefault).not.toHaveBeenCalled();
-    expect(state.open).toBe(true);
-    panel.handleKey(pickerKey('F5', state.overlay));
-    expect(state.open).toBe(false);
+    expect(panel.isOpen).toBe(true);
+    panel.handleKey(pickerKey('F5', panel.state.overlay));
+    expect(panel.isOpen).toBe(false);
   });
 
   it('fences exact-prefix waits and detached events on focus, close/reopen, IME and disposal', async () => {
@@ -441,25 +442,25 @@ describe('configurable plugin manager contexts', () => {
         'plugins-input:<F1><F1>': 'uiFocusList',
       }),
     );
-    const { window, state, panel, host } = createPanelFixture(() => bindings);
+    const { window, panel, host } = createPanelFixture(() => bindings);
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('a', state.overlay));
-    state.input!.focus();
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('a', panel.state.overlay));
+    panel.state.input!.focus();
     vi.advanceTimersByTime(2000);
-    expect(state.selected).toBe(0);
-    panel.handleKey(pickerKey('F1', state.input));
-    const oldInput = state.input as HTMLInputElement & { emit(type: string): void };
+    expect(panel.state.selected).toBe(0);
+    panel.handleKey(pickerKey('F1', panel.state.input));
+    const oldInput = panel.state.input as HTMLInputElement & { emit(type: string): void };
     oldInput.emit('compositionstart');
     vi.advanceTimersByTime(2000);
     expect(window.document.activeElement).toBe(oldInput);
     oldInput.emit('compositionend');
-    state.overlay!.focus();
-    panel.handleKey(pickerKey('a', state.overlay));
-    const oldOverlay = state.overlay!;
+    panel.state.overlay!.focus();
+    panel.handleKey(pickerKey('a', panel.state.overlay));
+    const oldOverlay = panel.state.overlay!;
     panel.close();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
     oldInput.value = 'stale';
     oldInput.emit('input');
     oldInput.emit('focus');
@@ -467,37 +468,37 @@ describe('configurable plugin manager contexts', () => {
     panel.handleKey(stale);
     vi.advanceTimersByTime(2000);
     expect(stale.preventDefault).not.toHaveBeenCalled();
-    expect(state.open).toBe(true);
-    expect(state.query).toBe('');
-    expect(state.selected).toBe(0);
-    panel.handleKey(pickerKey('a', state.overlay));
+    expect(panel.isOpen).toBe(true);
+    expect(panel.state.query).toBe('');
+    expect(panel.state.selected).toBe(0);
+    panel.handleKey(pickerKey('a', panel.state.overlay));
     host.dispose();
     vi.advanceTimersByTime(2000);
-    expect(state.open).toBe(false);
+    expect(panel.isOpen).toBe(false);
   });
 
   it('preserves the current query selection when an earlier refresh completes', async () => {
     const host = installManagerHost();
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('j', state.overlay));
-    expect(state.filtered[state.selected]?.id).toBe(host.beta.id);
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('j', panel.state.overlay));
+    expect(panel.state.filtered[panel.state.selected]?.id).toBe(host.beta.id);
 
     const pending = Promise.withResolvers<[typeof host.alpha, typeof host.beta, typeof host.neo]>();
     host.manager.getAddonsByTypes.mockReturnValueOnce(pending.promise);
     const refresh = panel.refresh();
-    const input = state.input as HTMLInputElement & { emit(type: string): void };
+    const input = panel.state.input as HTMLInputElement & { emit(type: string): void };
     input.value = 'a';
     input.emit('input');
-    expect(state.filtered[state.selected]?.id).toBe(host.alpha.id);
+    expect(panel.state.filtered[panel.state.selected]?.id).toBe(host.alpha.id);
 
     pending.resolve([host.alpha, host.beta, host.neo]);
     await refresh;
-    expect(state.query).toBe('a');
-    expect(state.filtered[state.selected]?.id).toBe(host.alpha.id);
-    panel.handleKey(pickerKey('e', state.overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    expect(panel.state.query).toBe('a');
+    expect(panel.state.filtered[panel.state.selected]?.id).toBe(host.alpha.id);
+    panel.handleKey(pickerKey('e', panel.state.overlay));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(host.alpha.enable).toHaveBeenCalledOnce();
     expect(host.beta.enable).not.toHaveBeenCalled();
     panel.close();
@@ -505,21 +506,21 @@ describe('configurable plugin manager contexts', () => {
 
   it('keeps native pending restart status after reopen and a no-update check', async () => {
     const native = installManagerHost();
-    const { state, panel, window } = createPanelFixture();
+    const { window, panel } = createPanelFixture();
     const confirm = vi.fn(() => true);
     Reflect.set(window, 'confirm', confirm);
     for (const pending of [native.manager.PENDING_INSTALL, native.manager.PENDING_UPGRADE]) {
       native.alpha.pendingOperations = pending;
       panel.open();
-      await vi.waitFor(() => expect(state.loading).toBe(false));
-      expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
+      await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+      expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
       panel.close();
       panel.open();
-      await vi.waitFor(() => expect(state.loading).toBe(false));
-      expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
-      panel.handleKey(pickerKey('u', state.overlay));
-      await vi.waitFor(() => expect(state.notice).toContain('No update available'));
-      expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
+      await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+      expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
+      panel.handleKey(pickerKey('u', panel.state.overlay));
+      await vi.waitFor(() => expect(panel.state.notice).toContain('No update available'));
+      expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
       expect(confirm).not.toHaveBeenCalled();
       panel.close();
     }
@@ -528,47 +529,47 @@ describe('configurable plugin manager contexts', () => {
     installManagerHost();
     const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: true });
     const url = 'https://packages.example.org/reader-tools.xpi';
-    const { state, panel, window } = createPanelFixture();
+    const { window, panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const filter = state.input as HTMLInputElement & { emit(type: string): void };
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const filter = panel.state.input as HTMLInputElement & { emit(type: string): void };
     filter.value = 'Reader Tools';
     filter.emit('input');
-    expect(state.list?.textContent).toContain('No matching plugins');
-    panel.handleKey(pickerKey('i', state.overlay));
-    const source = state.sourceInput as HTMLInputElement & { emit(type: string): void };
+    expect(panel.state.list?.textContent).toContain('No matching plugins');
+    panel.handleKey(pickerKey('i', panel.state.overlay));
+    const source = panel.state.sourceInput as HTMLInputElement & { emit(type: string): void };
     expect(window.document.activeElement).toBe(source);
     source.value = url;
     panel.handleKey(pickerKey('Enter', source, { isComposing: true }));
-    expect(state.inline?.kind).toBe('source');
+    expect(panel.state.inline?.kind).toBe('source');
     source.emit('compositionstart');
     panel.handleKey(pickerKey('Enter', source));
-    expect(state.inline?.kind).toBe('source');
+    expect(panel.state.inline?.kind).toBe('source');
     source.emit('compositionend');
     panel.handleKey(pickerKey('Enter', source));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
-    expect(state.inline).toMatchObject({
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
+    expect(panel.state.inline).toMatchObject({
       kind: 'install',
       candidate: { name: 'reader-tools.xpi', url },
     });
     expect(install).not.toHaveBeenCalled();
-    panel.handleKey(pickerKey('Escape', state.overlay));
-    expect(state.inline).toBeNull();
-    expect(state.open).toBe(true);
-    expect(state.input?.value).toBe('Reader Tools');
-    panel.handleKey(pickerKey('i', state.overlay));
-    state.sourceInput!.value = url;
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
-    panel.handleKey(Object.assign(pickerKey('Enter', state.overlay), { repeat: true }));
+    panel.handleKey(pickerKey('Escape', panel.state.overlay));
+    expect(panel.state.inline).toBeNull();
+    expect(panel.isOpen).toBe(true);
+    expect(panel.state.input?.value).toBe('Reader Tools');
+    panel.handleKey(pickerKey('i', panel.state.overlay));
+    panel.state.sourceInput!.value = url;
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
+    panel.handleKey(Object.assign(pickerKey('Enter', panel.state.overlay), { repeat: true }));
     expect(install).not.toHaveBeenCalled();
-    panel.handleKey(pickerKey('Enter', state.overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    panel.handleKey(pickerKey('Enter', panel.state.overlay));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(install).toHaveBeenCalledOnce();
     panel.close();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
     panel.close();
   });
 
@@ -587,26 +588,26 @@ describe('configurable plugin manager contexts', () => {
     );
     vi.stubGlobal('fetch', fetch);
     const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('i', state.overlay));
-    state.sourceInput!.value = 'example/addon';
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('choose'));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('i', panel.state.overlay));
+    panel.state.sourceInput!.value = 'example/addon';
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('choose'));
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       'https://api.github.com/repos/example/addon/releases/latest',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    panel.handleKey(pickerKey('ArrowDown', state.overlay));
-    panel.handleKey(pickerKey('Enter', state.overlay));
-    expect(state.inline).toMatchObject({
+    panel.handleKey(pickerKey('ArrowDown', panel.state.overlay));
+    panel.handleKey(pickerKey('Enter', panel.state.overlay));
+    expect(panel.state.inline).toMatchObject({
       kind: 'install',
       candidate: { name: 'beta.xpi', url: `${origin}/beta.xpi`, version: '2.1' },
     });
     expect(install).not.toHaveBeenCalled();
-    panel.handleKey(pickerKey('Enter', state.overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    panel.handleKey(pickerKey('Enter', panel.state.overlay));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(install).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ name: 'beta.xpi', url: `${origin}/beta.xpi` }),
       expect.anything(),
@@ -619,29 +620,29 @@ describe('configurable plugin manager contexts', () => {
     async (retirement) => {
       installManagerHost();
       const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
-      const { state, panel } = createPanelFixture();
+      const { panel } = createPanelFixture();
       panel.open();
-      await vi.waitFor(() => expect(state.loading).toBe(false));
-      panel.handleKey(pickerKey('i', state.overlay));
-      state.sourceInput!.value = 'https://example.test/retired.xpi';
-      panel.handleKey(pickerKey('Enter', state.sourceInput));
+      await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+      panel.handleKey(pickerKey('i', panel.state.overlay));
+      panel.state.sourceInput!.value = 'https://example.test/retired.xpi';
+      panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
       if (retirement === 'reopening') {
         panel.close();
         panel.open();
       } else {
-        panel.handleKey(pickerKey('Escape', state.sourceInput));
-        await vi.waitFor(() => expect(state.busy).toBe(false));
-        expect(state.inline).toBeNull();
+        panel.handleKey(pickerKey('Escape', panel.state.sourceInput));
+        await vi.waitFor(() => expect(panel.state.busy).toBe(false));
+        expect(panel.state.inline).toBeNull();
       }
-      panel.handleKey(pickerKey('i', state.overlay));
+      panel.handleKey(pickerKey('i', panel.state.overlay));
       const approved = 'https://example.test/approved.xpi';
-      state.sourceInput!.value = approved;
-      panel.handleKey(pickerKey('Enter', state.sourceInput));
-      await vi.waitFor(() => expect(state.busy).toBe(false));
-      expect(state.inline).toMatchObject({ kind: 'install', candidate: { url: approved } });
+      panel.state.sourceInput!.value = approved;
+      panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+      await vi.waitFor(() => expect(panel.state.busy).toBe(false));
+      expect(panel.state.inline).toMatchObject({ kind: 'install', candidate: { url: approved } });
       expect(install).not.toHaveBeenCalled();
-      panel.handleKey(pickerKey('Enter', state.overlay));
-      await vi.waitFor(() => expect(state.busy).toBe(false));
+      panel.handleKey(pickerKey('Enter', panel.state.overlay));
+      await vi.waitFor(() => expect(panel.state.busy).toBe(false));
       expect(install).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ url: approved }),
         expect.anything(),
@@ -653,23 +654,23 @@ describe('configurable plugin manager contexts', () => {
   it('reserves the confirmed install before focus can enter another plugin action', async () => {
     const { alpha } = installManagerHost();
     const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const overlay = state.overlay!;
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const overlay = panel.state.overlay!;
     panel.handleKey(pickerKey('i', overlay));
     const url = 'https://example.test/approved.xpi';
-    state.sourceInput!.value = url;
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    panel.state.sourceInput!.value = url;
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
     const reenter = () => {
       overlay.removeEventListener('focus', reenter);
       panel.handleKey(pickerKey('x', overlay));
     };
     overlay.addEventListener('focus', reenter);
     panel.handleKey(pickerKey('Enter', overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
-    expect(state.inline).toBeNull();
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
+    expect(panel.state.inline).toBeNull();
     expect(alpha.uninstall).not.toHaveBeenCalled();
     expect(install).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ url }),
@@ -680,14 +681,14 @@ describe('configurable plugin manager contexts', () => {
 
   it('does not interpret Enter on a child of a native button as install consent', async () => {
     installManagerHost();
-    const { window, state, panel } = createPanelFixture();
+    const { window, panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const overlay = state.overlay!;
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const overlay = panel.state.overlay!;
     panel.handleKey(pickerKey('i', overlay));
-    state.sourceInput!.value = 'https://example.test/approved.xpi';
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    panel.state.sourceInput!.value = 'https://example.test/approved.xpi';
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
     const button = window.document.createElementNS('http://www.w3.org/1999/xhtml', 'button');
     const label = window.document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
     button.append(label);
@@ -696,29 +697,29 @@ describe('configurable plugin manager contexts', () => {
     panel.handleKey(key);
     expect(key.preventDefault).not.toHaveBeenCalled();
     expect(installExtension).not.toHaveBeenCalled();
-    expect(state.inline?.kind).toBe('install');
+    expect(panel.state.inline?.kind).toBe('install');
     panel.close();
   });
 
   it('does not put a rejected install notice into a panel reopened by the diagnostic callback', async () => {
     installManagerHost();
     vi.mocked(installExtension).mockRejectedValueOnce(new Error('native install rejected'));
-    const { state, panel, logger } = createPanelFixture();
+    const { panel, logger } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const old = state.overlay;
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const old = panel.state.overlay;
     panel.handleKey(pickerKey('i', old));
-    state.sourceInput!.value = 'https://example.test/approved.xpi';
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    panel.state.sourceInput!.value = 'https://example.test/approved.xpi';
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
     logger.diagnostic.mockImplementationOnce(() => {
       panel.close();
       panel.open();
     });
     panel.handleKey(pickerKey('Enter', old));
-    await vi.waitFor(() => expect(state.overlay).not.toBe(old));
-    expect(state.notice).toBe('');
-    expect(state.inline).toBeNull();
+    await vi.waitFor(() => expect(panel.state.overlay).not.toBe(old));
+    expect(panel.state.notice).toBe('');
+    expect(panel.state.inline).toBeNull();
     panel.close();
   });
 
@@ -729,21 +730,24 @@ describe('configurable plugin manager contexts', () => {
     const install = vi
       .mocked(installExtension)
       .mockRejectedValueOnce(new ExtensionSourceWriteError(true));
-    const { state, panel } = createPanelFixture(undefined, undefined, 'zh-CN');
+    const { panel } = createPanelFixture(undefined, undefined, 'zh-CN');
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('i', state.overlay));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('i', panel.state.overlay));
     const url = 'https://example.test/zotero-extensions/alpha.xpi';
-    state.sourceInput!.value = url;
-    panel.handleKey(pickerKey('Enter', state.sourceInput));
-    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
-    expect(state.inline).toMatchObject({ kind: 'install', candidate: { name: 'alpha.xpi', url } });
+    panel.state.sourceInput!.value = url;
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() => expect(panel.state.inline?.kind).toBe('install'));
+    expect(panel.state.inline).toMatchObject({
+      kind: 'install',
+      candidate: { name: 'alpha.xpi', url },
+    });
     expect(fetch).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
-    panel.handleKey(pickerKey('Enter', state.overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
-    expect(state.notice).toContain('扩展已更改，但无法保存安装来源');
-    expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
+    panel.handleKey(pickerKey('Enter', panel.state.overlay));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
+    expect(panel.state.notice).toContain('扩展已更改，但无法保存安装来源');
+    expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
     panel.close();
   });
 
@@ -752,33 +756,36 @@ describe('configurable plugin manager contexts', () => {
     const source = { kind: 'github' as const, owner: 'example', repo: 'alpha' };
     writeExtensionSource(native.alpha.id, source);
     writeExtensionSource(native.beta.id, { ...source, repo: 'beta' });
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const key = (value: string): void => panel.handleKey(pickerKey(value, state.overlay));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const key = (value: string): void => panel.handleKey(pickerKey(value, panel.state.overlay));
     key('G');
     key('x');
-    expect(state.inline).toBeNull();
+    expect(panel.state.inline).toBeNull();
     expect(native.neo.uninstall).not.toHaveBeenCalled();
     key('k');
     key('x');
-    expect(state.inline).toBeNull();
-    expect(state.notice).toContain('Beta cannot be uninstalled');
+    expect(panel.state.inline).toBeNull();
+    expect(panel.state.notice).toContain('Beta cannot be uninstalled');
     key('k');
     key('x');
-    expect(state.inline).toMatchObject({ kind: 'uninstall', plugin: { id: native.alpha.id } });
+    expect(panel.state.inline).toMatchObject({
+      kind: 'uninstall',
+      plugin: { id: native.alpha.id },
+    });
     expect(native.alpha.uninstall).not.toHaveBeenCalled();
     key('Escape');
-    expect(state.open).toBe(true);
-    expect(state.inline).toBeNull();
+    expect(panel.isOpen).toBe(true);
+    expect(panel.state.inline).toBeNull();
     expect(readExtensionSource(native.alpha.id)).toEqual(source);
     key('x');
     key('Enter');
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(native.alpha.uninstall).toHaveBeenCalledOnce();
     expect(readExtensionSource(native.alpha.id)).toBeUndefined();
     expect(readExtensionSource(native.beta.id)).toEqual({ ...source, repo: 'beta' });
-    expect(state.plugins.map(({ id }) => id)).not.toContain(native.alpha.id);
+    expect(panel.state.plugins.map(({ id }) => id)).not.toContain(native.alpha.id);
     panel.close();
   });
 
@@ -800,34 +807,34 @@ describe('configurable plugin manager contexts', () => {
       .mockResolvedValueOnce({ pendingRestart: true })
       .mockResolvedValueOnce('current')
       .mockResolvedValueOnce('skipped');
-    const { state, panel, logger } = createPanelFixture();
+    const { panel, logger } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const filter = state.input as HTMLInputElement & { emit(type: string): void };
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const filter = panel.state.input as HTMLInputElement & { emit(type: string): void };
     filter.value = 'Beta';
     filter.emit('input');
-    panel.handleKey(pickerKey('U', state.overlay, { shift: true }));
+    panel.handleKey(pickerKey('U', panel.state.overlay, { shift: true }));
     expect(update.mock.calls.map(([plugin]) => plugin.id)).toEqual([native.alpha.id]);
     failure.reject(new Error('native detail for diagnostic only'));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
     expect(update.mock.calls.map(([plugin]) => plugin.id)).toEqual([
       native.alpha.id,
       native.beta.id,
       delta.id,
       gamma.id,
     ]);
-    expect(state.report).toEqual([
+    expect(panel.state.report).toEqual([
       'Updated: Beta',
       'Already up to date: Delta',
       'Skipped (no supported update source): Gamma',
       'Alpha failed: Zotero could not complete the extension operation.',
     ]);
-    expect(state.notice).toContain('1 updated, 1 current, 1 skipped, 1 failed');
+    expect(panel.state.notice).toContain('1 updated, 1 current, 1 skipped, 1 failed');
     expect(logger.diagnostic).toHaveBeenCalledWith(
       expect.stringContaining('native detail for diagnostic only'),
     );
-    expect(panelElements(state.overlay!).restart.textContent).toContain('Restart required');
-    expect(state.filtered.map(({ name }) => name)).toEqual(['Beta']);
+    expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
+    expect(panel.state.filtered.map(({ name }) => name)).toEqual(['Beta']);
     panel.close();
   });
 
@@ -839,49 +846,49 @@ describe('configurable plugin manager contexts', () => {
       transport.registerCancel(cancel);
       return pending.promise;
     });
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('U', state.overlay, { shift: true }));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('U', panel.state.overlay, { shift: true }));
     const transport = update.mock.calls[0][1];
-    panel.handleKey(pickerKey('Escape', state.overlay));
-    expect(state.open).toBe(true);
+    panel.handleKey(pickerKey('Escape', panel.state.overlay));
+    expect(panel.isOpen).toBe(true);
     expect(transport.signal.aborted).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
-    panel.handleKey(pickerKey('Escape', state.overlay));
-    expect(state.open).toBe(false);
+    panel.handleKey(pickerKey('Escape', panel.state.overlay));
+    expect(panel.isOpen).toBe(false);
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
     const loads = native.manager.getAddonsByTypes.mock.calls.length;
     pending.resolve({ pendingRestart: true });
     await pending.promise;
     expect(update).toHaveBeenCalledOnce();
     expect(native.manager.getAddonsByTypes).toHaveBeenCalledTimes(loads);
-    expect(state.report).toEqual([]);
-    expect(state.notice).toBe('');
-    expect(panelElements(state.overlay!).restart.textContent).toBe('');
+    expect(panel.state.report).toEqual([]);
+    expect(panel.state.notice).toBe('');
+    expect(panelElements(panel.state.overlay!).restart.textContent).toBe('');
     panel.close();
   });
 
   it('preserves permissions, surfaces domain failures and discards lifecycle completion after close/reopen', async () => {
     const host = installManagerHost();
-    const { state, panel, logger } = createPanelFixture();
+    const { panel, logger } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    panel.handleKey(pickerKey('G', state.overlay));
-    panel.handleKey(pickerKey('d', state.overlay));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('G', panel.state.overlay));
+    panel.handleKey(pickerKey('d', panel.state.overlay));
     expect(host.neo.disable).not.toHaveBeenCalled();
-    expect(state.notice).toContain('cannot disable itself');
-    panel.handleKey(pickerKey('Home', state.overlay));
+    expect(panel.state.notice).toContain('cannot disable itself');
+    panel.handleKey(pickerKey('Home', panel.state.overlay));
     host.alpha.enable.mockRejectedValueOnce(new Error('host rejected mutation'));
-    panel.handleKey(pickerKey('e', state.overlay));
-    await vi.waitFor(() => expect(state.busy).toBe(false));
-    expect(state.notice).toContain('Zotero could not complete');
-    expect(state.notice).not.toContain('host rejected mutation');
+    panel.handleKey(pickerKey('e', panel.state.overlay));
+    await vi.waitFor(() => expect(panel.state.busy).toBe(false));
+    expect(panel.state.notice).toContain('Zotero could not complete');
+    expect(panel.state.notice).not.toContain('host rejected mutation');
     expect(logger.diagnostic).toHaveBeenCalledWith(
       expect.stringContaining('host rejected mutation'),
     );
-    expect(state.open).toBe(true);
+    expect(panel.isOpen).toBe(true);
     let release: (() => void) | undefined;
     host.alpha.enable.mockImplementationOnce(
       () =>
@@ -889,61 +896,61 @@ describe('configurable plugin manager contexts', () => {
           release = resolve;
         }),
     );
-    panel.handleKey(pickerKey('e', state.overlay));
+    panel.handleKey(pickerKey('e', panel.state.overlay));
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     panel.close();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
     const loads = host.manager.getAddonsByTypes.mock.calls.length;
     release!();
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    expect(state.notice).toBe('');
-    expect(state.busy).toBe(false);
+    expect(panel.state.notice).toBe('');
+    expect(panel.state.busy).toBe(false);
     expect(host.manager.getAddonsByTypes).toHaveBeenCalledTimes(loads);
     panel.close();
     host.manager.getAddonsByTypes.mockRejectedValueOnce(new Error('load unavailable'));
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    expect(state.error).not.toContain('load unavailable');
-    expect(state.list?.textContent).toContain('Unable to load plugins');
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    expect(panel.state.error).not.toContain('load unavailable');
+    expect(panel.state.list?.textContent).toContain('Unable to load plugins');
     panel.close();
   });
 
   it('does not let a detached overlay close its replacement panel', async () => {
     installManagerHost();
-    const { state, panel } = createPanelFixture();
+    const { panel } = createPanelFixture();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const oldOverlay = state.overlay as HTMLElement & {
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const oldOverlay = panel.state.overlay as HTMLElement & {
       emit(type: string, event?: Partial<Event>): void;
     };
     panel.close();
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
 
     oldOverlay.emit('mousedown', { target: oldOverlay });
 
-    expect(state.open).toBe(true);
-    expect(state.overlay?.isConnected).toBe(true);
+    expect(panel.isOpen).toBe(true);
+    expect(panel.state.overlay?.isConnected).toBe(true);
     panel.close();
   });
 
   it('releases its overlay and input ownership even when theme cleanup fails', async () => {
     installManagerHost();
     const failure = new Error('theme cleanup failed');
-    const { state, panel } = createPanelFixture(undefined, () => () => {
+    const { panel } = createPanelFixture(undefined, () => () => {
       throw failure;
     });
     panel.open();
-    await vi.waitFor(() => expect(state.loading).toBe(false));
-    const overlay = state.overlay!;
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const overlay = panel.state.overlay!;
 
     expect(() => panel.close()).toThrow(failure);
 
-    expect(state.open).toBe(false);
-    expect(state.localBindings).toBeNull();
+    expect(panel.isOpen).toBe(false);
+    expect(panel.state.localBindings).toBeNull();
     expect(overlay.isConnected).toBe(false);
   });
 });
@@ -979,30 +986,63 @@ it('ignores a refresh completing after the owner document changes', async () => 
   const pending =
     Promise.withResolvers<[typeof native.alpha, typeof native.beta, typeof native.neo]>();
   native.manager.getAddonsByTypes.mockReturnValueOnce(pending.promise);
-  const { window, state, panel } = createPanelFixture();
+  const { window, panel } = createPanelFixture();
   panel.open();
   const oldDocument = window.document;
   Object.assign(window, { document: {} });
   pending.resolve([native.alpha, native.beta, native.neo]);
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  expect(state.plugins).toEqual([]);
+  expect(panel.state.plugins).toEqual([]);
   Object.assign(window, { document: oldDocument });
   panel.close();
 });
 
 it('routes a row selection through the controller', async () => {
   installManagerHost();
-  const { state, panel } = createPanelFixture();
+  const { panel } = createPanelFixture();
   panel.open();
-  await vi.waitFor(() => expect(state.loading).toBe(false));
-  const row = state.list!.children[1] as HTMLElement & { emit(type: string): void };
+  await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+  const row = panel.state.list!.children[1] as HTMLElement & { emit(type: string): void };
   row.emit('click');
-  expect(state.filtered[state.selected]?.name).toBe('Beta');
-  expect(state.details?.textContent).toContain('Beta');
+  expect(panel.state.filtered[panel.state.selected]?.name).toBe('Beta');
+  expect(panel.state.view?.getElement('details')?.textContent).toContain('Beta');
   panel.close();
 });
 
 describe('extensions module lifetime', () => {
+  it('does not leak a listener installed after reentrant close and replacement', async () => {
+    const { manager } = installManagerHost();
+    let first = true;
+    const attached = new Set<EventListenerOrEventListenerObject>();
+    const { module, bodyChildren, host } = createModuleFixture((root) => {
+      if (first) {
+        first = false;
+        const add = root.addEventListener.bind(root);
+        const remove = root.removeEventListener.bind(root);
+        vi.spyOn(root, 'removeEventListener').mockImplementation((...args) => {
+          attached.delete(args[1]);
+          remove(...args);
+        });
+        vi.spyOn(root, 'addEventListener').mockImplementationOnce((...args) => {
+          module.close();
+          module.open('reader-normal');
+          attached.add(args[1]);
+          add(...args);
+        });
+      }
+      return () => {};
+    });
+    module.open('main-normal');
+    await vi.waitFor(() =>
+      expect(panelElements(bodyChildren[1]).list.textContent).toContain('Alpha'),
+    );
+    expect(attached.size).toBe(0);
+    expect(bodyChildren[0].isConnected).toBe(false);
+    expect(manager.getAddonsByTypes).toHaveBeenCalledOnce();
+    expect(module.isOpen).toBe(true);
+    host.dispose();
+  });
+
   it('does not paint or respond to detached events after retirement during a pending refresh', async () => {
     const native = installManagerHost();
     const pending =
