@@ -319,6 +319,7 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: Nati
     const clipboardData = {
       clearData: () => formats.clear(),
       setData: (format: string, value: string) => formats.set(format, value),
+      getData: (format: string) => formats.get(format) ?? '',
     };
     dispatch(pdf, 'copy', { target, clipboardData });
     return Object.fromEntries(formats);
@@ -739,6 +740,25 @@ describe('native PDF Body-Only selection', () => {
     expect(t.state.primaryViewSelectionPopup).toBe(ordinary);
   });
 
+  it('withdraws a projected popup if its native publication replaces the selected ranges', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    const annotation = t.view._getAnnotationFromSelectionRanges(
+      t.view._selectionRanges,
+      'highlight',
+    )!;
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.view._selectionRanges = [t.range(0, 0, 3)];
+    };
+    t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation });
+    expect(t.state.primaryViewSelectionPopup).toBeUndefined();
+    expect(t.manager.addAnnotation({ ...annotation, type: 'highlight', color: '#ff0' })).toBeNull();
+    expect(t.originalSave).not.toHaveBeenCalled();
+  });
+
   it('preserves the native popup when its projected rectangle is malformed', () => {
     const t = harness(undefined, { popupRect: () => [0, 1, Infinity, 3] });
     t.pointer('pointerdown');
@@ -787,6 +807,50 @@ describe('native PDF Body-Only selection', () => {
     t.view._onAddAnnotation(proposal);
     expect(t.originalSave).not.toHaveBeenCalled();
     expect(t.copy()['text/plain']).toBe('AxBxC');
+  });
+
+  it('does not keep raw rich clipboard data when the native proposal cannot be projected', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    faults.proposal = (value) => structuredClone(value);
+    expect(t.copy()).toEqual({ 'text/plain': 'A B C' });
+  });
+
+  it('does not save twice when Zotero synthesizes another tool proposal for the same release', () => {
+    const t = harness();
+    t.view._tool.type = 'highlight';
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.pointer('pointerup');
+    const first = t.view._getAnnotationFromSelectionRanges(
+      t.view._selectionRanges,
+      'highlight',
+      '#ff0',
+    )!;
+    const second = t.view._getAnnotationFromSelectionRanges(
+      t.view._selectionRanges,
+      'highlight',
+      '#ff0',
+    )!;
+    Object.assign(first, { sortIndex: 'native tool recomputed sort index' });
+    const saved = t.view._onAddAnnotation(first);
+    expect(saved?.id).toBe('saved');
+    expect(t.view._onAddAnnotation(second)).toBe(saved);
+    expect(t.originalSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects changed geometry even if a popup click retains its exact native position object', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    const { annotation } = t.state.primaryViewSelectionPopup!;
+    Object.assign(annotation.position, { rects: [[10, 0, 16, 10]] });
+    expect(t.manager.addAnnotation({ ...annotation, type: 'highlight', color: '#ff0' })).toBeNull();
+    expect(t.originalSave).not.toHaveBeenCalled();
   });
 
   it('dispatches a native popup payload at most once even when the first save reenters', async () => {
