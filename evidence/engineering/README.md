@@ -1,5 +1,7 @@
 # Neo 回归证据和成本基线
 
+[前后对照与限制](comparison.md) · [运行依赖图](dependencies.md) · [基线](baseline.json) · [复测](runtime.json) · [实机回执](zotero.json)
+
 在仓库根目录运行 `npm run verify`。CI 先查依赖边界与类型，再把 Vitest 的实际通过记录与本目录的缺陷清单关联。删掉、跳过或改名后找不到已登记的测试会让检查失败。最后用小样本跑性能负载，检查结果与重复执行的一致性，不拿共享机器的墙钟时间做门槛。
 
 ## 怎样读历史清单
@@ -13,17 +15,26 @@
 
 ## 不变量与验证域
 
-| 约束 | 可复核证据 | 不能据此推断 |
-| --- | --- | --- |
-| 核心、纯算法、写入操作不反向读取界面；私有类型留在 Toolkit | `npm run architecture`、`npm run lint`，检查静态依赖、模块环、私有入口、宿主全局与 DOM 构造器 | 反射访问与私有 API 下一版本的行为 |
-| 生命周期内每个贡献只有一个当前负责方；退出后旧回调无权提交 | `module-host`、`reader-view-lifecycle`、`reader-host-key-bridge`、`bootstrap-lifecycle` | 原生窗口销毁的所有时序 |
-| 命令的显示、前缀、执行都服从当前有效绑定；IME 和原生编辑保留输入 | `module-manifest-runtime`、`input-runtime`、`key-guide-runtime`、`main-focus-ownership` | 实体键盘和每种输入法 |
-| 选择集只影响 Main 批处理；Reader 使用当前附件，笔记输入归原生编辑器；练习不能写库 | `state-machines` 对两个库各两个 ID 的 256 对集合检查原子切换，包括重复和非法 ID；`item-targets`、`notes-module`、两个宿主脚本 | 任意 Gecko 原生菜单、第三方扩展引起的写入 |
-| 只有当前跳转的有效回执能提交，后退和前进不增加历史 | `state-machines` 用双栈模型对照三个标签与前后退的全部 3,125 条五步路径；三个在途调用的 6 种完成次序 × 4 个失效点 × 3 种失效方式。`jump-history` 另查重开、丢失和恢复 | 无限路径的形式证明、PDF 像素级复位 |
-| 已接纳批注的目标和持久化不取决于输入框寿命 | `reader-annotations`、`reader-controller`，再用 `verify-reading.mjs` 立即关页查库 | 宿主崩溃、磁盘故障或未接纳的输入 |
-| 改绑迁移保留取消语义，写入失败不提前推进；热重载不同于冷启动 | `preferences`、`neo-settings-json`、`module-startup`、`bootstrap-lifecycle` | 安装包真正覆盖更新或平台差异 |
+| 约束                                                                                                      | 可复核证据                                                                                                                                                                                                                                              | 不能据此推断                                                              |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| 私有宿主类型留在 Toolkit；输入层不认识具体窗口；写入操作只接收已解析目标                                  | 静态：[依赖检查](../../tools/architecture.mjs)、`npm run lint` 和 [违规样本](../../tests/contract/boundaries.test.ts) 检查类型引用、运行时文件环、私有入口和宿主全局。`reader-jump-host` 用抛异常的 getter 检查能力缺失时不伪造快照                     | 反射访问与私有 API 下一版本的行为                                         |
+| 跨 compartment 时不假设两个窗口共用构造器，原生对象只送给目标视图                                         | 静态禁用不安全的 DOM 类型判断；`dom`、`reader-selection-search`、`reader-annotations` 分别检查缺少全局构造器、次窗 Find、颜色筛选。实机经过 Reader 内外窗口和 PDF 选区                                                                                  | 模拟对象不等于 Gecko 安全包装器，实机没有覆盖每种跨域对象                 |
+| Reader 的占用者是具体实例和视图，不是可复用的 ID 或 Window。注销后旧监听、计时器和补丁不得再执行 Neo 策略 | `reader-view-lifecycle`、`reader-host-key-bridge`、`input-runtime`、`bootstrap-lifecycle`：重入注册、移除失败、同窗换文档、事件总线替换、取消后仍投递、1,024 次重扫。`reader-hints-module` 检查旧清理不能取消新提示                                     | 宿主物理释放所有对象、任意 Observer 或第三方 patch 的行为、无限运行无泄漏 |
+| 命令展示、前缀、执行服从当前绑定；焦点在原生编辑器或 IME 时不抢输入                                       | 类型由 `ACTIONS_BY_CONTEXT` 推导；[线性扫描模型](../../tests/contract/binding-model.test.ts) 对照默认、改绑、关闭可选模块和升级四种配置的前缀、提示和超时；`reader-controller` 遍历 36 个标记和 7 种冲突。另查 `main-focus-ownership` 和 `notes-module` | 所有用户自定义组合、实体键盘和输入法                                      |
+| 持久选择只支配 Main 批处理。Reader 始终解析当前附件，缺失不能回退到 Main；Note 使用自身上下文             | `item-targets` 对照 7 个非空选择集 × 3 个 Reader 目标；`notes-module`、实机脚本核对 Main 选 A、当前 B、写入 B。`state-machines` 分别穷举 256 对整体切换和 256 对捕获后重加集合                                                                          | 所有第三方标签与编辑器的焦点切换                                          |
+| Tutor 不持有真实批注写入端口，退出后不能继续操作                                                          | 练习保存与真实保存能力互斥；`reader-controller` 对 7 种练习、破坏性及跨界输入作 49 个有序对，加入卸载、重扫和迟到事件；[实机](../../tools/verify-tutor.mjs) 比较练习前后的条目、附件、批注和标签关联四表行数                                            | 任意长序列的形式证明；行数比较不能发现非空库等量改写                      |
+| 已取消、已换视图或已被新请求取代的操作不能再提交                                                          | `reader-selection-search` 检查关闭重开、相同输入节点、改词又改回；`reader-controller` 检查在途选区的回声、移动、反向、替换、静默替换和离开后返回；`state-machines` 检查 3 个跳转的 6 种完成次序 × 4 个失效点 × 3 种失效方式                             | 撤销已经提交到宿主的副作用；没有发出通知且最终身份和端点完全相同的变化    |
+| 在精确落点域内，后退、前进只移动游标；新跳转切断前进分支                                                  | `state-machines` 用独立双栈模型逐步对照三个标签与前后退的全部 3,125 条五步路径。`jump-history` 另查重开、丢失和恢复                                                                                                                                     | 无限路径的形式证明、已关闭附件或 PDF 像素级复位                           |
+| 已接纳的评论独立于编辑框寿命；交接不能改写失权或已冲突的对象                                              | `reader-annotations`、`reader-controller`，再用 [实机脚本](../../tools/verify-reading.mjs) 在原生模型出现全文后立即关页，查库验证内容、唯一性和父项。忙碌状态看回执的 `busy`，只通过脚本不保证命中并发窗口                                              | 宿主崩溃、磁盘故障、尚未接纳的输入或冲突时强行覆盖                        |
+| 改绑原文与 schema 版本成对迁移，重试与一次成功结果相同                                                    | `preferences` 检查 23 种起点 × 两处写入拒绝、静默拒写和再次执行不写入；`neo-settings-json`、`module-startup`、`bootstrap-lifecycle`。Windows 实测基线 XPI 被同版本新包覆盖、重启、schema 11 → 23                                                        | 断电时两次写入的原子性、跨平台或在线升级                                  |
 
-这是有限验证、差分和实机观察，不是对整个插件的形式证明。表中省略后缀的测试位于 `tests/unit/*.test.ts`，模型在 `tests/contract/state-machines.test.ts`。
+表中短名位于 `tests/unit/*.test.ts`，`state-machines` 指[可执行有限模型](../../tests/contract/state-machines.test.ts)。实机观察、属性断言、差分和有限穷举都不构成整个插件的形式证明。
+
+### 可直接核验的局部性质
+
+**旧工作集回执不能删除重新加入的成员。** 把[选择集](../../src/modules/worksets/selection-store.ts)看成从 `(libraryID, itemID)` 到对象身份的映射 `S`。令 `C` 为接纳时 `values()` 返回的成员快照，成员字段按契约不变。`removeCaptured` 的循环只删除 `S[k] === C[k]` 的键，每步对其他键无影响，循环内不回调观察者。因此迭代任意前缀后，恰好删除已访问且身份相同的成员；遍历结束即为全体。成功的重新加入总分配新对象，旧回执再次执行也不会命中。没有成员删除就不通知，否则在循环后发出一次变更。此结论止于通知开始，不排除观察者发起新操作。
+
+**返回的定义域。** 双栈模型写作 `(过去, 当前, 将来)`，栈顶在右。后退把 `(P·a, b, F)` 变为 `(P, a, F·b)`，前进正好恢复原三元组。要求两次都成功、落点精确、期间无新跳转、裁剪或宿主改写。这里证明的是模型上的逆运算；实现与模型的一致性只检查了表中的有限域。
 
 ## 复测性能和依赖
 
