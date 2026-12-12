@@ -1,9 +1,9 @@
 import type { SelectLibraryItemResult, ShowInLibraryHost } from '../../operations/show-in-library';
 import type { ItemOpenHost } from '../../operations/open-item';
 import type { MainWindow } from '../../core/contracts';
-import type { TreeView } from './private-types';
+import type { CollectionView, TreeView } from './private-types';
 import type { ItemRef } from '../../core/item-ref';
-import { CleanupFailure } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../../core/cleanup';
 import { isDeadObject } from '../../platform/cross-compartment';
 
 export type TagJson = _ZoteroTypes.Tags.TagJson;
@@ -68,16 +68,22 @@ type MainPane = {
   readonly libraryView?: LibraryView | null;
   getLibraryView?(tabID: string): LibraryView | null;
   getSelectedLibraryIDs?(): readonly number[];
-  readonly collectionsView?: TreeView;
-  readonly itemsView?: TreeView & {
-    readonly rowCount?: number;
+  readonly collectionsView?: CollectionView;
+  readonly itemsView?: TreeView<ItemTreeRow, number> & {
+    waitForLoad?(): Promise<void>;
+    readonly onSelect?: MainEventBinding;
+    readonly onRefresh?: MainEventBinding;
+    readonly rowProvider?: {
+      readonly onUpdate?: MainEventBinding<[unknown, MainRowUpdateOptions?]>;
+    };
+    readonly _itemTreeLoadingDeferred?: unknown;
+    readonly _loadingDeferredResolved?: boolean;
     readonly objectRowCount: number;
     readonly collectionTreeRows?: readonly TagScopeRow[];
     setFilter?(type: 'tags' | 'search', value: ReadonlySet<string> | string): Promise<void> | void;
   };
   onCollectionSelected?(): Promise<void>;
   getSelectedItems?(): Zotero.Item[];
-  getSelectedCollection?(): Zotero.Collection | false | undefined;
   getSelectedCollections?(): Zotero.Collection[];
   selectItem?(id: number, options?: { libraryView: LibraryView }): SelectLibraryItemResult;
   toggleAdvancedSearchState?(state: 'open' | 'collapsed' | 'closed'): Promise<void> | void;
@@ -108,43 +114,14 @@ export interface MainViewFilterState {
   readonly advancedSearch: boolean;
 }
 
-type ScopeCursorTree = {
-  _onSelection?(
-    index: number,
-    shiftSelect: boolean,
-    toggleSelection: boolean,
-    moveFocused: boolean,
-    shouldDebounce?: boolean,
-  ): void;
-};
-
-type ScopeRow = { readonly id?: string };
-
-type ScopeCursorView = {
-  readonly rowCount?: number;
-  readonly tree?: ScopeCursorTree;
-  readonly selection?: {
-    readonly focused?: number;
-    readonly selected?: Iterable<number>;
-    readonly count?: number;
-    select?(index: number, shouldDebounce?: boolean): boolean | void;
-    toggleSelect?(index: number, shouldDebounce?: boolean): void;
-    clearSelection?(): void;
-  };
-  getRow?(index: number): ScopeRow | undefined;
-  getRowIndexByID?(id: string): number | false;
-  selectByID?(id: string, ensureRowVisible?: boolean): Promise<void> | void;
-  ensureRowIsVisible?(index: number): void;
-};
-
 type ItemTreeRow = {
   readonly isObjectRow?: boolean;
   readonly ref?: Zotero.Item;
 };
 
-type MainEventBinding = {
-  addListener(listener: () => void | Promise<void>): void;
-  removeListener(listener: () => void | Promise<void>): void;
+type MainEventBinding<Args extends unknown[] = []> = {
+  addListener(listener: (...args: Args) => void | Promise<void>): void;
+  removeListener(listener: (...args: Args) => void | Promise<void>): void;
 };
 
 type MainRowUpdateOptions = {
@@ -152,33 +129,6 @@ type MainRowUpdateOptions = {
   readonly selectInActiveWindow?: boolean;
   readonly restoreSelection?: boolean;
 };
-type MainRowUpdateBinding = {
-  addListener(
-    listener: (rows: unknown, options?: MainRowUpdateOptions) => void | Promise<void>,
-  ): void;
-  removeListener(
-    listener: (rows: unknown, options?: MainRowUpdateOptions) => void | Promise<void>,
-  ): void;
-};
-
-type ItemCursorView = {
-  readonly rowCount?: number;
-  readonly tree?: ScopeCursorTree;
-  readonly onSelect?: MainEventBinding;
-  readonly onRefresh?: MainEventBinding;
-  readonly rowProvider?: { readonly onUpdate?: MainRowUpdateBinding };
-  readonly _itemTreeLoadingDeferred?: unknown;
-  readonly _loadingDeferredResolved?: boolean;
-  readonly selection?: {
-    readonly focused?: number;
-    readonly selected?: ReadonlySet<number>;
-    select?(index: number, shouldDebounce?: boolean): boolean | void;
-  };
-  getRow?(index: number): ItemTreeRow | undefined;
-  getRowIndexByID?(id: number): number | false;
-  ensureRowIsVisible?(index: number): void;
-};
-
 type ContextNoteEditor = {
   readonly _iframe?: HTMLIFrameElement;
   contains?(node: Node | null): boolean;
@@ -255,11 +205,13 @@ export function captureMainLibrary(window: MainWindow): () => boolean {
   const pane = mainHost(window).ZoteroPane;
   const view = libraryView(window, pane);
   const items = pane?.itemsView;
+  const collections = pane?.collectionsView;
   return () =>
     !window.closed &&
     mainHost(window).ZoteroPane === pane &&
     libraryView(window, pane) === view &&
-    pane?.itemsView === items;
+    pane?.itemsView === items &&
+    pane?.collectionsView === collections;
 }
 
 export function activateLibraryTab(window: MainWindow): boolean {
@@ -516,16 +468,12 @@ export async function closeMainAdvancedSearch(window: MainWindow): Promise<boole
   return true;
 }
 
-function mainScopeView(window: MainWindow): ScopeCursorView | undefined {
-  return mainPane(window)?.collectionsView as unknown as ScopeCursorView | undefined;
-}
-
 export function mainScopeCursorRow(window: MainWindow): number | undefined {
-  return mainScopeView(window)?.selection?.focused;
+  return mainPane(window)?.collectionsView?.selection?.focused;
 }
 
 export function mainScopeSelectedRows(window: MainWindow): number[] {
-  const selection = mainScopeView(window)?.selection;
+  const selection = mainPane(window)?.collectionsView?.selection;
   if (!selection) return [];
   if (selection.selected) return [...selection.selected].filter((row) => Number.isInteger(row));
   const focused = selection.focused;
@@ -533,73 +481,11 @@ export function mainScopeSelectedRows(window: MainWindow): number[] {
 }
 
 export function mainScopeSelectedIDs(window: MainWindow): string[] {
-  const view = mainScopeView(window);
+  const view = mainPane(window)?.collectionsView;
   if (!view) return [];
   return mainScopeSelectedRows(window)
     .map((row) => view.getRow?.(row)?.id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
-}
-
-export async function restoreMainScopeIDs(
-  window: MainWindow,
-  ids: readonly string[],
-  isCurrent: () => boolean,
-): Promise<boolean> {
-  const pane = mainPane(window);
-  const view = mainScopeView(window);
-  const selection = view?.selection;
-  const current = () => isCurrent() && mainScopeView(window) === view;
-  if (!view || !selection || !current()) return false;
-
-  if (!ids.length) {
-    if (mainScopeSelectedIDs(window).length) {
-      if (!selection.clearSelection) return false;
-      selection.clearSelection();
-    }
-    return current() && mainScopeSelectedIDs(window).length === 0;
-  }
-  if (!pane?.onCollectionSelected) return false;
-
-  const rows = ids.map((id) => view.getRowIndexByID?.(id));
-  if (
-    rows.some((row) => typeof row !== 'number' || !Number.isInteger(row) || row < 0) ||
-    new Set(ids).size !== ids.length
-  ) {
-    return false;
-  }
-
-  const [first, ...rest] = ids;
-  if (!first) return false;
-  if (view.selectByID) await view.selectByID(first, true);
-  else {
-    const row = rows[0];
-    if (row === undefined || row === false || !selection.select) return false;
-    selection.select(row, false);
-  }
-  for (const id of rest) {
-    if (!current()) return false;
-    // Selecting the first scope may have expanded or reordered the tree.
-    const row = view.getRowIndexByID?.(id);
-    if (typeof row !== 'number' || !Number.isInteger(row) || row < 0) return false;
-    if (!mainScopeSelectedRows(window).includes(row)) selection.toggleSelect?.(row, false);
-  }
-
-  const selected = mainScopeSelectedIDs(window);
-  if (!current() || selected.length !== ids.length || !ids.every((id) => selected.includes(id)))
-    return false;
-
-  // selectByID() may observe an earlier native select event. Queue behind the
-  // pane's serial scope handler before restoring filters, Cursor or focus.
-  await pane.onCollectionSelected();
-  if (!current() || mainPane(window) !== pane) return false;
-  const settled = mainScopeSelectedIDs(window);
-  const rendered = pane.itemsView?.collectionTreeRows;
-  return (
-    settled.length === ids.length &&
-    ids.every((id) => settled.includes(id)) &&
-    rendered?.length === ids.length &&
-    ids.every((id) => rendered.some((row) => row.id === id))
-  );
 }
 
 export function mainScopeCursorDetached(window: MainWindow): boolean {
@@ -612,7 +498,7 @@ export function moveMainScopeCursor(
   index: number,
   shouldDebounce = false,
 ): boolean {
-  const view = mainScopeView(window);
+  const view = mainPane(window)?.collectionsView;
   const last = Math.max(0, (view?.rowCount ?? 1) - 1);
   if (!view?.tree?._onSelection || index < 0 || index > last) return false;
   view.tree._onSelection(index, false, false, true, shouldDebounce);
@@ -620,54 +506,59 @@ export function moveMainScopeCursor(
   return true;
 }
 
-/** Maps one rendered item-tree row to its stable item identity. */
-export function mainItemRefAtRow(window: MainWindow, index: number): ItemRef | undefined {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
+function itemAtRow(view: MainPane['itemsView'], index: number): Zotero.Item | undefined {
   const row = view?.getRow?.(index);
   const item = row?.ref;
-  if (!item || row?.isObjectRow === false) return undefined;
-  if (!Number.isInteger(item.id) || item.id <= 0) return undefined;
-  if (!Number.isInteger(item.libraryID) || item.libraryID <= 0) return undefined;
-  return { libraryID: item.libraryID, itemID: item.id };
+  if (!item || row?.isObjectRow === false) return;
+  if (!Number.isInteger(item.id) || item.id <= 0) return;
+  if (!Number.isInteger(item.libraryID) || item.libraryID <= 0) return;
+  return item;
+}
+
+/** Maps one rendered item-tree row to its stable item identity. */
+export function mainItemRefAtRow(window: MainWindow, index: number): ItemRef | undefined {
+  const item = itemAtRow(mainPane(window)?.itemsView, index);
+  return item && { libraryID: item.libraryID, itemID: item.id };
 }
 
 export function currentMainItemCursorRef(window: MainWindow): ItemRef | undefined {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
-  const focused = view?.selection?.focused;
+  const focused = mainItemCursorRow(window);
   return focused === undefined ? undefined : mainItemRefAtRow(window, focused);
 }
 
-export function mainItemRowForRef(window: MainWindow, ref: ItemRef): number | undefined {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
+function rowForRef(view: MainPane['itemsView'], ref: ItemRef): number | undefined {
   const index = view?.getRowIndexByID?.(ref.itemID);
-  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return undefined;
-  const visible = mainItemRefAtRow(window, index);
-  if (!visible || visible.itemID !== ref.itemID || visible.libraryID !== ref.libraryID)
-    return undefined;
-  return index;
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return;
+  const item = itemAtRow(view, index);
+  if (item?.id === ref.itemID && item.libraryID === ref.libraryID) return index;
+}
+
+export function mainItemRowForRef(window: MainWindow, ref: ItemRef): number | undefined {
+  const view = mainPane(window)?.itemsView;
+  const row = rowForRef(view, ref);
+  if (view === mainPane(window)?.itemsView) return row;
 }
 
 export function visibleMainSelectionCount(window: MainWindow, refs: readonly ItemRef[]): number {
+  const view = mainPane(window)?.itemsView;
+  if (!view) return 0;
   let count = 0;
   const seen = new Set<string>();
   for (const ref of refs) {
     const key = `${ref.libraryID}:${ref.itemID}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (mainItemRowForRef(window, ref) !== undefined) count += 1;
+    if (rowForRef(view, ref) !== undefined) count += 1;
   }
-  return count;
+  return mainPane(window)?.itemsView === view ? count : 0;
 }
 
 export function mainItemCursorRow(window: MainWindow): number | undefined {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
-  const focused = view?.selection?.focused;
-  return focused === undefined ? undefined : focused;
+  return mainPane(window)?.itemsView?.selection?.focused;
 }
 
 export function mainItemViewSettled(window: MainWindow): boolean {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
-  return view?._loadingDeferredResolved !== false;
+  return mainPane(window)?.itemsView?._loadingDeferredResolved !== false;
 }
 
 export type MainItemViewGeneration = string | number | boolean | bigint | symbol | null | undefined;
@@ -675,8 +566,7 @@ const itemViewGenerations = new WeakMap<object, symbol>();
 
 /** Equality follows native identity, but the private deferred never leaves Toolkit. */
 export function mainItemViewGenerationToken(window: MainWindow): MainItemViewGeneration {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
-  const native = view?._itemTreeLoadingDeferred;
+  const native = mainPane(window)?.itemsView?._itemTreeLoadingDeferred;
   if ((typeof native !== 'object' || native === null) && typeof native !== 'function')
     return native as MainItemViewGeneration;
   const previous = itemViewGenerations.get(native);
@@ -696,60 +586,54 @@ export function observeMainItemView(
     readonly onRowsSettled?: (intent: MainItemViewSelectionIntent) => void | Promise<void>;
   },
 ): () => void {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
+  const view = mainPane(window)?.itemsView;
   const ownsView = captureMainLibrary(window);
-  let retired = false;
-  const current = () => !retired && ownsView();
-  const { onSelect, onRefresh, onRowsSettled } = handlers;
-  const select =
-    onSelect &&
-    (() => {
-      if (current()) return onSelect();
-    });
-  const refresh =
-    onRefresh &&
-    (() => {
-      if (current()) return onRefresh();
-    });
-  const rows =
-    onRowsSettled &&
-    ((_rows: unknown, options?: MainRowUpdateOptions) => {
-      if (!current() || view?._loadingDeferredResolved === false) return;
-      const explicit =
-        options?.selection &&
-        (!options.restoreSelection ||
-          (options.selectInActiveWindow &&
-            (Zotero.getActiveZoteroPane() as unknown as MainPane | undefined)?.itemsView === view));
-      if (current()) return onRowsSettled(explicit ? 'explicit' : 'preserve');
-    });
-  const providerUpdates = view?.rowProvider?.onUpdate;
-  const cleanup = (): void => {
-    if (retired) return;
-    retired = true;
-    const failure = new CleanupFailure();
-    if (select) failure.run(() => view?.onSelect?.removeListener(select));
-    if (refresh) failure.run(() => view?.onRefresh?.removeListener(refresh));
-    if (rows) failure.run(() => providerUpdates?.removeListener(rows));
-    failure.rethrow();
-  };
+  const scope = new CleanupScope();
+  const current = () => !scope.disposed && ownsView();
+  function observe<Args extends unknown[]>(
+    source: () => MainEventBinding<Args> | undefined,
+    handler: ((...args: Args) => void | Promise<void>) | undefined,
+  ): void {
+    if (!handler || !current()) return;
+    const events = source();
+    if (!events) return;
+    const listener = (...args: Args) =>
+      current() && source() === events ? handler(...args) : undefined;
+    // A native source can attach and then throw, or be replaced before removal.
+    scope.add(() => events.removeListener(listener));
+    events.addListener(listener);
+  }
   try {
-    if (select) view?.onSelect?.addListener(select);
-    if (refresh) view?.onRefresh?.addListener(refresh);
-    if (rows) providerUpdates?.addListener(rows);
+    observe(() => view?.onSelect, handlers.onSelect);
+    observe(() => view?.onRefresh, handlers.onRefresh);
+    const { onRowsSettled } = handlers;
+    if (onRowsSettled)
+      observe(
+        () => view?.rowProvider?.onUpdate,
+        (_rows, options) => {
+          if (view?._loadingDeferredResolved === false) return;
+          const explicit =
+            options?.selection &&
+            (!options.restoreSelection ||
+              (options.selectInActiveWindow &&
+                (Zotero.getActiveZoteroPane() as unknown as MainPane | undefined)?.itemsView ===
+                  view));
+          if (current()) return onRowsSettled(explicit ? 'explicit' : 'preserve');
+        },
+      );
   } catch (error) {
-    try {
-      cleanup();
-    } catch {
-      // Acquired listeners are retired; preserve the registration error over cleanup failures.
-    }
+    scope.dispose();
     throw error;
   }
-  return cleanup;
+  return () => {
+    const failure = new CleanupFailure();
+    scope.dispose(failure);
+    failure.rethrow();
+  };
 }
 
 export function mainItemRowCount(window: MainWindow): number {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
-  return Math.max(0, view?.rowCount ?? 0);
+  return Math.max(0, mainPane(window)?.itemsView?.rowCount ?? 0);
 }
 
 /**
@@ -764,7 +648,7 @@ export function selectMainItemCursorAnchor(
   index: number,
   shouldDebounce = false,
 ): boolean {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
+  const view = mainPane(window)?.itemsView;
   const select = view?.selection?.select;
   const rowCount = view?.rowCount ?? 0;
   if (!select || rowCount <= 0) return false;
@@ -787,7 +671,7 @@ export function moveMainItemCursor(
   index: number,
   shouldDebounce = false,
 ): boolean {
-  const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
+  const view = mainPane(window)?.itemsView;
   const rowCount = view?.rowCount ?? 0;
   if (rowCount <= 0) return false;
   const next = Math.max(0, Math.min(rowCount - 1, index));
@@ -907,17 +791,15 @@ export async function applyMainTagFilter(
 /** Preserve first-selected semantics, not the detached Scope Cursor. */
 export function mainSelectedCollection(window: MainWindow): Zotero.Collection | undefined {
   const pane = mainPane(window);
-  const selectedCount =
-    pane?.collectionsView?.selection?.count ?? mainScopeSelectedRows(window).length;
-  // Use the documented singular API only when its single-selection precondition holds.
-  if (selectedCount === 1 && pane?.getSelectedCollection) {
-    const collection = pane.getSelectedCollection();
-    if (collection) return collection;
-  }
-  // The underdocumented outer plural API, then legacy tree access, preserves zero/multi selection.
-  return (
-    pane?.getSelectedCollections?.()[0] ?? pane?.collectionsView?.getSelectedCollections?.()[0]
-  );
+  // Zotero 11 retains a throwing singular method. Pick the provider once;
+  // an empty pane result must never resurrect a stale collection in the tree.
+  if (!pane) throw new Error('Zotero library view is unavailable');
+  const source = pane.getSelectedCollections ? pane : pane.collectionsView;
+  if (!source) return;
+  const selected = source.getSelectedCollections?.();
+  if (!Array.isArray(selected) || (selected.length && !selected[0]))
+    throw new Error('Invalid Zotero collection selection');
+  return selected[0];
 }
 
 export function mainTagScope(window: MainWindow): {

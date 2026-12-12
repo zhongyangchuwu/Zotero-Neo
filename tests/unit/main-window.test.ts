@@ -501,43 +501,40 @@ describe('current Zotero collection APIs', () => {
     expect(h.view.ensureRowIsVisible).toHaveBeenCalledWith(0);
   });
 
-  it('uses the public selected collection API without confusing it with the Scope Cursor', () => {
+  it('reads the first native collection, never the detached cursor or the removed singular API', () => {
     const collection = { id: 42 } as Zotero.Collection;
-    const firstSelected = { id: 99 } as Zotero.Collection;
-    let selectedCount = 1;
-    const getSelectedCollection = vi.fn(() => collection as Zotero.Collection | undefined);
-    const window = {
-      ZoteroPane: {
-        getSelectedCollection,
-        collectionsView: {
-          selection: {
-            focused: 7,
-            get count() {
-              return selectedCount;
-            },
-          },
-          getSelectedCollections: () => (selectedCount ? [firstSelected] : []),
-        },
+    const another = { id: 99 } as Zotero.Collection;
+    const stale = { id: 7 } as Zotero.Collection;
+    let selected = [collection];
+    const pane = {
+      getSelectedCollection() {
+        throw new Error('ZoteroPane.getSelectedCollection() was removed');
       },
-    } as unknown as MainWindow;
-
+      getSelectedCollections: () => selected,
+      collectionsView: {
+        selection: {
+          focused: 7,
+          get count() {
+            return selected.length;
+          },
+        },
+        getSelectedCollections: () => [stale],
+      },
+    };
+    const window = { ZoteroPane: pane } as unknown as MainWindow;
     expect(mainSelectedCollection(window)).toBe(collection);
     expect(mainSelectedCollection(window)?.id).toBe(42);
-
-    selectedCount = 2;
-    getSelectedCollection.mockImplementation(() => {
-      throw new Error('Requires single selection');
-    });
-    expect(mainSelectedCollection(window)).toBe(firstSelected);
-
-    selectedCount = 1;
-    getSelectedCollection.mockReturnValue(undefined);
-    expect(mainSelectedCollection(window)).toBe(firstSelected);
-
-    selectedCount = 0;
-    getSelectedCollection.mockImplementation(() => {
-      throw new Error('Requires single selection');
-    });
+    selected = [another, collection];
+    expect(mainSelectedCollection(window)).toBe(another);
+    selected = [];
+    expect(mainSelectedCollection(window)).toBeUndefined();
+    Reflect.deleteProperty(pane, 'getSelectedCollections');
+    selected = [stale];
+    expect(mainSelectedCollection(window)).toBe(stale);
+    selected = [stale, another];
+    expect(mainSelectedCollection(window)).toBe(stale);
+    pane.collectionsView.getSelectedCollections = () => [];
+    selected = [];
     expect(mainSelectedCollection(window)).toBeUndefined();
   });
 
@@ -3065,7 +3062,6 @@ describe('Main jump history integration', () => {
         },
         getRow: (row: number) => scopeRows[row],
         getRowIndexByID: (id: string) => scopeRows.findIndex((row) => row.id === id),
-        selectByID: async (id: string) => select(scopeRows.findIndex((row) => row.id === id)),
         ensureRowIsVisible: () => {},
       },
       itemsView: {

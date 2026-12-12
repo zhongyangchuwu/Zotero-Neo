@@ -2,7 +2,7 @@ import type { MainWindow } from '../../core/contracts';
 import { mainLibraryElement, mainPane, mainScopeSelectedIDs } from './host';
 import { zoteroItem } from '../../platform/zotero-items';
 import { mainTreeFocused } from './tree';
-import type { TreeView } from './private-types';
+import type { CollectionView, ScopeRow } from './private-types';
 
 export interface MainCollectionRef {
   readonly id: number;
@@ -18,28 +18,10 @@ export interface MainCollectionLibrary {
   readonly editable: boolean;
 }
 
-type ScopeRow = {
-  readonly id?: string;
-  readonly ref?: { readonly libraryID?: number };
-};
-
-type CollectionView = Omit<TreeView, 'getRow' | 'getRowIndexByID'> & {
-  readonly _filter?: string;
-  readonly selection?: TreeView['selection'] & { readonly selectEventsSuppressed?: boolean };
-  getRow?(row: number): ScopeRow | undefined;
-  getRowIndexByID?(id: string): number | false;
-  expandToCollection?(id: number): Promise<unknown>;
-  setFilter?(text: string): Promise<void>;
-};
-
 type NativeSearch = Zotero.Search & {
   getSQL(): Promise<string>;
   getSQLParams(): Promise<Array<string | number> | false>;
 };
-
-function collectionView(pane: { readonly collectionsView?: TreeView } | undefined) {
-  return pane?.collectionsView as CollectionView | undefined;
-}
 
 function focusedScopeRow(view: CollectionView | undefined): ScopeRow | undefined {
   const row = view?.selection?.focused;
@@ -106,7 +88,7 @@ function collectionForScope(id: string | undefined): MainCollectionRef | undefin
 }
 
 export function mainActiveCollection(window: MainWindow): MainCollectionRef | undefined {
-  return collectionForScope(selectedScopeID(window, collectionView(mainPane(window))));
+  return collectionForScope(selectedScopeID(window, mainPane(window)?.collectionsView));
 }
 
 export function mainCursorCollection(window: MainWindow): MainCollectionRef | undefined {
@@ -114,7 +96,7 @@ export function mainCursorCollection(window: MainWindow): MainCollectionRef | un
 }
 
 export function mainCollectionLibrary(window: MainWindow): MainCollectionLibrary | undefined {
-  const view = collectionView(mainPane(window));
+  const view = mainPane(window)?.collectionsView;
   let row: ScopeRow | undefined;
   if (mainTreeFocused(window, 'collections')) {
     row = focusedScopeRow(view);
@@ -218,86 +200,127 @@ export async function prepareMainCollectionItem(
   return item;
 }
 
-export async function waitForMainItemView(
-  window: MainWindow,
-  isCurrent: () => boolean,
-): Promise<boolean> {
-  if (!isCurrent()) return false;
-  const view = mainPane(window)?.itemsView as
-    | (TreeView & { waitForLoad?(): Promise<void> })
-    | undefined;
-  if (!view?.waitForLoad) return false;
-  await view.waitForLoad();
-  return isCurrent() && mainPane(window)?.itemsView === view;
-}
-
-export async function selectMainScope(
-  window: MainWindow,
-  id: string,
-  isCurrent: () => boolean,
-): Promise<boolean> {
-  return selectScope(window, id, isCurrent);
-}
-
-/** Confirmation-only navigation: reveal ancestors and retire the native collection filter. */
+/** Confirmation alone may clear a native filter and expand ancestors. */
 export async function selectMainCollection(
   window: MainWindow,
   collectionID: number,
   isCurrent: () => boolean,
 ): Promise<boolean> {
-  return selectScope(window, collectionID, isCurrent);
+  const view = mainPane(window)?.collectionsView;
+  if (!view?.expandToCollection) return false;
+  const current = () => isCurrent() && mainPane(window)?.collectionsView === view;
+  const available = () => current() && !!mainCollectionRef(collectionID);
+  if (!available()) return false;
+  if (view._filter) {
+    if (!view.setFilter) return false;
+    const field = mainLibraryElement(
+      window,
+      'zotero-collections-search',
+    ) as HTMLInputElement | null;
+    if (field) field.value = '';
+    await view.setFilter('');
+    if (!available()) return false;
+  }
+  await view.expandToCollection(collectionID);
+  return available() && selectMainScope(window, `C${collectionID}`, current);
 }
 
-async function selectScope(
+/** Enter activates a row; history restores a set. Both need the same native receipt. */
+export async function selectMainScope(
   window: MainWindow,
-  target: string | number,
+  target: string | readonly string[],
   isCurrent: () => boolean,
 ): Promise<boolean> {
   const pane = mainPane(window);
-  const view = collectionView(pane);
-  if (!view || !pane) return false;
-  const current = () => isCurrent() && mainPane(window) === pane && pane.collectionsView === view;
-  if (typeof target === 'number') {
-    const available = () => current() && !!mainCollectionRef(target);
-    if (!available()) return false;
-    if (view._filter) {
-      if (!view.setFilter) return false;
-      const field = mainLibraryElement(window, 'zotero-collections-search') as
-        | (HTMLElement & { value?: string })
-        | null;
-      if (field) field.value = '';
-      await view.setFilter('');
-      if (!available()) return false;
-    }
-    if (!view.expandToCollection) return false;
-    await view.expandToCollection(target);
-    if (!available()) return false;
+  const view = pane?.collectionsView;
+  const selection = view?.selection;
+  const items = pane?.itemsView;
+  if (!pane || !view || !selection || !items?.waitForLoad) return false;
+  const current = () =>
+    isCurrent() &&
+    mainPane(window) === pane &&
+    pane.collectionsView === view &&
+    view.selection === selection &&
+    pane.itemsView === items;
+  if (!current() || selection.selectEventsSuppressed) return false;
+  const restore = typeof target !== 'string';
+  const tree = !restore && view.tree?._topDiv;
+  const fromTree = tree && window.document.activeElement === tree;
+  const ids = restore ? target : [target];
+  const matches = () => {
+    const selected = mainScopeSelectedIDs(window);
+    return selected.length === ids.length && ids.every((id) => selected.includes(id));
+  };
+  if (!ids.length) {
+    if (mainScopeSelectedIDs(window).length) selection.clearSelection?.();
+    if (!current() || !matches()) return false;
+    await items.waitForLoad();
+    return current() && matches();
   }
-  if (!pane.onCollectionSelected || !current() || view.selection?.selectEventsSuppressed)
+  if (
+    !pane.onCollectionSelected ||
+    (ids.length > 1 && (!selection.toggleSelect || new Set(ids).size !== ids.length))
+  )
     return false;
-  const id = typeof target === 'number' ? `C${target}` : target;
-  const row = view.getRowIndexByID?.(id);
-  if (typeof row !== 'number' || !Number.isInteger(row) || row < 0) return false;
-  if (selectedScopeID(window, view) !== id) {
-    if (!view.selection?.select) return false;
-    view.selection.select(row, false);
-  }
+  const rowFor = (id: string) => {
+    const row = view.getRowIndexByID?.(id);
+    if (
+      typeof row === 'number' &&
+      Number.isInteger(row) &&
+      row >= 0 &&
+      view.getRow?.(row)?.id === id
+    )
+      return row;
+  };
+  const first = ids[0]!;
+  const row = rowFor(first);
+  if (row === undefined) return false;
+  for (let i = 1; i < ids.length; i++) if (rowFor(ids[i]!) === undefined) return false;
   if (!current()) return false;
-  // Selection may already name the target while its native handler is still
-  // debounced or queued. Await the pane's serial handler, not an unrelated
-  // collection-tree select event or the previously loaded item view.
+  // selectByID treats membership as success, even in a larger selection.
+  // Select the exact singleton, then reconcile any remaining rows by ID.
+  if (selectedScopeID(window, view) !== first) {
+    if (!selection.select) return false;
+    selection.select(row, false);
+  }
+  if (!current() || selectedScopeID(window, view) !== first) return false;
+  if (ids.length > 1) {
+    await pane.onCollectionSelected();
+    if (!current() || selectedScopeID(window, view) !== first) return false;
+  }
+  for (let i = 1; i < ids.length; i++) {
+    if (!current()) return false;
+    const next = rowFor(ids[i]!);
+    if (next === undefined) return false;
+    if (!selection.selected?.has(next)) selection.toggleSelect?.(next, false);
+  }
+  if (!current() || !matches()) return false;
+  // A select event can precede rendering. Wait behind the native serial handler,
+  // then check the rendered scopes after the item load, not before it.
   await pane.onCollectionSelected();
-  if (!(await waitForMainItemView(window, current))) return false;
-  const selected = selectedScopeID(window, view);
-  const itemScopes = pane.itemsView?.collectionTreeRows;
-  if (!current() || selected !== id || itemScopes?.length !== 1 || itemScopes[0]?.id !== id)
+  if (!current()) return false;
+  await items.waitForLoad();
+  // VirtualizedTable.focus() queues a timer on click. Hand off once behind it,
+  // never re-focus over an editor or a replacement tree that won the turn.
+  if (fromTree && current()) {
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    if (!current() || view.tree?._topDiv !== tree || window.document.activeElement !== tree)
+      return false;
+  }
+  if (!current() || !matches()) return false;
+  const rendered = items.collectionTreeRows;
+  if (
+    rendered?.length !== ids.length ||
+    !ids.every((id) => rendered.some((entry) => entry.id === id))
+  )
     return false;
-  const currentRow = view.getRowIndexByID?.(id);
-  if (typeof currentRow === 'number' && currentRow >= 0) view.ensureRowIsVisible?.(currentRow);
-  return true;
+  const finalRow = rowFor(first);
+  if (finalRow === undefined) return false;
+  view.ensureRowIsVisible?.(finalRow);
+  return current();
 }
 
 /** Capture a native scope identity synchronously; rows may move before queued selection starts. */
 export function mainScopeCursorID(window: MainWindow): string | undefined {
-  return focusedScopeRow(collectionView(mainPane(window)))?.id;
+  return focusedScopeRow(mainPane(window)?.collectionsView)?.id;
 }

@@ -567,6 +567,36 @@ describe('Main item Cursor host adapter', () => {
     expect(refreshListeners.size).toBe(0);
   });
 
+  it('releases the original native event source even after replacement and partial registration', () => {
+    const listeners = new Set<() => void>();
+    const first = {
+      addListener: (listener: () => void) => listeners.add(listener),
+      removeListener: (listener: () => void) => listeners.delete(listener),
+    };
+    const view = { onSelect: first };
+    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const onSelect = vi.fn();
+    const dispose = observeMainItemView(window, { onSelect });
+    const old = [...listeners][0]!;
+    view.onSelect = { ...first, removeListener: () => false };
+    old();
+    expect(onSelect).not.toHaveBeenCalled();
+    dispose();
+    expect(listeners.size).toBe(0);
+    view.onSelect = first;
+    Reflect.set(view, 'onRefresh', {
+      ...first,
+      addListener(listener: () => void) {
+        listeners.add(listener);
+        throw new Error('partial registration');
+      },
+    });
+    expect(() => observeMainItemView(window, { onSelect, onRefresh: vi.fn() })).toThrow(
+      'partial registration',
+    );
+    expect(listeners.size).toBe(0);
+  });
+
   it('counts only visible members and rejects an identity from the wrong library', () => {
     const itemA = { id: 10, libraryID: 1 } as Zotero.Item;
     const itemB = { id: 11, libraryID: 1 } as Zotero.Item;

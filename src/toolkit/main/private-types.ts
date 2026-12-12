@@ -1,12 +1,30 @@
-export type TreeView = {
-  tree?: { focus?(): void; readonly _topDiv?: HTMLElement };
+export type ScopeRow = {
+  readonly id?: string;
+  readonly ref?: { readonly libraryID?: number };
+};
+
+/** Both Zotero trees share native selection mechanics, not row or ID types. */
+export type TreeView<Row = ScopeRow, ID = string> = {
+  tree?: {
+    focus?(): void;
+    readonly _topDiv?: HTMLElement;
+    _onSelection?(
+      index: number,
+      shiftSelect: boolean,
+      toggleSelection: boolean,
+      moveFocused: boolean,
+      shouldDebounce?: boolean,
+    ): void;
+  };
   domEl?: HTMLElement;
   rowCount?: number;
   selection?: {
     focused?: number;
     count?: number;
-    selected?: Iterable<number>;
-    select?(index: number, shouldDebounce?: boolean): void;
+    selected?: ReadonlySet<number>;
+    readonly selectEventsSuppressed?: boolean;
+    clearSelection?(): void;
+    select?(index: number, shouldDebounce?: boolean): boolean | void;
     toggleSelect?(index: number, shouldDebounce?: boolean): void;
   };
   focus?(): void;
@@ -16,8 +34,13 @@ export type TreeView = {
   isContainerEmpty?(index: number): boolean;
   toggleOpenState?(index: number): Promise<void> | void;
   getParentIndex?(index: number): number;
-  getRow?(index: number): unknown;
-  getSelectedCollections?(idOnly?: false): Zotero.Collection[];
-  getSelectedCollections?(idOnly: true): number[];
-  getRowIndexByID?(id: string): number;
+  getRow?(index: number): Row | undefined;
+  getRowIndexByID?(id: ID): number | false;
+};
+
+export type CollectionView = TreeView & {
+  readonly _filter?: string;
+  expandToCollection?(id: number): Promise<unknown>;
+  setFilter?(text: string): Promise<void>;
+  getSelectedCollections?(): Zotero.Collection[];
 };

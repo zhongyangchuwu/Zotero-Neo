@@ -13,9 +13,7 @@ import {
   selectMainCollection,
   mainScopeCursorID,
   selectMainScope,
-  waitForMainItemView,
 } from '../../src/toolkit/main/collections';
-import { restoreMainScopeIDs } from '../../src/toolkit/main/host';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -202,7 +200,7 @@ describe('history scope restoration settlement', () => {
       h.itemView.collectionTreeRows = [{ id: 'C20' }];
     });
     let completed = false;
-    const result = restoreMainScopeIDs(h.window, ['C20'], () => true).then((value) => {
+    const result = selectMainScope(h.window, ['C20'], () => true).then((value) => {
       completed = true;
       return value;
     });
@@ -220,15 +218,25 @@ describe('history scope restoration settlement', () => {
       if (h.selected.has(row)) h.selected.delete(row);
       else h.selected.add(row);
     });
-    await expect(restoreMainScopeIDs(h.window, ['C10', 'C20'], () => true)).resolves.toBe(true);
+    await expect(selectMainScope(h.window, ['C10', 'C20'], () => true)).resolves.toBe(true);
     expect(h.selected).toEqual(new Set([1, 3]));
     expect(h.itemView.collectionTreeRows).toEqual([{ id: 'C10' }, { id: 'C20' }]);
+  });
+
+  it('restores an exact subset when the destination was already selected in a larger set', async () => {
+    const h = host();
+    h.selected.add(3);
+    // Zotero 11 selectWait short-circuits when the requested row is among those selected.
+    Reflect.set(h.view, 'selectByID', async () => true);
+    await expect(selectMainScope(h.window, ['C20'], () => true)).resolves.toBe(true);
+    expect(h.selected).toEqual(new Set([3]));
+    expect(h.itemView.collectionTreeRows).toEqual([{ id: 'C20' }]);
   });
 
   it('rejects restored tree IDs when native item rows still belong to the previous scope', async () => {
     const h = host();
     h.pane.onCollectionSelected.mockImplementationOnce(async () => {});
-    await expect(restoreMainScopeIDs(h.window, ['C20'], () => true)).resolves.toBe(false);
+    await expect(selectMainScope(h.window, ['C20'], () => true)).resolves.toBe(false);
     expect(h.selected).toEqual(new Set([3]));
     expect(h.itemView.collectionTreeRows).toEqual([{ id: 'C11' }]);
   });
@@ -243,11 +251,63 @@ describe('history scope restoration settlement', () => {
       await release.promise;
       h.itemView.collectionTreeRows = [{ id: 'C20' }];
     });
-    const result = restoreMainScopeIDs(h.window, ['C20'], () => current);
+    const result = selectMainScope(h.window, ['C20'], () => current);
     await started.promise;
     current = false;
     release.resolve();
     await expect(result).resolves.toBe(false);
+  });
+});
+
+describe('scope admission and retirement', () => {
+  it('does not hand off focus or scroll after a newer editor claim in the native focus turn', async () => {
+    const h = host();
+    Reflect.set(h.view, 'tree', { _topDiv: h.tree });
+    h.document.activeElement = h.tree;
+    const editor = { id: 'zotero-tb-search' };
+    Reflect.set(h.window, 'setTimeout', (next: () => void) => {
+      h.document.activeElement = editor;
+      next();
+    });
+    await expect(selectMainScope(h.window, 'C20', () => true)).resolves.toBe(false);
+    expect(h.document.activeElement).toBe(editor);
+    expect(h.view.ensureRowIsVisible).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale native index before it changes the wrong row', async () => {
+    const h = host();
+    h.view.getRowIndexByID = () => 1;
+    await expect(selectMainScope(h.window, 'C20', () => true)).resolves.toBe(false);
+    expect(h.selection.select).not.toHaveBeenCalled();
+    expect(h.selected).toEqual(new Set([2]));
+    expect(h.pane.onCollectionSelected).not.toHaveBeenCalled();
+  });
+
+  it('does not restore a partial set on a replacement selection in the same tree', async () => {
+    const h = host();
+    const toggle = vi.fn();
+    Reflect.set(h.selection, 'toggleSelect', toggle);
+    h.selection.select.mockImplementationOnce((row) => {
+      h.selected.clear();
+      h.selected.add(row);
+      h.view.selection = { ...h.selection };
+    });
+    await expect(selectMainScope(h.window, ['C10', 'C20'], () => true)).resolves.toBe(false);
+    expect(toggle).not.toHaveBeenCalled();
+    expect(h.pane.onCollectionSelected).not.toHaveBeenCalled();
+  });
+
+  it('verifies clearing after the existing item load without requesting a new scope', async () => {
+    const h = host();
+    Reflect.set(h.selection, 'clearSelection', () => h.selected.clear());
+    h.itemView.waitForLoad.mockImplementationOnce(async () => {
+      h.selected.add(3);
+    });
+    await expect(selectMainScope(h.window, [], () => true)).resolves.toBe(false);
+    expect(h.selected).toEqual(new Set([3]));
+    await expect(selectMainScope(h.window, [], () => true)).resolves.toBe(true);
+    expect(h.selected.size).toBe(0);
+    expect(h.pane.onCollectionSelected).not.toHaveBeenCalled();
   });
 });
 
@@ -409,7 +469,7 @@ describe('confirmed collection selection settlement', () => {
       started.resolve();
       return load.promise;
     });
-    const result = waitForMainItemView(h.window, () => true);
+    const result = selectMainScope(h.window, ['C11'], () => true);
     await started.promise;
     h.pane.itemsView = {
       collectionTreeRows: [{ id: 'C11' }],

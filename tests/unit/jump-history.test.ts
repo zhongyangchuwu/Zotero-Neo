@@ -243,8 +243,7 @@ function harness(isSessionCurrent: () => boolean = () => true) {
   const scopeRows = [{ id: 'C1' }, { id: 'C2' }, { id: 'C3' }, { id: 'L1' }, { id: 'S1' }];
   const selectedScopes = new Set([0, 1]);
   let scopeFocused = 1;
-  let resolveScopeSelection: (() => void) | undefined;
-  let deferScopeSelection = false;
+  let scopeGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const selectScope = vi.fn((index: number) => {
     selectedScopes.clear();
     selectedScopes.add(index);
@@ -254,21 +253,9 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     if (selectedScopes.has(index)) selectedScopes.delete(index);
     else selectedScopes.add(index);
   });
-  const selectScopeByID = vi.fn((id: string) => {
-    const index = scopeRows.findIndex((row) => row.id === id);
-    if (index < 0) return;
-    if (deferScopeSelection) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      resolveScopeSelection = () => {
-        selectScope(index);
-        resolve();
-      };
-      return promise;
-    }
-    selectScope(index);
-  });
   let renderedScopeIDs = ['C1', 'C2'];
   const onCollectionSelected = vi.fn(async () => {
+    if (scopeGate) await scopeGate.promise;
     renderedScopeIDs = [...selectedScopes].map((index) => scopeRows[index]!.id);
   });
 
@@ -339,7 +326,6 @@ function harness(isSessionCurrent: () => boolean = () => true) {
           const index = scopeRows.findIndex((row) => row.id === id);
           return index < 0 ? false : index;
         },
-        selectByID: selectScopeByID,
       },
       itemsView: {
         get collectionTreeRows() {
@@ -450,7 +436,6 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     status,
     logger,
     setTimeout,
-    selectScopeByID,
     onCollectionSelected,
     toggleScope,
     applyQuickSearch: viewActions.applyQuickSearch,
@@ -511,12 +496,12 @@ function harness(isSessionCurrent: () => boolean = () => true) {
       });
     },
     deferScopeSelection: () => {
-      deferScopeSelection = true;
+      scopeGate = Promise.withResolvers<void>();
     },
-    allowScopeSelection: () => {
-      deferScopeSelection = false;
+    resolveScopeSelection: () => {
+      scopeGate?.resolve();
+      scopeGate = undefined;
     },
-    resolveScopeSelection: () => resolveScopeSelection?.(),
   };
 }
 
@@ -649,6 +634,25 @@ describe('Main jump history', () => {
     expect(h.session.jumpHistory.index).toBe(1);
   });
 
+  it('stops before writing filters when rendered rows change at the end of item loading', async () => {
+    const h = harness();
+    vi.spyOn(mainHost, 'selectMainCollection').mockImplementation(async () => {
+      h.setScopes(['C3']);
+      h.setQuickText('other library');
+      return true;
+    });
+    await selectCollection(h, 3).result;
+    const items = h.window.ZoteroPane!.itemsView!;
+    Reflect.set(items, 'waitForLoad', async () => {
+      Object.defineProperty(items, 'collectionTreeRows', { value: [{ id: 'C3' }, { id: 'C2' }] });
+    });
+    await expect(traversal(h, -1)).resolves.toBe(false);
+    expect(h.selectedScopes).toEqual(new Set([0, 1]));
+    expect(h.applyQuickSearch).not.toHaveBeenCalled();
+    expect(h.quickText()).toBe('other library');
+    expect(h.session.jumpHistory.index).toBe(1);
+  });
+
   it('does not append a location when confirming the already active collection', async () => {
     const h = harness();
     h.setScopes(['C3']);
@@ -673,7 +677,6 @@ describe('Main jump history', () => {
     expect(h.session.jumpHistory.locations).toEqual([]);
     h.setCursor(1);
     h.setQuickText('browsed scope');
-    vi.spyOn(mainHost, 'selectMainScope').mockResolvedValue(true);
 
     await expect(activateScope(h).result).resolves.toMatchObject({
       kind: 'completed',
@@ -742,10 +745,21 @@ describe('Main jump history', () => {
     h.setCursor(1);
     expect(h.session.jumpHistory.locations).toEqual([]);
 
-    await expect(activateScope(native).result).resolves.toMatchObject({
+    // The click enqueued a native refocus before Enter. Drain that work first.
+    const handoff = Promise.withResolvers<() => void>();
+    h.setTimeout.mockImplementationOnce((next: () => void) => {
+      handoff.resolve(next);
+      return 1;
+    });
+    const enter = activateScope(native);
+    const resume = await handoff.promise;
+    tree.focus();
+    resume();
+    await expect(enter.result).resolves.toMatchObject({
       kind: 'completed',
       recorded: true,
     });
+    expect(h.window.document.activeElement).toBe(items);
     const destination = history.capture(h.window, h.session);
     expect(destination).toMatchObject({ scopeIDs: ['C3'], panel: 'items', cursor: { itemID: 20 } });
     expect(h.session.jumpHistory.locations).toEqual([source, destination]);
@@ -810,7 +824,6 @@ describe('Main jump history', () => {
     moveTreeCursor(h, 1);
     h.setScopes(['C3']);
     h.setScopeCursor(2);
-    vi.spyOn(mainHost, 'selectMainScope').mockResolvedValue(true);
 
     await activateScope(h).result;
     expect(h.session.jumpHistory.locations).toMatchObject([
@@ -830,7 +843,6 @@ describe('Main jump history', () => {
     h.setScopes(['C3']);
     h.setScopeCursor(2);
     moveTreeCursor(h, -1);
-    vi.spyOn(mainHost, 'selectMainScope').mockResolvedValue(true);
 
     await activateScope(h).result;
     expect(h.session.jumpHistory.locations).toMatchObject([
@@ -844,7 +856,7 @@ describe('Main jump history', () => {
     h.setPanel('collections');
     h.setScopes(['L1']);
     h.setScopeCursor(4);
-    vi.spyOn(mainHost, 'selectMainScope').mockImplementation(async () => {
+    vi.spyOn(mainHost, 'selectMainScope').mockImplementationOnce(async () => {
       h.setScopes(['S1']);
       h.setCursor(1);
       return true;
@@ -910,7 +922,7 @@ describe('Main jump history', () => {
     await queuedJump(h, () => h.setTab('reader-A')).result;
     h.deferScopeSelection();
     const staleBack = traversal(h, -1);
-    await vi.waitFor(() => expect(h.selectScopeByID).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(h.onCollectionSelected).toHaveBeenCalledOnce());
     jumpNow(h, () => h.setTab('reader-B'));
     const source: ReaderJumpLocation = {
       kind: 'reader',
@@ -1384,13 +1396,12 @@ describe('Main jump history', () => {
     await queuedJump(h, () => h.setTab('reader-A')).result;
     h.deferScopeSelection();
     const staleBack = traversal(h, -1);
-    await vi.waitFor(() => expect(h.selectScopeByID).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(h.onCollectionSelected).toHaveBeenCalledOnce());
     const newerJump = queuedJump(h, () => h.setTab('reader-D'));
     h.resolveScopeSelection();
 
     await expect(staleBack).resolves.toBe(false);
     await expect(newerJump.result).resolves.toBe(true);
-    h.allowScopeSelection();
     expect(h.session.jumpHistory.index).toBe(3);
     expect(h.session.jumpHistory.locations).toHaveLength(4);
     expect(h.session.jumpHistory.locations[2]).toMatchObject({
@@ -1409,7 +1420,7 @@ describe('Main jump history', () => {
     h.deferScopeSelection();
     const index = h.session.jumpHistory.index;
     const back = traversal(h, -1);
-    await vi.waitFor(() => expect(h.selectScopeByID).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(h.onCollectionSelected).toHaveBeenCalledOnce());
     h.setTab('reader-B');
     h.resolveScopeSelection();
 
@@ -1426,7 +1437,7 @@ describe('Main jump history', () => {
     h.deferScopeSelection();
     const index = h.session.jumpHistory.index;
     const back = traversal(h, -1);
-    await vi.waitFor(() => expect(h.selectScopeByID).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(h.onCollectionSelected).toHaveBeenCalledOnce());
     h.focusQuickSearch();
     h.setQuickText('new query');
     h.resolveScopeSelection();
@@ -1435,6 +1446,7 @@ describe('Main jump history', () => {
     expect(h.session.jumpHistory.index).toBe(index);
     expect(h.quickText()).toBe('new query');
     expect(h.applyQuickSearch).not.toHaveBeenCalled();
+    expect(h.toggleScope).not.toHaveBeenCalled();
   });
 
   it('records only the newest completed location after overlapping host jumps', async () => {
