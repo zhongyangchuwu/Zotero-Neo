@@ -118,6 +118,10 @@ async function exercise(expectedProfile, expectedData) {
     await until(() => /下一个图|next figure/i.test(guide() ?? ''), 'Missing first figure hint');
     // A novice may need longer than the normal Reader's five-second timeout.
     await delay(5200);
+    check(
+      win.document.hasFocus() && pdf().document.hasFocus(),
+      'Tutor lost focus during guide dwell',
+    );
     check(/下一个图|next figure/i.test(guide() ?? ''), 'Tutor dismissed the guide while reading');
     await go('f', 3);
     await go(']f', 4);

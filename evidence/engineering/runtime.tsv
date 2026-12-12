@@ -27,7 +27,7 @@ B31	#143	Note 文档替换后旧输入、Plugin Manager 的异步选择或 Main 
 B32	#145,4f94371557,c58dbb7935	中文交互术语混淆条目游标、选择集、文本选区和批注	不同交互概念的本地化术语应一致且可区分	partial	tests/unit/i18n.test.ts::keeps locale keys consistent
 B33	#145,39566597b3	冷启动时条目表尚未就绪就放弃焦点，首行未取得游标	等待当前条目表就绪后仅首次选中首行，并尊重明确的用户焦点意图	test	tests/unit/main-focus-ownership.test.ts::waits for the startup Items table and anchors its first row only once,tests/unit/main-focus-ownership.test.ts::preserves user search intent while the initial Items table is loading
 B34	#145,39566597b3	后台窗口的原生 Quick Search 未获得前台 CSS 焦点，启动焦点归属判断错误	应识别原生搜索所有者而非只依赖前台样式	test	tests/unit/main-focus-ownership.test.ts::recognizes the startup search owner before the native window receives foreground focus
-B35	#147,bd4e2fc5a4,43b62702a0	线上验收指南链接到未随站点发布的候选元数据导致 404	发布文档链接必须指向真实存在的来源，不能把未发布 feed 当站点资源	gap	-
+B35	#147,bd4e2fc5a4,43b62702a0	线上验收指南链接到未随站点发布的候选元数据导致 404	发布文档链接必须指向真实存在的来源，不能把未发布 feed 当站点资源	partial	tests/contract/site-links.test.ts::rejects unpublished resources and stale anchors
 B36	#147,bd4e2fc5a4,43b62702a0	验收协议把候选绑定 schema 固定为旧版本，后续版本会得到错误步骤	可复用验收协议应引用当前候选源码中的真实 schema	gap	-
 B37	#146,0e5cffdb14	Reading Mode 隐藏的底层 PDF 仍被发现为复制或跟随目标	目标发现和确认都须验证其视图及父框架当前可见	partial	tests/unit/identifier-text.test.ts::filters hidden,tests/unit/reader-view-lifecycle.test.ts::retires hidden PDF callbacks immediately and leases only the displayed Reading Mode view
 B38	#146	狭窄窗格中的多个复制提示标签相互覆盖而不可选择	提示应保持标签可见且互不重叠，无法安全布局时取消	test	tests/unit/target-hints.test.ts::keeps every role visible without overlap when a short pane exhausts one label column
@@ -40,7 +40,7 @@ B44	#185,#186,02b5cb7cf0	Reader 非 Space 前缀和 Select 前缀缺少指南，
 B45	#185,#186,02b5cb7cf0	Escape 或 Backspace 后旧待执行前缀定时器仍可能触发或复活操作	取消和编辑前缀必须退休原定时器并保持计数语义	test	tests/unit/input-runtime.test.ts::keeps counts across backspace,tests/unit/input-runtime.test.ts::expires a host-owned pending sequence and ignores stale replacement timers
 B46	#185,#186,02b5cb7cf0	动态书签接管时清除通用指南把已显示的书签缺失反馈一同隐藏	不同输入负责方的状态应独立清理，不能抹除当前反馈	test	tests/unit/reader-controller.test.ts::claims every mark label exactly once and keeps missing-mark feedback
 B47	#144,#190,ac93577b8e,b43a0809c6	开发启动器把 Linux 原生路径强制转换成 Windows 路径，独立 profile 无法启动	根据实际宿主选择路径并支持未注册的独立 profile	host	-
-B48	#144,#190,ac93577b8e,b43a0809c6	发布站点的 README manifest 链接和开发指南标题链接失效	文档站链接应指向存在的源码和标题	gap	-
+B48	#144,#190,ac93577b8e,b43a0809c6	发布站点的 README manifest 链接和开发指南标题链接失效	文档站链接应指向存在的源码和标题	partial	tests/contract/site-links.test.ts::rejects unpublished resources and stale anchors
 B49	#184,#189,a97b917dba	PDF 文本层视觉分开的 span 被拼成一个 Flash 词元，紧邻片段则可能错误拆开	词边界应尊重真实视觉间隔，同时保持连续词跨 span 匹配	test	tests/unit/reader-flash-token.test.ts::uses visible span gaps to separate words without injecting synthetic search spaces,tests/unit/reader-flash-token.test.ts::still joins adjacent spans within one visually continuous word
 B50	#184,#189,ee65f2165b	逐字符 Unicode 小写转换破坏希腊文上下文，变长大小写映射还会错位来源坐标	匹配保持上下文大小写语义并映射到原始来源字符	test	tests/unit/reader-flash-token.test.ts::preserves contextual Greek lowercasing alongside length-changing mappings,tests/unit/reader-flash-token.test.ts::does not mistake Unicode case fold lengths for original source offsets
 B51	#184,#189,ee65f2165b	打开 Flash 查询框使原 PDF 选区消失，Escape 后无法恢复	显式取消应恢复原方向选区，不能覆盖后继选区或替换文档	test	tests/unit/flash.test.ts::restores the directed PDF selection on Escape after Gecko input focus clears it,tests/unit/flash.test.ts::does not replace a newer PDF selection while cancelling Flash
@@ -60,7 +60,7 @@ B64	#242,#244,5e58c0a21a	深色侧栏借用的原生工具栏保留浅色背景�
 B65	#244,#245,afecf7768c	冷启动时主初始化完成但关联文库条目尚未加载，标签侧栏激活失败或为空	窗口就绪后仅等待引用文库加载，异步边界检查窗口与会话身份	retired	-
 B66	#249	共享搜索对话框主题应用失败后界面未清理，深色输入对比度不足	界面获取失败须释放已拥有资源，输入颜色应匹配当前主题	retired	-
 B67	#180,#181	旧核心模块关闭偏好使 Reader 基础导航等核心快捷键失效	旧的可选模块偏好不能关闭核心导航、选区和原生输入	test	tests/unit/reader-controller.test.ts::keeps core Reader selection,tests/unit/module-manifest-runtime.test.ts::reports core modules as applied despite legacy disabled preferences
-B68	#187	README 中许可证相对链接在发布文档站变成死链接	发布页面引用仓库文件时应指向实际可达资源	gap	-
+B68	#187	README 中许可证相对链接在发布文档站变成死链接	发布页面引用仓库文件时应指向实际可达资源	partial	tests/contract/site-links.test.ts::rejects unpublished resources and stale anchors
 B69	#195	原生文件重命名移除缓存文件名前导点，导致隐藏解析缓存使用错误路径	缓存原子替换须保留精确文件名和原有可用数据	retired	-
 B70	#201,#209	PaddleOCR 页面边缘粗框覆盖摘要，正文过滤错误排除了真实文字	应依据文字墨迹几何而非粗区域或图表包围框排除辅助内容	partial	tests/unit/reader-body-selection.test.ts::keeps body text in overlapping exclusion boxes and never expands a mask to an object group
 B71	#205,#215,#231	实验问答在依据不包含相关机制时仍把保持宽高比的 padding 错说成动态分辨率	来源能定位不代表生成断言可信，缺少证据时不得把生成内容认证为事实	retired	-
@@ -79,5 +79,5 @@ B83	#158,#159	旧行渲染 observer 或 renderer 在实例替换后返回，可�
 B84	#166,#167	平滑滚动重复按键被交互 revision 误取消，持续按住不能继续移动	持续输入在所属视图和模块有效期间应保持，退休后才停止	partial	tests/unit/smooth-scroll.test.ts::owns follow hold repeat and keyup release state,tests/unit/reader-navigation-module.test.ts::stops a pending smooth hold when its owner retires
 B85	#168,#169	次视图的选中文本查找写入主视图查询框	查找查询必须写入发起选区的精确 ReaderView	test	tests/unit/reader-selection-search.test.ts::updates only the captured secondary Find query across the compartment boundary
 B86	#168,#169	忙碌选区动作收到重复或组合输入时丢失当前结果	忽略忙碌期间不接纳的按键，不得取消已接纳操作的结果	test	tests/unit/reader-controller.test.ts::keeps a pending action result across ignored busy
-B87	#170,#171	编辑批注评论后切换 Reader，旧界面提前释放而最终草稿未保存	已接纳的评论保存独立于界面焦点寿命，最终草稿不得丢失	host	-
+B87	#170,#171	编辑批注评论后切换 Reader，旧界面提前释放而最终草稿未保存	已接纳的评论保存独立于界面焦点寿命，最终草稿不得丢失	host	tests/unit/reader-controller.test.ts::submits the full pending native comment before a Reader is lost,tests/unit/reader-annotations.test.ts::finishes a busy comment after iframe death
 B88	#174,#175	Reader Navigation 原生获取失败时不在模块激活事务内，可能留下部分挂载或影响其他功能	获取失败应回滚本模块资源且保留独立 Reader 功能	test	tests/unit/reader-controller.test.ts::rolls back a Navigation acquisition failure without retiring independent Reader features

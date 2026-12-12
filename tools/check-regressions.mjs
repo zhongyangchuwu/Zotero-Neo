@@ -1,12 +1,24 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 
 // In CI bind evidence to executions, not to filenames or strings in the test source.
 const baseline = 'a2f47c44b456d32687de26931e7c50937363661b';
 const root = 'evidence/engineering';
 const mode = process.argv[2];
-const counts = { test: 0, partial: 0, host: 0, gap: 0, retired: 0 };
+const counts = { test: 0, partial: 0, tree: 0, host: 0, gap: 0, retired: 0 };
+// Inspect the index, including symlinks, not machine-specific files under the checkout.
+const exclusions = new Map([
+  ['A01', /(?:^|\/)\.claude\/settings\.local\.json$/iu],
+  ['A70', /^vendor\/(?:.*\/)?\.(?:git)?keep$/iu],
+  ['C05', /(?:^|\/)node_modules(?:\/|$)/iu],
+]);
+const gitPaths = (...args) =>
+  execFileSync('git', args, { encoding: 'utf8' }).split('\0').filter(Boolean);
+const tracked =
+  existsSync('.git') || process.env.GITHUB_ACTIONS === 'true' || mode === '--history'
+    ? gitPaths('ls-files', '--cached', '-z')
+    : null;
 const ids = new Set();
 const sources = new Set();
 const failures = [];
@@ -34,6 +46,25 @@ for (const file of readdirSync(root).filter((path) => path.endsWith('.tsv'))) {
     for (const ref of refs.split(',')) {
       if (!/^(?:#[1-9]\d*|[a-f0-9]{10})$/u.test(ref)) fail(`invalid source ${ref}`);
       sources.add(ref);
+    }
+    const exclusion = exclusions.get(id);
+    if (exclusion || level === 'tree') {
+      if (!exclusion || level !== 'tree' || anchors !== '-') {
+        fail('expected a registered source-tree exclusion');
+        continue;
+      }
+      for (const path of tracked ?? [])
+        if (exclusion.test(path)) fail(`tracked local file: ${path}`);
+      if (mode === '--history') {
+        // The first reference in each such row is an actual tree containing the bad path.
+        const bad = refs.split(',')[0];
+        if (
+          !/^[a-f0-9]{10}$/u.test(bad) ||
+          !gitPaths('ls-tree', '-rz', '--name-only', bad).some((path) => exclusion.test(path))
+        )
+          fail('source exclusion no longer rejects its historical counterexample');
+      }
+      continue;
     }
     if (anchors === '-') {
       if (level === 'test' || level === 'partial') fail('missing test witness');
@@ -80,5 +111,10 @@ if (mode === '--history') {
   }
   if (commits.size !== 711) failures.push('Need complete Git history at the baseline');
 }
-console.log({ ...counts, total: ids.size, resultFiles: runs.size });
+console.log({
+  ...counts,
+  total: ids.size,
+  resultFiles: runs.size,
+  trackedFiles: tracked?.length ?? null,
+});
 if (failures.length) throw new Error(failures.join('\n'));

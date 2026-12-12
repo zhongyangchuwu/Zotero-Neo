@@ -88,6 +88,8 @@ npm run docs:preview
 
 编辑时使用 `docs:dev`。`docs:preview` 提供最近一次静态构建；重新构建后要重启预览服务，避免缓存的文件信息继续指向旧 HTML 或资源名。在 GitHub Pages 的 base 路径 `/Zotero-Neo/` 下检查构建结果。
 
+`docs:build` 检查实际生成的页面。公开页面指向的本地文件、图片、视频、字幕和 HTML 锚点必须存在。检查不联网，也不检查内部历史归档向外引用的旧地址。工程证据只随仓库保存，不加入站内搜索。
+
 仓库管理员需要将 Pages 构建来源设为 GitHub Actions。PR 只构建和检查站点，不发布；部署仅允许 `main`。文档站输出独立于 XPI 和插件运行时。
 
 ### Zotero 原生 React 界面
@@ -227,6 +229,8 @@ Reader 导航拥有页面/滚动/缩放/搜索、语义与批注位置遍历、m
 Reader 选择拥有 DOM 范围、文本 motions、Flash 输入/标签、复制/搜索及动作面板；Surface 仍保留模式、输入仲裁、精确视图和共享滚动。交互同时捕获 ReaderView 与 Document，新的动作/原生选择接纳前先退休替换视图；旧输入、可用性判断和晚到结果不能操作后继界面。临时样式、anchor、主题与监听均随所属交互释放，具体边界见[架构](internal/ARCHITECTURE.md#reader)。
 
 Reader 批注模块拥有创建、删除、改色、过滤和复制。评论动作只把可写目标交给 Zotero 原生评论框。正常输入、保存和 Escape 都由宿主处理。若页面销毁时首笔保存仍在途，Toolkit 在宿主事务中只接手既有批注已接纳的评论；目标、权限或评论已变则不覆盖。Tutor 不接入此通道。用两个独立空库分别运行 `tools/verify-reading.mjs PORT PROFILE DATA PDF escape` 和 `direct`，核对 `busy: true` 及关页后的数据库全文。
+
+若高亮已创建却没进入评论框，可在另一份空库用 `node tools/verify-reading.mjs PORT PROFILE DATA PDF escape --echo` 重放迟到的选区通知。脚本先核对原 Range 和两端位置未变，不重新选择、不延迟关页。超时记录保留失败前的测量；`deactivatedAt` 表示检测到了失去前台的时刻，未到 `busy` 检查的样本不能用来判断持久化。
 
 批注改动需用专用 profile 的自有附件验证 Select 高亮、下划线、添加评论、Normal 改色/过滤/删除确认，以及 Normal `i` / `Enter`、Select `za` / `i` 和选区面板添加评论能聚焦原生输入并保存；还需核对只读批注、蓝色下划线链接和普通文字点击。
 
