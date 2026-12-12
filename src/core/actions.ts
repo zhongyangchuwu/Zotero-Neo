@@ -1,5 +1,5 @@
-// The same immutable families drive registration, capability checks and the ID
-// union. Keep the practice allowlist independent: a new command is unsafe by default.
+// Families containing commands also available without a default shortcut.
+// Keep the Tutor allowlist independent: a new command is unsafe by default.
 const SEARCH = ['openSearch', 'findNext', 'findPrevious'] as const;
 const NAVIGATION = [
   'scrollDown',
@@ -40,7 +40,6 @@ const NAVIGATION = [
   'focusReaderThumbnails',
 ] as const;
 export const READER_NAVIGATION_ACTIONS = Object.freeze([...NAVIGATION, ...SEARCH] as const);
-export const READER_HINT_ACTIONS = Object.freeze(['followLink', 'copyTarget'] as const);
 export const READER_SELECTION_NORMAL_ACTIONS = Object.freeze(['enterVisual'] as const);
 export const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
   'flashText',
@@ -91,7 +90,7 @@ export const READER_ANNOTATION_NORMAL_ACTIONS = Object.freeze([
   'yankAnnotation',
   'yankAnnotationComment',
 ] as const);
-export const SPLIT_FOCUS_ACTIONS = Object.freeze([
+const SPLIT_FOCUS_ACTIONS = Object.freeze([
   'focusReaderSplitLeft',
   'focusReaderSplitDown',
   'focusReaderSplitUp',
@@ -102,8 +101,8 @@ export const READER_WORKSPACE_ACTIONS = Object.freeze([
   'toggleReaderSplitHorizontal',
   'toggleReaderSplitVertical',
 ] as const);
-export const ITEM_FIND_ACTIONS = Object.freeze(['findAllItems', 'findCollectionItems'] as const);
-export const LIBRARY_MAIN_ACTIONS = Object.freeze([
+const ITEM_FIND_ACTIONS = Object.freeze(['findAllItems', 'findCollectionItems'] as const);
+const LIBRARY_MAIN_ACTIONS = Object.freeze([
   ...ITEM_FIND_ACTIONS,
   ...SEARCH,
   'mainQuickSearch',
@@ -127,23 +126,23 @@ export const LIBRARY_MAIN_ACTIONS = Object.freeze([
   'mainTreeExpandAll',
   'mainTreeCollapseAll',
 ] as const);
-export const TAB_ACTIONS = Object.freeze([
+const TAB_ACTIONS = Object.freeze([
   'switchTab',
   'closeCurrentTab',
   'previousTab',
   'nextTab',
 ] as const);
-export const TAG_ITEM_ACTIONS = Object.freeze(['addTag', 'removeTag'] as const);
-export const TAG_MAIN_ACTIONS = Object.freeze([
+const TAG_ITEM_ACTIONS = Object.freeze(['addTag', 'removeTag'] as const);
+const TAG_MAIN_ACTIONS = Object.freeze([
   ...TAG_ITEM_ACTIONS,
   'toggleTagFilter',
   'clearTagFilters',
 ] as const);
-export const COLLECTION_MEMBERSHIP_ACTIONS = Object.freeze([
+const COLLECTION_MEMBERSHIP_ACTIONS = Object.freeze([
   'addToCollection',
   'removeFromCollection',
 ] as const);
-export const COLLECTION_MAIN_ACTIONS = Object.freeze([
+const COLLECTION_MAIN_ACTIONS = Object.freeze([
   ...COLLECTION_MEMBERSHIP_ACTIONS,
   'findCollections',
   'addItemsToCurrentCollection',
@@ -153,7 +152,7 @@ export const COLLECTION_MAIN_ACTIONS = Object.freeze([
   'renameCollection',
   'deleteCollection',
 ] as const);
-export const WORKSETS_MAIN_ACTIONS = Object.freeze([
+const WORKSETS_MAIN_ACTIONS = Object.freeze([
   'manageSelection',
   'mainToggleSelection',
   'mainClearSelection',
@@ -168,17 +167,6 @@ export const WORKSETS_SELECT_ACTIONS = Object.freeze([
   'mainSelectFinish',
   'mainSelectCancel',
 ] as const);
-const SHARED_COMMANDS = [
-  'openCommandPalette',
-  'openZoteroBases',
-  'openNeoSettings',
-  'openTutor',
-  'findNotes',
-  'navigateBack',
-  'navigateForward',
-] as const;
-export const EXTENSIONS_SURFACE_ACTIONS = Object.freeze(['managePlugins'] as const);
-
 const READER_PANEL = [
   'focusReaderOutline',
   'focusReaderMarks',
@@ -204,103 +192,165 @@ const PICKER_INPUT = Object.freeze([
   'uiPreviousPane',
 ] as const);
 
-/** Ordered settings catalog and executor domains. A command exists only in its listed contexts. */
-export const ACTIONS_BY_CONTEXT = Object.freeze({
-  'reader-normal': Object.freeze([
-    ...READER_NAVIGATION_ACTIONS,
-    ...READER_HINT_ACTIONS,
-    ...READER_ANNOTATION_NORMAL_ACTIONS,
-    ...READER_SELECTION_NORMAL_ACTIONS,
-    ...READER_WORKSPACE_ACTIONS,
-    ...SHARED_COMMANDS,
-    ...ITEM_FIND_ACTIONS,
-    ...TAG_ITEM_ACTIONS,
-    ...COLLECTION_MEMBERSHIP_ACTIONS,
-    ...TAB_ACTIONS,
-    ...EXTENSIONS_SURFACE_ACTIONS,
-    'enterInsert',
-    // zb scrolls to the bottom unless there is an annotation to recolor.
-    'recolorBlue',
-    'showInLibrary',
-    'mainYankCitekey',
-    'mainAddByIdentifier',
-  ] as const),
-  'reader-select': Object.freeze([
-    ...READER_SELECTION_SELECT_ACTIONS,
-    ...READER_ANNOTATION_SELECT_ACTIONS,
-  ] as const),
-  'main-normal': Object.freeze([
-    ...SHARED_COMMANDS,
-    ...LIBRARY_MAIN_ACTIONS,
-    ...SPLIT_FOCUS_ACTIONS,
-    ...TAB_ACTIONS,
-    ...WORKSETS_MAIN_ACTIONS,
-    ...EXTENSIONS_SURFACE_ACTIONS,
-    'openSettingsSnapshots',
-    'mainFocusTree',
-    'mainFocusLeft',
-    'mainFocusRight',
-    'mainFocusItems',
-    ...TAG_MAIN_ACTIONS,
-    ...COLLECTION_MAIN_ACTIONS,
-    'mainCancelTarget',
-  ] as const),
-  // Trash is explicitly bindable here; Visual never inherits a Normal key.
-  'main-select': Object.freeze([...WORKSETS_SELECT_ACTIONS, 'mainTrashItems'] as const),
-  'reader-outline': Object.freeze([
-    ...READER_PANEL,
-    'uiParent',
-    'uiChild',
-    'uiConfirm',
-    'uiCancel',
-  ] as const),
-  'reader-marks': Object.freeze([
-    ...READER_PANEL,
-    'uiFirst',
-    'uiLast',
-    'uiConfirm',
-    'uiCancel',
-    'uiDelete',
-    'uiClear',
-  ] as const),
-  'reader-annotations': NATIVE_LIST,
-  'reader-thumbnails': NATIVE_LIST,
-  'picker-input': PICKER_INPUT,
-  'picker-list': Object.freeze([...PICKER_INPUT, 'uiSearch'] as const),
-  'plugins-input': Object.freeze(['uiFocusList'] as const),
-  'plugins-list': Object.freeze([
-    'uiNext',
-    'uiPrevious',
-    'uiFirst',
-    'uiLast',
-    'uiPageDown',
-    'uiPageUp',
-    'uiCancel',
-    'uiSearch',
-    'pluginsRefresh',
-    'pluginsInstall',
-    'pluginsUpdate',
-    'pluginsUpdateAll',
-    'pluginsUninstall',
-    'pluginsEnable',
-    'pluginsDisable',
-    'pluginsPreferences',
-    'pluginsHomepage',
-    'pluginsReadme',
-    'pluginsGitLog',
-  ] as const),
-});
+// Context membership, effective owner and invocation types come from the same ordered rows.
+// A surface command has no module dependency. Tutor intentionally keeps a separate allowlist.
+function main<const Id extends string, const A extends readonly string[]>(
+  module: Id,
+  actions: A,
+  viaOpener?: true,
+) {
+  return { owner: { module, host: 'main' as const, viaOpener }, actions };
+}
+function reader<const Id extends string, const A extends readonly string[]>(
+  module: Id,
+  actions: A,
+) {
+  return { owner: { module, host: 'reader' as const }, actions };
+}
+function surface<const A extends readonly string[]>(...actions: A) {
+  return { owner: null, actions };
+}
 
-type Context = keyof typeof ACTIONS_BY_CONTEXT;
-export type ActionFor<C extends Context> = (typeof ACTIONS_BY_CONTEXT)[C][number];
+const shared = [
+  surface('openCommandPalette', 'openZoteroBases', 'openNeoSettings', 'openTutor'),
+  main('notes', ['findNotes']),
+  surface('navigateBack', 'navigateForward'),
+] as const;
+const extensions = main('extensions', ['managePlugins']);
+const nativeList = reader('reader-navigation', NATIVE_LIST);
+export const COMMAND_GROUPS = {
+  'reader-normal': [
+    reader('reader-navigation', READER_NAVIGATION_ACTIONS),
+    reader('reader-hints', ['followLink', 'copyTarget']),
+    reader('reader-annotations', READER_ANNOTATION_NORMAL_ACTIONS),
+    reader('reader-selection', READER_SELECTION_NORMAL_ACTIONS),
+    reader('workspace', READER_WORKSPACE_ACTIONS),
+    ...shared,
+    main('library', ITEM_FIND_ACTIONS),
+    main('tags', TAG_ITEM_ACTIONS),
+    main('collections', COLLECTION_MEMBERSHIP_ACTIONS),
+    main('workspace', TAB_ACTIONS),
+    extensions,
+    // zb scrolls unless an annotation can be recolored.
+    surface('enterInsert', 'recolorBlue'),
+    main('workspace', ['showInLibrary']),
+    reader('library', ['mainYankCitekey']),
+    main('library', ['mainAddByIdentifier'], true),
+  ],
+  'reader-select': [
+    reader('reader-selection', READER_SELECTION_SELECT_ACTIONS),
+    reader('reader-annotations', READER_ANNOTATION_SELECT_ACTIONS),
+  ],
+  'main-normal': [
+    ...shared,
+    main('library', LIBRARY_MAIN_ACTIONS),
+    surface(...SPLIT_FOCUS_ACTIONS),
+    main('workspace', TAB_ACTIONS),
+    main('worksets', WORKSETS_MAIN_ACTIONS),
+    extensions,
+    surface(
+      'openSettingsSnapshots',
+      'mainFocusTree',
+      'mainFocusLeft',
+      'mainFocusRight',
+      'mainFocusItems',
+    ),
+    main('tags', TAG_MAIN_ACTIONS),
+    main('collections', COLLECTION_MAIN_ACTIONS),
+    surface('mainCancelTarget'),
+  ],
+  'main-select': [main('worksets', WORKSETS_SELECT_ACTIONS), main('library', ['mainTrashItems'])],
+  'reader-outline': [
+    reader('reader-navigation', [...READER_PANEL, 'uiParent', 'uiChild', 'uiConfirm', 'uiCancel']),
+  ],
+  'reader-marks': [
+    reader('reader-navigation', [
+      ...READER_PANEL,
+      'uiFirst',
+      'uiLast',
+      'uiConfirm',
+      'uiCancel',
+      'uiDelete',
+      'uiClear',
+    ]),
+  ],
+  'reader-annotations': [nativeList],
+  'reader-thumbnails': [nativeList],
+  'picker-input': [surface(...PICKER_INPUT)],
+  'picker-list': [surface(...PICKER_INPUT, 'uiSearch')],
+  'plugins-input': [surface('uiFocusList')],
+  'plugins-list': [
+    surface(
+      'uiNext',
+      'uiPrevious',
+      'uiFirst',
+      'uiLast',
+      'uiPageDown',
+      'uiPageUp',
+      'uiCancel',
+      'uiSearch',
+      'pluginsRefresh',
+      'pluginsInstall',
+      'pluginsUpdate',
+      'pluginsUpdateAll',
+      'pluginsUninstall',
+      'pluginsEnable',
+      'pluginsDisable',
+      'pluginsPreferences',
+      'pluginsHomepage',
+      'pluginsReadme',
+      'pluginsGitLog',
+    ),
+  ],
+} as const;
+
+type Context = keyof typeof COMMAND_GROUPS;
+type Group<C extends Context> = (typeof COMMAND_GROUPS)[C][number];
+export type ActionFor<C extends Context> = Group<C>['actions'][number];
 export type ActionId = ActionFor<Context>;
+export type CommandOwner = NonNullable<Group<Context>['owner']>;
+export type ReaderAction<Id extends CommandOwner['module']> = Extract<
+  Group<'reader-normal' | 'reader-select'>,
+  { owner: { host: 'reader'; module: Id } }
+>['actions'][number];
+
+const commands = {} as Record<Context, Map<ActionId, CommandOwner | null>>;
+const ordered = {} as Record<Context, readonly ActionId[]>;
+const ids = new Set<ActionId>();
+for (const context of Object.keys(COMMAND_GROUPS) as Context[]) {
+  const index = new Map<ActionId, CommandOwner | null>();
+  for (const { owner, actions } of COMMAND_GROUPS[context]) {
+    for (const action of actions) {
+      if (index.has(action)) throw new Error(`Duplicate contribution: ${context}:${action}`);
+      index.set(action, owner);
+      ids.add(action);
+    }
+  }
+  commands[context] = index;
+  ordered[context] = Object.freeze([...index.keys()]);
+}
+export const ACTIONS_BY_CONTEXT = Object.freeze(ordered) as {
+  readonly [C in Context]: readonly ActionFor<C>[];
+};
+export const ACTION_IDS = Object.freeze([...ids]);
+export function actionContribution(context: Context, action: ActionId) {
+  return commands[context]?.get(action) ?? null;
+}
+export function isReaderAction<Id extends CommandOwner['module']>(
+  context: 'reader-normal' | 'reader-select',
+  action: ActionId,
+  id: Id,
+): action is ReaderAction<Id> {
+  const owner = actionContribution(context, action);
+  return owner?.host === 'reader' && owner.module === id;
+}
 
 // Only these operations have identical payloads on Main and Reader. A command
 // with a contextual target never crosses the window boundary as a bare ID.
 const WINDOW_COMMANDS = [
   ...ITEM_FIND_ACTIONS,
   ...TAB_ACTIONS,
-  ...EXTENSIONS_SURFACE_ACTIONS,
+  ...extensions.actions,
   'mainAddByIdentifier',
   'openTutor',
   'openNeoSettings',
@@ -316,8 +366,7 @@ export function isContextAction<C extends Context>(
   context: C,
   action: unknown,
 ): action is ActionFor<C> {
-  const actions: readonly unknown[] = ACTIONS_BY_CONTEXT[context];
-  return actions.includes(action);
+  return typeof action === 'string' && commands[context]?.has(action as ActionId) === true;
 }
 
 export function unhandledAction(value: never): never {
@@ -336,11 +385,6 @@ const FOCUS_DIRECTION_BY_ACTION: Partial<Record<ActionId, FocusDirection>> = {
 export function focusDirectionForAction(action: ActionId | undefined): FocusDirection | null {
   return action ? (FOCUS_DIRECTION_BY_ACTION[action] ?? null) : null;
 }
-
-const ids = new Set<ActionId>();
-for (const actions of Object.values(ACTIONS_BY_CONTEXT))
-  for (const action of actions) ids.add(action);
-export const ACTION_IDS = Object.freeze([...ids]);
 
 export function isActionId(value: unknown): value is ActionId {
   const known: ReadonlySet<unknown> = ids;

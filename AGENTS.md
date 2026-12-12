@@ -178,7 +178,7 @@ Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、�
 | `src/bootstrap.ts` | Gecko Bootstrap 生命周期入口 |
 | `src/addon.ts` | 运行时组合与偏好注册 |
 | `src/i18n/` | 共享应用本地化、动作标签和语言目录 |
-| `src/core/actions.ts` | `ACTIONS_BY_CONTEXT` 定义可绑定命令和执行类型。Tutor 另有独立许可清单 |
+| `src/core/actions.ts` | `COMMAND_GROUPS` 定义各上下文的命令、顺序和宿主归属，`ACTIONS_BY_CONTEXT` 是投影。Tutor 另有独立许可清单 |
 | `src/input/` | 规范绑定、快捷键目录和匹配器 |
 | `src/reader/controller.ts`、`src/reader/session.ts` | Reader 注入、单个会话的输入与动作调度 |
 | `src/toolkit/index.ts` | 统一宿主能力入口，重导出 Main 和 Reader 能力 |

@@ -32,10 +32,10 @@ import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../../to
 import {
   READER_ANNOTATION_NORMAL_ACTIONS,
   READER_ANNOTATION_SELECT_ACTIONS,
+  type ReaderAction,
   unhandledAction,
 } from '../../core/actions';
-import type { ReaderAnnotationAction } from './actions';
-export type { ReaderAnnotationAction } from './actions';
+type ReaderAnnotationAction = ReaderAction<'reader-annotations'>;
 
 export interface ReaderAnnotationsModulePorts {
   readonly reader: ReaderRuntime;

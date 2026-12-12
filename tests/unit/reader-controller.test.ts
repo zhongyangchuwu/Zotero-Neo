@@ -5,7 +5,7 @@ import type {
   ReaderControllerDependencies,
   ReaderMainOperations,
 } from '../../src/core/contracts';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import { createLibraryModule } from '../../src/modules/library';
 import { createNotesModule } from '../../src/modules/notes';
 import { createTagModule } from '../../src/modules/tags';
@@ -215,7 +215,7 @@ function createReaderRegistryHarness(
   const dependencies: ReaderControllerDependencies = {
     preferences,
     logger,
-    modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
+    modules: new BuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
     main: noopReaderMainOperations,
   };
   return { service, dependencies };
@@ -783,7 +783,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
+      modules: new BuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -917,7 +917,7 @@ describe('Reader event lifecycle', () => {
     const dependencies: ReaderControllerDependencies = {
       preferences,
       logger,
-      modules: createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
+      modules: new BuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences)),
       main: noopReaderMainOperations,
     };
     const controller = new ReaderController(dependencies);
@@ -1086,7 +1086,7 @@ function createHistorySession(
     debug: (message: string) => debug.push(message),
     diagnostic: (message: string) => diagnostics.push(message),
   };
-  const modules = createBuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences));
+  const modules = new BuiltinModuleRuntime(preferences, logger, appliedModuleFlags(preferences));
   const mainScope = modules.createScope({
     kind: 'main',
     identity: ownerWindow,

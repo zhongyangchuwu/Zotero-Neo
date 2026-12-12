@@ -1,4 +1,4 @@
-import { isContextAction, type ActionId } from './actions';
+import { actionContribution, isContextAction, type ActionFor, type ActionId } from './actions';
 import { BindingSnapshot, type BindingContext } from './binding-types';
 import type { Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
@@ -7,19 +7,13 @@ import {
   OPTIONAL_MODULE_IDS,
   isOptionalModule,
   modulePreferenceKey,
-  type BuiltinModuleDescriptor,
+  BUILTIN_MODULES,
   type BuiltinModuleId,
-  type ModuleActionContribution,
   type ModuleFlags,
   type ModuleHostKind,
 } from './module-catalog';
 import { ModuleHost, type ModuleScope } from './module-host';
 import type { PreferenceReader } from './preferences';
-
-interface ModuleRuntimePolicy {
-  readonly descriptions: Readonly<Record<BuiltinModuleId, BuiltinModuleDescriptor>>;
-  actionContribution(context: BindingContext, action: ActionId): ModuleActionContribution | null;
-}
 
 type ModuleStatus = 'enabled' | 'failed' | 'pending' | 'disabled';
 interface ModuleInstanceState {
@@ -52,7 +46,6 @@ type ModuleScopeOptions = {
 export class BuiltinModuleRuntime {
   readonly applied: ModuleFlags;
   readonly #preferences: PreferenceReader;
-  readonly #policy: ModuleRuntimePolicy;
   readonly logger: Logger;
   readonly #scopes = new Set<BuiltinModuleScope<ModuleHostKind>>();
   readonly #listeners = new Set<() => void>();
@@ -64,14 +57,8 @@ export class BuiltinModuleRuntime {
     return this.#revision;
   }
 
-  constructor(
-    preferences: PreferenceReader,
-    logger: Logger,
-    policy: ModuleRuntimePolicy,
-    applied: ModuleFlags,
-  ) {
+  constructor(preferences: PreferenceReader, logger: Logger, applied: ModuleFlags) {
     this.#preferences = preferences;
-    this.#policy = policy;
     this.logger = logger;
     this.applied = applied;
   }
@@ -88,7 +75,7 @@ export class BuiltinModuleRuntime {
   createScope<Kind extends ModuleHostKind>(
     options: ModuleScopeOptions & { readonly kind: Kind },
   ): BuiltinModuleScope<Kind> {
-    const scope = new BuiltinModuleScope<Kind>(this, this.#policy, options);
+    const scope = new BuiltinModuleScope<Kind>(this, options);
     this.#scopes.add(scope);
     this.changed();
     return scope;
@@ -141,7 +128,7 @@ export class BuiltinModuleRuntime {
     const scopes = [...this.#scopes].filter(
       (scope) => scope.isCurrent() && scope.mainOwner() === owner,
     );
-    return Object.values(this.#policy.descriptions).map(({ id, hosts }) => {
+    return Object.values(BUILTIN_MODULES).map(({ id, hosts }) => {
       const applied = isOptionalModule(id) ? this.applied[id] : true;
       const requestedFlag = isOptionalModule(id) ? requested[id] : true;
       const instances = scopes
@@ -176,7 +163,6 @@ type Receivers = {
 export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly host: ModuleHost;
   readonly #runtime: BuiltinModuleRuntime;
-  readonly #policy: ModuleRuntimePolicy;
   readonly #options: ModuleScopeOptions;
   #bindingCache:
     | (Receivers & {
@@ -188,11 +174,9 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
 
   constructor(
     runtime: BuiltinModuleRuntime,
-    policy: ModuleRuntimePolicy,
     options: ModuleScopeOptions & { readonly kind: Kind },
   ) {
     this.#runtime = runtime;
-    this.#policy = policy;
     this.#options = options;
     this.host = new ModuleHost(runtime.logger, options.isCurrent);
   }
@@ -247,19 +231,19 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     }
   }
 
-  available(context: BindingContext, action: ActionId): boolean {
+  available<C extends BindingContext>(context: C, action: ActionId): action is ActionFor<C> {
     return this.isCurrent() && this.#available(context, action);
   }
 
   #available(context: BindingContext, action: ActionId, receivers?: Receivers): boolean {
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
-    const contribution = this.#policy.actionContribution(context, action);
+    const contribution = actionContribution(context, action);
     if (!contribution) return isContextAction(context, action);
     const options = this.#options;
     let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
     if (contribution.host !== options.kind) {
-      if (options.kind !== 'reader') return false;
+      if (options.kind !== 'reader' || contribution.host !== 'main') return false;
       if (receivers) scope = contribution.viaOpener ? receivers.opener : receivers.owner;
       else
         scope = this.#runtime.mainScope(

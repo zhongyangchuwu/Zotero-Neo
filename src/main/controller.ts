@@ -14,7 +14,6 @@ import {
   isContextAction,
   isWindowCommand,
   type WindowCommand,
-  type ActionFor,
   focusDirectionForAction,
   isActionId,
   unhandledAction,
@@ -258,7 +257,7 @@ class MainWindowController implements MainWindowControllerApi {
         prepareIdentifierLookup: () => {
           this.#picker.close(session);
           if (worksets?.isVisual) worksets?.cancel();
-          this.resetMainInput(window, session);
+          this.resetMainInput(session);
         },
         choose,
         selectItem: async (itemID, intent) => {
@@ -427,7 +426,7 @@ class MainWindowController implements MainWindowControllerApi {
           if (!isCurrent() || ownsView !== current) return;
           this.#picker.close(session);
           session.modules?.library?.closeLocalFind();
-          this.deactivateMainSurface(window, session);
+          this.deactivateMainSurface(session);
         }
         if (!isCurrent() || !current() || ownsView !== current) return;
         const row = mainItemCursorRow(window);
@@ -509,7 +508,7 @@ class MainWindowController implements MainWindowControllerApi {
         session.syncLibrary?.();
         if (!isCurrent()) return;
         this.#navigation.observeFocus(window, session);
-        if (session.settings.contains(event.target)) this.resetMainInput(window, session);
+        if (session.settings.contains(event.target)) this.resetMainInput(session);
         this.syncSurfaceActivation(window, session);
       });
       if (!isCurrent()) return;
@@ -575,7 +574,7 @@ class MainWindowController implements MainWindowControllerApi {
     resolved.modules?.extensions?.close();
     resolved.modules?.worksets?.closePanel();
     resolved.modules?.library?.closeLocalFind();
-    this.resetMainInput(window, resolved);
+    this.resetMainInput(resolved);
     try {
       window.focus();
       if (this.session(window) !== resolved) return false;
@@ -588,19 +587,19 @@ class MainWindowController implements MainWindowControllerApi {
     }
   }
 
-  private resetMainInput(window: MainWindow, session: MainWindowSession): void {
+  private resetMainInput(session: MainWindowSession): void {
     session.input.reset();
-    this.clearKeyGuide(window, session);
+    session.prefixGuide.clear();
   }
 
-  private deactivateMainSurface(window: MainWindow, session: MainWindowSession): void {
+  private deactivateMainSurface(session: MainWindowSession): void {
     if (session.modules?.worksets?.isVisual) session.modules?.worksets?.leave();
-    this.resetMainInput(window, session);
+    this.resetMainInput(session);
   }
 
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
     const active = resolveActiveSurface(window);
-    if (active.kind !== 'main') this.deactivateMainSurface(window, session);
+    if (active.kind !== 'main') this.deactivateMainSurface(session);
     session.modules?.worksets?.setStatusVisible(active.kind === 'main');
     this.#dependencies.reader.deactivateInactive(
       window,
@@ -643,7 +642,7 @@ class MainWindowController implements MainWindowControllerApi {
     const { window, modules } = session;
     switch (command) {
       case 'mainAddByIdentifier':
-        modules?.library?.addByIdentifier(source);
+        modules?.library?.addByIdentifier();
         break;
       case 'findAllItems':
       case 'findCollectionItems':
@@ -828,9 +827,10 @@ class MainWindowController implements MainWindowControllerApi {
     return session.modules?.scope.filterBindings(bindings) ?? bindings;
   }
 
-  private bindingMode(window: MainWindow): Extract<BindingContext, 'main-normal' | 'main-select'> {
-    const session = this.session(window);
-    return session && session.modules?.worksets?.isVisual ? 'main-select' : 'main-normal';
+  private bindingMode(
+    session: MainWindowSession,
+  ): Extract<BindingContext, 'main-normal' | 'main-select'> {
+    return session.modules?.worksets?.isVisual ? 'main-select' : 'main-normal';
   }
   private rescan = (window: MainWindow): void => this.#dependencies.reader.rescan(window);
 
@@ -842,13 +842,13 @@ class MainWindowController implements MainWindowControllerApi {
   ): void {
     if (this.session(window) !== session) return;
     if (mainIdentifierLookupOwnsInput(window)) {
-      this.resetMainInput(window, session);
+      this.resetMainInput(session);
       return;
     }
     if (event._zvMainHandled) return;
     event._zvMainHandled = true;
     if (session.settings.open) {
-      this.resetMainInput(window, session);
+      this.resetMainInput(session);
       // The owned modal handles Tab, Escape and recording in its actual DOM realm.
       if (session.settings.contains(event.target)) return;
       if (compositionOwnsKey(event, false)) {
@@ -879,7 +879,7 @@ class MainWindowController implements MainWindowControllerApi {
     }
     const target = asElement(event.target);
     if (target?.closest?.('#zotero-neo-invitation')) {
-      this.resetMainInput(window, session);
+      this.resetMainInput(session);
       return;
     }
     const targetWindow = target?.ownerDocument?.defaultView;
@@ -907,7 +907,7 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     const editable = isEditableElement(active) ? active : isEditableElement(target) ? target : null;
     if (editable) {
-      this.clearKeyGuide(window, session);
+      session.prefixGuide.clear();
       if (event.key === 'Escape' && !compositionOwnsKey(event, false)) {
         event.preventDefault();
         event.stopPropagation();
@@ -921,16 +921,16 @@ class MainWindowController implements MainWindowControllerApi {
     }
     if (compositionOwnsKey(event, false)) return;
     if (session.modules?.worksets?.isVisual && !mainTreeFocused(window, 'items')) {
-      this.deactivateMainSurface(window, session);
+      this.deactivateMainSurface(session);
       return;
     }
     const key = keyString(event);
     if (!key) return;
-    const mode = this.bindingMode(window);
+    const mode = this.bindingMode(session);
     if (event.key.toLowerCase() === 'escape' && session.input.cancel(mode)) {
       event.preventDefault();
       event.stopPropagation();
-      this.clearKeyGuide(window, session);
+      session.prefixGuide.clear();
       return;
     }
     if (event.key.toLowerCase() === 'backspace' && session.input.backspace(mode)) {
@@ -939,7 +939,7 @@ class MainWindowController implements MainWindowControllerApi {
       this.refreshKeyGuide(window, session);
       if (session.input.keyBuffer.length) {
         session.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () =>
-          this.clearKeyGuide(window, session),
+          session.prefixGuide.clear(),
         );
       }
       return;
@@ -957,20 +957,20 @@ class MainWindowController implements MainWindowControllerApi {
         (!mainTreeFocused(window, 'items') ||
           !(session.modules?.worksets?.isVisual || mainSelectedItemRefs(window).length > 1))
       ) {
-        this.clearKeyGuide(window, session);
+        session.prefixGuide.clear();
         return;
       }
       if (
         (decision.action === 'mainEnterSelect' || decision.action === 'mainToggleSelection') &&
         !mainTreeFocused(window, 'items')
       ) {
-        this.clearKeyGuide(window, session);
+        session.prefixGuide.clear();
         return;
       }
       if (!isContextAction(mode, decision.action)) {
         event.preventDefault();
         event.stopPropagation();
-        this.clearKeyGuide(window, session);
+        session.prefixGuide.clear();
         return;
       }
       const direction = focusDirectionForAction(decision.action);
@@ -983,7 +983,7 @@ class MainWindowController implements MainWindowControllerApi {
       }
       event.preventDefault();
       event.stopPropagation();
-      this.clearKeyGuide(window, session);
+      session.prefixGuide.clear();
       this.execute(decision.action, window, session, decision.count, event.repeat);
       return;
     }
@@ -992,9 +992,9 @@ class MainWindowController implements MainWindowControllerApi {
     this.refreshKeyGuide(window, session);
     if (decision.kind === 'count') return;
     session.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
-      this.clearKeyGuide(window, session);
+      session.prefixGuide.clear();
       if (resolved.kind !== 'execute') return;
-      if (this.bindingMode(window) !== mode || !isContextAction(mode, resolved.action)) return;
+      if (this.bindingMode(session) !== mode || !isContextAction(mode, resolved.action)) return;
       const direction = focusDirectionForAction(resolved.action);
       if (direction) {
         this.#navigation.focusDirection(window, session, direction);
@@ -1004,13 +1004,9 @@ class MainWindowController implements MainWindowControllerApi {
     });
   }
 
-  private clearKeyGuide(_window: MainWindow, session: MainWindowSession): void {
-    session.prefixGuide.clear();
-  }
-
   private refreshKeyGuide(window: MainWindow, session: MainWindowSession): void {
     session.prefixGuide.refresh(() => {
-      const mode = this.bindingMode(window);
+      const mode = this.bindingMode(session);
       const config = keyGuideConfig(this.#dependencies.preferences);
       return {
         input: session.input,
@@ -1079,33 +1075,16 @@ class MainWindowController implements MainWindowControllerApi {
     count: number,
     shouldDebounce = false,
   ): void {
-    const mode = this.bindingMode(window);
-    if (!isContextAction(mode, action) || !session.modules?.scope.available(mode, action)) {
+    const mode = this.bindingMode(session);
+    const modules = session.modules;
+    if (!modules?.scope.available(mode, action)) {
       this.#dependencies.logger.debug(`ignored Main action: ${String(action)}`);
       return;
     }
-    this.executeMain(action, window, session, count, shouldDebounce);
-  }
-
-  private executeMain(
-    action: ActionFor<'main-normal' | 'main-select'>,
-    window: MainWindow,
-    session: MainWindowSession,
-    count: number,
-    shouldDebounce = false,
-  ): void {
+    const { library, worksets, collections, tags } = modules;
     if (isWindowCommand(action)) return this.runWindowCommand(session, 'main', action, count);
     switch (action) {
-      case 'openSearch':
-        session.modules?.library?.openSearch();
-        break;
-      case 'findNext':
-      case 'findPrevious':
-        session.modules?.library?.repeatFind(action === 'findNext' ? 1 : -1);
-        break;
       case 'openCommandPalette': {
-        const mode = this.bindingMode(window);
-        const worksets = session.modules?.worksets;
         const targets = resolveMainEffectiveTargets(
           window,
           worksets?.selection ?? null,
@@ -1133,32 +1112,26 @@ class MainWindowController implements MainWindowControllerApi {
       case 'openSettingsSnapshots':
         this.openSettings(window, true);
         break;
-      case 'mainQuickSearch':
-        session.modules?.library?.quickSearch();
-        break;
-      case 'mainAdvancedSearch':
-        session.modules?.library?.advancedSearch();
-        break;
       case 'findCollections':
-        session.modules?.collections?.find();
+        collections?.find();
         break;
       case 'addItemsToCurrentCollection':
-        session.modules?.collections?.addItems();
+        collections?.addItems();
         break;
       case 'moveCollection':
-        session.modules?.collections?.move();
+        collections?.move();
         break;
       case 'createCollection':
-        session.modules?.collections?.create();
+        collections?.create();
         break;
       case 'renameCollection':
-        session.modules?.collections?.rename();
+        collections?.rename();
         break;
       case 'deleteCollection':
-        session.modules?.collections?.removeCollection();
+        collections?.removeCollection();
         break;
       case 'findNotes':
-        session.modules?.notes?.findNotes(mainCursorItem(window) ?? null, 'main');
+        modules.notes?.findNotes(mainCursorItem(window) ?? null, 'main');
         break;
       case 'openZoteroBases':
         this.launchZoteroBases(window, session, (message) =>
@@ -1166,24 +1139,17 @@ class MainWindowController implements MainWindowControllerApi {
         );
         break;
       case 'manageSelection':
-        session.modules?.worksets?.manageSelection();
+        worksets?.manageSelection();
         break;
       case 'mainTrashItems': {
-        const worksets = session.modules?.worksets;
-        session.modules?.library?.trash(
-          {
-            selection: worksets?.selection ?? null,
-            currentTarget:
-              worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
-            afterTrash: worksets?.captureVisualCancel(),
-          },
-          this.bindingMode(window),
-        );
+        library?.trash({
+          selection: worksets?.selection ?? null,
+          currentTarget:
+            worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
+          afterTrash: worksets?.captureVisualCancel(),
+        });
         break;
       }
-      case 'mainRestoreTrashedItems':
-        session.modules?.library?.restoreLastTrashed();
-        break;
       case 'mainFocusTree':
       case 'mainFocusLeft':
         this.#navigation.focusPanel(window, session, 'collections');
@@ -1193,48 +1159,40 @@ class MainWindowController implements MainWindowControllerApi {
         this.#navigation.focusPanel(window, session, 'items');
         break;
       case 'focusReaderSplitLeft':
-        this.#navigation.focusDirection(window, session, 'left');
-        break;
       case 'focusReaderSplitDown':
-        this.#navigation.focusDirection(window, session, 'down');
-        break;
       case 'focusReaderSplitUp':
-        this.#navigation.focusDirection(window, session, 'up');
-        break;
       case 'focusReaderSplitRight':
-        this.#navigation.focusDirection(window, session, 'right');
+        this.#navigation.focusDirection(window, session, focusDirectionForAction(action)!);
         break;
       case 'addTag':
       case 'removeTag':
       case 'mainYankCitekey': {
-        const worksets = session.modules?.worksets;
         const targets = MAIN_ITEM_TARGET.resolve(
           window,
           worksets?.selection ?? null,
           worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
         );
         if (worksets?.isVisual) worksets.cancel();
-        if (action === 'addTag') session.modules?.tags?.add(targets);
-        else if (action === 'removeTag') session.modules?.tags?.remove(targets);
-        else session.modules?.library?.yankCitekeys(targets);
+        if (action === 'addTag') tags?.add(targets);
+        else if (action === 'removeTag') tags?.remove(targets);
+        else library?.yankCitekeys(targets);
         break;
       }
       case 'mainOpenPDF':
-        session.modules?.library?.openItem(mainCursorItem(window) ?? null);
+        library?.openItem(mainCursorItem(window) ?? null);
         break;
       case 'mainActivate':
-        session.modules?.library?.activate(mainCursorItem(window) ?? null);
+        library?.activate(mainCursorItem(window) ?? null);
         break;
       case 'toggleTagFilter':
-        session.modules?.tags?.toggleFilter();
+        tags?.toggleFilter();
         break;
       case 'clearTagFilters':
-        session.modules?.tags?.clearFilters();
+        tags?.clearFilters();
         break;
       case 'addToCollection':
       case 'removeFromCollection':
       case 'moveToCollection': {
-        const worksets = session.modules?.worksets;
         const currentTarget = worksets?.isVisual ? worksets.currentTarget() : undefined;
         if (worksets?.isVisual) worksets.cancel();
         const resolveTargets = () =>
@@ -1244,47 +1202,22 @@ class MainWindowController implements MainWindowControllerApi {
           label: worksets?.selection.size ? 'Selection' : 'context item',
           resolveTargets,
         } as const;
-        const collections = session.modules?.collections;
         if (action === 'moveToCollection') collections?.moveItems(request);
         else if (action === 'addToCollection') collections?.add(request);
         else collections?.remove(request);
         break;
       }
-      case 'mainNavDown':
-      case 'mainNavUp': {
-        session.modules?.library?.navigate(
-          action === 'mainNavDown' ? 1 : -1,
-          count,
-          shouldDebounce,
-        );
-        break;
-      }
-      case 'mainNavFirst':
-      case 'mainNavLast': {
-        session.modules?.library?.navigate(action === 'mainNavFirst' ? 'first' : 'last', count);
-        break;
-      }
-      case 'mainTreeToggle':
-      case 'mainTreeOpenOnly':
-      case 'mainTreeCloseOnly':
-      case 'mainTreeExpand':
-      case 'mainTreeCollapse':
-      case 'mainTreeParent':
-      case 'mainTreeExpandAll':
-      case 'mainTreeCollapseAll':
-        session.modules?.library?.tree(action);
-        break;
       case 'mainToggleSelection':
-        session.modules?.worksets?.toggleCurrentTarget(shouldDebounce);
+        worksets?.toggleCurrentTarget(shouldDebounce);
         break;
       case 'mainClearSelection':
-        session.modules?.worksets?.clearSelection();
+        worksets?.clearSelection();
         break;
       case 'mainCancelTarget':
         this.cancelMainCurrentTarget(window, session);
         break;
       case 'mainEnterSelect':
-        session.modules?.worksets?.enter();
+        worksets?.enter();
         break;
       case 'mainSelectDown':
       case 'mainSelectUp':
@@ -1293,10 +1226,10 @@ class MainWindowController implements MainWindowControllerApi {
       case 'mainSelectSwapEnds':
       case 'mainSelectFinish':
       case 'mainSelectCancel':
-        session.modules?.worksets?.executeVisual(action, count, shouldDebounce);
+        worksets?.executeVisual(action, count, shouldDebounce);
         break;
       default:
-        return unhandledAction(action);
+        library?.dispatch(action, count, shouldDebounce);
     }
   }
 }

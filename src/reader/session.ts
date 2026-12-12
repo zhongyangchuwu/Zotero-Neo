@@ -44,6 +44,7 @@ import { t } from '../i18n';
 import {
   ACTIONS_BY_CONTEXT,
   isContextAction,
+  isReaderAction,
   isWindowCommand,
   focusDirectionForAction,
   type ActionId,
@@ -58,26 +59,22 @@ import {
   createReaderNavigationModule,
   type ReaderNavigationModule,
 } from '../modules/reader-navigation';
-import { isReaderNavigationAction } from '../modules/reader-navigation/actions';
 import { createReaderHintsModule, type ReaderHintsModule } from '../modules/reader-hints';
 import { createReaderLibraryModule, type ReaderLibraryModule } from '../modules/library/reader';
 import {
   createReaderSelectionModule,
   type ReaderSelectionModule,
 } from '../modules/reader-selection';
-import { isReaderSelectionAction } from '../modules/reader-selection/actions';
 import {
   createReaderAnnotationsModule,
   normalizeAnnotationText,
   type ReaderAnnotationsModule,
 } from '../modules/reader-annotations';
-import { isReaderAnnotationAction } from '../modules/reader-annotations/actions';
 import { mountReaderOutline } from '../modules/reader-outline';
 import {
   createReaderWorkspaceModule,
   type ReaderWorkspaceModule,
 } from '../modules/workspace/reader';
-import { isReaderWorkspaceAction } from '../modules/workspace/reader-actions';
 import { ReaderNativeInput } from './native-input';
 import {
   leaseNativeBodySelection,
@@ -1185,12 +1182,6 @@ export class ReaderSession {
     this.#viewLifecycle.sync();
     const mode = readerBindingMode(this.#surfaceMode);
     if (!this.#modules.available(mode, action)) return;
-    if (!isContextAction(mode, action)) {
-      this.#dependencies.host.logger.debug(
-        `ignored Reader action ${String(action)} in ${this.#surfaceMode} mode`,
-      );
-      return;
-    }
     this.#interactionRevision += 1;
     this.#markJumpRevision += 1;
     if (action === 'openCommandPalette') {
@@ -1218,19 +1209,19 @@ export class ReaderSession {
       return;
     }
     if (!pdfWindow) return;
-    if (isReaderNavigationAction(action)) {
+    if (isReaderAction(mode, action, 'reader-navigation')) {
       this.#navigationModule?.executeAction(action, pdfWindow, count);
       return;
     }
-    if (isReaderSelectionAction(action)) {
+    if (isReaderAction(mode, action, 'reader-selection')) {
       this.#selection?.executeAction(action, pdfWindow);
       return;
     }
-    if (isReaderAnnotationAction(action)) {
+    if (isReaderAction(mode, action, 'reader-annotations')) {
       this.#annotations?.executeAction(action, pdfWindow);
       return;
     }
-    if (isReaderWorkspaceAction(action)) {
+    if (isReaderAction(mode, action, 'workspace')) {
       this.#workspace?.executeAction(action, pdfWindow);
       return;
     }

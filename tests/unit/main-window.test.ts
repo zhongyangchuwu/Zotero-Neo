@@ -7,8 +7,8 @@ import type {
   MainWindowControllerApi,
   MainWindowControllerDependencies,
 } from '../../src/core/contracts';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
-import { BUILTIN_MODULES } from '../../src/modules';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
 import { LANGUAGE_PREFERENCE_KEY } from '../../src/core/preferences';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
@@ -78,7 +78,7 @@ function createController(
     logger,
     reader: noopReader,
   },
-  modules = createBuiltinModuleRuntime(
+  modules = new BuiltinModuleRuntime(
     dependencies.preferences,
     dependencies.logger,
     appliedModuleFlags(dependencies.preferences),
@@ -1461,7 +1461,7 @@ describe('Main retirement ownership', () => {
     const session = new MainWindowSession(
       host.window,
       defaultPreferences,
-      createBuiltinModuleRuntime(defaultPreferences, logger, OPTIONAL_MODULE_DEFAULTS),
+      new BuiltinModuleRuntime(defaultPreferences, logger, OPTIONAL_MODULE_DEFAULTS),
     );
     const navigation = new MainNavigation(logger, () => {});
     try {
@@ -2354,7 +2354,7 @@ describe('Reader to Main integration', () => {
     });
 
     const preferences = defaultPreferences;
-    const modules = createBuiltinModuleRuntime(preferences, logger, OPTIONAL_MODULE_DEFAULTS);
+    const modules = new BuiltinModuleRuntime(preferences, logger, OPTIONAL_MODULE_DEFAULTS);
     const readerController = new ReaderController({
       modules,
       preferences,
@@ -2889,7 +2889,7 @@ describe('Reader Show in Library and owner routing', () => {
         restoreJumpLocation: async () => null,
       },
     } as ControllerFixture;
-    const modules = createBuiltinModuleRuntime(
+    const modules = new BuiltinModuleRuntime(
       dependencies.preferences,
       logger,
       OPTIONAL_MODULE_DEFAULTS,

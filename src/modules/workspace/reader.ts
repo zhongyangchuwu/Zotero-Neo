@@ -3,9 +3,9 @@ import {
   READER_WORKSPACE_ACTIONS,
   focusDirectionForAction,
   type FocusDirection,
+  type ReaderAction,
 } from '../../core/actions';
 import type { PdfWindow } from '../../reader/types';
-import type { ReaderWorkspaceAction } from './reader-actions';
 
 export interface ReaderWorkspaceModuleHost {
   readonly isViewCurrent: (window: PdfWindow) => boolean;
@@ -15,7 +15,7 @@ export interface ReaderWorkspaceModuleHost {
 }
 
 export interface ReaderWorkspaceModule {
-  executeAction(action: ReaderWorkspaceAction, window: PdfWindow): boolean;
+  executeAction(action: ReaderAction<'workspace'>, window: PdfWindow): boolean;
   focusDirection(direction: FocusDirection, window: PdfWindow): boolean;
   canFocusDirection(direction: FocusDirection): boolean;
 }

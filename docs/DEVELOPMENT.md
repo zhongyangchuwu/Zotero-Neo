@@ -206,7 +206,7 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 模块需要反复打开选择器时，用 `scope.latest()` 管理一次只允许一个的请求。打开被拒绝（返回 `null`）时原请求仍有效；取消或替换后，旧请求不能再确认，也不能关闭新面板。
 
-`src/modules/index.ts` 按模块 ID 定义完整的静态清单，并建立精确上下文与动作的归属索引。`src/modules/runtime.ts` 将两者与绑定解析一起提供给 Core；创建 Runtime 时不再遍历静态依赖图。
+`src/core/actions.ts` 按上下文声明命令组。按键设置里的动作顺序、执行类型和模块归属都从这些声明取得。`src/core/module-catalog.ts` 汇总模块支持的宿主；只有实际挂载到目标实例的贡献才可执行。独立 Reader 的标识符录入可交给打开它的主窗口，其他文库命令不能借用该窗口。
 
 MainWindow 组合标签、扩展、分类、工作集、Library、Notes 和 Workspace。ReaderSession 组合导航、选择、批注、hints、独立 Library citekey 贡献及 Workspace 分屏/焦点。各模块仅接收具名端口；Operations 与 Toolkit 保持各自负责方。
 

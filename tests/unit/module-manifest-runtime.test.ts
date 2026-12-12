@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import {
   isOptionalModule,
   modulePreferenceKey,
   OPTIONAL_MODULE_DEFAULTS,
 } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
-import { actionContribution, BUILTIN_MODULES } from '../../src/modules';
+import { actionContribution } from '../../src/core/actions';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import type { ModuleScope } from '../../src/core/module-host';
 import { DEFAULT_BINDING_SNAPSHOT } from '../../src/input/bindings';
 
@@ -26,7 +27,7 @@ function setup(initial: Record<string, boolean> = {}) {
       OPTIONAL_MODULE_DEFAULTS.extensions,
     ),
   });
-  return { values, runtime: createBuiltinModuleRuntime(preferences, logger, applied) };
+  return { values, runtime: new BuiltinModuleRuntime(preferences, logger, applied) };
 }
 
 describe('static module ownership', () => {
