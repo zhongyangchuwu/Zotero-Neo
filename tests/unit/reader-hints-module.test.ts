@@ -198,6 +198,54 @@ describe('Reader hints module lifetime', () => {
     host.dispose();
   });
 
+  it.each(['copy', 'links'] as const)(
+    'isolates %s confirmation across same-window replacement',
+    (kind) => {
+      for (const stage of ['measure', 'remove', 'frame']) {
+        const f = fixture();
+        const { host, module } = f.makeModule();
+        const hints = module[kind];
+        const open = () =>
+          kind === 'copy' ? module.copyTarget(f.window) : module.followLink(f.window);
+        try {
+          open();
+          const first = f.roots[0]!;
+          if (stage === 'remove') {
+            const remove = first.remove;
+            first.remove = () => {
+              remove();
+              open();
+            };
+          } else {
+            vi.spyOn(f.view, 'getClientRectForPopup').mockImplementationOnce((position) => {
+              open();
+              return position.rects[0];
+            });
+          }
+          if (stage === 'frame') {
+            hints.onViewportChange(f.window);
+            const [id, run] = [...f.frames][0]!;
+            f.frames.delete(id);
+            run(0);
+          } else hints.handleKey(f.key('a'), f.window);
+          expect(f.roots).toHaveLength(1);
+          expect(f.roots[0]).not.toBe(first);
+          expect(f.registered).toEqual(new Set(f.roots));
+          expect(f.openLink).not.toHaveBeenCalled();
+          expect(f.copyText).not.toHaveBeenCalled();
+          hints.handleKey(f.key('a'), f.window);
+          expect(kind === 'links' ? f.openLink : f.copyText).toHaveBeenCalledOnce();
+          for (let i = 0; i < 64; i++) hints.close();
+          expect(f.roots).toEqual([]);
+          expect(f.frames.size).toBe(0);
+          expect(f.registered.size).toBe(0);
+        } finally {
+          host.dispose();
+        }
+      }
+    },
+  );
+
   it('rejects copy confirmation after the parent retires, before host disposal', () => {
     const f = fixture();
     const { host, module } = f.makeModule();

@@ -167,6 +167,27 @@ describe('ReaderHostKeyBridge', () => {
 });
 
 describe('ReaderHostKeyBridge callback retirement', () => {
+  it('keeps native forwarding at constant depth across idle split rescans', () => {
+    const h = createRetirementHarness();
+    h.nativeEditableFocused.mockReturnValue(false);
+    h.consumesKey.mockReturnValue(false);
+    h.bridge.sync();
+    const primary = h.primary._onKeyDown;
+    const secondary = h.secondary._onKeyDown;
+    for (let i = 0; i < 1024; i++) h.bridge.sync();
+    expect(h.primary._onKeyDown).toBe(primary);
+    expect(h.secondary._onKeyDown).toBe(secondary);
+    const event = { key: 'x' } as KeyboardEvent;
+    primary?.(event);
+    secondary?.(event);
+    expect(h.nativeKeys).toEqual([
+      { view: h.primary, event },
+      { view: h.secondary, event },
+    ]);
+    expect(h.consumesKey).toHaveBeenCalledTimes(2);
+    h.bridge.dispose();
+  });
+
   it('releases callbacks for an absent view during sync while keeping the surviving view patched', () => {
     const h = createRetirementHarness();
     h.bridge.sync();
