@@ -8,6 +8,7 @@ import type { PickerReactModel } from './react-model';
 /** Mutable runtime state owned by one active Main-window picker instance. */
 export class PickerRuntime {
   open = false;
+  ownsView: (() => boolean) | null = null;
   generation = 0;
   scope: PickerScope = 'all';
   view: NativeReactView<PickerReactModel> | null = null;

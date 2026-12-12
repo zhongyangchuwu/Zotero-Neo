@@ -45,6 +45,7 @@ export interface ZoteroNeoController {
   init(context: AddonContext): Promise<void>;
   shutdown(): void;
   addToWindow(window: MainWindow): void;
+  syncLibrary(window: MainWindow): void;
   removeFromWindow(window: MainWindow): void;
 }
 
@@ -191,22 +192,37 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   }
 
   addToWindow(window: MainWindow): void {
+    if (!this.#context || window.closed) return;
     const identity = nativeObjectIdentity(window);
     const owner = this.#mainWindows.get(identity) ?? window;
     this.#mainWindows.set(identity, owner);
-    this.#main.addWindow(owner);
-    if (this.#offerTutor) {
+    try {
+      this.#main.addWindow(owner);
+    } catch (error) {
+      if (this.#mainWindows.get(identity) === owner) this.#mainWindows.delete(identity);
+      throw error;
+    }
+    if (this.#offerTutor && this.#mainWindows.get(identity) === owner) {
       this.#offerTutor = false;
       this.#tutor.invite(owner);
     }
   }
 
+  syncLibrary(window: MainWindow): void {
+    const owner = this.#mainWindows.get(nativeObjectIdentity(window));
+    if (owner && !owner.closed) this.#main.addWindow(owner);
+  }
+
   removeFromWindow(window: MainWindow): void {
     const identity = nativeObjectIdentity(window);
-    const owner = this.#mainWindows.get(identity) ?? window;
+    const owner = this.#mainWindows.get(identity);
+    if (!owner) return;
     this.#mainWindows.delete(identity);
-    this.#tutor.close(owner);
-    this.#main.removeWindow(owner);
+    try {
+      this.#tutor.close(owner);
+    } finally {
+      this.#main.removeWindow(owner);
+    }
   }
 
   #registerPreferences(): void {

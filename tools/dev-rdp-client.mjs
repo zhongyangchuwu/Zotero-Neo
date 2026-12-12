@@ -230,3 +230,14 @@ export async function reloadAddon(client, addonId) {
   await client.request({ to: addon.actor, type: 'reload' });
   return addon;
 }
+
+/** Stringified with the host probe. Preserve Gecko hit testing and mousedown on both ESRs. */
+export function sendProbeMouse(window, type, x, y) {
+  const win = Components.utils.unwaiveXrays(window);
+  const clickCount = type === 'mousemove' ? 0 : 1;
+  if (typeof win.synthesizeMouseEvent === 'function') {
+    win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount });
+  } else {
+    win.windowUtils.sendMouseEvent(type, x, y, 0, clickCount, 0);
+  }
+}

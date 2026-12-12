@@ -5,7 +5,6 @@ import type {
   MainWindow,
 } from '../core/contracts';
 import { CleanupFailure, type Cleanup } from '../core/cleanup';
-import type { BuiltinModuleScope } from '../core/module-runtime';
 import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
 import type { NavigationIntent, NavigationPort, NavigationSurface } from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
@@ -37,15 +36,17 @@ import { MainWindowSession } from './session';
 import { MainNavigation } from './navigation';
 import { FuzzyPicker } from './picker';
 import { createCommandsProvider } from './picker/providers/commands';
-import { createTagModule, type TagModule } from '../modules/tags';
-import { createWorksetsModule, type WorksetsModule } from '../modules/worksets';
-import { createLibraryModule, type LibraryModule } from '../modules/library';
-import { createNotesModule, type NotesModule } from '../modules/notes';
+import { createTagModule } from '../modules/tags';
+import { createWorksetsModule } from '../modules/worksets';
+import { createLibraryModule } from '../modules/library';
+import { createNotesModule } from '../modules/notes';
 import { createNoteLinkLifecycle } from '../modules/content-links/note-lifecycle';
-import { createWorkspaceModule, type WorkspaceModule } from '../modules/workspace';
+import { createWorkspaceModule } from '../modules/workspace';
+import type { PickerScope } from './picker/model';
 import type { PickerOpenOptions } from './picker/types';
 import {
   mainLibrarySelection,
+  captureMainLibrary,
   mainNoteEditorWindows,
   mainItem,
   mainReaderForTab,
@@ -66,10 +67,10 @@ import {
 } from '../toolkit/main';
 import { mainCursorItem, resolveMainEffectiveTargets } from './action-targets';
 import { MAIN_ITEM_TARGET } from './main-item-target';
-import { createExtensionsModule, type ExtensionsModule } from '../modules/extensions';
+import { createExtensionsModule } from '../modules/extensions';
 import { MainItemStateDecoration } from './item-state-decoration';
 import { MainNavigationExecutor } from './jump-history';
-import { createCollectionsModule, type CollectionsModule } from '../modules/collections';
+import { createCollectionsModule } from '../modules/collections';
 import { installMainViewLifecycle } from './view-lifecycle';
 
 type KeyboardEventWithHandled = KeyboardEvent & {
@@ -80,22 +81,8 @@ type KeyboardEventWithHandled = KeyboardEvent & {
 class MainWindowController implements MainWindowControllerApi {
   readonly #dependencies: MainWindowControllerDependencies;
   readonly #sessions = new Map<MainWindow, MainWindowSession>();
-  readonly #retiredSessions = new WeakSet<MainWindowSession>();
   readonly #navigation: MainNavigation;
   readonly #picker: FuzzyPicker;
-  readonly #modules = new WeakMap<
-    MainWindowSession,
-    {
-      readonly scope: BuiltinModuleScope<'main'>;
-      readonly tags: TagModule | null;
-      readonly extensions: ExtensionsModule | null;
-      readonly collections: CollectionsModule | null;
-      readonly worksets: WorksetsModule | null;
-      readonly library: LibraryModule | null;
-      readonly notes: NotesModule | null;
-      readonly workspace: WorkspaceModule | null;
-    }
-  >();
   readonly #itemDecorations = new MainItemStateDecoration();
   readonly #navigationExecutor: MainNavigationExecutor;
 
@@ -113,8 +100,7 @@ class MainWindowController implements MainWindowControllerApi {
       },
       dependencies.reader,
       (window, session) => this.#sessions.get(window) === session,
-      (session) =>
-        session.picker.open || (this.#modules.get(session)?.worksets?.isPanelOpen ?? false),
+      (session) => session.picker.open || (session.modules?.worksets?.isPanelOpen ?? false),
     );
     this.#picker = new FuzzyPicker(
       dependencies.logger,
@@ -123,7 +109,7 @@ class MainWindowController implements MainWindowControllerApi {
       () => this.bindings(),
       (session) => this.#sessions.get(session.window) === session && !session.cleanup.disposed,
       () => this.keyGuideLanguage(),
-      (session) => this.worksetsModule(session)?.manageSelection(),
+      (session) => session.modules?.worksets?.manageSelection(),
     );
   }
 
@@ -131,255 +117,199 @@ class MainWindowController implements MainWindowControllerApi {
     const scope = this.#dependencies.modules.createScope({
       kind: 'main',
       identity: window,
-      isCurrent: () => this.#sessions.get(window) === session && !session.cleanup.disposed,
+      isCurrent: () =>
+        this.#sessions.get(window) === session && !session.cleanup.disposed && !window.closed,
     });
     const host = scope.host;
     session.cleanup.add(() => scope.dispose());
-    try {
-      const tags = scope.activate('tags', () =>
-        createTagModule(host, {
-          logger: this.#dependencies.logger,
-          preferences: this.#dependencies.preferences,
-          status: (message) => this.#navigation.status(session, message),
-          readFilter: () => [...mainViewFilterState(window).tags],
-          captureScopeTags: () => mainTagScope(window).getTags,
-          applyFilter: (tags) => applyMainTagFilter(window, tags),
-          choose: (options) => {
-            if (session.picker.open) return null;
-            const previous = session.picker.generation;
-            void this.#picker.open(window, session, 'tags', options);
-            const generation = session.picker.generation;
-            if (generation === previous) return null;
-            return () => {
-              if (session.picker.generation === generation && session.picker.scope === 'tags')
-                this.#picker.close(session);
-            };
-          },
-        }),
+    const choose = (kind: PickerScope, options: PickerOpenOptions): Cleanup | null => {
+      const picker = session.picker;
+      if (picker.open || !scope.isCurrent()) return null;
+      const generation = picker.generation + 1;
+      void this.#picker.open(window, session, kind, options);
+      const current = () =>
+        picker.open && picker.generation === generation && picker.scope === kind;
+      return current()
+        ? () => {
+            if (current()) this.#picker.close(session);
+          }
+        : null;
+    };
+    const select = (
+      itemID: number,
+      intent: NavigationIntent,
+      afterSelection?: () => void | Promise<void>,
+    ) => {
+      const pane = mainLibrarySelection(window);
+      if (!pane) return null;
+      return this.#navigationExecutor.execute(
+        window,
+        session,
+        intent,
+        this.#navigationExecutor.librarySelection(itemID, pane, { afterSelection }),
       );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const extensions = scope.activate('extensions', () =>
-        createExtensionsModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          bindings: () => this.bindings(),
-          themeRoot: (root) => session.theme.add(root),
-          language: () => this.keyGuideLanguage(),
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const collections = scope.activate('collections', () =>
-        createCollectionsModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          language: () => this.keyGuideLanguage(),
-          status: (message) => this.#navigation.status(session, message),
-          captureCurrent: () => {
-            const generation = session.picker.generation;
-            return () =>
-              this.#sessions.get(window) === session &&
-              !session.cleanup.disposed &&
-              session.picker.generation === generation &&
-              !window.closed;
-          },
-          choose: (source, confirm, options) => {
-            if (session.picker.open) return null;
-            const previous = session.picker.generation;
-            let generation = -1;
-            const isCurrent = () =>
-              this.#sessions.get(window) === session &&
-              !session.cleanup.disposed &&
-              session.picker.open &&
-              session.picker.generation === generation &&
-              !window.closed;
-            const confirmMany = options?.confirmMany;
-            void this.#picker.open(window, session, 'collections', {
-              source,
-              layout: options?.layout,
-              multiSelect: options?.multiSelect,
-              confirmMany: confirmMany
-                ? (candidates) => confirmMany(candidates, isCurrent, session.picker.committedQuery)
-                : undefined,
-              confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
-            });
-            generation = session.picker.generation;
-            if (generation === previous) return null;
-            return () => {
-              if (
-                session.picker.generation === generation &&
-                session.picker.scope === 'collections'
-              )
-                this.#picker.close(session);
-            };
-          },
-          navigate: async (collectionID) => {
-            const execution = this.#navigationExecutor.execute(
-              window,
-              session,
-              { kind: 'action', action: 'findCollections', surface: 'main' },
-              this.#navigationExecutor.collectionSelection(window, session, collectionID),
-            );
-            const result = execution.pending ? await execution.result : execution.result;
-            if (result.kind === 'failed') throw result.error;
-            if (result.kind !== 'completed' && result.kind !== 'unchanged')
-              throw new Error('Collection navigation is no longer available');
-          },
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const worksets = scope.activate('worksets', () =>
-        createWorksetsModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          language: () => this.keyGuideLanguage(),
-          appearance: session.interactionAppearance,
-          themeRoot: (root) => session.theme.add(root),
-          refreshItemDecorations: () => this.#itemDecorations.refresh(window),
-          prepareSelectionPanel: () => {
-            this.#navigation.panel(window, session);
-          },
-          revealItem: (itemID, isCurrent) => {
-            const pane = mainLibrarySelection(window);
-            if (!pane?.selectItem) return null;
-            return this.#navigationExecutor.execute(
-              window,
-              session,
-              { kind: 'event', event: 'main-selection-panel.reveal', surface: 'main', isCurrent },
-              this.#navigationExecutor.librarySelection(itemID, pane),
-            );
-          },
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const library = scope.activate('library', () =>
-        createLibraryModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          status: (message, milliseconds) =>
-            this.#navigation.status(session, message, milliseconds),
-          language: () => this.keyGuideLanguage(),
-          panel: () => this.#navigation.panel(window, session),
-          focusPanel: (panel) => this.#navigation.focusPanel(window, session, panel),
-          themeRoot: (root) => session.theme.add(root),
-          leaveVisual: () => {
-            if (worksets?.isVisual) worksets?.cancel();
-          },
-          prepareQuickSearch: () => session.focusOwnership.markQuickSearchIntent(),
-          prepareIdentifierLookup: () => {
-            this.#picker.close(session);
-            if (worksets?.isVisual) worksets?.cancel();
-            this.resetMainInput(window, session);
-          },
-          choose: (kind, options) => {
-            if (session.picker.open) return null;
-            const previous = session.picker.generation;
-            void this.#picker.open(window, session, kind, options);
-            const generation = session.picker.generation;
-            if (generation === previous) return null;
-            return () => {
-              if (session.picker.generation === generation && session.picker.scope === kind)
-                this.#picker.close(session);
-            };
-          },
-          selectItem: async (itemID, intent) => {
-            const pane = mainLibrarySelection(window);
-            if (!pane?.selectItem) throw new Error('Library item selection is unavailable');
-            const execution = this.#navigationExecutor.execute(
-              window,
-              session,
-              intent,
-              this.#navigationExecutor.librarySelection(itemID, pane),
-            );
-            return execution.pending ? await execution.result : execution.result;
-          },
-          executeNavigation: (intent, operation) =>
-            this.#navigationExecutor.execute(window, session, intent, operation),
-          scopeActivation: () => this.#navigationExecutor.scopeActivation(window, session),
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const chooseNotes = (options: PickerOpenOptions): Cleanup | null => {
-        if (session.picker.open) return null;
-        const generation = session.picker.generation + 1;
-        void this.#picker.open(window, session, 'notes', options);
-        if (
-          session.picker.generation !== generation ||
-          !session.picker.open ||
-          session.picker.scope !== 'notes'
-        )
-          return null;
-        return () => {
-          if (session.picker.generation === generation && session.picker.scope === 'notes')
-            this.#picker.close(session);
-        };
-      };
-      const notes = scope.activate('notes', () =>
-        createNotesModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          language: () => this.keyGuideLanguage(),
-          choose: chooseNotes,
-          selectNote: async (itemID, surface, isCurrent, afterSelection) => {
-            const pane = mainLibrarySelection(window);
-            if (!pane?.selectItem) throw new Error('Library item selection is unavailable');
-            const execution = this.#navigationExecutor.execute(
-              window,
-              session,
-              { kind: 'action', action: 'findNotes', surface, isCurrent },
-              this.#navigationExecutor.librarySelection(itemID, pane, { afterSelection }),
-            );
-            return execution.pending ? await execution.result : execution.result;
-          },
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      const workspace = scope.activate('workspace', () =>
-        createWorkspaceModule(host, {
-          window,
-          logger: this.#dependencies.logger,
-          language: () => this.keyGuideLanguage(),
-          status: (message, milliseconds) =>
-            this.#navigation.status(session, message, milliseconds),
-          choose: (options) => {
-            if (session.picker.open) return null;
-            const generation = session.picker.generation + 1;
-            void this.#picker.open(window, session, 'tabs', options);
-            if (
-              session.picker.generation !== generation ||
-              !session.picker.open ||
-              session.picker.scope !== 'tabs'
-            )
-              return null;
-            return () => {
-              if (session.picker.generation === generation && session.picker.scope === 'tabs')
-                this.#picker.close(session);
-            };
-          },
-          selectTab: (id) => this.#navigation.selectTab(window, id),
-          cycleTab: (direction) => this.#navigation.cycleTab(window, direction),
-          closeTab: () => this.#navigation.closePDF(window),
-          navigate: (action, surface, move, isCurrent) =>
-            this.executeImmediateNavigation(
-              window,
-              session,
-              { kind: 'action', action, surface, isCurrent },
-              move,
-            ),
-          selectInLibrary: (itemID, isCurrent) => {
-            const pane = mainLibrarySelection(window);
-            if (!pane?.selectItem) return null;
-            const execution = this.#navigationExecutor.execute(
-              window,
-              session,
-              { kind: 'action', action: 'showInLibrary', surface: 'reader', isCurrent },
-              this.#navigationExecutor.librarySelection(itemID, pane),
-            );
-            return execution.pending ? execution.result : Promise.resolve(execution.result);
-          },
-        }),
-      );
-      if (this.#sessions.get(window) !== session || session.cleanup.disposed) return;
-      this.#modules.set(session, {
+    };
+    const tags = scope.activate('tags', () =>
+      createTagModule(host, {
+        logger: this.#dependencies.logger,
+        preferences: this.#dependencies.preferences,
+        status: (message) => this.#navigation.status(session, message),
+        readFilter: () => [...mainViewFilterState(window).tags],
+        captureScopeTags: () => mainTagScope(window).getTags,
+        applyFilter: (tags) => applyMainTagFilter(window, tags),
+        choose: (options) => choose('tags', options),
+      }),
+    );
+    const extensions = scope.activate('extensions', () =>
+      createExtensionsModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        bindings: () => this.bindings(),
+        themeRoot: (root) => session.theme.add(root),
+        language: () => this.keyGuideLanguage(),
+      }),
+    );
+    const collections = scope.activate('collections', () =>
+      createCollectionsModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        language: () => this.keyGuideLanguage(),
+        status: (message) => this.#navigation.status(session, message),
+        captureCurrent: () => {
+          const generation = session.picker.generation;
+          const current = captureMainLibrary(window);
+          return () => scope.isCurrent() && current() && session.picker.generation === generation;
+        },
+        choose: (source, confirm, options) => {
+          const generation = session.picker.generation + 1;
+          const isCurrent = () =>
+            scope.isCurrent() &&
+            session.picker.open &&
+            session.picker.generation === generation &&
+            session.picker.ownsView?.() === true;
+          const confirmMany = options?.confirmMany;
+          return choose('collections', {
+            source,
+            layout: options?.layout,
+            multiSelect: options?.multiSelect,
+            confirmMany: confirmMany
+              ? (candidates) => confirmMany(candidates, isCurrent, session.picker.committedQuery)
+              : undefined,
+            confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
+          });
+        },
+        navigate: async (collectionID) => {
+          const execution = this.#navigationExecutor.execute(
+            window,
+            session,
+            { kind: 'action', action: 'findCollections', surface: 'main' },
+            this.#navigationExecutor.collectionSelection(window, session, collectionID),
+          );
+          const result = execution.pending ? await execution.result : execution.result;
+          if (result.kind === 'failed') throw result.error;
+          if (result.kind !== 'completed' && result.kind !== 'unchanged')
+            throw new Error('Collection navigation is no longer available');
+        },
+      }),
+    );
+    const worksets = scope.activate('worksets', () =>
+      createWorksetsModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        language: () => this.keyGuideLanguage(),
+        appearance: session.interactionAppearance,
+        themeRoot: (root) => session.theme.add(root),
+        refreshItemDecorations: () => this.#itemDecorations.refresh(window),
+        prepareSelectionPanel: () => {
+          this.#navigation.panel(window, session);
+        },
+        revealItem: (itemID, isCurrent) =>
+          select(itemID, {
+            kind: 'event',
+            event: 'main-selection-panel.reveal',
+            surface: 'main',
+            isCurrent,
+          }),
+      }),
+    );
+    const library = scope.activate('library', () =>
+      createLibraryModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        status: (message, milliseconds) => this.#navigation.status(session, message, milliseconds),
+        language: () => this.keyGuideLanguage(),
+        panel: () => this.#navigation.panel(window, session),
+        focusPanel: (panel) => this.#navigation.focusPanel(window, session, panel),
+        themeRoot: (root) => session.theme.add(root),
+        leaveVisual: () => {
+          if (worksets?.isVisual) worksets?.cancel();
+        },
+        prepareQuickSearch: () => session.focusOwnership.markQuickSearchIntent(),
+        prepareIdentifierLookup: () => {
+          this.#picker.close(session);
+          if (worksets?.isVisual) worksets?.cancel();
+          this.resetMainInput(window, session);
+        },
+        choose,
+        selectItem: async (itemID, intent) => {
+          const execution = select(itemID, intent);
+          if (!execution) throw new Error('Library item selection is unavailable');
+          return execution.pending ? await execution.result : execution.result;
+        },
+        executeNavigation: (intent, operation) =>
+          this.#navigationExecutor.execute(window, session, intent, operation),
+        scopeActivation: () => this.#navigationExecutor.scopeActivation(window, session),
+      }),
+    );
+    const chooseNotes = (options: PickerOpenOptions) => choose('notes', options);
+    const notes = scope.activate('notes', () =>
+      createNotesModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        language: () => this.keyGuideLanguage(),
+        choose: chooseNotes,
+        selectNote: async (itemID, surface, isCurrent, afterSelection) => {
+          const execution = select(
+            itemID,
+            { kind: 'action', action: 'findNotes', surface, isCurrent },
+            afterSelection,
+          );
+          if (!execution) throw new Error('Library item selection is unavailable');
+          return execution.pending ? await execution.result : execution.result;
+        },
+      }),
+    );
+    const workspace = scope.activate('workspace', () =>
+      createWorkspaceModule(host, {
+        window,
+        logger: this.#dependencies.logger,
+        language: () => this.keyGuideLanguage(),
+        status: (message, milliseconds) => this.#navigation.status(session, message, milliseconds),
+        choose: (options) => choose('tabs', options),
+        selectTab: (id) => this.#navigation.selectTab(window, id),
+        cycleTab: (direction) => this.#navigation.cycleTab(window, direction),
+        closeTab: () => this.#navigation.closePDF(window),
+        navigate: (action, surface, move, isCurrent) =>
+          this.executeImmediateNavigation(
+            window,
+            session,
+            { kind: 'action', action, surface, isCurrent },
+            move,
+          ),
+        selectInLibrary: (itemID, isCurrent) => {
+          const execution = select(itemID, {
+            kind: 'action',
+            action: 'showInLibrary',
+            surface: 'reader',
+            isCurrent,
+          });
+          if (!execution) return null;
+          return execution.pending ? execution.result : Promise.resolve(execution.result);
+        },
+      }),
+    );
+    if (scope.isCurrent())
+      session.modules = {
         scope,
         tags,
         extensions,
@@ -388,53 +318,11 @@ class MainWindowController implements MainWindowControllerApi {
         library,
         notes,
         workspace,
-      });
-    } catch (error) {
-      const failure = new CleanupFailure();
-      failure.run(() => scope.dispose());
-      try {
-        failure.rethrow();
-      } catch (cleanupError) {
-        reportDiagnosticError(
-          this.#dependencies.logger,
-          'Module attachment cleanup failed',
-          cleanupError,
-        );
-      }
-      throw error;
-    }
-  }
-
-  private tagModule(session: MainWindowSession): TagModule | null {
-    return this.#modules.get(session)?.tags ?? null;
-  }
-
-  private extensionsModule(session: MainWindowSession): ExtensionsModule | null {
-    return this.#modules.get(session)?.extensions ?? null;
-  }
-
-  private collectionsModule(session: MainWindowSession): CollectionsModule | null {
-    return this.#modules.get(session)?.collections ?? null;
-  }
-
-  private worksetsModule(session: MainWindowSession): WorksetsModule | null {
-    return this.#modules.get(session)?.worksets ?? null;
-  }
-
-  private libraryModule(session: MainWindowSession): LibraryModule | null {
-    return this.#modules.get(session)?.library ?? null;
-  }
-
-  private notesModule(session: MainWindowSession): NotesModule | null {
-    return this.#modules.get(session)?.notes ?? null;
-  }
-
-  private workspaceModule(session: MainWindowSession): WorkspaceModule | null {
-    return this.#modules.get(session)?.workspace ?? null;
+      };
   }
 
   private cancelMainCurrentTarget(window: MainWindow, session: MainWindowSession): void {
-    const worksets = this.#modules.get(session)?.worksets;
+    const worksets = session.modules?.worksets;
     if (worksets?.isVisual) {
       worksets?.cancel();
       return;
@@ -446,7 +334,9 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   addWindow(window: MainWindow): void {
-    if (this.#sessions.has(window)) return;
+    if (window.closed) return;
+    const existing = this.#sessions.get(window);
+    if (existing) return existing.syncLibrary?.();
     const session = new MainWindowSession(
       window,
       this.#dependencies.preferences,
@@ -455,25 +345,8 @@ class MainWindowController implements MainWindowControllerApi {
     );
     this.#sessions.set(window, session);
     const isCurrent = (): boolean =>
-      this.#sessions.get(window) === session && !session.cleanup.disposed;
-    const addListener = (
-      target: EventTarget,
-      type: string,
-      listener: EventListener,
-      capture = false,
-    ): void => {
-      try {
-        target.addEventListener(type, listener, capture);
-      } catch (error) {
-        try {
-          target.removeEventListener(type, listener, capture);
-        } catch {
-          // Keep the acquisition failure authoritative.
-        }
-        throw error;
-      }
-      session.cleanup.add(() => target.removeEventListener(type, listener, capture));
-    };
+      this.#sessions.get(window) === session && !session.cleanup.disposed && !window.closed;
+    const addListener = session.cleanup.addEventListener.bind(session.cleanup);
     const noteLinks = createNoteLinkLifecycle(window, (error) =>
       reportDiagnosticError(this.#dependencies.logger, 'Note links failed', error),
     );
@@ -499,7 +372,7 @@ class MainWindowController implements MainWindowControllerApi {
       if (!isCurrent()) return;
       const decoration = this.#itemDecorations.addWindow(
         window,
-        () => this.#modules.get(session)?.worksets?.marks ?? null,
+        () => session.modules?.worksets?.marks ?? null,
         session.interactionAppearance,
         isCurrent,
       );
@@ -508,27 +381,42 @@ class MainWindowController implements MainWindowControllerApi {
         return;
       }
       session.itemDecoration = decoration;
-      // Cursor anchoring belongs to Main even when worksets are absent.
-      const cursorRow = mainItemCursorRow(window);
-      if (!isCurrent()) return;
-      if (cursorRow !== undefined) {
-        const cursor = currentMainItemCursorRef(window);
-        if (!isCurrent()) return;
-        const selected = cursor ? mainSelectedItemRefs(window) : [];
-        if (!isCurrent()) return;
-        if (cursor && selected.length === 0) selectMainItemCursorAnchor(window, cursorRow);
-      }
-      if (!isCurrent()) return;
-      session.cleanup.add(
-        installMainViewLifecycle(window, this.#dependencies.logger, () => {
-          if (this.#sessions.get(window) === session) {
-            this.#modules.get(session)?.worksets?.refresh();
-            this.#itemDecorations.refresh(window);
-          }
-        }),
-      );
-      if (!isCurrent()) return;
-      session.focusOwnership.start();
+      let ownsView: (() => boolean) | undefined;
+      let releaseView: Cleanup | undefined;
+      session.cleanup.add(() => releaseView?.());
+      session.syncLibrary = () => {
+        if (!isCurrent() || ownsView?.()) return;
+        const previous = releaseView;
+        releaseView = undefined;
+        const current = (ownsView = captureMainLibrary(window));
+        if (previous) {
+          previous();
+          if (!isCurrent() || ownsView !== current) return;
+          this.#picker.close(session);
+          session.modules?.library?.closeLocalFind();
+          this.deactivateMainSurface(window, session);
+        }
+        if (!isCurrent() || !current() || ownsView !== current) return;
+        const row = mainItemCursorRow(window);
+        if (
+          row !== undefined &&
+          currentMainItemCursorRef(window) &&
+          !mainSelectedItemRefs(window).length &&
+          isCurrent() &&
+          current()
+        )
+          selectMainItemCursorAnchor(window, row);
+        if (!isCurrent() || !current() || ownsView !== current) return;
+        const release = installMainViewLifecycle(window, this.#dependencies.logger, () => {
+          if (!isCurrent() || ownsView !== current || !current()) return;
+          session.modules?.worksets?.refresh();
+          this.#itemDecorations.refresh(window);
+        });
+        if (!isCurrent() || ownsView !== current) release();
+        else releaseView = release;
+      };
+      session.syncLibrary();
+      if (isCurrent()) session.focusOwnership.start();
       if (!isCurrent()) return;
       this.#dependencies.logger.debug(`main window attached sessions=${this.#sessions.size}`);
       if (!isCurrent()) return;
@@ -536,7 +424,9 @@ class MainWindowController implements MainWindowControllerApi {
       if (!isCurrent()) return;
       let readerScanFailed = false;
       const scan = (): void => {
-        if (this.#sessions.get(window) !== session) return;
+        if (!isCurrent()) return;
+        session.syncLibrary?.();
+        if (!isCurrent()) return;
         try {
           this.rescan(window);
           if (readerScanFailed) {
@@ -585,14 +475,12 @@ class MainWindowController implements MainWindowControllerApi {
         session.cleanup.add(() => window.clearTimeout(timer));
         if (!isCurrent()) return;
       }
-      const keydown: EventListener = (event) =>
+      const keydown: EventListener = (event) => {
+        session.syncLibrary?.();
         this.onKeyDown(event as KeyboardEventWithHandled, window, session, noteFrames);
+      };
       const pickerKeydown: EventListener = (event) => {
-        if (
-          this.#sessions.get(window) === session &&
-          session.picker.open &&
-          !mainIdentifierLookupOwnsInput(window)
-        )
+        if (isCurrent() && session.picker.open && !mainIdentifierLookupOwnsInput(window))
           this.#picker.onKeyDown(event as KeyboardEventWithHandled, window, session);
       };
       addListener(window.document, 'keydown', keydown, true);
@@ -600,13 +488,13 @@ class MainWindowController implements MainWindowControllerApi {
       addListener(window, 'keydown', pickerKeydown, true);
       if (!isCurrent()) return;
       addListener(window.document, 'focusin', (event) => {
-        if (this.#sessions.get(window) !== session) return;
+        session.syncLibrary?.();
+        if (!isCurrent()) return;
         this.#navigation.observeFocus(window, session);
         if (session.settings.contains(event.target)) this.resetMainInput(window, session);
         this.syncSurfaceActivation(window, session);
       });
       if (!isCurrent()) return;
-      session.cleanup.add(() => this.#picker.close(session));
     } catch (error) {
       try {
         this.removeSession(window, session);
@@ -627,11 +515,11 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private removeSession(window: MainWindow, session: MainWindowSession): void {
-    if (this.#retiredSessions.has(session)) return;
-    this.#retiredSessions.add(session);
-    if (this.#sessions.get(window) === session) this.#sessions.delete(window);
-    const modules = this.#modules.get(session);
-    this.#modules.delete(session);
+    if (this.#sessions.get(window) !== session) return;
+    this.#sessions.delete(window);
+    const modules = session.modules;
+    session.modules = undefined;
+    session.syncLibrary = undefined;
     const decoration = session.itemDecoration;
     session.itemDecoration = null;
     decoration?.retire();
@@ -655,18 +543,21 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   openSettings(owner?: Window | null, focusTransfer = false): boolean {
-    const session = owner ? this.#sessions.get(owner as MainWindow) : undefined;
-    const resolved =
-      session ?? (this.#sessions.size === 1 ? this.#sessions.values().next().value : undefined);
-    if (!resolved) return false;
+    const resolved = owner
+      ? this.#sessions.get(owner as MainWindow)
+      : this.#sessions.size === 1
+        ? this.#sessions.values().next().value
+        : undefined;
+    if (!resolved || resolved.window.closed) return false;
     const window = resolved.window;
     this.#picker.close(resolved);
-    this.extensionsModule(resolved)?.close();
-    this.worksetsModule(resolved)?.closePanel();
-    this.libraryModule(resolved)?.closeLocalFind();
+    resolved.modules?.extensions?.close();
+    resolved.modules?.worksets?.closePanel();
+    resolved.modules?.library?.closeLocalFind();
     this.resetMainInput(window, resolved);
     try {
       window.focus();
+      if (this.#sessions.get(window) !== resolved || window.closed) return false;
       resolved.settings.openWorkspace(focusTransfer);
       return true;
     } catch (error) {
@@ -682,14 +573,14 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private deactivateMainSurface(window: MainWindow, session: MainWindowSession): void {
-    if (this.worksetsModule(session)?.isVisual) this.worksetsModule(session)?.leave();
+    if (session.modules?.worksets?.isVisual) session.modules?.worksets?.leave();
     this.resetMainInput(window, session);
   }
 
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
     const active = resolveActiveSurface(window);
     if (active.kind !== 'main') this.deactivateMainSurface(window, session);
-    this.worksetsModule(session)?.setStatusVisible(active.kind === 'main');
+    session.modules?.worksets?.setStatusVisible(active.kind === 'main');
     this.#dependencies.reader.deactivateInactive(
       window,
       active.kind === 'reader' ? active.tabID : null,
@@ -731,19 +622,19 @@ class MainWindowController implements MainWindowControllerApi {
 
   openAddByIdentifier(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'mainAddByIdentifier', (_window, session) => {
-      this.libraryModule(session)?.addByIdentifier('reader');
+      session.modules?.library?.addByIdentifier('reader');
     });
   }
 
   openAllItemsPicker(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'findAllItems', (_window, session) =>
-      this.libraryModule(session)?.findItems('all', 'reader'),
+      session.modules?.library?.findItems('all', 'reader'),
     );
   }
 
   openCollectionItemsPicker(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'findCollectionItems', (_window, session) =>
-      this.libraryModule(session)?.findItems('collection', 'reader'),
+      session.modules?.library?.findItems('collection', 'reader'),
     );
   }
 
@@ -755,7 +646,7 @@ class MainWindowController implements MainWindowControllerApi {
 
   openPluginManager(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'managePlugins', (_window, session) =>
-      this.extensionsModule(session)?.open('reader-normal'),
+      session.modules?.extensions?.open('reader-normal'),
     );
   }
 
@@ -826,13 +717,13 @@ class MainWindowController implements MainWindowControllerApi {
 
   openTabPicker(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'switchTab', (_window, session) =>
-      this.workspaceModule(session)?.switchTab('reader'),
+      session.modules?.workspace?.switchTab('reader'),
     );
   }
 
   closeReaderTab(ownerWindow: MainWindow | null): void {
     this.withReaderWindow(ownerWindow, 'closeCurrentTab', (_window, session) =>
-      this.workspaceModule(session)?.closeTab('reader'),
+      session.modules?.workspace?.closeTab('reader'),
     );
   }
 
@@ -840,13 +731,13 @@ class MainWindowController implements MainWindowControllerApi {
     this.withReaderWindow(
       ownerWindow,
       direction < 0 ? 'previousTab' : 'nextTab',
-      (_window, session) => this.workspaceModule(session)?.cycleTab(direction, 'reader'),
+      (_window, session) => session.modules?.workspace?.cycleTab(direction, 'reader'),
     );
   }
 
   showReaderItemInLibrary(ownerWindow: MainWindow | null, targets: ItemTargetSet<'reader'>): void {
     this.withReaderWindow(ownerWindow, 'showInLibrary', (_window, session) => {
-      this.workspaceModule(session)?.showInLibrary(targets);
+      session.modules?.workspace?.showInLibrary(targets);
     });
   }
 
@@ -860,8 +751,8 @@ class MainWindowController implements MainWindowControllerApi {
       this.#dependencies.logger.debug('ignored Reader tag picker: no attached owner window');
       return;
     }
-    if (present) this.tagModule(session)?.add(targets);
-    else this.tagModule(session)?.remove(targets);
+    if (present) session.modules?.tags?.add(targets);
+    else session.modules?.tags?.remove(targets);
   }
 
   openReaderCollectionPicker(
@@ -875,8 +766,8 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     }
     const request = { source: 'reader', label: 'context item', resolveTargets } as const;
-    if (present) this.collectionsModule(session)?.add(request);
-    else this.collectionsModule(session)?.remove(request);
+    if (present) session.modules?.collections?.add(request);
+    else session.modules?.collections?.remove(request);
   }
 
   openCommandPalette(window: MainWindow, context: CommandPaletteContext): void {
@@ -893,8 +784,7 @@ class MainWindowController implements MainWindowControllerApi {
         context.mode === 'normal'
           ? context.actions
           : context.actions.filter(
-              (action) =>
-                this.#modules.get(session)?.scope.available(context.bindingMode, action) === true,
+              (action) => session.modules?.scope.available(context.bindingMode, action) === true,
             ),
       execute: (action, count) => {
         if (this.#sessions.get(window) !== session) {
@@ -903,7 +793,7 @@ class MainWindowController implements MainWindowControllerApi {
         }
         if (
           context.mode !== 'normal' &&
-          !this.#modules.get(session)?.scope.available(context.bindingMode, action)
+          !session.modules?.scope.available(context.bindingMode, action)
         )
           return;
         execute(action, count);
@@ -950,14 +840,12 @@ class MainWindowController implements MainWindowControllerApi {
 
   private sessionBindings(session: MainWindowSession): BindingSnapshot {
     const bindings = this.bindings();
-    return this.#modules.get(session)?.scope.filterBindings(bindings) ?? bindings;
+    return session.modules?.scope.filterBindings(bindings) ?? bindings;
   }
 
   private bindingMode(window: MainWindow): Extract<BindingContext, 'main-normal' | 'main-select'> {
     const session = this.#sessions.get(window);
-    return session && this.#modules.get(session)?.worksets?.isVisual
-      ? 'main-select'
-      : 'main-normal';
+    return session && session.modules?.worksets?.isVisual ? 'main-select' : 'main-normal';
   }
   private rescan = (window: MainWindow): void => this.#dependencies.reader.rescan(window);
 
@@ -967,7 +855,7 @@ class MainWindowController implements MainWindowControllerApi {
     session: MainWindowSession,
     noteFrames: ReadonlyMap<Window, Document>,
   ): void {
-    if (this.#sessions.get(window) !== session) return;
+    if (window.closed || this.#sessions.get(window) !== session) return;
     if (mainIdentifierLookupOwnsInput(window)) {
       this.resetMainInput(window, session);
       return;
@@ -988,16 +876,16 @@ class MainWindowController implements MainWindowControllerApi {
       if (event.key === 'Escape') session.settings.close();
       return;
     }
-    if (this.libraryModule(session)?.isLocalFindOpen) {
-      this.libraryModule(session)?.handleLocalFindKey(event);
+    if (session.modules?.library?.isLocalFindOpen) {
+      session.modules?.library?.handleLocalFindKey(event);
       return;
     }
-    if (this.worksetsModule(session)?.isPanelOpen) {
-      this.worksetsModule(session)?.handlePanelKey(event);
+    if (session.modules?.worksets?.isPanelOpen) {
+      session.modules?.worksets?.handlePanelKey(event);
       return;
     }
-    if (this.extensionsModule(session)?.isOpen) {
-      this.extensionsModule(session)?.handleKey(event);
+    if (session.modules?.extensions?.isOpen) {
+      session.modules?.extensions?.handleKey(event);
       return;
     }
     if (session.picker.open) {
@@ -1047,7 +935,7 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     }
     if (compositionOwnsKey(event, false)) return;
-    if (this.worksetsModule(session)?.isVisual && !mainTreeFocused(window, 'items')) {
+    if (session.modules?.worksets?.isVisual && !mainTreeFocused(window, 'items')) {
       this.deactivateMainSurface(window, session);
       return;
     }
@@ -1082,7 +970,7 @@ class MainWindowController implements MainWindowControllerApi {
         decision.action === 'mainCancelTarget' &&
         event.key.toLowerCase() === 'escape' &&
         (!mainTreeFocused(window, 'items') ||
-          !(this.worksetsModule(session)?.isVisual || mainSelectedItemRefs(window).length > 1))
+          !(session.modules?.worksets?.isVisual || mainSelectedItemRefs(window).length > 1))
       ) {
         this.clearKeyGuide(window, session);
         return;
@@ -1213,7 +1101,7 @@ class MainWindowController implements MainWindowControllerApi {
     } else {
       baseItem = mainCursorItem(window) ?? null;
     }
-    this.notesModule(session)?.findNotes(baseItem, surface);
+    session.modules?.notes?.findNotes(baseItem, surface);
   }
 
   private execute(
@@ -1224,10 +1112,7 @@ class MainWindowController implements MainWindowControllerApi {
     shouldDebounce = false,
   ): void {
     const mode = this.bindingMode(window);
-    if (
-      !isContextAction(mode, action) ||
-      !this.#modules.get(session)?.scope.available(mode, action)
-    ) {
+    if (!isContextAction(mode, action) || !session.modules?.scope.available(mode, action)) {
       this.#dependencies.logger.debug(`ignored Main action: ${String(action)}`);
       return;
     }
@@ -1243,15 +1128,15 @@ class MainWindowController implements MainWindowControllerApi {
   ): void {
     switch (action) {
       case 'openSearch':
-        this.libraryModule(session)?.openSearch();
+        session.modules?.library?.openSearch();
         break;
       case 'findNext':
       case 'findPrevious':
-        this.libraryModule(session)?.repeatFind(action === 'findNext' ? 1 : -1);
+        session.modules?.library?.repeatFind(action === 'findNext' ? 1 : -1);
         break;
       case 'openCommandPalette': {
         const mode = this.bindingMode(window);
-        const worksets = this.worksetsModule(session);
+        const worksets = session.modules?.worksets;
         const targets = resolveMainEffectiveTargets(
           window,
           worksets?.selection ?? null,
@@ -1284,46 +1169,46 @@ class MainWindowController implements MainWindowControllerApi {
         this.openSettings(window, action === 'openSettingsSnapshots');
         break;
       case 'mainAddByIdentifier':
-        this.libraryModule(session)?.addByIdentifier('main');
+        session.modules?.library?.addByIdentifier('main');
         break;
       case 'mainQuickSearch':
-        this.libraryModule(session)?.quickSearch();
+        session.modules?.library?.quickSearch();
         break;
       case 'mainAdvancedSearch':
-        this.libraryModule(session)?.advancedSearch();
+        session.modules?.library?.advancedSearch();
         break;
       case 'findAllItems':
-        this.libraryModule(session)?.findItems('all', 'main');
+        session.modules?.library?.findItems('all', 'main');
         break;
       case 'findCollectionItems':
-        this.libraryModule(session)?.findItems('collection', 'main');
+        session.modules?.library?.findItems('collection', 'main');
         break;
       case 'findCollections':
-        this.collectionsModule(session)?.find();
+        session.modules?.collections?.find();
         break;
       case 'addItemsToCurrentCollection':
-        this.collectionsModule(session)?.addItems();
+        session.modules?.collections?.addItems();
         break;
       case 'moveCollection':
-        this.collectionsModule(session)?.move();
+        session.modules?.collections?.move();
         break;
       case 'createCollection':
-        this.collectionsModule(session)?.create();
+        session.modules?.collections?.create();
         break;
       case 'renameCollection':
-        this.collectionsModule(session)?.rename();
+        session.modules?.collections?.rename();
         break;
       case 'deleteCollection':
-        this.collectionsModule(session)?.removeCollection();
+        session.modules?.collections?.removeCollection();
         break;
       case 'switchTab':
-        this.workspaceModule(session)?.switchTab('main');
+        session.modules?.workspace?.switchTab('main');
         break;
       case 'findNotes':
         this.openNotesPickerForSurface(window, session);
         break;
       case 'managePlugins':
-        this.extensionsModule(session)?.open('main-normal');
+        session.modules?.extensions?.open('main-normal');
         break;
       case 'openZoteroBases':
         this.launchZoteroBases(window, session, (message) =>
@@ -1332,16 +1217,16 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       case 'navigateBack':
       case 'navigateForward':
-        if (this.worksetsModule(session)?.isVisual) this.worksetsModule(session)?.cancel();
+        if (session.modules?.worksets?.isVisual) session.modules?.worksets?.cancel();
         this.#navigationExecutor.traverse(window, session, action, 'main', count);
         break;
       case 'manageSelection':
-        this.worksetsModule(session)?.manageSelection();
+        session.modules?.worksets?.manageSelection();
         break;
       case 'mainTrashItems': {
-        const worksets = this.worksetsModule(session);
+        const worksets = session.modules?.worksets;
         const visualRevision = worksets?.visualRevision;
-        this.libraryModule(session)?.trash(
+        session.modules?.library?.trash(
           {
             selection: worksets?.selection ?? null,
             currentTarget:
@@ -1356,7 +1241,7 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       }
       case 'mainRestoreTrashedItems':
-        this.libraryModule(session)?.restoreLastTrashed();
+        session.modules?.library?.restoreLastTrashed();
         break;
       case 'mainFocusTree':
       case 'mainFocusLeft':
@@ -1381,41 +1266,41 @@ class MainWindowController implements MainWindowControllerApi {
       case 'addTag':
       case 'removeTag':
       case 'mainYankCitekey': {
-        const worksets = this.worksetsModule(session);
+        const worksets = session.modules?.worksets;
         const targets = MAIN_ITEM_TARGET.resolve(
           window,
           worksets?.selection ?? null,
           worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
         );
         if (worksets?.isVisual) worksets.cancel();
-        if (action === 'addTag') this.tagModule(session)?.add(targets);
-        else if (action === 'removeTag') this.tagModule(session)?.remove(targets);
-        else this.libraryModule(session)?.yankCitekeys(targets);
+        if (action === 'addTag') session.modules?.tags?.add(targets);
+        else if (action === 'removeTag') session.modules?.tags?.remove(targets);
+        else session.modules?.library?.yankCitekeys(targets);
         break;
       }
       case 'mainOpenPDF':
-        this.libraryModule(session)?.openItem(mainCursorItem(window) ?? null);
+        session.modules?.library?.openItem(mainCursorItem(window) ?? null);
         break;
       case 'mainActivate':
-        this.libraryModule(session)?.activate(mainCursorItem(window) ?? null);
+        session.modules?.library?.activate(mainCursorItem(window) ?? null);
         break;
       case 'closeCurrentTab':
-        this.workspaceModule(session)?.closeTab('main');
+        session.modules?.workspace?.closeTab('main');
         break;
       case 'previousTab':
       case 'nextTab':
-        this.workspaceModule(session)?.cycleTab(action === 'previousTab' ? -1 : 1, 'main');
+        session.modules?.workspace?.cycleTab(action === 'previousTab' ? -1 : 1, 'main');
         break;
       case 'toggleTagFilter':
-        this.tagModule(session)?.toggleFilter();
+        session.modules?.tags?.toggleFilter();
         break;
       case 'clearTagFilters':
-        this.tagModule(session)?.clearFilters();
+        session.modules?.tags?.clearFilters();
         break;
       case 'addToCollection':
       case 'removeFromCollection':
       case 'moveToCollection': {
-        const worksets = this.worksetsModule(session);
+        const worksets = session.modules?.worksets;
         const currentTarget = worksets?.isVisual ? worksets.currentTarget() : undefined;
         if (worksets?.isVisual) worksets.cancel();
         const resolveTargets = () =>
@@ -1425,7 +1310,7 @@ class MainWindowController implements MainWindowControllerApi {
           label: worksets?.selection.size ? 'Selection' : 'context item',
           resolveTargets,
         } as const;
-        const collections = this.collectionsModule(session);
+        const collections = session.modules?.collections;
         if (action === 'moveToCollection') collections?.moveItems(request);
         else if (action === 'addToCollection') collections?.add(request);
         else collections?.remove(request);
@@ -1433,7 +1318,7 @@ class MainWindowController implements MainWindowControllerApi {
       }
       case 'mainNavDown':
       case 'mainNavUp': {
-        this.libraryModule(session)?.navigate(
+        session.modules?.library?.navigate(
           action === 'mainNavDown' ? 1 : -1,
           count,
           shouldDebounce,
@@ -1442,7 +1327,7 @@ class MainWindowController implements MainWindowControllerApi {
       }
       case 'mainNavFirst':
       case 'mainNavLast': {
-        this.libraryModule(session)?.navigate(action === 'mainNavFirst' ? 'first' : 'last', count);
+        session.modules?.library?.navigate(action === 'mainNavFirst' ? 'first' : 'last', count);
         break;
       }
       case 'mainTreeToggle':
@@ -1453,19 +1338,19 @@ class MainWindowController implements MainWindowControllerApi {
       case 'mainTreeParent':
       case 'mainTreeExpandAll':
       case 'mainTreeCollapseAll':
-        this.libraryModule(session)?.tree(action);
+        session.modules?.library?.tree(action);
         break;
       case 'mainToggleSelection':
-        this.worksetsModule(session)?.toggleCurrentTarget(shouldDebounce);
+        session.modules?.worksets?.toggleCurrentTarget(shouldDebounce);
         break;
       case 'mainClearSelection':
-        this.worksetsModule(session)?.clearSelection();
+        session.modules?.worksets?.clearSelection();
         break;
       case 'mainCancelTarget':
         this.cancelMainCurrentTarget(window, session);
         break;
       case 'mainEnterSelect':
-        this.worksetsModule(session)?.enter();
+        session.modules?.worksets?.enter();
         break;
       case 'mainSelectDown':
       case 'mainSelectUp':
@@ -1474,7 +1359,7 @@ class MainWindowController implements MainWindowControllerApi {
       case 'mainSelectSwapEnds':
       case 'mainSelectFinish':
       case 'mainSelectCancel':
-        this.worksetsModule(session)?.executeVisual(action, count, shouldDebounce);
+        session.modules?.worksets?.executeVisual(action, count, shouldDebounce);
         break;
       default:
         return unhandledAction(action);

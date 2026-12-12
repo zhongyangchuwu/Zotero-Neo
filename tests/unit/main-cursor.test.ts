@@ -110,6 +110,29 @@ function nativeCursorLifecycleHarness() {
 }
 
 describe('Main View lifecycle', () => {
+  it('rejects a late row snapshot even when unload and replacement hooks were both lost', async () => {
+    const a = nativeCursorLifecycleHarness();
+    const b = nativeCursorLifecycleHarness();
+    const change = vi.fn();
+    const stop = installMainViewLifecycle(
+      a.window,
+      { debug: vi.fn(), diagnostic: vi.fn() },
+      change,
+    );
+    change.mockClear();
+    b.focusItem(12);
+    const delivery = a.updateRows([11, 12, 10], 1);
+    Reflect.set(a.window, 'ZoteroPane', { itemsView: b.view });
+    await delivery;
+    await a.view.onRefresh.run();
+    await a.view.onSelect.run();
+    await a.view.onRefresh.run();
+    expect(change).not.toHaveBeenCalled();
+    expect(currentMainItemCursorRef(a.window)).toEqual({ libraryID: 1, itemID: 12 });
+    expect(b.view.selection.select).not.toHaveBeenCalled();
+    stop();
+  });
+
   it('restores only the Cursor host anchor by identity after a View reorder', () => {
     const itemA = { id: 10, libraryID: 1 } as Zotero.Item;
     const itemB = { id: 11, libraryID: 1 } as Zotero.Item;

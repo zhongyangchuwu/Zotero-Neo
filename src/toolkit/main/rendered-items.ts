@@ -1,7 +1,7 @@
 import type { MainWindow } from '../../core/contracts';
 import { CleanupFailure } from '../../core/cleanup';
 import type { ItemRef } from '../../core/item-ref';
-import { mainItemRefAtRow } from './host';
+import { mainItemRefAtRow, mainLibraryElement, mainPane } from './host';
 
 export interface MainItemMarkerStyle {
   readonly colors: { readonly selectionMarker: string; readonly visualMarker: string };
@@ -23,36 +23,36 @@ export interface MainRenderedItemDecoration {
 
 function decorationCss({ colors, marker }: MainItemMarkerStyle): string {
   return `
-#item-tree-main-default .row.zotero-neo-selection::before,
-#item-tree-main-default .row.zotero-neo-visual::after {
+.row.zotero-neo-selection::before,
+.row.zotero-neo-visual::after {
   content: '';
   position: absolute;
   width: ${marker.width}px;
   pointer-events: none;
   z-index: 4;
 }
-#item-tree-main-default .row.zotero-neo-selection::before {
+.row.zotero-neo-selection::before {
   left: ${marker.selectionLeft}px;
   top: 2px;
   bottom: 2px;
   border-radius: ${marker.radius}px;
   background: ${colors.selectionMarker};
 }
-#item-tree-main-default .row.zotero-neo-visual::after {
+.row.zotero-neo-visual::after {
   left: ${marker.visualLeft}px;
   top: 0;
   bottom: 0;
   background: ${colors.visualMarker};
 }
-#item-tree-main-default .row.zotero-neo-visual-first::after {
+.row.zotero-neo-visual-first::after {
   top: 2px;
   border-radius: ${marker.radius}px ${marker.radius}px 0 0;
 }
-#item-tree-main-default .row.zotero-neo-visual-last::after {
+.row.zotero-neo-visual-last::after {
   bottom: 2px;
   border-radius: 0 0 ${marker.radius}px ${marker.radius}px;
 }
-#item-tree-main-default .row.zotero-neo-visual-first.zotero-neo-visual-last::after {
+.row.zotero-neo-visual-first.zotero-neo-visual-last::after {
   border-radius: ${marker.radius}px;
 }
 `;
@@ -72,13 +72,11 @@ export function installMainRenderedItemDecoration(
   let renderedAppearance = appearance;
   const doc = window.document;
   const style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style') as HTMLStyleElement;
-  const refresh: EventListener = () => {
+  const refresh = (): void => {
     if (!disposed) onChange();
   };
   const rows = (target: HTMLElement | null | undefined): HTMLElement[] =>
-    target
-      ? ([...target.querySelectorAll('.row[id^="item-tree-main-default-row-"]')] as HTMLElement[])
-      : [];
+    target ? ([...target.querySelectorAll('.row[id*="-row-"]')] as HTMLElement[]) : [];
   const observer = (listener: MutationCallback): MutationObserver | null => {
     try {
       return new window.MutationObserver(listener);
@@ -105,28 +103,23 @@ export function installMainRenderedItemDecoration(
     failure.rethrow();
   };
   const syncRoot = (): void => {
-    const getElementById = doc.getElementById;
+    const table = mainPane(window)?.itemsView?.tree?._topDiv;
     const next =
-      typeof getElementById === 'function'
-        ? (getElementById.call(doc, 'item-tree-main-default') as HTMLElement | null)
-        : null;
+      table?.querySelectorAll && table.isConnected !== false
+        ? table
+        : mainLibraryElement(window, 'item-tree-main-default');
     if (next === root) return;
     releaseRoot();
     root = next;
     const replacementTarget =
-      root?.parentElement ??
-      (typeof getElementById === 'function' ? getElementById.call(doc, 'zotero-items-tree') : null);
+      root?.parentElement ?? mainLibraryElement(window, 'zotero-items-tree');
     if (replacementTarget) {
-      rootObserver = observer(() => {
-        if (!disposed) onChange();
-      });
+      rootObserver = observer(refresh);
       rootObserver?.observe(replacementTarget, { childList: true, subtree: root === null });
     }
     if (!root) return;
     root.addEventListener('scroll', refresh, true);
-    rowObserver = observer(() => {
-      if (!disposed) onChange();
-    });
+    rowObserver = observer(refresh);
     rowObserver?.observe(root, {
       childList: true,
       subtree: true,

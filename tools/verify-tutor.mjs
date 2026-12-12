@@ -1,6 +1,6 @@
 // Run only against a disposable Zotero instance with local RDP enabled and Neo installed:
 // node tools/verify-tutor.mjs PORT NATIVE_PROFILE_PATH NATIVE_DATA_PATH
-import { connectRDP } from './dev-rdp-client.mjs';
+import { connectRDP, sendProbeMouse } from './dev-rdp-client.mjs';
 
 const [port, profile, data] = process.argv.slice(2);
 if (!Number.isInteger(Number(port)) || !profile || !data || data === profile) {
@@ -11,7 +11,7 @@ if (!Number.isInteger(Number(port)) || !profile || !data || data === profile) {
 
 // Runs in the privileged console, never in the add-on. Observe the actual rendered PDF and
 // native annotation manager. Only menu/button activation and Gecko input drive the exercise.
-async function exercise(expectedProfile, expectedData) {
+async function exercise(mouse, expectedProfile, expectedData) {
   const main = Services.wm.getMostRecentWindow('navigator:browser');
   const z = main?.Zotero;
   const check = (ok, message) => {
@@ -50,6 +50,8 @@ async function exercise(expectedProfile, expectedData) {
   try {
     Services.io.manageOfflineStatus = false;
     Services.io.offline = true;
+    main.focus();
+    await until(() => main.document.hasFocus(), 'Bring the test library to the foreground');
     menu.open = true;
     await until(() => popup.state === 'open', 'Help menu did not open');
     const entries = [...popup.querySelectorAll('menuitem')].filter(
@@ -151,9 +153,8 @@ async function exercise(expectedProfile, expectedData) {
     const y = rect.y + rect.height / 2;
     check(button.contains(pdf().document.elementFromPoint(x, y)), 'Highlight is obscured');
     // A DOM click() bypasses the Reader's mousedown, which can clear the selection.
-    const utils = Components.utils.unwaiveXrays(pdf()).windowUtils;
     for (const type of ['mousemove', 'mousedown', 'mouseup']) {
-      utils.sendMouseEvent(type, x, y, 0, type === 'mousemove' ? 0 : 1, 0);
+      mouse(pdf(), type, x, y);
       await delay(50);
     }
     await until(
@@ -191,7 +192,7 @@ try {
   );
   const result = await client.evaluate(
     target.process.consoleActor,
-    `(${exercise})(${JSON.stringify(profile)},${JSON.stringify(data)}).then(JSON.stringify, e => JSON.stringify({error:String(e),stack:e.stack}))`,
+    `(${exercise})(${sendProbeMouse},${JSON.stringify(profile)},${JSON.stringify(data)}).then(JSON.stringify, e => JSON.stringify({error:String(e),stack:e.stack}))`,
     45000,
   );
   const report = JSON.parse(result);

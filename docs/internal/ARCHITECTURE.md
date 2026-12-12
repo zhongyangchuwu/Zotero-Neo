@@ -36,7 +36,7 @@ Zotero Neo 在 Zotero 之上增加交互能力，不维护另一套文档、选�
 
 #### Main
 
-`src/main/window-runtime.ts` 为一个物理 Zotero MainWindow 提供服务。`src/main/session.ts` 将宿主 runtime 与 Main、各功能状态组合；`src/main/active-surface.ts` 根据 Zotero 焦点、标签页和编辑器状态推导当前 Main、Reader 或 Note 交互。
+一个物理主窗口只创建一个 `MainWindowSession`（`src/main/session.ts`），负责模块、主题、按键和导航历史。窗口内的文库视图可以切换、卸载或按原标签 ID 重建。树、筛选器、搜索框和标识符输入框属于具体视图；视图失效后，旧命令不能转交给同名控件。`src/main/active-surface.ts` 根据焦点、标签页和编辑器状态推导当前 Main、Reader 或 Note 交互。
 
 Note 是由 MainWindow 承载的独立 Surface。`src/main/note-editor.ts` 通过 editor Window、Document 和 Note 条目 ID 识别附着身份，保留输入、IME、共享焦点及 Guide；任一身份被替换时，先退休旧输入，再清理监听器。`src/modules/notes/` 按窗口拥有 Note 候选、打开编排、可选 Vim 编辑模式、寄存器及 caret UI，不取得整个 Main session。`noteEditor.enabled` 仅控制 Vim 编辑，不控制 Note 查找；Note 内容仍以 Zotero 为准。
 

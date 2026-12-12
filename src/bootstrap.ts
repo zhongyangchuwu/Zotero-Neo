@@ -19,6 +19,7 @@ interface BootstrapController {
   init(context: RuntimeBootstrapContext): Promise<void>;
   shutdown(): void;
   addToWindow(window: _ZoteroTypes.MainWindow): void;
+  syncLibrary(window: _ZoteroTypes.MainWindow): void;
   removeFromWindow(window: _ZoteroTypes.MainWindow): void;
 }
 
@@ -91,7 +92,16 @@ async function startup(context: BootstrapContext, reason: number): Promise<void>
     `startup called reason=${reason} claimInitialLibraryFocus=${runtimeContext.mayClaimInitialLibraryFocus} (app process +${startedAt - APP_START_TS}ms)`,
   );
 
-  Services.scriptloader.loadSubScript(`${context.rootURI}content/zotero-neo.js`);
+  const loader = Services.scriptloader as typeof Services.scriptloader & {
+    loadSubScriptWithOptions?(
+      url: string,
+      options: { target: typeof globalThis; allowUnsafeURL: true },
+    ): void;
+  };
+  const url = `${context.rootURI}content/zotero-neo.js`;
+  if (loader.loadSubScriptWithOptions)
+    loader.loadSubScriptWithOptions(url, { target: globalThis, allowUnsafeURL: true });
+  else loader.loadSubScript(url);
   if (!ZoteroNeo) throw new Error('Zotero Neo runtime bundle did not install its controller');
 
   const pendingController = ZoteroNeo;
@@ -105,12 +115,18 @@ async function startup(context: BootstrapContext, reason: number): Promise<void>
     log(`Early init failed: ${String(error)}`);
     logFile(`early init FAILED: ${String(error)}`);
   });
-  try {
-    for (const window of Zotero.getMainWindows()) controller.addToWindow(window);
-  } catch (error) {
-    log(`Early window injection failed: ${String(error)}`);
-    logFile(`early window injection FAILED: ${String(error)}`);
+  function attachWindows(): void {
+    for (const window of Zotero.getMainWindows()) {
+      if (activeController !== controller) return;
+      if (window.closed) continue;
+      try {
+        controller.addToWindow(window);
+      } catch (error) {
+        logFile(`window injection FAILED: ${String(error)}`);
+      }
+    }
   }
+  attachWindows();
 
   await Zotero.initializationPromise;
   log(`initializationPromise resolved (startup +${Date.now() - startedAt}ms)`);
@@ -125,12 +141,7 @@ async function startup(context: BootstrapContext, reason: number): Promise<void>
     logFile(`init after initialization FAILED: ${String(error)}`);
   }
   if (ZoteroNeo !== pendingController) return;
-  try {
-    for (const window of Zotero.getMainWindows()) controller.addToWindow(window);
-  } catch (error) {
-    log(`Window injection after init failed: ${String(error)}`);
-    logFile(`window injection after init FAILED: ${String(error)}`);
-  }
+  attachWindows();
 }
 
 function onMainWindowLoad(event: MainWindowEvent): void {
@@ -139,6 +150,19 @@ function onMainWindowLoad(event: MainWindowEvent): void {
 
 function onMainWindowUnload(event: MainWindowEvent): void {
   activeController?.removeFromWindow(event.window);
+}
+
+// Hooks are hints, not commands to attach or detach a window. In particular an
+// unload can precede the pane's switch to its next active view.
+function onLibraryViewLoad(event: MainWindowEvent): void {
+  activeController?.syncLibrary(event.window);
+}
+
+function onLibraryViewUnload(event: MainWindowEvent): void {
+  const owner = activeController;
+  void Promise.resolve().then(() => {
+    if (owner === activeController) owner?.syncLibrary(event.window);
+  });
 }
 
 function shutdown(): void {

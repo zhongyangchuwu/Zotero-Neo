@@ -1,14 +1,16 @@
 import type { MainWindow } from '../../core/contracts';
-import { activateMainWindow, focusMainItemsImmediately, selectedMainTabID } from './host';
+import {
+  activateLibraryTab,
+  activateMainWindow,
+  captureMainLibrary,
+  focusMainItemsImmediately,
+  mainLibraryElement,
+  mainPane,
+} from './host';
 
 type IdentifierPanel = HTMLElement & { readonly state?: string };
 type IdentifierButton = HTMLElement & { readonly disabled?: boolean };
 type IdentifierWindow = MainWindow & {
-  readonly ZoteroPane?: { getSelectedLibraryIDs?(): readonly number[] };
-  readonly Zotero_Tabs?: {
-    readonly _tabs?: readonly { readonly id?: string }[];
-    select?(id: string, reopening?: boolean, options?: { readonly keepTabFocused: boolean }): void;
-  };
   readonly Zotero_Lookup?: {
     showPanel?(): void;
     getActivePanel?(): Element | null;
@@ -16,7 +18,7 @@ type IdentifierWindow = MainWindow & {
 };
 
 function identifierPanel(window: MainWindow): IdentifierPanel | null {
-  return window.document.getElementById('zotero-lookup-panel') as IdentifierPanel | null;
+  return mainLibraryElement(window, 'zotero-lookup-panel') as IdentifierPanel | null;
 }
 
 /** Native lookup and its context menus own keys until the popup finishes closing. */
@@ -33,33 +35,42 @@ export function mainIdentifierLookupOwnsInput(window: MainWindow): boolean {
  * retains ownership of drafts, lookup, saving, progress, and popup cancellation.
  */
 export function openMainIdentifierLookup(window: MainWindow): boolean {
-  const host = window as IdentifierWindow;
+  const current = captureMainLibrary(window);
   const panel = identifierPanel(window);
-  const button = window.document.getElementById('zotero-tb-lookup') as IdentifierButton | null;
-  const lookup = host.Zotero_Lookup;
+  const button = mainLibraryElement(window, 'zotero-tb-lookup') as IdentifierButton | null;
+  const lookup = (window as IdentifierWindow).Zotero_Lookup;
+  if (!panel || !button) return false;
   const input = lookup?.getActivePanel?.()?.querySelector<HTMLTextAreaElement>('textarea');
-  if (!panel || !button || !lookup?.showPanel || !input || panel.state === 'hiding') return false;
+  if (!lookup?.showPanel || !input || panel.state === 'hiding') return false;
 
-  const libraryIDs = host.ZoteroPane?.getSelectedLibraryIDs?.();
+  const libraryIDs = mainPane(window)?.getSelectedLibraryIDs?.();
   const libraryID = libraryIDs?.[0];
-  if (libraryIDs?.length !== 1 || libraryID === undefined) return false;
+  if (libraryIDs?.length !== 1 || !Number.isSafeInteger(libraryID) || !libraryID || libraryID < 1)
+    return false;
   const library = Zotero.Libraries.get(libraryID);
   if (
     !library ||
-    !library.editable ||
+    library.editable !== true ||
     button.disabled ||
-    button.getAttribute('disabled') === 'true'
+    button.hasAttribute?.('disabled') ||
+    !current() ||
+    !activateLibraryTab(window)
   )
     return false;
 
-  if (selectedMainTabID(window) !== 'zotero-pane') {
-    const tabs = host.Zotero_Tabs;
-    if (!tabs?.select || !tabs._tabs?.some((tab) => tab.id === 'zotero-pane')) return false;
-    // Native select otherwise queues a refocus hook that steals the popup's input.
-    tabs.select('zotero-pane', false, { keepTabFocused: true });
-    if (selectedMainTabID(window) !== 'zotero-pane') return false;
-  }
+  const ownsLookup = () => {
+    const ids = mainPane(window)?.getSelectedLibraryIDs?.();
+    return (
+      current() &&
+      identifierPanel(window) === panel &&
+      ids?.length === 1 &&
+      ids[0] === libraryID &&
+      library.editable === true &&
+      !button.disabled
+    );
+  };
   activateMainWindow(window);
+  if (!ownsLookup()) return false;
   if (panel.state === 'open' || panel.state === 'showing') {
     // Focus, not select(), preserves an existing draft and its caret/range.
     input.focus();
@@ -68,6 +79,7 @@ export function openMainIdentifierLookup(window: MainWindow): boolean {
 
   // Give native cancellation a Library focus target, without moving its Cursor.
   focusMainItemsImmediately(window);
+  if (!ownsLookup()) return false;
   lookup.showPanel();
   return mainIdentifierLookupOwnsInput(window);
 }

@@ -3,6 +3,7 @@ import { CleanupFailure } from '../../core/cleanup';
 import type { Logger } from '../../core/logging';
 import { t, type AppLanguage } from '../../i18n';
 import {
+  captureMainLibrary,
   currentMainItemCursorRef,
   mainTreeFocused,
   mainItemCursorRow,
@@ -44,6 +45,7 @@ type ItemSelectUi = {
   status: ItemSelectStatus | null;
 };
 type VisualState = {
+  readonly current: () => boolean;
   readonly anchor: ItemRef;
   readonly head: ItemRef;
   readonly range: MainVisualRange | undefined;
@@ -171,6 +173,7 @@ export class MainItemSelect {
   enter(window: MainWindow, selection: SelectionStore): ItemSelectEnterResult {
     if (!mainTreeFocused(window, 'items')) return 'pass';
 
+    const current = captureMainLibrary(window);
     const cursor = currentMainItemCursorRef(window);
     if (!cursor) {
       this.show(window, { kind: 'message', text: 'VISUAL · unavailable' }, false);
@@ -183,8 +186,9 @@ export class MainItemSelect {
       return 'unavailable';
     }
 
-    if (!this.#isCurrent()) return 'unavailable';
+    if (!this.#isCurrent() || !current()) return 'unavailable';
     this.#visual.set(window, {
+      current,
       anchor: cursor,
       head: cursor,
       range,
@@ -248,8 +252,14 @@ export class MainItemSelect {
       return;
     }
     // Selecting a native row can synchronously retire the module or replace this range.
-    if (!this.#isCurrent() || this.#visual.get(window) !== state) return;
-    this.#visual.set(window, { anchor, head, range, revision: ++this.#nextVisualRevision });
+    if (!this.#isCurrent() || this.#visual.get(window) !== state || !state.current()) return;
+    this.#visual.set(window, {
+      current: state.current,
+      anchor,
+      head,
+      range,
+      revision: ++this.#nextVisualRevision,
+    });
     this.#refreshDecorations();
     this.showMode(window, range.count, selection);
   }
@@ -275,7 +285,7 @@ export class MainItemSelect {
 
   leave(window: MainWindow, selection: SelectionStore): void {
     const state = this.#visual.get(window);
-    const headRow = state ? mainItemRowForRef(window, state.head) : undefined;
+    const headRow = state?.current() ? mainItemRowForRef(window, state.head) : undefined;
     if (headRow !== undefined) selectMainItemCursorAnchor(window, headRow);
     if (!this.#isCurrent() || this.#visual.get(window) !== state) return;
     this.#visual.delete(window);
