@@ -9,6 +9,7 @@ import {
   migrateBindingOverrides,
   parseBindingKey,
   parseBindingOverrides,
+  preparePortableBindingOverrides,
   resolveBindings,
 } from '../../src/input/bindings';
 import {
@@ -214,6 +215,73 @@ describe('binding parsing and overrides', () => {
     expect(parseBindingKey('reader:j')).toBeNull();
     expect(parseBindingKey('reader-normal:')).toBeNull();
   });
+
+  it('round-trips notation aliases, literal delimiters and Unicode without changing the key path', () => {
+    const chords = [
+      ['<M-c-C-s-a>', '<C-M-A>', ['ctrl+alt+A']],
+      ['<C->>>', '<C->>>', ['ctrl+>', '>']],
+      ['<M-<>', '<M-lt>', ['alt+<']],
+      ['<C-+>', '<C-+>', ['ctrl++']],
+      ['<s-SPAce>', '<S-Space>', ['shift+ ']],
+      ['<cr><Return>', '<Enter><Return>', ['enter', 'return']],
+      ['<s-f24>🟢', '<S-F24>🟢', ['shift+f24', '🟢']],
+      ['<c-🟢>', '<C-🟢>', ['ctrl+🟢']],
+    ] as const;
+    for (const [authored, saved, tokens] of chords) {
+      const expected = { key: `reader-normal:${saved}`, sequence: saved, tokens };
+      expect(parseBindingKey(`normal:${authored}`)).toMatchObject(expected);
+      expect(parseBindingKey(`reader-normal:${saved}`)).toMatchObject(expected);
+    }
+
+    for (const invalid of [
+      '<C->',
+      '<C-<x>',
+      `<invalid${'>'.repeat(2048)}`,
+      '<F25>',
+      '<S-7>',
+      '<constructor>',
+    ]) {
+      expect(parseBindingKey(`reader-normal:${invalid}`)).toBeNull();
+    }
+  });
+
+  it('distinguishes legacy named keys from literal words without reinterpreting retired key names', () => {
+    const raw = JSON.stringify({
+      'normal:custom-tab': 'scrollDown',
+      'normal:<broken>🟢': 'scrollUp',
+      'normal:Ctrl+F24a': 'nextPage',
+      'normal:Ctrl+F25a': 'prevPage',
+      'normal:Ctrl+MeDiApLaYpAuSeG': 'nextTab',
+    });
+    const expected = {
+      'reader-normal:custom-tab': 'scrollDown',
+      'reader-normal:<lt>broken>🟢': 'scrollUp',
+      'reader-normal:<C-F24>a': 'nextPage',
+      'reader-normal:<C-F2>5a': 'prevPage',
+    };
+    expect(parseBindingOverrides(migrateBindingOverrides(12, raw))).toEqual(expected);
+    expect(preparePortableBindingOverrides(12, raw)).toBeNull();
+  });
+
+  it('rejects ambiguous portable aliases but locally uses the last admissible override', () => {
+    for (const [first, last] of [
+      ['normal:<CR>', 'reader-normal:<Enter>'],
+      ['main:<c-m-d>', 'main-normal:<M-C-C-d>'],
+      ['visual:<S-h>', 'reader-select:H'],
+    ] as const) {
+      for (const keys of [
+        [first, last],
+        [last, first],
+      ] as const) {
+        const raw = JSON.stringify({ [keys[0]]: 'scrollDown', [keys[1]]: null });
+        const canonical = parseBindingKey(first)!.key;
+        expect(parseBindingOverrides(raw)).toEqual({ [canonical]: null });
+        expect(lookup(raw)[canonical]).toBeUndefined();
+        expect(preparePortableBindingOverrides(23, raw)).toBeNull();
+      }
+    }
+  });
+
   it('accepts action and null overrides while rejecting invalid payload entries', () => {
     expect(
       parseBindingOverrides(

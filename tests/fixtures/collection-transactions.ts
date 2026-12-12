@@ -29,8 +29,10 @@ export interface CollectionTransactionTestDB {
   >;
 }
 
-/** Native 10.0.6 lifecycle, including retained failed commit queues and overlapping drains. */
-export function createCollectionTransactionDB(): CollectionTransactionTestDB {
+/** Native lifecycle, including retained failed commit queues and overlapping drains. */
+export function createCollectionTransactionDB(
+  faults: { beforeCommit?: () => void; savepoint?: () => () => void } = {},
+): CollectionTransactionTestDB {
   let serial = 0;
   let transactionFinished: Promise<void> = Promise.resolve();
   const db: CollectionTransactionTestDB = {
@@ -54,9 +56,13 @@ export function createCollectionTransactionDB(): CollectionTransactionTestDB {
         transactionFinished = finished.promise;
         const id = `native-test-${++serial}`;
         db._transactionID = id;
+        const restore = faults.savepoint?.();
+        let committed = false;
         try {
           const result = await callback();
+          faults.beforeCommit?.();
           db._commitCount++;
+          committed = true;
           db._transactionID = null;
           if (options.onCommit) db._callbacks.current.commit.push(options.onCommit);
           db._callbacks.current.rollback = [];
@@ -64,6 +70,7 @@ export function createCollectionTransactionDB(): CollectionTransactionTestDB {
           while ((commit = db._callbacks.current.commit.shift())) await Promise.resolve(commit(id));
           return result;
         } catch (error) {
+          if (!committed) restore?.();
           db._transactionID = null;
           if (options.onRollback) db._callbacks.current.rollback.push(options.onRollback);
           let rollback;

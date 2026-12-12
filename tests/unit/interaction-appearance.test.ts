@@ -10,19 +10,14 @@ import {
   INTERACTION_MARKER_WIDTH_PREFERENCE_KEY as WIDTH,
   INTERACTION_STATUS_STYLE_PREFERENCE_KEY as STYLE,
   InteractionAppearanceManager,
-  deleteCustomInteractionTheme,
-  findCustomInteractionTheme,
   generateCustomInteractionThemeId,
-  interactionColorPresetFromPreferences,
   interactionMarkerWidthFromPreferences,
   interactionStatusColors,
-  listCustomInteractionThemes,
-  normalizeInteractionColorPreset,
   parseCustomInteractionThemes,
   resolveInteractionAppearance,
+  resolveInteractionTheme,
   seedCustomInteractionTheme,
   serializeCustomInteractionThemes,
-  upsertCustomInteractionTheme,
   type CustomInteractionTheme,
   type InteractionAppearanceThemeSource,
   type InteractionPalette8,
@@ -143,7 +138,7 @@ describe('interaction theme v2 contract', () => {
       }
     }
     expect(DEFAULT_INTERACTION_COLOR_PRESET).toBe('zotero');
-    expect(interactionColorPresetFromPreferences(new Preferences())).toBe('zotero');
+    expect(resolveInteractionAppearance(new Preferences(), 'light').colorPreset).toBe('zotero');
     expect(INTERACTION_SEMANTIC_SLOTS).toEqual({
       selection: 'yellow',
       visual: 'green',
@@ -162,13 +157,12 @@ describe('interaction theme v2 contract', () => {
     ] as const) {
       const preferences = new Preferences({ [PRESET]: old });
       const write = vi.spyOn(preferences, 'set');
-      expect(normalizeInteractionColorPreset(old)).toBe(current);
-      expect(interactionColorPresetFromPreferences(preferences)).toBe(current);
+      expect(resolveInteractionTheme(old, () => []).id).toBe(current);
       expect(resolveInteractionAppearance(preferences, 'dark').colorPreset).toBe(current);
       expect(preferences.get(PRESET, '')).toBe(old);
       expect(write).not.toHaveBeenCalled();
     }
-    expect(normalizeInteractionColorPreset('unknown')).toBe('zotero');
+    expect(resolveInteractionTheme('unknown', () => []).id).toBe('zotero');
   });
 
   it('reads and serializes v2, canonicalizes hex and rejects invalid or reserved records', () => {
@@ -178,12 +172,12 @@ describe('interaction theme v2 contract', () => {
     );
     expect(parsed.themes[0]?.light.yellow).toBe('#ABCDEF');
     expect(JSON.parse(serializeCustomInteractionThemes(parsed))).toEqual(parsed);
-    expect(findCustomInteractionTheme(parsed, lowercase.id)?.name).toBe('Study');
-    expect(listCustomInteractionThemes(parsed)).toHaveLength(1);
-    const renamed = upsertCustomInteractionTheme(parsed, custom({ name: 'Renamed' }));
-    expect(renamed.themes[0]?.name).toBe('Renamed');
-    expect(parsed.themes[0]?.name).toBe('Study');
-    expect(deleteCustomInteractionTheme(renamed, lowercase.id).themes).toEqual([]);
+    const updated = serializeCustomInteractionThemes({
+      ...parsed,
+      themes: [{ ...parsed.themes[0]!, name: 'Renamed' }],
+    });
+    expect(parseCustomInteractionThemes(updated).themes[0]?.name).toBe('Renamed');
+    expect(parsed.themes).toEqual([custom({ light: { ...LIGHT, yellow: '#ABCDEF' } })]);
     for (const id of [
       ...INTERACTION_THEME_CATALOG.map((entry) => entry.id),
       'primer-neutral',
@@ -193,7 +187,9 @@ describe('interaction theme v2 contract', () => {
       expect(parseCustomInteractionThemes({ version: 2, themes: [custom({ id })] }).themes).toEqual(
         [],
       );
-      expect(() => upsertCustomInteractionTheme(parsed, custom({ id }))).toThrow();
+      expect(() =>
+        serializeCustomInteractionThemes({ version: 2, themes: [custom({ id })] }),
+      ).toThrow();
     }
     expect(
       parseCustomInteractionThemes({ version: 2, themes: [custom({ id: 'toString' })] }).themes[0]
@@ -273,6 +269,16 @@ describe('interaction theme v2 contract', () => {
     expect(
       parseCustomInteractionThemes({ version: 1, themes: [{ ...old, markerWidth: 5 }] }).themes,
     ).toEqual([]);
+    for (const invalid of [
+      { ...old, markerWidth: '1' },
+      { ...old, statusStyle: 'constructor' },
+      { ...old, dark: { ...old.dark, statusBorder: 'ignored but required' } },
+      { ...old, light: { ...old.light, statusForeground: null } },
+      { ...old, version: 2 },
+      { ...old, name: '\tStudy' },
+    ]) {
+      expect(parseCustomInteractionThemes({ version: 1, themes: [invalid] }).themes).toEqual([]);
+    }
   });
 
   it('fails safe on malformed containers and skips invalid records', () => {
@@ -380,7 +386,7 @@ describe('interaction theme v2 contract', () => {
     const saved = JSON.parse(
       serializeCustomInteractionThemes({
         version: 2,
-        themes: [seedCustomInteractionTheme(new Preferences(), entry.id, 'custom:copy', 'Copy')],
+        themes: [seedCustomInteractionTheme(entry, 'custom:copy', 'Copy')],
       }),
     );
     expect(Object.keys(saved.themes[0].light)).toEqual(SLOTS);
@@ -417,13 +423,10 @@ describe('interaction theme v2 contract', () => {
   });
 
   it('copies all eight slots in both modes from built-in, custom, aliases or fallback', () => {
-    const preferences = new Preferences({
-      [CUSTOM]: serializeCustomInteractionThemes({ version: 2, themes: [custom()] }),
-      [WEIGHT]: 'strong',
-      [STYLE]: 'tinted',
-    });
-    for (const source of [...INTERACTION_THEME_CATALOG, custom()]) {
-      const seeded = seedCustomInteractionTheme(preferences, source.id, 'custom:copy', 'Copy');
+    const stored = [custom()];
+    const lookup = (id: string) => resolveInteractionTheme(id, () => stored);
+    for (const source of [...INTERACTION_THEME_CATALOG, ...stored]) {
+      const seeded = seedCustomInteractionTheme(lookup(source.id), 'custom:copy', 'Copy');
       expect(seeded).toEqual({
         id: 'custom:copy',
         name: 'Copy',
@@ -434,10 +437,10 @@ describe('interaction theme v2 contract', () => {
       expect(seeded.light).not.toBe(source.light);
       expect(seeded.dark).not.toBe(source.dark);
     }
-    expect(
-      seedCustomInteractionTheme(preferences, 'yazi-like', 'custom:copy', 'Copy').light,
-    ).toEqual(INTERACTION_THEME_CATALOG[1]!.light);
-    expect(seedCustomInteractionTheme(preferences, 'missing', 'custom:copy', 'Copy').dark).toEqual(
+    expect(seedCustomInteractionTheme(lookup('yazi-like'), 'custom:copy', 'Copy').light).toEqual(
+      INTERACTION_THEME_CATALOG[1]!.light,
+    );
+    expect(seedCustomInteractionTheme(lookup('missing'), 'custom:copy', 'Copy').dark).toEqual(
       INTERACTION_THEME_CATALOG[0]!.dark,
     );
     for (const id of [
@@ -488,5 +491,52 @@ describe('interaction theme v2 contract', () => {
     other.dispose();
     expect(preferences.listenerCount()).toBe(0);
     expect(mode.listeners.size).toBe(0);
+  });
+
+  it('uses Zotero for unknown prototype names but still resolves legitimate custom IDs', () => {
+    for (const id of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      const preferences = new Preferences({ [PRESET]: id });
+      expect(resolveInteractionAppearance(preferences, 'dark').colorPreset).toBe('zotero');
+      if (id === '__proto__') continue;
+      preferences.set(
+        CUSTOM,
+        serializeCustomInteractionThemes({ version: 2, themes: [custom({ id })] }),
+      );
+      const appearance = resolveInteractionAppearance(preferences, 'dark');
+      expect(appearance.colorPreset).toBe(id);
+      expect(appearance.colors.selectionMarker).toBe(DARK.yellow);
+    }
+  });
+
+  it('keeps v2 import identity and both palette boundaries exact', () => {
+    const valid = custom({ id: `a${'b'.repeat(127)}`, name: ` ${'名'.repeat(100)} ` });
+    const invalid = [
+      custom({ id: `${valid.id}b` }),
+      custom({ name: '名'.repeat(101) }),
+      custom({ name: ' \n ' }),
+      custom({ name: 'Name\u007F' }),
+      ...SLOTS.map((key) => custom({ light: { ...LIGHT, [key]: '#12345678' } })),
+      ...SLOTS.map((key) => custom({ dark: { ...DARK, [key]: '#123' } })),
+    ];
+    expect(
+      parseCustomInteractionThemes({ version: 2, themes: [...invalid, valid] }).themes,
+    ).toEqual([{ ...valid, name: valid.name.trim() }]);
+    for (const theme of invalid) {
+      expect(() => serializeCustomInteractionThemes({ version: 2, themes: [theme] })).toThrow();
+    }
+  });
+
+  it('does not deliver an obsolete appearance after a subscriber changes preferences', () => {
+    const preferences = new Preferences();
+    const manager = new InteractionAppearanceManager(preferences, new ThemeSource());
+    manager.observe(({ marker }) => {
+      if (marker.width === 1) preferences.set(WIDTH, 4);
+    });
+    const painted: number[] = [];
+    manager.observe(({ marker }) => painted.push(marker.width));
+    preferences.set(WIDTH, 1);
+    expect(manager.appearance.marker.width).toBe(4);
+    expect(painted).toEqual([4]);
+    manager.dispose();
   });
 });

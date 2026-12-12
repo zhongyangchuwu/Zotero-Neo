@@ -32,20 +32,38 @@ export const EXTENSIONS_REACT_CSS = `
 
 function InlineExtensionAction({
   inline,
-  chinese,
+  text,
   dispatch,
 }: {
   inline: NonNullable<ExtensionsReactModel['inline']>;
-  chinese: boolean;
+  text: (english: string, localized: string) => string;
   dispatch: (command: ExtensionsReactCommand) => void;
 }) {
+  const installing = inline.kind === 'install';
+  const source = inline.kind === 'source';
+  const submit = inline.kind !== 'choose' && (
+    <button
+      type="button"
+      data-neo-ui-part={
+        source ? 'install-lookup' : installing ? 'install-confirm' : 'uninstall-confirm'
+      }
+      disabled={source && inline.resolving}
+      onClick={() => dispatch({ type: 'inline-submit' })}
+    >
+      {source
+        ? text('Continue', '继续')
+        : installing
+          ? text('Install', '安装')
+          : text('Uninstall', '卸载')}
+    </button>
+  );
   const back = (
     <button
       type="button"
       data-neo-ui-part="inline-back"
       onClick={() => dispatch({ type: 'inline-dismiss' })}
     >
-      {chinese ? '返回' : 'Back'}
+      {text('Back', '返回')}
     </button>
   );
 
@@ -53,37 +71,29 @@ function InlineExtensionAction({
     <section
       className="neo-extensions-inline"
       data-neo-ui-part="inline"
-      aria-label={chinese ? '扩展操作' : 'Extension action'}
+      aria-label={text('Extension action', '扩展操作')}
     >
-      {inline.kind === 'source' ? (
+      {source ? (
         <>
           <div className="neo-extensions-inline-line">
             <input
               className="neo-extensions-input"
               data-neo-ui-part="install-input"
               type="text"
-              aria-label={chinese ? '扩展安装来源' : 'Extension install source'}
-              placeholder={
-                chinese
-                  ? 'GitHub owner/repo、发布页或 HTTPS XPI 链接'
-                  : 'GitHub owner/repo, release page, or HTTPS XPI URL'
-              }
+              aria-label={text('Extension install source', '扩展安装来源')}
+              placeholder={text(
+                'GitHub owner/repo, release page, or HTTPS XPI URL',
+                'GitHub owner/repo、发布页或 HTTPS XPI 链接',
+              )}
               autoComplete="off"
               spellCheck={false}
               readOnly={inline.resolving}
             />
-            <button
-              type="button"
-              data-neo-ui-part="install-lookup"
-              disabled={inline.resolving}
-              onClick={() => dispatch({ type: 'inline-submit' })}
-            >
-              {chinese ? '继续' : 'Continue'}
-            </button>
+            {submit}
             {back}
           </div>
           <div className="neo-extensions-inline-line">
-            <span>{chinese ? '精选扩展：' : 'Curated:'}</span>
+            <span>{text('Curated:', '精选扩展：')}</span>
             {inline.curated.map(({ label, description }, index) => (
               <button
                 key={label}
@@ -102,7 +112,7 @@ function InlineExtensionAction({
         </>
       ) : inline.kind === 'choose' ? (
         <>
-          <strong>{chinese ? '选择一个 XPI 安装文件' : 'Choose an XPI file'}</strong>
+          <strong>{text('Choose an XPI file', '选择一个 XPI 安装文件')}</strong>
           <div className="neo-extensions-candidates" data-neo-ui-part="install-candidates">
             {inline.candidates.map(({ name, version }, index) => (
               <button
@@ -124,42 +134,27 @@ function InlineExtensionAction({
       ) : (
         <>
           <strong>
-            {inline.kind === 'install'
-              ? chinese
-                ? '确认安装：'
-                : 'Confirm install: '
-              : chinese
-                ? '确认卸载：'
-                : 'Confirm uninstall: '}
+            {installing
+              ? text('Confirm install: ', '确认安装：')
+              : text('Confirm uninstall: ', '确认卸载：')}
             {inline.name}
             {inline.version ? ` · ${inline.version}` : ''}
           </strong>
-          {inline.kind === 'install' && (
+          {installing && (
             <>
               <div className="neo-extensions-inline-file" data-neo-ui-part="install-url">
                 {inline.url}
               </div>
               <div>
-                {chinese
-                  ? '扩展可以访问 Zotero 数据和你的计算机。请只安装你信任的扩展。'
-                  : 'Extensions can access your Zotero data and computer. Install only extensions you trust.'}
+                {text(
+                  'Extensions can access your Zotero data and computer. Install only extensions you trust.',
+                  '扩展可以访问 Zotero 数据和你的计算机。请只安装你信任的扩展。',
+                )}
               </div>
             </>
           )}
           <div className="neo-extensions-actions">
-            <button
-              type="button"
-              data-neo-ui-part={inline.kind === 'install' ? 'install-confirm' : 'uninstall-confirm'}
-              onClick={() => dispatch({ type: 'inline-submit' })}
-            >
-              {inline.kind === 'install'
-                ? chinese
-                  ? '安装'
-                  : 'Install'
-                : chinese
-                  ? '卸载'
-                  : 'Uninstall'}
-            </button>
+            {submit}
             {back}
           </div>
         </>
@@ -167,6 +162,13 @@ function InlineExtensionAction({
     </section>
   );
 }
+
+const PANEL_BUTTONS = {
+  pluginsInstall: ['canInstall', 'Install extension', '安装扩展'],
+  pluginsUpdateAll: ['canUpdateAll', 'Update all', '全部更新'],
+  pluginsUpdate: ['canUpdate', 'Update', '更新'],
+  pluginsUninstall: ['canUninstall', 'Uninstall', '卸载'],
+} as const;
 
 function ExtensionsView({
   model,
@@ -177,6 +179,21 @@ function ExtensionsView({
 }) {
   const plugin = model.plugins[model.selected];
   const { chinese } = model;
+  const text = (english: string, localized: string) => (chinese ? localized : english);
+  const filterLabel = text('Filter installed plugins', '筛选已安装的扩展');
+  const actionButton = (action: keyof typeof PANEL_BUTTONS) => {
+    const [allowed, english, localized] = PANEL_BUTTONS[action];
+    return (
+      <button
+        type="button"
+        data-neo-ui-part={action}
+        disabled={!model[allowed]}
+        onClick={() => dispatch({ type: 'action', action })}
+      >
+        {text(english, localized)}
+      </button>
+    );
+  };
   const links = plugin
     ? [
         { label: 'Homepage', url: plugin.homepageURL, kind: 'homepage' as const },
@@ -192,7 +209,7 @@ function ExtensionsView({
   return (
     <section className="neo-extensions-panel">
       <header className="neo-extensions-header">
-        <strong>{chinese ? '扩展管理器' : 'Plugin Manager'}</strong>
+        <strong>{text('Plugin Manager', '扩展管理器')}</strong>
         <span className="neo-extensions-count" data-neo-ui-part="count">
           {model.count}
         </span>
@@ -200,39 +217,26 @@ function ExtensionsView({
           className="neo-extensions-input"
           data-neo-ui-part="input"
           type="text"
-          placeholder={chinese ? '筛选已安装的扩展' : 'Filter installed plugins'}
-          aria-label={chinese ? '筛选已安装的扩展' : 'Filter installed plugins'}
+          placeholder={filterLabel}
+          aria-label={filterLabel}
           readOnly={model.inline !== null}
           autoComplete="off"
           spellCheck={false}
           defaultValue={model.query}
         />
-        <button
-          type="button"
-          data-neo-ui-part="pluginsInstall"
-          disabled={!model.canInstall}
-          onClick={() => dispatch({ type: 'action', action: 'pluginsInstall' })}
-        >
-          {chinese ? '安装扩展' : 'Install extension'}
-        </button>
-        <button
-          type="button"
-          data-neo-ui-part="pluginsUpdateAll"
-          disabled={!model.canUpdateAll}
-          onClick={() => dispatch({ type: 'action', action: 'pluginsUpdateAll' })}
-        >
-          {chinese ? '全部更新' : 'Update all'}
-        </button>
+        {actionButton('pluginsInstall')}
+        {actionButton('pluginsUpdateAll')}
       </header>
       {model.needsRestart && (
         <div className="neo-extensions-restart" role="status" data-neo-ui-part="restart">
-          {chinese
-            ? '需要重启 Zotero 才能完成扩展更改。'
-            : 'Restart required to finish extension changes.'}
+          {text(
+            'Restart required to finish extension changes.',
+            '需要重启 Zotero 才能完成扩展更改。',
+          )}
         </div>
       )}
       {model.inline && (
-        <InlineExtensionAction inline={model.inline} chinese={chinese} dispatch={dispatch} />
+        <InlineExtensionAction inline={model.inline} text={text} dispatch={dispatch} />
       )}
       {(model.notice || model.canStop || model.report.length > 0) && (
         <div className="neo-extensions-status" data-neo-ui-part="operation">
@@ -244,13 +248,13 @@ function ExtensionsView({
                 data-neo-ui-part="operation-stop"
                 onClick={() => dispatch({ type: 'stop' })}
               >
-                {chinese ? '停止' : 'Stop'}
+                {text('Stop', '停止')}
               </button>
             )}
           </div>
           {model.report.length > 0 && (
             <details data-neo-ui-part="operation-details">
-              <summary>{chinese ? '更新详情' : 'Update details'}</summary>
+              <summary>{text('Update details', '更新详情')}</summary>
               <ul
                 className="neo-extensions-report"
                 data-neo-ui-part="operation-report"
@@ -303,15 +307,9 @@ function ExtensionsView({
         <div className="neo-extensions-details" data-neo-ui-part="details" tabIndex={-1}>
           {!plugin ? (
             model.loading ? (
-              chinese ? (
-                '正在加载扩展详情…'
-              ) : (
-                'Loading plugin details…'
-              )
-            ) : chinese ? (
-              '未选择扩展。'
+              text('Loading plugin details…', '正在加载扩展详情…')
             ) : (
-              'No plugin selected.'
+              text('No plugin selected.', '未选择扩展。')
             )
           ) : (
             <>
@@ -328,27 +326,17 @@ function ExtensionsView({
                   border: `1px solid ${plugin.enabled ? THEME_VARS.success : THEME_VARS.border}`,
                 }}
               >
-                {plugin.enabled
-                  ? chinese
-                    ? '已启用'
-                    : 'Enabled'
-                  : chinese
-                    ? '已停用'
-                    : 'Disabled'}
+                {plugin.enabled ? text('Enabled', '已启用') : text('Disabled', '已停用')}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr', gap: '8px 14px' }}>
                 {[
-                  [chinese ? '版本' : 'Version', plugin.version || (chinese ? '未知' : 'Unknown')],
-                  [chinese ? '扩展 ID' : 'Plugin ID', plugin.id],
+                  [text('Version', '版本'), plugin.version || text('Unknown', '未知')],
+                  [text('Plugin ID', '扩展 ID'), plugin.id],
                   [
-                    chinese ? '设置' : 'Settings',
+                    text('Settings', '设置'),
                     plugin.preferencePaneID
-                      ? chinese
-                        ? '可用'
-                        : 'Available'
-                      : chinese
-                        ? '未注册'
-                        : 'Not registered',
+                      ? text('Available', '可用')
+                      : text('Not registered', '未注册'),
                   ],
                 ].map(([label, value]) => (
                   <React.Fragment key={label}>
@@ -368,7 +356,7 @@ function ExtensionsView({
                 }}
               >
                 {plugin.description ||
-                  (chinese ? '此扩展未提供说明。' : 'No description provided by the plugin.')}
+                  text('No description provided by the plugin.', '此扩展未提供说明。')}
               </div>
               {links.length > 0 && (
                 <div className="neo-extensions-links">
@@ -385,22 +373,8 @@ function ExtensionsView({
                 </div>
               )}
               <div className="neo-extensions-actions">
-                <button
-                  type="button"
-                  data-neo-ui-part="pluginsUpdate"
-                  disabled={!model.canUpdate}
-                  onClick={() => dispatch({ type: 'action', action: 'pluginsUpdate' })}
-                >
-                  {chinese ? '更新' : 'Update'}
-                </button>
-                <button
-                  type="button"
-                  data-neo-ui-part="pluginsUninstall"
-                  disabled={!model.canUninstall}
-                  onClick={() => dispatch({ type: 'action', action: 'pluginsUninstall' })}
-                >
-                  {chinese ? '卸载' : 'Uninstall'}
-                </button>
+                {actionButton('pluginsUpdate')}
+                {actionButton('pluginsUninstall')}
               </div>
               <div
                 style={{

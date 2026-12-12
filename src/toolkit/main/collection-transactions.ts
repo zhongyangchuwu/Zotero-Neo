@@ -9,92 +9,75 @@ type NativeCollectionDB = {
   _commitCount: number;
   addCurrentCallback: CallbackRegistrar;
   executeTransaction<T>(
-    callback: () => Promise<T>,
-    options: {
-      onCommit: TransactionCallback;
-      onRollback: TransactionCallback;
-    },
+    body: () => Promise<T>,
+    options: { onCommit: TransactionCallback; onRollback: TransactionCallback },
   ): Promise<T>;
 };
 
-type DispatchOutcome =
-  | { readonly failed: false }
-  | { readonly failed: true; readonly error: unknown };
-
-/** Keep synchronous native callbacks synchronous, awaiting only actual thenables. */
-function drainCallbacks(
-  callbacks: readonly TransactionCallback[],
-  transactionID: string,
-): void | Promise<void> {
-  let index = 0;
-  function advance(): void | Promise<void> {
-    while (index < callbacks.length) {
-      const callback = callbacks[index++]!;
-      const result = callback(transactionID) as PromiseLike<unknown> | null | undefined;
-      if (result && typeof result.then === 'function') return Promise.resolve(result).then(advance);
-    }
-  }
-  return advance();
+type Recovery = (error: unknown) => void | Promise<void>;
+export interface CollectionMutation {
+  assertActive(): void;
+  save(
+    object: Zotero.Item | Zotero.Collection,
+    validate: (stage: 'before' | 'saved') => void,
+    options?: Zotero.DataObject.SaveOptions,
+  ): Promise<void>;
+  restore(callback: Recovery): void;
 }
 
 type CollectionTransactionOptions = {
-  /** Operations owns restoration, which completes before the next Neo mutation. */
-  readonly onRollback?: (error: unknown) => Promise<void>;
-  /** Report post-commit errors without replacing the durable operation receipt. */
+  readonly onRollback?: Recovery;
+  readonly onRecoveryError?: (error: unknown) => void;
   readonly reportCommittedError?: boolean;
+  /** Accept a durable write even if one of its own native cache callbacks failed. */
+  readonly onCommittedError?: (error: unknown) => void;
 };
 
 let mutationFinished: Promise<void> = Promise.resolve();
-const transactionLogger = new ZoteroLogger();
+const logger = new ZoteroLogger();
 
-/** Serialize the complete mutation, callback dispatch, and operation recovery. */
-export async function executeCollectionTransaction<T>(
-  callback: () => Promise<T>,
+/** Serialize SQL, owned native callback dispatch, and cache recovery. */
+export function executeCollectionTransaction<T>(
+  body: (mutation: CollectionMutation) => Promise<T>,
   options: CollectionTransactionOptions = {},
 ): Promise<T> {
-  const previous = mutationFinished;
-  const finished = Promise.withResolvers<void>();
-  mutationFinished = finished.promise;
-  await previous;
-  try {
-    return await executeOwnedTransaction(callback, options);
-  } finally {
-    finished.resolve();
-  }
+  const result = mutationFinished.then(() => executeOwnedTransaction(body, options));
+  mutationFinished = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
 }
 
-/**
- * Native 10.0.6 increments this counter immediately after SQL COMMIT, while its
- * transaction ID is still installed, before any shared commit callback runs.
- * Observe that exact write, not a later global-count comparison. A retained
- * foreign accessor delegates normally after this scoped observer is retired.
- */
-function observeSQLCommit(db: NativeCollectionDB, committed: () => void): () => void {
-  const ownDescriptor = Object.getOwnPropertyDescriptor(db, '_commitCount');
-  let descriptor = ownDescriptor;
-  let prototype = Object.getPrototypeOf(db) as object | null;
-  while (!descriptor && prototype) {
-    descriptor = Object.getOwnPropertyDescriptor(prototype, '_commitCount');
-    prototype = Object.getPrototypeOf(prototype) as object | null;
+/** This write follows SQL COMMIT and precedes release of the native transaction ID. */
+function observeSQLCommit(db: NativeCollectionDB, committed: () => void): () => boolean {
+  const own = Object.getOwnPropertyDescriptor(db, '_commitCount');
+  let descriptor = own;
+  for (let proto = Object.getPrototypeOf(db) as object | null; !descriptor && proto; ) {
+    descriptor = Object.getOwnPropertyDescriptor(proto, '_commitCount');
+    proto = Object.getPrototypeOf(proto) as object | null;
   }
   let value = db._commitCount;
   if (
-    typeof value !== 'number' ||
-    (ownDescriptor && !ownDescriptor.configurable) ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value === Number.MAX_SAFE_INTEGER ||
+    (own && !own.configurable) ||
     (descriptor && ('value' in descriptor ? !descriptor.writable : !descriptor.set))
   )
     throw new Error('Native collection transaction SQL outcome observation is unavailable');
+
   let active = true;
   let written = false;
   const get = function (this: unknown): number {
     return descriptor?.get ? (descriptor.get.call(this) as number) : value;
   };
   const set = function (this: unknown, next: number): void {
-    const previous = get.call(this);
+    if (active && this === db && Number.isSafeInteger(next) && next === get.call(this) + 1)
+      committed();
     if (descriptor?.set) descriptor.set.call(this, next);
     else value = next;
     written = true;
-    if (active && this === db && next === previous + 1) committed();
   };
   Object.defineProperty(db, '_commitCount', {
     configurable: true,
@@ -105,167 +88,214 @@ function observeSQLCommit(db: NativeCollectionDB, committed: () => void): () => 
   return () => {
     active = false;
     const current = Object.getOwnPropertyDescriptor(db, '_commitCount');
-    if (current?.get !== get || current.set !== set) return;
-    if (ownDescriptor) {
-      Object.defineProperty(
-        db,
-        '_commitCount',
-        'value' in ownDescriptor ? { ...ownDescriptor, value } : ownDescriptor,
-      );
-    } else if (written && (!descriptor || 'value' in descriptor)) {
+    if (current?.get !== get || current.set !== set) return false;
+    if (own) Object.defineProperty(db, '_commitCount', 'value' in own ? { ...own, value } : own);
+    else if (written && !descriptor?.set)
       Object.defineProperty(db, '_commitCount', {
         configurable: true,
         enumerable: true,
         writable: true,
         value,
       });
-    } else Reflect.deleteProperty(db, '_commitCount');
+    else Reflect.deleteProperty(db, '_commitCount');
+    return true;
   };
 }
 
-/** Capture owned registrations without editing native shared callback queues. */
+/** Keep synchronous native callbacks in order without yielding between them. */
+function drain(callbacks: readonly TransactionCallback[], owner: string): void | Promise<void> {
+  let index = 0;
+  function advance(): void | Promise<void> {
+    while (index < callbacks.length) {
+      const callback = callbacks[index++]!;
+      const result = callback(owner) as PromiseLike<unknown> | null | undefined;
+      if (result && typeof result.then === 'function') return Promise.resolve(result).then(advance);
+    }
+  }
+  return advance();
+}
+
 async function executeOwnedTransaction<T>(
-  callback: () => Promise<T>,
+  body: (mutation: CollectionMutation) => Promise<T>,
   options: CollectionTransactionOptions,
 ): Promise<T> {
   const db = Zotero.DB as unknown as NativeCollectionDB;
-  const commitCallbacks: TransactionCallback[] = [];
-  const rollbackCallbacks: TransactionCallback[] = [];
-  const completions: Promise<DispatchOutcome>[] = [];
-  let ownerID = '';
-  let entered = false;
-  let sqlCommitted = false;
-  let terminal = false;
-  let stopObserving: (() => void) | undefined;
+  const callbacks = { commit: [] as TransactionCallback[], rollback: [] as TransactionCallback[] };
+  type Receipt = { value: T };
+  let owner = '';
+  let phase: 'waiting' | 'body' | 'closed' = 'waiting';
+  let prepared: Receipt | undefined;
+  let committed = false;
+  let stopObserving: (() => boolean) | undefined;
+  let recovery: Recovery[] | undefined;
+  let dispatched = false;
+  let tail: Promise<void> | undefined;
+  let callbackFailure: { error: unknown } | undefined;
 
-  function dispatch(callbacks: readonly TransactionCallback[]): void | Promise<void> {
-    if (terminal) return;
-    terminal = true;
-    const completed = Promise.withResolvers<DispatchOutcome>();
-    completions.push(completed.promise);
-    function complete(outcome: DispatchOutcome): void {
-      commitCallbacks.length = 0;
-      rollbackCallbacks.length = 0;
-      completed.resolve(outcome);
-    }
+  function dispatchCommit(): void | Promise<void> {
+    if (!committed || dispatched) return;
+    dispatched = true;
     try {
-      const pending = drainCallbacks(callbacks, ownerID);
-      if (pending)
-        return pending.then(
-          () => {
-            complete({ failed: false });
-          },
-          (error: unknown) => {
-            complete({ failed: true, error });
-            throw error;
-          },
-        );
-      complete({ failed: false });
+      tail = drain(callbacks.commit, owner) || undefined;
+      // A different native drainer can receive this promise, or ignore it.
+      void tail?.catch((error: unknown) => {
+        callbackFailure = { error };
+      });
+      return tail;
     } catch (error) {
-      complete({ failed: true, error });
+      callbackFailure = { error };
       throw error;
     }
   }
 
-  // Native also calls onRollback after shared post-commit callbacks fail. Do
-  // not replace that original error if our terminal cleanup fails as well.
-  function settleAfterFailure(): void | Promise<void> {
-    try {
-      const pending = dispatch(sqlCommitted ? commitCallbacks : rollbackCallbacks);
-      return pending?.catch(() => undefined);
-    } catch {
-      // The recorded dispatch outcome is awaited below.
-    }
+  function assertActive(): void {
+    if (phase !== 'body' || owner !== db._transactionID)
+      throw new Error('Native collection transaction is no longer active');
   }
 
-  let result: T | undefined;
-  let nativeFailure: { readonly error: unknown } | undefined;
+  let returned: Receipt | undefined;
+  let failure: { error: unknown } | undefined;
+  let observed = true;
   try {
-    await db.executeTransaction(
-      async () => {
-        const transactionID = db._transactionID;
-        if (typeof transactionID !== 'string' || !transactionID)
-          throw new Error('Native collection transaction identity is unavailable');
-        entered = true;
-        ownerID = transactionID;
-        stopObserving = observeSQLCommit(db, () => {
-          if (db._transactionID === transactionID) sqlCommitted = true;
-        });
-        const previous = db.addCurrentCallback;
-        if (typeof previous !== 'function')
-          throw new Error('Native collection transaction callback registration is unavailable');
-        const descriptor = Object.getOwnPropertyDescriptor(db, 'addCurrentCallback');
-        let active = true;
-        const capture: CallbackRegistrar = function (type, registered) {
-          if (
-            active &&
-            this === db &&
-            db._transactionID === transactionID &&
-            (type === 'commit' || type === 'rollback')
-          ) {
-            (type === 'commit' ? commitCallbacks : rollbackCallbacks).push(registered);
-            return;
-          }
-          return previous.call(this, type, registered);
-        };
-        db.addCurrentCallback = capture;
+    // Native also calls the rollback hook for failures after the actual SQL commit.
+    returned = await db.executeTransaction(enter, {
+      onCommit: dispatchCommit,
+      onRollback: async () => {
+        // This path is already unwinding another error. Keep that cause;
+        // dispatchCommit records our independent cache failure for settlement.
         try {
-          result = await callback();
-          return result;
-        } finally {
-          active = false;
-          // Never overwrite a replacement installed by another native consumer.
-          if (db.addCurrentCallback === capture) {
-            if (descriptor) Object.defineProperty(db, 'addCurrentCallback', descriptor);
-            else Reflect.deleteProperty(db, 'addCurrentCallback');
-          }
-        }
+          await dispatchCommit();
+        } catch {}
       },
-      {
-        onCommit: () => {
-          if (terminal) return;
-          sqlCommitted = true;
-          return dispatch(commitCallbacks);
-        },
-        onRollback: settleAfterFailure,
-      },
-    );
+    });
   } catch (error) {
-    nativeFailure = { error };
+    failure = { error };
   } finally {
-    stopObserving?.();
+    phase = 'closed';
+    observed = stopObserving?.() ?? true;
   }
 
-  // A shared callback may fail before either tail hook is reached. Settle our
-  // callbacks now; the queued hooks become inert on every later native drain.
-  if (entered && !terminal && nativeFailure) await settleAfterFailure();
-  // An older native drainer can still be awaiting an owned asynchronous hook.
-  const outcomes = await Promise.all(completions);
-  const dispatchFailure = outcomes.find((outcome) => outcome.failed);
-  const failure = nativeFailure ?? (dispatchFailure?.failed ? dispatchFailure : undefined);
-  if (failure) {
-    if (sqlCommitted && options.reportCommittedError) {
-      reportDiagnosticError(
-        transactionLogger,
-        'Collection SQL committed; native callback failed',
-        failure.error,
-      );
-      if (!dispatchFailure) return result as T;
-      if (dispatchFailure.failed && dispatchFailure.error !== failure.error)
-        reportDiagnosticError(
-          transactionLogger,
-          'Collection owned commit callback failed',
-          dispatchFailure.error,
-        );
-    }
-    if (!sqlCommitted) await options.onRollback?.(failure.error);
-    throw failure.error;
+  // A replacement observer can hide the increment. A successful native return
+  // of the exact body receipt still attests commit; a rejection cannot attest rollback.
+  if (!observed && !failure && prepared && returned === prepared) committed = true;
+  try {
+    if (committed) await (tail ?? dispatchCommit());
+    else if (observed) await drain(callbacks.rollback, owner);
+  } catch {
+    // Native errors take precedence over owned callback failures.
   }
-  if (!terminal)
-    throw new Error(
-      entered
-        ? 'Native collection transaction outcome was not dispatched'
-        : 'Native collection transaction body was not entered',
-    );
-  return result as T;
+  callbacks.commit.length = callbacks.rollback.length = 0;
+
+  if (committed) {
+    if (!prepared)
+      throw new Error('Native SQL committed without a completed collection mutation', {
+        cause: failure?.error,
+      });
+    const problem = failure ?? callbackFailure;
+    if (problem) {
+      if (!options.reportCommittedError) throw problem.error;
+      reportDiagnosticError(
+        logger,
+        'Collection SQL committed; native callback failed',
+        problem.error,
+      );
+      if (callbackFailure) {
+        if (callbackFailure.error !== problem.error)
+          reportDiagnosticError(
+            logger,
+            'Collection owned commit callback failed',
+            callbackFailure.error,
+          );
+        if (!options.onCommittedError) throw problem.error;
+        options.onCommittedError(problem.error);
+      }
+    }
+    return prepared.value;
+  }
+  if (!observed) {
+    throw new Error('Native collection transaction SQL outcome was lost', {
+      cause: failure?.error,
+    });
+  }
+  const error = failure
+    ? failure.error
+    : new Error(
+        owner
+          ? 'Native collection transaction did not commit'
+          : 'Native collection transaction body was not entered',
+      );
+  if (options.onRollback) (recovery ??= []).push(options.onRollback);
+  if (recovery) {
+    const results = await Promise.allSettled(recovery.map(async (restore) => restore(error)));
+    const errors: unknown[] = [];
+    for (const result of results) {
+      if (result.status !== 'rejected') continue;
+      if (options.onRecoveryError) options.onRecoveryError(result.reason);
+      else errors.push(result.reason);
+    }
+    if (errors.length)
+      throw new AggregateError([error, ...errors], 'Collection rollback state restoration failed', {
+        cause: error,
+      });
+  }
+  throw error;
+
+  async function enter(): Promise<Receipt> {
+    if (phase !== 'waiting')
+      throw new Error('Native collection transaction body was already entered');
+    phase = 'body';
+    const id = db._transactionID;
+    if (typeof id !== 'string' || !id)
+      throw new Error('Native collection transaction identity is unavailable');
+    owner = id;
+    stopObserving = observeSQLCommit(db, () => {
+      if (db._transactionID === owner) committed = true;
+    });
+    const previous = db.addCurrentCallback;
+    if (typeof previous !== 'function')
+      throw new Error('Native collection transaction callback registration is unavailable');
+    const descriptor = Object.getOwnPropertyDescriptor(db, 'addCurrentCallback');
+    const capture: CallbackRegistrar = function (type, registered) {
+      if (
+        phase === 'body' &&
+        this === db &&
+        db._transactionID === owner &&
+        (type === 'commit' || type === 'rollback')
+      ) {
+        if (typeof registered !== 'function')
+          throw new TypeError('Invalid native collection transaction callback');
+        callbacks[type].push(registered);
+        return;
+      }
+      return previous.call(this, type, registered);
+    };
+    try {
+      db.addCurrentCallback = capture;
+      if (db.addCurrentCallback !== capture)
+        throw new Error('Native collection transaction callback registration is unavailable');
+      assertActive();
+      const value = await body({
+        assertActive,
+        async save(object, validate, options) {
+          validate('before');
+          assertActive();
+          if ((await object.save(options)) !== true)
+            throw new Error('Native save did not write a change');
+          validate('saved');
+        },
+        restore(restore) {
+          assertActive();
+          (recovery ??= []).push(restore);
+        },
+      });
+      assertActive();
+      return (prepared = { value });
+    } finally {
+      phase = 'closed';
+      if (db.addCurrentCallback === capture) {
+        if (descriptor) Object.defineProperty(db, 'addCurrentCallback', descriptor);
+        else Reflect.deleteProperty(db, 'addCurrentCallback');
+      }
+    }
+  }
 }

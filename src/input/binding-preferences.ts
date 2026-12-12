@@ -10,7 +10,7 @@ import { encodeBindingOverrides, migrateBindingOverrides, resolveBindings } from
 
 function writeOverrides(preferences: PreferenceWriter, raw: string): void {
   preferences.set(BINDINGS_PREFERENCE_KEY, raw);
-  if (preferences.get(BINDINGS_PREFERENCE_KEY, '\0') !== raw)
+  if (preferences.get(BINDINGS_PREFERENCE_KEY, raw === '\0' ? '' : '\0') !== raw)
     throw new Error('Binding overrides did not persist');
 }
 
@@ -19,13 +19,19 @@ export function migrateBindingPreferences(preferences: PreferenceWriter): void {
   if (version >= BINDING_SCHEMA_VERSION) return;
   const raw = preferences.get(BINDINGS_PREFERENCE_KEY, '');
   const migrated = migrateBindingOverrides(version, raw);
-  if (migrated !== raw) writeOverrides(preferences, migrated);
   try {
+    if (migrated !== raw) {
+      writeOverrides(preferences, migrated);
+      // A preference observer may have published another schema during the payload write.
+      if (preferences.get(BINDING_VERSION_KEY, 0) !== version)
+        throw new Error('Binding schema changed during migration');
+    }
     preferences.set(BINDING_VERSION_KEY, BINDING_SCHEMA_VERSION);
     if (preferences.get(BINDING_VERSION_KEY, 0) !== BINDING_SCHEMA_VERSION)
       throw new Error('Binding schema did not persist');
   } catch (error) {
-    // Legacy parsing is not idempotent: a custom chord can become a named key on replay.
+    // A setter can report failure after storing the payload. Restore only our
+    // still-unpublished pair; replaying a migrated chord as legacy is unsafe.
     if (
       migrated !== raw &&
       preferences.get(BINDING_VERSION_KEY, 0) === version &&

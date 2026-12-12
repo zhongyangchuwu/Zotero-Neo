@@ -512,6 +512,131 @@ describe('ReaderJumpHostAdapter restore', () => {
     expect(reader.focus).not.toHaveBeenCalled();
   });
 
+  it.each(['registered Reader', 'native tab', 'PDF document'] as const)(
+    'does not dispatch into a replaced %s from beforeNavigate',
+    async (replaced) => {
+      const fixture = createFixture();
+      addItem(fixture, 42);
+      const primary = createPdfView({ pageIndex: 1, top: 10, left: 20 });
+      const { focusView } = addReader(fixture, 42, 'exact-reader', { primary });
+      const successor = createPdfView({ pageIndex: 3, top: 30, left: 40 });
+      const setReplacement = () => {
+        if (replaced === 'registered Reader') {
+          addReader(fixture, 42, 'exact-reader', { primary: successor });
+        } else if (replaced === 'native tab') {
+          const index = fixture.tabs.findIndex((tab) => tab.id === 'exact-reader');
+          fixture.tabs[index] = { id: 'exact-reader', type: 'reader', data: { itemID: 42 } };
+        } else {
+          Reflect.set(primary.pdfWindow, 'document', {});
+        }
+      };
+
+      expect(
+        await fixture.adapter.restoreJumpLocation(
+          fixture.ownerWindow,
+          jumpLocation('exact-reader', 42, { primary: true, pageIndex: 5, top: 70, left: 10 }),
+          () => true,
+          setReplacement,
+        ),
+      ).toBeNull();
+      expect(primary.navigate).not.toHaveBeenCalled();
+      expect(successor.navigate).not.toHaveBeenCalled();
+      expect(focusView).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['native focus', 'wrong landing'] as const)(
+    'does not complete an exact restore at the wrong destination after %s',
+    async (fault) => {
+      vi.useFakeTimers();
+      const fixture = createFixture();
+      addItem(fixture, 42);
+      const primary = createPdfView({ pageIndex: 1, top: 10, left: 20 });
+      const { focusView } = addReader(fixture, 42, 'exact-reader', { primary });
+      const target = { primary: true, pageIndex: 5, top: 70, left: 10 };
+      const wrongPosition = () => {
+        Object.assign(primary.location, { pageNumber: target.pageIndex + 1, top: target.top + 20 });
+      };
+      if (fault === 'native focus')
+        vi.mocked(primary.pdfWindow.focus).mockImplementation(wrongPosition);
+      else primary.navigate.mockImplementation(wrongPosition);
+
+      const restoring = fixture.adapter.restoreJumpLocation(
+        fixture.ownerWindow,
+        jumpLocation('exact-reader', 42, target),
+        () => true,
+        () => {},
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await restoring).toBeNull();
+      expect(primary.navigate).toHaveBeenCalledOnce();
+      if (fault === 'wrong landing') expect(focusView).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['throwing tab getter', 'rejected navigation thenable'] as const)(
+    'returns unavailable for a %s without focusing the Reader',
+    async (fault) => {
+      const fixture = createFixture();
+      addItem(fixture, 42);
+      const primary = createPdfView({ pageIndex: 1, top: 10, left: 20 });
+      const { focusView } = addReader(fixture, 42, 'exact-reader', { primary });
+      const failure = new Error('unreadable native Reader state');
+      if (fault === 'throwing tab getter') {
+        const tab = fixture.tabs.find((candidate) => candidate.id === 'exact-reader');
+        if (!tab) throw new Error('Expected Reader tab');
+        Object.defineProperty(tab, 'type', {
+          get() {
+            throw failure;
+          },
+        });
+      } else {
+        primary.navigate.mockReturnValue({
+          then(_resolve: unknown, reject: (error: unknown) => void) {
+            reject(failure);
+          },
+        });
+      }
+      const restored = await fixture.adapter.restoreJumpLocation(
+        fixture.ownerWindow,
+        jumpLocation('exact-reader', 42, { primary: true, pageIndex: 5, top: 70, left: 10 }),
+        () => true,
+        () => {},
+      );
+      expect(restored).toBeNull();
+      expect(focusView).not.toHaveBeenCalled();
+      expect(primary.view.focus).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cancels a pending restore without waiting for a retired view to report navigation', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    addItem(fixture, 42);
+    const primary = createPdfView({ pageIndex: 1, top: 10, left: 20 });
+    const { focusView } = addReader(fixture, 42, 'exact-reader', { primary });
+    const native = Promise.withResolvers<void>();
+    primary.navigate.mockReturnValue(native.promise);
+    const restoring = fixture.adapter.restoreJumpLocation(
+      fixture.ownerWindow,
+      jumpLocation('exact-reader', 42, { primary: true, pageIndex: 5, top: 70, left: 10 }),
+      () => true,
+      () => {},
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(primary.navigate).toHaveBeenCalledOnce();
+    fixture.readers.delete('exact-reader');
+    let outcome: string | null | undefined;
+    void restoring.then((value) => {
+      outcome = value;
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(outcome).toBeNull();
+    native.resolve();
+    expect(await restoring).toBeNull();
+    expect(focusView).not.toHaveBeenCalled();
+  });
+
   it('bounds a pending exact-view navigation by the shared restore deadline', async () => {
     vi.useFakeTimers();
     const fixture = createFixture();

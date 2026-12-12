@@ -26,13 +26,23 @@ type StoredCollection = {
   deleted: boolean;
 };
 
-function host() {
+function host(faults: { beforeCommit?: () => void; createdResult?: (id: number) => unknown } = {}) {
   let nextID = 100;
   let storedCollections = new Map<number, StoredCollection>();
   let storedItems = new Map<number, number[]>();
   const collections = new Map<number, NativeCollection>();
   const items = new Map<number, ReturnType<typeof addItem>>();
-  const db = createCollectionTransactionDB();
+  const db = createCollectionTransactionDB({
+    beforeCommit: faults.beforeCommit,
+    savepoint() {
+      const previousCollections = new Map(storedCollections);
+      const previousItems = new Map(storedItems);
+      return () => {
+        storedCollections = previousCollections;
+        storedItems = previousItems;
+      };
+    },
+  });
   const libraries = new Map([
     [
       1,
@@ -88,10 +98,7 @@ function host() {
       return result;
     };
     save = vi.fn(
-      async (options?: {
-        deleteItems?: boolean;
-        skipSelect?: boolean;
-      }): Promise<number | boolean> => {
+      async (options?: { deleteItems?: boolean; skipSelect?: boolean }): Promise<unknown> => {
         const isNew = !this.id;
         const previousParentID = storedCollections.get(this.id)?.parentID || false;
         if (isNew) {
@@ -126,7 +133,7 @@ function host() {
           }
           if (options?.deleteItems) throw new Error('Host must not trash items in this workflow');
         }
-        return isNew ? this.id : true;
+        return isNew ? (faults.createdResult ? faults.createdResult(this.id) : this.id) : true;
       },
     );
     reload = vi.fn(async () => {
@@ -143,6 +150,7 @@ function host() {
       deleted: false,
       isTopLevelItem: () => true,
       isEditable: vi.fn(() => true),
+      hasChanged: () => false,
       getCollections: (includeTrashed = false) => {
         if (includeTrashed) return [...memberships];
         return [...memberships].filter((collectionID) => {
@@ -153,7 +161,7 @@ function host() {
       },
       addToCollection: vi.fn((collectionID: number) => memberships.add(collectionID)),
       removeFromCollection: vi.fn((collectionID: number) => memberships.delete(collectionID)),
-      save: vi.fn(async (): Promise<boolean | void> => {
+      save: vi.fn(async (): Promise<boolean> => {
         const previous = storedItems.get(id) ?? [];
         const removed = previous.filter((collectionID) => !memberships.has(collectionID));
         const added = [...memberships].filter((collectionID) => !previous.includes(collectionID));
@@ -167,6 +175,7 @@ function host() {
             for (const collectionID of added) collections.get(collectionID)?._childItems.add(id);
           });
         storedItems.set(id, [...memberships]);
+        return true;
       }),
       reload: vi.fn(async () => {
         memberships.clear();
@@ -194,22 +203,6 @@ function host() {
     return collection;
   }
 
-  const nativeTransaction = db.executeTransaction.getMockImplementation()!;
-  db.executeTransaction.mockImplementation((callback, options) =>
-    nativeTransaction(async () => {
-      const previousCollections = new Map(
-        [...storedCollections].map(([id, value]) => [id, { ...value }]),
-      );
-      const previousItems = new Map([...storedItems].map(([id, value]) => [id, [...value]]));
-      try {
-        return await callback();
-      } catch (error) {
-        storedCollections = previousCollections;
-        storedItems = previousItems;
-        throw error;
-      }
-    }, options),
-  );
   const transaction = db.executeTransaction;
   vi.stubGlobal('Zotero', {
     Libraries: { get: (id: number) => libraries.get(id) || false },
@@ -329,7 +322,7 @@ describe('atomic collection item operations', () => {
       first.save.mockImplementationOnce(async () => {
         saveStarted.resolve();
         await releaseSave.promise;
-        await save();
+        return save();
       });
       const later = setCollectionMembership(targets(first), 30, true);
       // The native barrier completes if recovery owns Neo admission; otherwise
@@ -357,6 +350,7 @@ describe('atomic collection item operations', () => {
     let current = true;
     a.save.mockImplementationOnce(async () => {
       current = false;
+      return true;
     });
     await expect(moveCollectionItems(targets(a, b), 10, 20, () => current)).rejects.toThrow(
       'no longer current',
@@ -436,8 +430,9 @@ describe('atomic collection item operations', () => {
       const last = h.addItem(2, mode === 'set' ? [] : [10]);
       const saveFirst = first.save.getMockImplementation()!;
       first.save.mockImplementationOnce(async () => {
-        await saveFirst();
+        const receipt = await saveFirst();
         h.items.set(last.id, { ...last });
+        return receipt;
       });
       const operation =
         mode === 'set'
@@ -449,6 +444,53 @@ describe('atomic collection item operations', () => {
       expect(h.persistedMemberships(last.id)).toEqual(mode === 'set' ? [] : [10]);
     },
   );
+
+  it('rolls back only the move legs when SQL refuses a saved item with unrelated cache edits', async () => {
+    let refuse = true;
+    const h = host({
+      beforeCommit() {
+        if (!refuse) return;
+        refuse = false;
+        first.addToCollection(30);
+        throw new Error('SQL refused the move');
+      },
+    });
+    const source = h.addCollection(10);
+    const target = h.addCollection(20);
+    h.addCollection(30);
+    h.addCollection(40).deleted = true;
+    const first = h.addItem(1, [10, 40]);
+    const last = h.addItem(2, [10]);
+    await expect(moveCollectionItems(targets(first, last), 10, 20)).resolves.toEqual({
+      done: 1,
+      failed: 1,
+    });
+    expect(first.getCollections(true).sort()).toEqual([10, 30, 40]);
+    expect(h.persistedMemberships(1)).toEqual([10, 40]);
+    expect(h.persistedMemberships(2)).toEqual([20]);
+    expect(source.getChildItems(true)).toEqual([1]);
+    expect(target.getChildItems(true)).toEqual([2]);
+  });
+
+  it('does not save either leg when the first membership setter replaces the item', async () => {
+    const h = host();
+    h.addCollection(10);
+    h.addCollection(20);
+    const first = h.addItem(1, [10]);
+    const add = first.addToCollection.getMockImplementation()!;
+    first.addToCollection.mockImplementationOnce((id) => {
+      h.addItem(1, [10]);
+      return add(id);
+    });
+    await expect(moveCollectionItems(targets(first), 10, 20)).resolves.toEqual({
+      done: 0,
+      unavailable: 1,
+    });
+    expect(first.save).not.toHaveBeenCalled();
+    expect(first.getCollections(true)).toContain(10);
+    expect(h.items.get(1)?.getCollections(true)).toEqual([10]);
+    expect(h.persistedMemberships(1)).toEqual([10]);
+  });
 });
 
 describe('collection structure operations', () => {
@@ -514,7 +556,7 @@ describe('collection structure operations', () => {
       h.db.addCurrentCallback('commit', () => {
         throw failure;
       });
-      await save();
+      return save();
     });
     const report = vi.spyOn(logging, 'reportDiagnosticError').mockImplementation(() => undefined);
     await expect(setCollectionMembership(targets(item), 10, true)).resolves.toEqual({
@@ -548,7 +590,7 @@ describe('collection structure operations', () => {
     const save = item.save.getMockImplementation()!;
     item.save.mockImplementationOnce(async () => {
       h.db.addCurrentCallback('commit', owned);
-      await save();
+      return save();
     });
     const report = vi.spyOn(logging, 'reportDiagnosticError').mockImplementation(() => undefined);
     await expect(setCollectionMembership(targets(item), 10, true)).resolves.toEqual({
@@ -650,10 +692,11 @@ describe('collection structure operations', () => {
       const last = h.addItem(2);
       const saveLast = last.save.getMockImplementation()!;
       last.save.mockImplementationOnce(async () => {
-        await saveLast();
+        const receipt = await saveLast();
         if (target === 'item') last.deleted = true;
         else if (target === 'parent') parent.deleted = true;
         else h.collections.get(last.getCollections(true)[0]!)!.deleted = true;
+        return receipt;
       });
       const result = await createCollectionAndAdd(targets(first, last), 1, 'New', 10);
       expect(result).toEqual({ done: 1, collectionID: expect.any(Number), unavailable: 1 });
@@ -758,5 +801,57 @@ describe('collection structure operations', () => {
     expect(root.deleted).toBe(false);
     expect(child.deleted).toBe(false);
     expect(child.reload).toHaveBeenCalled();
+  });
+
+  it.each([NaN, 1.5, Infinity, true, -1])(
+    'does not publish a malformed created collection ID (%s)',
+    async (receipt) => {
+      const h = host({ createdResult: () => receipt });
+      await expect(createCollection(1, 'Invalid ID')).rejects.toThrow('was not created');
+      expect(h.persistedCollectionIDs()).toEqual([]);
+      expect(h.collections.size).toBe(0);
+      expect(h.libraries.get(1)!.updateCollections).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['rename', 'move', 'delete'] as const)(
+    'treats native %s refusal as a rollback, not as a saved edit',
+    async (action) => {
+      const h = host();
+      const parent = h.addCollection(10);
+      const source = h.addCollection(11, 'Before', 10);
+      const child = h.addCollection(12, 'Child', 11);
+      source.save.mockResolvedValueOnce(false);
+      const write =
+        action === 'rename'
+          ? renameCollection(11, 'After')
+          : action === 'move'
+            ? moveCollection(11, false)
+            : deleteCollection(11);
+      await expect(write).rejects.toThrow('did not write');
+      expect(h.db._commitCount).toBe(0);
+      expect(source).toMatchObject({ name: 'Before', parentID: 10, deleted: false });
+      expect(child.deleted).toBe(false);
+      expect(parent.getChildCollections(true)).toEqual([11]);
+    },
+  );
+
+  it('retires a move when the pinned destination is replaced during native save', async () => {
+    const h = host();
+    const parent = h.addCollection(10);
+    const target = h.addCollection(20);
+    const collection = h.addCollection(11, 'Child', 10);
+    const save = collection.save.getMockImplementation()!;
+    collection.save.mockImplementationOnce(async () => {
+      const receipt = await save();
+      h.addCollection(20, 'Replacement');
+      return receipt;
+    });
+    await expect(moveCollection(11, 20)).rejects.toThrow('parent changed');
+    expect(h.db._commitCount).toBe(0);
+    expect(collection.parentID).toBe(10);
+    expect(parent.getChildCollections(true)).toEqual([11]);
+    expect(target.getChildCollections(true)).toEqual([]);
+    expect(h.collections.get(20)!.getChildCollections(true)).toEqual([]);
   });
 });

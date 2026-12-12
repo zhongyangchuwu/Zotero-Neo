@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   extensionErrorText,
   ExtensionSourceWriteError,
-  forgetExtensionSource,
   installExtension,
+  uninstallExtension,
   updateExtension,
 } from '../../src/modules/extensions/operations';
 import {
@@ -16,6 +16,7 @@ import * as MainToolkit from '../../src/toolkit/main';
 
 const native = vi.hoisted(() => ({
   install: vi.fn<typeof MainToolkit.installMainPlugin>(),
+  uninstall: vi.fn<typeof MainToolkit.uninstallMainPlugin>(),
   update:
     vi.fn<
       (
@@ -27,6 +28,7 @@ const native = vi.hoisted(() => ({
 vi.mock('../../src/toolkit/main', async (importOriginal) => ({
   ...(await importOriginal<typeof MainToolkit>()),
   installMainPlugin: native.install,
+  uninstallMainPlugin: native.uninstall,
   updateMainPlugin: native.update,
 }));
 
@@ -106,6 +108,7 @@ function seed(sources: Record<string, ExtensionSource>, version = 1) {
 beforeEach(() => {
   prefs = profile();
   native.install.mockReset();
+  native.uninstall.mockReset();
   native.update.mockReset();
   fetch.mockReset();
   vi.stubGlobal('fetch', fetch);
@@ -176,6 +179,36 @@ describe('extension provenance', () => {
     expect(prefs.set).not.toHaveBeenCalled();
   });
 
+  it.each([{ id: 'another-addon@test' }, { version: '99.0' }, { pendingRestart: 'false' }])(
+    'does not record provenance from a malformed pinned-install receipt (%j)',
+    async (patch) => {
+      const previous = seed({ [plugin.id]: github });
+      native.install.mockResolvedValueOnce({ ...result, ...patch } as typeof result);
+
+      await expect(installExtension(pinned, transport())).rejects.toMatchObject({
+        code: 'identity',
+      });
+      expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+      expect(prefs.set).not.toHaveBeenCalled();
+    },
+  );
+
+  it('records a native install already admitted before the originating panel was retired', async () => {
+    const controller = new AbortController();
+    const ctx = transport(controller.signal);
+    const [candidate] = await resolveExtensionCandidates(directURL, ctx.signal);
+    native.install.mockImplementationOnce(async (source, options) => {
+      expect(options.confirm({ name: 'Example', source, version: result.version })).toBe(true);
+      controller.abort();
+      return result;
+    });
+
+    await expect(installExtension(candidate, ctx)).resolves.toEqual({ pendingRestart: true });
+    expect(prefs.values.get(SOURCE_PREF)).toBe(
+      JSON.stringify({ version: 1, sources: { [plugin.id]: direct } }),
+    );
+  });
+
   it('installs the selected Zotero Bases release through the native identity, hash and version checks', async () => {
     const bases = CURATED_EXTENSIONS.find(({ label }) => label === 'Zotero Bases')!;
     const id = 'zotero-bases@zhongyangchuwu.github.io';
@@ -242,16 +275,60 @@ describe('extension provenance', () => {
     expect(prefs.values.has(SOURCE_PREF)).toBe(false);
   });
 
-  it('forgets only the uninstalled extension and clears the preference when empty', () => {
+  it('forgets only the uninstalled extension and clears the preference when empty', async () => {
     seed({ [plugin.id]: github, 'direct@test': direct });
 
-    forgetExtensionSource(plugin.id);
+    native.uninstall.mockResolvedValue({ pendingRestart: false });
+    await uninstallExtension(plugin.id);
     expect(prefs.values.get(SOURCE_PREF)).toBe(
       JSON.stringify({ version: 1, sources: { 'direct@test': direct } }),
     );
-    forgetExtensionSource('direct@test');
+    await uninstallExtension('direct@test');
     expect(prefs.values.has(SOURCE_PREF)).toBe(false);
     expect(prefs.clear).toHaveBeenCalledExactlyOnceWith(SOURCE_PREF);
+  });
+
+  it('reports source removal failure without losing the completed uninstall restart receipt', async () => {
+    const previous = seed({ [plugin.id]: github });
+    native.uninstall.mockResolvedValueOnce({ pendingRestart: true });
+    prefs.clear.mockImplementationOnce(() => {
+      throw new Error('Preference removal failed');
+    });
+
+    await expect(uninstallExtension(plugin.id)).rejects.toMatchObject({
+      name: 'ExtensionSourceWriteError',
+      change: 'uninstall',
+      pendingRestart: true,
+    });
+    expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+  });
+
+  it('keeps newly recorded provenance when an earlier uninstall of that ID settles late', async () => {
+    seed({ [plugin.id]: github });
+    const pending = Promise.withResolvers<{ pendingRestart: boolean }>();
+    native.uninstall.mockReturnValueOnce(pending.promise);
+    const removing = uninstallExtension(plugin.id);
+
+    const ctx = transport();
+    const [candidate] = await resolveExtensionCandidates(directURL, ctx.signal);
+    native.install.mockResolvedValueOnce(result);
+    await installExtension(candidate, ctx);
+    pending.resolve({ pendingRestart: false });
+    await removing;
+
+    expect(prefs.values.get(SOURCE_PREF)).toBe(
+      JSON.stringify({ version: 1, sources: { [plugin.id]: direct } }),
+    );
+    expect(prefs.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a saved source when native uninstall rejects', async () => {
+    const previous = seed({ [plugin.id]: github });
+    const failure = new Error('Host rejected uninstall');
+    native.uninstall.mockRejectedValueOnce(failure);
+    await expect(uninstallExtension(plugin.id)).rejects.toBe(failure);
+    expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+    expect(prefs.clear).not.toHaveBeenCalled();
   });
 
   it('does not silently overwrite an unknown profile schema after native success', async () => {
@@ -304,11 +381,22 @@ describe('extension update precedence', () => {
     expect(native.install).not.toHaveBeenCalled();
   });
 
+  it('rejects a native update receipt for another add-on without attempting a fallback', async () => {
+    const previous = seed({ [plugin.id]: github });
+    native.update.mockResolvedValueOnce({ ...result, id: 'different-addon@test' });
+
+    await expect(updateExtension(plugin, transport())).rejects.toMatchObject({ code: 'identity' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+  });
+
   it('skips when native has no address and provenance is direct or absent, not inferred from a homepage', async () => {
     seed({ [plugin.id]: direct });
     native.update.mockResolvedValue('no-source');
     await expect(updateExtension(plugin, transport())).resolves.toBe('skipped');
-    forgetExtensionSource(plugin.id);
+    native.uninstall.mockResolvedValueOnce({ pendingRestart: false });
+    await uninstallExtension(plugin.id);
     const withHomepage = { ...plugin, homepageURL: 'https://github.com/owner/sample' };
     await expect(updateExtension(withHomepage, transport())).resolves.toBe('skipped');
     expect(fetch).not.toHaveBeenCalled();
@@ -379,5 +467,57 @@ describe('extension update precedence', () => {
     await expect(updateExtension(plugin, transport(controller.signal))).resolves.toBeNull();
     expect(native.install).not.toHaveBeenCalled();
     expect(prefs.set).not.toHaveBeenCalled();
+  });
+
+  it('does not start an upgrade from a saved publisher replaced during release lookup', async () => {
+    seed({ [plugin.id]: github });
+    native.update.mockResolvedValueOnce('no-source');
+    const started = Promise.withResolvers<void>();
+    const metadata = Promise.withResolvers<Response>();
+    fetch.mockImplementationOnce(() => {
+      started.resolve();
+      return metadata.promise;
+    });
+    const updating = updateExtension(plugin, transport());
+    await started.promise;
+    const replacement = seed({ [plugin.id]: { ...github, owner: 'replacement' } });
+    metadata.resolve(release([assetName]));
+
+    await expect(updating).resolves.toBeNull();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(prefs.values.get(SOURCE_PREF)).toBe(replacement);
+  });
+
+  it('vetoes a downloaded fallback when its provenance is replaced before native approval', async () => {
+    seed({ [plugin.id]: github });
+    native.update.mockResolvedValueOnce('no-source');
+    fetch.mockResolvedValueOnce(release([assetName]));
+    native.install.mockImplementationOnce(async (source, options) => {
+      seed({ [plugin.id]: direct });
+      return options.confirm({ name: 'Example', source, version: latestVersion }) ? result : null;
+    });
+
+    await expect(updateExtension(plugin, transport())).resolves.toBeNull();
+    expect(prefs.set).not.toHaveBeenCalled();
+    expect(prefs.values.get(SOURCE_PREF)).toBe(
+      JSON.stringify({ version: 1, sources: { [plugin.id]: direct } }),
+    );
+  });
+
+  it('reports an admitted fallback upgrade without replacing provenance saved during native commit', async () => {
+    seed({ [plugin.id]: github });
+    native.update.mockResolvedValueOnce('no-source');
+    fetch.mockResolvedValueOnce(release(['renamed.xpi']));
+    native.install.mockImplementationOnce(async (source, options) => {
+      expect(options.confirm({ name: 'Example', source, version: latestVersion })).toBe(true);
+      seed({ [plugin.id]: direct });
+      return result;
+    });
+
+    await expect(updateExtension(plugin, transport())).resolves.toEqual({ pendingRestart: true });
+    expect(prefs.set).not.toHaveBeenCalled();
+    expect(prefs.values.get(SOURCE_PREF)).toBe(
+      JSON.stringify({ version: 1, sources: { [plugin.id]: direct } }),
+    );
   });
 });

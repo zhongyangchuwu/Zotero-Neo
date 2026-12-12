@@ -1,4 +1,7 @@
-import { executeCollectionTransaction } from '../toolkit/main/collection-transactions';
+import {
+  type CollectionMutation,
+  executeCollectionTransaction,
+} from '../toolkit/main/collection-transactions';
 import {
   applyCollectionMembership,
   type CollectionBatchOutcome,
@@ -6,33 +9,52 @@ import {
   writableLibrary,
 } from './item-collections';
 
-function validateParent(libraryID: number, parentID: number | false, collectionID?: number): void {
+function pinParent(libraryID: number, parentID: number | false, collectionID?: number): () => void {
   writableLibrary(libraryID);
-  if (parentID === false) return;
-  let parent: Zotero.Collection | undefined = currentCollection(parentID);
-  if (parent.libraryID !== libraryID) throw new Error('Collection move requires one library');
-  while (parent) {
-    if (parent.id === collectionID)
-      throw new Error('Cannot move a collection into itself or its descendants');
-    parent = parent.parentID ? currentCollection(parent.parentID) : undefined;
-  }
+  const parent = parentID ? currentCollection(parentID, collectionID) : undefined;
+  if (parent && parent.libraryID !== libraryID)
+    throw new Error('Collection move requires one library');
+  return () => {
+    writableLibrary(libraryID);
+    if (
+      parentID &&
+      (currentCollection(parentID, collectionID) !== parent || parent?.libraryID !== libraryID)
+    )
+      throw new Error('Collection parent changed');
+  };
+}
+
+function checkCurrent(isCurrent: () => boolean): void {
+  if (!isCurrent()) throw new Error('Collection action is no longer current');
 }
 
 function collectionName(name: string): string {
-  const value = name.trim();
+  const value = name.trim().normalize();
   if (!value) throw new Error('Collection name cannot be empty');
   return value;
 }
 
 async function saveNewCollection(
-  collection: Zotero.Collection,
+  mutation: CollectionMutation,
+  libraryID: number,
+  name: string,
   parentID: number | false,
-): Promise<number> {
+  validate: () => void,
+): Promise<Zotero.Collection> {
+  const collection = new Zotero.Collection({ libraryID, name });
+  mutation.restore(async () => {
+    const library = Zotero.Libraries.get(libraryID);
+    if (collection.id && library) await library.updateCollections();
+  });
   if (parentID) collection.parentID = parentID;
+  validate();
+  mutation.assertActive();
   // Creation must not change the user's current library scope.
   const id = await collection.save({ skipSelect: true });
-  if (typeof id !== 'number' || id <= 0) throw new Error('Collection was not created');
-  return id;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)
+    throw new Error('Collection was not created');
+  if (collection.id !== id) throw new Error('Collection target changed');
+  return collection;
 }
 
 export async function createCollection(
@@ -41,40 +63,29 @@ export async function createCollection(
   parentID: number | false = false,
   isCurrent: () => boolean = () => true,
 ): Promise<number> {
-  let collection: Zotero.Collection | undefined;
+  checkCurrent(isCurrent);
+  const checkParent = pinParent(libraryID, parentID);
+  const value = collectionName(name);
+  function validate(): void {
+    checkCurrent(isCurrent);
+    checkParent();
+  }
   return executeCollectionTransaction(
-    async () => {
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      validateParent(libraryID, parentID);
-      const parent = parentID ? currentCollection(parentID) : undefined;
-      collection = new Zotero.Collection({ libraryID, name: collectionName(name) });
-      const id = await saveNewCollection(collection, parentID);
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      validateParent(libraryID, parentID);
+    async (mutation) => {
+      validate();
+      const collection = await saveNewCollection(mutation, libraryID, value, parentID, validate);
+      validate();
+      const id = collection.id;
       if (
         currentCollection(id) !== collection ||
         collection.libraryID !== libraryID ||
-        (collection.parentID || false) !== parentID ||
-        (parent && currentCollection(parent.id) !== parent)
+        (collection.parentID || false) !== parentID
       )
         throw new Error('Collection target changed');
       return id;
     },
     {
       reportCommittedError: true,
-      onRollback: async (error) => {
-        const library = Zotero.Libraries.get(libraryID);
-        if (!collection?.id || !library) return;
-        try {
-          await library.updateCollections();
-        } catch (recoveryError) {
-          throw new AggregateError(
-            [error, recoveryError],
-            'Collection creation and rollback state restoration both failed',
-            { cause: error },
-          );
-        }
-      },
     },
   );
 }
@@ -88,31 +99,15 @@ export async function createCollectionAndAdd(
   isCurrent: () => boolean = () => true,
 ): Promise<CollectionBatchOutcome> {
   const value = collectionName(name);
-  const parent = parentID ? currentCollection(parentID) : undefined;
-  let collection: Zotero.Collection | undefined;
+  const checkParent = pinParent(libraryID, parentID);
   return applyCollectionMembership(
     items,
     {
       libraryID,
-      checkParent: () => {
-        validateParent(libraryID, parentID);
-        if (parent && currentCollection(parent.id) !== parent)
-          throw new Error('Collection parent changed');
-        if (collection && (collection.parentID || false) !== parentID)
-          throw new Error('Collection target changed');
-      },
-      createTarget: async () => {
-        collection = new Zotero.Collection({ libraryID, name: value });
-        const id = await saveNewCollection(collection, parentID);
-        if (collection.id !== id) throw new Error('Collection target changed');
-        return collection;
-      },
-      recoverCreation: async () => {
-        const failed = collection;
-        collection = undefined;
-        const library = Zotero.Libraries.get(libraryID);
-        if (failed?.id && library) await library.updateCollections();
-      },
+      parentID,
+      checkParent,
+      createTarget: (mutation, validate) =>
+        saveNewCollection(mutation, libraryID, value, parentID, validate),
     },
     isCurrent,
   );
@@ -123,33 +118,7 @@ export async function moveCollection(
   parentID: number | false,
   isCurrent: () => boolean = () => true,
 ): Promise<boolean> {
-  let collection: Zotero.Collection | undefined;
-  let originalParentID = 0;
-  return executeCollectionTransaction(
-    async () => {
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      collection = currentCollection(collectionID);
-      originalParentID = collection.parentID || 0;
-      validateParent(collection.libraryID, parentID, collectionID);
-      if (originalParentID === (parentID || 0)) return false;
-      // Native _setParentID normalizes a falsy value to the library root.
-      collection.parentID = parentID || 0;
-      await collection.save();
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      if (currentCollection(collectionID) !== collection)
-        throw new Error('Collection target changed');
-      return true;
-    },
-    {
-      reportCommittedError: true,
-      onRollback: async () => {
-        if (collection) {
-          collection.parentID = originalParentID;
-          await collection.reload(['primaryData'], true);
-        }
-      },
-    },
-  );
+  return editCollection(collectionID, 'parentID', parentID || 0, isCurrent);
 }
 
 export async function renameCollection(
@@ -157,31 +126,46 @@ export async function renameCollection(
   name: string,
   isCurrent: () => boolean = () => true,
 ): Promise<boolean> {
-  const nextName = collectionName(name);
-  let collection: Zotero.Collection | undefined;
-  let originalName = '';
+  return editCollection(collectionID, 'name', collectionName(name), isCurrent);
+}
+
+function editCollection<K extends 'name' | 'parentID'>(
+  id: number,
+  field: K,
+  next: Zotero.Collection[K],
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  checkCurrent(isCurrent);
+  const collection = currentCollection(id);
+  const { libraryID } = collection;
+  const checkParent = typeof next === 'number' ? pinParent(libraryID, next, id) : undefined;
+  const sameCollection = () =>
+    collection.id === id &&
+    collection.libraryID === libraryID &&
+    Zotero.Collections.get(id) === collection;
+  function validate(expected: Zotero.Collection[K]): void {
+    checkCurrent(isCurrent);
+    checkParent?.();
+    if (currentCollection(id) !== collection || collection.libraryID !== libraryID)
+      throw new Error('Collection target changed');
+    // Zotero normalizes a falsy parent to the library root.
+    if ((collection[field] || 0) !== (expected || 0)) throw new Error('Collection field changed');
+  }
   return executeCollectionTransaction(
-    async () => {
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      collection = currentCollection(collectionID);
-      originalName = collection.name;
-      if (originalName === nextName) return false;
-      collection.name = nextName;
-      await collection.save();
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      if (currentCollection(collectionID) !== collection)
-        throw new Error('Collection target changed');
+    async (mutation) => {
+      const previous = collection[field];
+      validate(previous);
+      if ((previous || 0) === (next || 0)) return false;
+      mutation.restore(async () => {
+        if (!sameCollection()) return;
+        collection[field] = previous;
+        if (sameCollection()) await collection.reload(['primaryData'], true);
+      });
+      collection[field] = next;
+      await mutation.save(collection, () => validate(next));
       return true;
     },
-    {
-      reportCommittedError: true,
-      onRollback: async () => {
-        if (collection) {
-          collection.name = originalName;
-          await collection.reload(['primaryData'], true);
-        }
-      },
-    },
+    { reportCommittedError: true },
   );
 }
 
@@ -190,37 +174,53 @@ export async function deleteCollection(
   collectionID: number,
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
-  const snapshots: Array<{ collection: Zotero.Collection; deleted: boolean }> = [];
+  checkCurrent(isCurrent);
+  const collection = currentCollection(collectionID);
+  const { libraryID } = collection;
   await executeCollectionTransaction(
-    async () => {
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      const collection = currentCollection(collectionID);
-      snapshots.push({ collection, deleted: collection.deleted });
-      for (const descendent of collection.getDescendents(false, 'collection', true)) {
-        const child = Zotero.Collections.get(descendent.id);
-        if (!child || child.libraryID !== collection.libraryID)
+    async (mutation) => {
+      checkCurrent(isCurrent);
+      if (currentCollection(collectionID) !== collection || collection.libraryID !== libraryID)
+        throw new Error('Collection target changed');
+      const subtree = new Map<number, Zotero.Collection>([[collectionID, collection]]);
+      for (const { id } of collection.getDescendents(false, 'collection', true)) {
+        const child = Zotero.Collections.get(id);
+        if (!child || child.id !== id || child.libraryID !== libraryID || subtree.has(id))
           throw new Error('Collection subtree changed');
-        snapshots.push({ collection: child, deleted: child.deleted });
+        subtree.set(id, child);
       }
+      for (const [id, child] of subtree) {
+        const deleted = child.deleted;
+        mutation.restore(async () => {
+          if (!sameCollection(id, child)) return;
+          child.deleted = deleted;
+          if (sameCollection(id, child))
+            await child.reload(['primaryData', 'childCollections'], true);
+        });
+      }
+      validate();
+      if (collection.deleted) throw new Error('Collection target changed');
+      mutation.assertActive();
       collection.deleted = true;
       // deleteItems is a supported native save option missing from installed declarations.
       const options: Zotero.DataObject.SaveOptions & { deleteItems: false } = {
         deleteItems: false,
       };
-      await collection.save(options);
-      if (!isCurrent()) throw new Error('Collection action is no longer current');
-      writableLibrary(collection.libraryID);
-    },
-    {
-      reportCommittedError: true,
-      onRollback: async () => {
-        for (const snapshot of snapshots) snapshot.collection.deleted = snapshot.deleted;
-        await Promise.all(
-          snapshots.map(({ collection }) =>
-            collection.reload(['primaryData', 'childCollections'], true),
-          ),
+      await mutation.save(collection, validate, options);
+      if (!collection.deleted) throw new Error('Collection was not deleted');
+
+      function validate(): void {
+        checkCurrent(isCurrent);
+        writableLibrary(libraryID);
+        for (const [id, child] of subtree)
+          if (!sameCollection(id, child)) throw new Error('Collection subtree changed');
+      }
+      function sameCollection(id: number, child: Zotero.Collection): boolean {
+        return (
+          child.id === id && child.libraryID === libraryID && Zotero.Collections.get(id) === child
         );
-      },
+      }
     },
+    { reportCommittedError: true },
   );
 }

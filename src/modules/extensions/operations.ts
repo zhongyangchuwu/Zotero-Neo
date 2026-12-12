@@ -7,6 +7,7 @@ import {
   type MainPluginInstallOptions,
   type MainPluginInstallResult,
 } from '../../toolkit/main';
+import { uninstallPlugin } from './host';
 import {
   ExtensionSourceError,
   readExtensionSource,
@@ -30,13 +31,20 @@ interface ExtensionMutation {
 }
 
 export class ExtensionSourceWriteError extends Error {
-  constructor(readonly pendingRestart: boolean | null) {
+  constructor(
+    readonly pendingRestart: boolean,
+    readonly change: 'install' | 'uninstall' = 'install',
+  ) {
     super(
-      pendingRestart === null ? 'Extension source removal failed' : 'Extension source save failed',
+      change === 'uninstall' ? 'Extension source removal failed' : 'Extension source save failed',
     );
     this.name = 'ExtensionSourceWriteError';
   }
 }
+
+// Only in-flight uninstalls need an ownership record. A newer install of the
+// same ID takes over its provenance even if the older native uninstall settles late.
+const sourceRemovals = new Map<string, { count: number }>();
 
 function isCurrent(transport: ExtensionTransport): boolean {
   return !transport.signal.aborted && transport.isCurrent();
@@ -46,6 +54,7 @@ function nativeOptions(
   transport: ExtensionTransport,
   expectedURL?: string,
   expectedVersion?: string,
+  approve?: () => boolean,
 ): MainPluginInstallOptions {
   return {
     requireHTTPS: true,
@@ -64,7 +73,7 @@ function nativeOptions(
           'Package version differs from the selected pinned version',
         );
       }
-      return true;
+      return (!approve || approve()) && isCurrent(transport);
     },
     progress: (current, total) => {
       if (isCurrent(transport)) transport.progress(current, total);
@@ -73,36 +82,55 @@ function nativeOptions(
   };
 }
 
-function recordInstall(
-  result: MainPluginInstallResult | null,
-  source: ExtensionSource,
-): ExtensionMutation | null {
-  if (!result) return null;
-  const { id, pendingRestart } = result;
-  try {
-    writeExtensionSource(id, source);
-  } catch {
-    throw new ExtensionSourceWriteError(pendingRestart);
-  }
-  return { pendingRestart };
+function checkInstallResult(
+  result: MainPluginInstallResult,
+  expectedID?: string,
+  expectedVersion?: string,
+): MainPluginInstallResult {
+  if (
+    !result ||
+    typeof result.id !== 'string' ||
+    !result.id.trim() ||
+    typeof result.version !== 'string' ||
+    !result.version.trim() ||
+    typeof result.pendingRestart !== 'boolean' ||
+    (expectedID !== undefined && result.id !== expectedID) ||
+    (expectedVersion !== undefined && result.version !== expectedVersion)
+  )
+    throw new MainPluginError('identity', 'Native install returned an invalid package identity');
+  return result;
+}
+
+interface ApprovedUpgrade {
+  readonly id: string;
+  readonly sourceIsCurrent: () => boolean;
 }
 
 async function installCandidate(
   candidate: ExtensionCandidate,
   transport: ExtensionTransport,
-  upgradeID?: string,
+  upgrade?: ApprovedUpgrade,
 ): Promise<ExtensionMutation | null> {
   if (!isCurrent(transport)) return null;
   const url = safeExtensionHTTPSURL(candidate.url);
   if (!url) throw new MainPluginError('insecure-source', 'Package source is not a safe HTTPS URL');
+  const expectedID = upgrade?.id ?? candidate.expectedID;
   const result = await installMainPlugin(url.href, {
-    ...nativeOptions(transport, url.href, candidate.expectedVersion),
-    id: upgradeID ?? candidate.expectedID,
+    ...nativeOptions(transport, url.href, candidate.expectedVersion, upgrade?.sourceIsCurrent),
+    id: expectedID,
     hash: candidate.hash,
-    upgrade: upgradeID === undefined ? undefined : true,
+    upgrade: upgrade ? true : undefined,
   });
+  if (result === null) return null;
+  const { id, pendingRestart } = checkInstallResult(result, expectedID, candidate.expectedVersion);
   // A native success can arrive after the UI closes. That does not undo the mutation.
-  return recordInstall(result, candidate.source);
+  sourceRemovals.delete(id);
+  try {
+    if (!upgrade || upgrade.sourceIsCurrent()) writeExtensionSource(id, candidate.source);
+  } catch {
+    throw new ExtensionSourceWriteError(pendingRestart);
+  }
+  return { pendingRestart };
 }
 
 export function installExtension(
@@ -124,10 +152,20 @@ export async function updateExtension(
   });
   if (native === null) return null;
   if (native === 'no-update') return 'current';
-  if (native !== 'no-source') return { pendingRestart: native.pendingRestart };
+  if (native !== 'no-source')
+    return { pendingRestart: checkInstallResult(native, plugin.id).pendingRestart };
   if (!isCurrent(transport)) return null;
   const source = readExtensionSource(plugin.id);
   if (source?.kind !== 'github') return 'skipped';
+  const sourceIsCurrent = (): boolean => {
+    const latest = readExtensionSource(plugin.id);
+    return (
+      latest?.kind === 'github' &&
+      latest.owner === source.owner &&
+      latest.repo === source.repo &&
+      latest.assetName === source.assetName
+    );
+  };
 
   let candidates: readonly ExtensionCandidate[];
   try {
@@ -136,10 +174,10 @@ export async function updateExtension(
       transport.signal,
     );
   } catch (error) {
-    if (!isCurrent(transport)) return null;
+    if (!isCurrent(transport) || !sourceIsCurrent()) return null;
     throw error;
   }
-  if (!isCurrent(transport)) return null;
+  if (!isCurrent(transport) || !sourceIsCurrent()) return null;
   const matches =
     candidates.length === 1
       ? candidates
@@ -148,14 +186,26 @@ export async function updateExtension(
   const candidate = matches[0];
   if (!candidate.version) throw new ExtensionSourceError('release-version');
   if (compareMainPluginVersions(candidate.version, plugin.version) <= 0) return 'current';
-  return installCandidate(candidate, transport, plugin.id);
+  return installCandidate(candidate, transport, { id: plugin.id, sourceIsCurrent });
 }
 
-export function forgetExtensionSource(id: string): void {
+export async function uninstallExtension(id: string): Promise<ExtensionMutation> {
+  const removal = sourceRemovals.get(id) ?? { count: 0 };
+  removal.count += 1;
+  sourceRemovals.set(id, removal);
   try {
-    removeExtensionSource(id);
-  } catch {
-    throw new ExtensionSourceWriteError(null);
+    const result = await uninstallPlugin(id);
+    if (sourceRemovals.get(id) === removal) {
+      try {
+        removeExtensionSource(id);
+      } catch {
+        throw new ExtensionSourceWriteError(result.pendingRestart, 'uninstall');
+      }
+    }
+    return result;
+  } finally {
+    removal.count -= 1;
+    if (!removal.count && sourceRemovals.get(id) === removal) sourceRemovals.delete(id);
   }
 }
 
@@ -241,7 +291,7 @@ export function extensionErrorText(error: unknown, chinese: boolean): string {
   let text = ERROR_TEXT.unavailable;
   if (error instanceof ExtensionSourceWriteError) {
     text =
-      error.pendingRestart === null
+      error.change === 'uninstall'
         ? [
             'The extension was removed, but its saved install source could not be cleared.',
             '扩展已卸载，但无法清除已记录的安装来源。',

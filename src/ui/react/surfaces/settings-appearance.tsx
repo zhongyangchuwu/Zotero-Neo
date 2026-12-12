@@ -1,28 +1,47 @@
 import { React } from '../runtime';
 import { APPEARANCE_PRESETS, type AppearancePreset } from '../../../core/appearance-preferences';
+import {
+  INTERACTION_MARKER_WIDTHS,
+  INTERACTION_PALETTE_COLORS,
+  INTERACTION_PALETTE_LABELS,
+  INTERACTION_PALETTE_MODES,
+  INTERACTION_SEMANTIC_SLOTS,
+  INTERACTION_STATUS_STYLES,
+  INTERACTION_THEME_NAME_LIMIT,
+  isInteractionHex,
+} from '../../../main/interaction-appearance';
 import { settingsText, type SettingsMessage } from '../../../main/settings-i18n';
 import type {
-  AppearanceColor,
   AppearancePageCommand,
   AppearancePageModel,
 } from '../../../main/settings-appearance-model';
 
-const COLORS: readonly [AppearanceColor, SettingsMessage][] = [
-  ['black', 'Black'],
-  ['red', 'Red'],
-  ['green', 'Green'],
-  ['yellow', 'Yellow'],
-  ['blue', 'Blue'],
-  ['magenta', 'Magenta'],
-  ['cyan', 'Cyan'],
-  ['white', 'White'],
-];
-const HEX = /^#[0-9a-fA-F]{6}$/;
+const MODE_LABELS = { light: 'Light', dark: 'Dark' } as const;
+const PREVIEW_ROLES = ['selection', 'visual'] as const;
+const THEME_ACTIONS = ['edit', 'copy', 'delete'] as const;
 const PRESET_LABELS: Record<AppearancePreset, SettingsMessage> = {
   classic: 'Classic',
   terminal: 'Terminal',
   modern: 'Modern',
 };
+
+function choices<T extends string | number>(
+  values: readonly T[],
+  current: T,
+  select: (value: T) => void,
+  label: (value: T) => string,
+) {
+  return values.map((value) => (
+    <button
+      type="button"
+      key={value}
+      aria-pressed={current === value}
+      onClick={() => select(value)}
+    >
+      {label(value)}
+    </button>
+  ));
+}
 
 export function AppearancePage({
   model,
@@ -33,7 +52,9 @@ export function AppearancePage({
 }) {
   const t = (message: SettingsMessage) => settingsText(model.language, message);
   const zh = model.language === 'zh-CN';
+  const copyLabel = zh ? '复制' : 'Copy';
   const editor = model.editor;
+  const { selection, visual } = INTERACTION_SEMANTIC_SLOTS;
   return (
     <div className="neo-settings-appearance">
       {model.view === 'library' ? (
@@ -76,29 +97,21 @@ export function AppearancePage({
           <section className="appearance-controls">
             <div>
               <span>{t('Marker width (px)')} </span>
-              {[1, 2, 3, 4].map((width) => (
-                <button
-                  type="button"
-                  key={width}
-                  aria-pressed={model.markerWidth === width}
-                  onClick={() => dispatch({ type: 'marker-width', value: width })}
-                >
-                  {width}px
-                </button>
-              ))}
+              {choices(
+                INTERACTION_MARKER_WIDTHS,
+                model.markerWidth,
+                (value) => dispatch({ type: 'marker-width', value }),
+                (width) => `${width}px`,
+              )}
             </div>
             <div>
               <span>{t('Status style')} </span>
-              {(['neutral', 'tinted'] as const).map((style) => (
-                <button
-                  type="button"
-                  key={style}
-                  aria-pressed={model.statusStyle === style}
-                  onClick={() => dispatch({ type: 'status-style', value: style })}
-                >
-                  {t(style === 'neutral' ? 'Neutral' : 'Tinted')}
-                </button>
-              ))}
+              {choices(
+                INTERACTION_STATUS_STYLES,
+                model.statusStyle,
+                (value) => dispatch({ type: 'status-style', value }),
+                (style) => t(style === 'neutral' ? 'Neutral' : 'Tinted'),
+              )}
             </div>
           </section>
           <h3>{t('Interaction colors')}</h3>
@@ -127,30 +140,29 @@ export function AppearancePage({
                   {theme.selected ? ` · ${t('Active')}` : ''}
                 </div>
                 <div className="appearance-swatches">
-                  {COLORS.map(([key, label]) => (
+                  {INTERACTION_PALETTE_COLORS.map((key) => (
                     <span
                       key={key}
-                      aria-label={`${t(label)} ${theme.palette[key]}`}
+                      aria-label={`${t(INTERACTION_PALETTE_LABELS[key])} ${theme.palette[key]}`}
                       style={{ background: theme.palette[key] }}
                     />
                   ))}
                 </div>
                 <div className="appearance-actions">
-                  {theme.custom && (
-                    <button type="button" onClick={() => dispatch({ type: 'edit', id: theme.id })}>
-                      {t('Edit')}
-                    </button>
-                  )}
-                  <button type="button" onClick={() => dispatch({ type: 'copy', id: theme.id })}>
-                    {zh ? '复制' : 'Copy'}
-                  </button>
-                  {theme.custom && (
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: 'delete', id: theme.id })}
-                    >
-                      {t(model.confirmedDelete === theme.id ? 'Confirm delete' : 'Delete')}
-                    </button>
+                  {THEME_ACTIONS.map((type) =>
+                    type === 'copy' || theme.custom ? (
+                      <button
+                        type="button"
+                        key={type}
+                        onClick={() => dispatch({ type, id: theme.id })}
+                      >
+                        {type === 'copy'
+                          ? copyLabel
+                          : type === 'edit'
+                            ? t('Edit')
+                            : t(model.confirmedDelete === theme.id ? 'Confirm delete' : 'Delete')}
+                      </button>
+                    ) : null,
                   )}
                 </div>
               </div>
@@ -189,7 +201,7 @@ export function AppearancePage({
               {t('Theme name')}
               <input
                 type="text"
-                maxLength={100}
+                maxLength={INTERACTION_THEME_NAME_LIMIT}
                 value={editor.name}
                 aria-label={t('Theme name')}
                 aria-invalid={!editor.nameValid}
@@ -197,20 +209,18 @@ export function AppearancePage({
               />
             </label>
             <div className="appearance-modes">
-              {(['light', 'dark'] as const).map((mode) => (
-                <button
-                  type="button"
-                  key={mode}
-                  aria-pressed={editor.mode === mode}
-                  onClick={() => dispatch({ type: 'mode', value: mode })}
-                >
-                  {t(mode === 'light' ? 'Light' : 'Dark')}
-                </button>
-              ))}
+              {choices(
+                INTERACTION_PALETTE_MODES,
+                editor.mode,
+                (value) => dispatch({ type: 'mode', value }),
+                (mode) => t(MODE_LABELS[mode]),
+              )}
             </div>
             <div className="appearance-fields">
-              {COLORS.map(([key, label]) => {
+              {INTERACTION_PALETTE_COLORS.map((key) => {
+                const label = INTERACTION_PALETTE_LABELS[key];
                 const value = editor.hex[editor.mode][key];
+                const valid = isInteractionHex(value);
                 return (
                   <div className="appearance-row" key={key}>
                     <span>{t(label)}</span>
@@ -225,15 +235,13 @@ export function AppearancePage({
                     <input
                       type="text"
                       aria-label={zh ? `${t(label)} 十六进制` : `${label} hex`}
-                      aria-invalid={!HEX.test(value)}
+                      aria-invalid={!valid}
                       value={value}
                       onChange={(event) =>
                         dispatch({ type: 'hex', key, value: event.currentTarget.value })
                       }
                     />
-                    {!HEX.test(value) && (
-                      <span className="appearance-error">{t('Use #RRGGBB')}</span>
-                    )}
+                    {!valid && <span className="appearance-error">{t('Use #RRGGBB')}</span>}
                   </div>
                 );
               })}
@@ -247,11 +255,11 @@ export function AppearancePage({
                 borderColor: editor.preview.border,
               }}
             >
-              {t(editor.mode === 'light' ? 'Light' : 'Dark')} {zh ? '调色板' : 'palette'} ·{' '}
-              {t('Selection')} = {t('Yellow')} {editor.colors.yellow} · {t('Visual')} = {t('Green')}{' '}
-              {editor.colors.green}
+              {t(MODE_LABELS[editor.mode])} {zh ? '调色板' : 'palette'} · {t('Selection')} ={' '}
+              {t(INTERACTION_PALETTE_LABELS[selection])} {editor.colors[selection]} · {t('Visual')}{' '}
+              = {t(INTERACTION_PALETTE_LABELS[visual])} {editor.colors[visual]}
               <div className="appearance-samples">
-                {(['selection', 'visual'] as const).map((kind) => {
+                {PREVIEW_ROLES.map((kind) => {
                   const colors = editor.preview[kind];
                   return (
                     <span
@@ -260,7 +268,7 @@ export function AppearancePage({
                         background: colors.background,
                         color: colors.foreground,
                         borderColor: colors.border,
-                        borderLeft: `${editor.preview.markerWidth}px solid ${editor.colors[kind === 'selection' ? 'yellow' : 'green']}`,
+                        borderLeft: `${editor.preview.markerWidth}px solid ${editor.colors[INTERACTION_SEMANTIC_SLOTS[kind]]}`,
                       }}
                     >
                       {zh

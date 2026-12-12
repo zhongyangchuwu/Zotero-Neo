@@ -876,6 +876,84 @@ describe('binding schema migrations', () => {
     },
   );
 
+  it('restores the exact legacy payload when the host throws after writing its replacement', () => {
+    const raw = ' { "main: enter": "findNotes" } ';
+    const prefs = new TestPreferences({ 'bindings.schemaVersion': 11, bindings: raw });
+    const save = prefs.set.bind(prefs);
+    prefs.set = (key, value) => {
+      save(key, value);
+      if (key === 'bindings' && value !== raw)
+        throw new Error('Payload write failed after storing');
+    };
+    expect(() => migrateBindingPreferences(prefs)).toThrow('Payload write failed after storing');
+    expect(prefs.get('bindings.schemaVersion', 0)).toBe(11);
+    expect(prefs.get('bindings', '')).toBe(raw);
+
+    prefs.set = save;
+    migrateBindingPreferences(prefs);
+    const { bindings } = bindingsFromPreferences(prefs);
+    expect(bindings['main-normal:enter']).toBe('findNotes');
+    expect(bindings['main-normal:<Enter>']).toBe('mainActivate');
+  });
+
+  it('preserves an externally replaced payload when publishing the schema fails', () => {
+    const prefs = new TestPreferences({
+      'bindings.schemaVersion': 11,
+      bindings: '{"main: enter":"findNotes"}',
+    });
+    const save = prefs.set.bind(prefs);
+    const replacement = ' { "main:ctrl+f24": "findNotes" } ';
+    prefs.set = (key, value) => {
+      if (key === 'bindings.schemaVersion') {
+        save('bindings', replacement);
+        throw new Error('Schema publication failed');
+      }
+      save(key, value);
+    };
+    expect(() => migrateBindingPreferences(prefs)).toThrow('Schema publication failed');
+    expect(prefs.get('bindings.schemaVersion', 0)).toBe(11);
+    expect(prefs.get('bindings', '')).toBe(replacement);
+
+    prefs.set = save;
+    migrateBindingPreferences(prefs);
+    const { bindings } = bindingsFromPreferences(prefs);
+    expect(bindings['main-normal:enter']).toBeUndefined();
+    expect(bindings['main-normal:<C-F24>']).toBe('findNotes');
+  });
+
+  it('does not overwrite a newer schema published reentrantly by the payload observer', () => {
+    const prefs = new TestPreferences({
+      'bindings.schemaVersion': 11,
+      bindings: '{"main: enter":"findNotes"}',
+    });
+    const save = prefs.set.bind(prefs);
+    const newerSchema = BINDING_SCHEMA_VERSION + 1;
+    prefs.set = (key, value) => {
+      save(key, value);
+      if (key === 'bindings') save('bindings.schemaVersion', newerSchema);
+    };
+    expect(() => migrateBindingPreferences(prefs)).toThrow('Binding schema changed');
+    expect(prefs.get('bindings.schemaVersion', 0)).toBe(newerSchema);
+    migrateBindingPreferences(prefs);
+    expect(bindingsFromPreferences(prefs).bindings['main-normal:enter']).toBe('findNotes');
+  });
+
+  it('keeps the migrated grammar when the host publishes the schema then reports failure', () => {
+    const prefs = new TestPreferences({
+      'bindings.schemaVersion': 11,
+      bindings: '{"main: enter":"findNotes"}',
+    });
+    const save = prefs.set.bind(prefs);
+    prefs.set = (key, value) => {
+      save(key, value);
+      if (key === 'bindings.schemaVersion') throw new Error('Schema write failed after storing');
+    };
+    expect(() => migrateBindingPreferences(prefs)).toThrow('Schema write failed after storing');
+    expect(prefs.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
+    migrateBindingPreferences(prefs);
+    expect(bindingsFromPreferences(prefs).bindings['main-normal:enter']).toBe('findNotes');
+  });
+
   it('preserves schema-19 custom Select actions and carries explicit character unbindings to H/L', () => {
     const raw = JSON.stringify({
       'reader-select:h': null,
@@ -927,6 +1005,36 @@ describe('binding schema migrations', () => {
       ...JSON.parse(raw),
       'reader-select:L': null,
     });
+  });
+
+  it('honors raw fallback presence unless a Reader shortcut move rebuilds the binding table', () => {
+    const rawRows = {
+      'reader-select:h': null,
+      'reader-select:l': null,
+      'visual:<S-h>': { futureAction: true },
+      'visual:<S-l>': 'copySelection',
+    };
+    for (const version of [16, 17, 18, 19]) {
+      const raw = ` ${JSON.stringify(rawRows)} `;
+      const prefs = new TestPreferences({ 'bindings.schemaVersion': version, bindings: raw });
+      migrateBindingPreferences(prefs);
+      expect(prefs.get('bindings', '')).toBe(raw);
+      const { bindings } = bindingsFromPreferences(prefs);
+      expect(bindings['reader-select:h']).toBeUndefined();
+      expect(bindings['reader-select:H']).toBe('extendLeft');
+      expect(bindings['reader-select:l']).toBeUndefined();
+      expect(bindings['reader-select:L']).toBe('copySelection');
+    }
+
+    const prefs = new TestPreferences({
+      'bindings.schemaVersion': 17,
+      bindings: JSON.stringify({ ...rawRows, 'reader-normal:[': null }),
+    });
+    migrateBindingPreferences(prefs);
+    const { bindings } = bindingsFromPreferences(prefs);
+    expect(bindings['reader-normal:[a']).toBeUndefined();
+    expect(bindings['reader-select:H']).toBeUndefined();
+    expect(bindings['reader-select:L']).toBe('copySelection');
   });
 
   it('does not advance the token schema when persisting the fallback unbinding fails', () => {

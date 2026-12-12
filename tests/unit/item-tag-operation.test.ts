@@ -22,6 +22,7 @@ function tagItem(
   const tags = new Map((options.tags ?? []).map((tag) => [tag.tag, tag.type]));
   const saves = vi.fn(async () => {
     if (options.saveError) throw options.saveError;
+    return true;
   });
   return {
     id,
@@ -33,10 +34,10 @@ function tagItem(
     isAttachment: () => false,
     isNote: () => false,
     hasTag: (tag: string) => tags.has(tag),
-    getTagType: (tag: string) => tags.get(tag) ?? 0,
+    getTagType: (tag: string) => tags.get(tag) ?? null,
     getTags: () => [...tags].map(([tag, type]) => ({ tag, type })),
     addTag: (tag: string, type = 0) => {
-      if (tags.has(tag)) return false;
+      if (tags.get(tag) === type) return false;
       tags.set(tag, type);
       return true;
     },
@@ -46,9 +47,9 @@ function tagItem(
   } as unknown as MutableTagItem;
 }
 
-function installHost(items: readonly Zotero.Item[]) {
+function installHost(items: readonly Zotero.Item[], beforeCommit?: () => void) {
   const byID = new Map(items.map((item) => [item.id, item]));
-  const db = createCollectionTransactionDB();
+  const db = createCollectionTransactionDB({ beforeCommit });
   vi.stubGlobal('Zotero', {
     DB: db,
     Items: { get: (id: number) => byID.get(id) ?? false },
@@ -56,6 +57,7 @@ function installHost(items: readonly Zotero.Item[]) {
   });
   return {
     db,
+    byID,
     request: { isCurrent: () => true, logger: { debug: vi.fn(), diagnostic: vi.fn() } },
   };
 }
@@ -118,6 +120,7 @@ describe('semantic multi-target tag action', () => {
       db.addCurrentCallback('commit', () => {
         throw new Error('native refresh failed');
       });
+      return true;
     });
 
     await expect(setItemTag([item, last], 'topic', true, request)).resolves.toEqual({ done: 2 });
@@ -149,5 +152,93 @@ describe('semantic multi-target tag action', () => {
     await expect(first).resolves.toEqual({ done: 0, failed: 1 });
     await expect(second).resolves.toEqual({ done: 1 });
     expect(item.hasTag('queued')).toBe(true);
+  });
+
+  it.each([false, 7, { saved: true }])(
+    'rejects a non-update save receipt (%j)',
+    async (receipt) => {
+      const item = tagItem(1, { tags: [{ tag: 'topic', type: 1 }] });
+      const last = tagItem(2, { tags: [{ tag: 'topic', type: 0 }] });
+      const { db, request } = installHost([item, last]);
+      item.saves.mockResolvedValueOnce(receipt);
+      await expect(setItemTag([item, last], 'topic', false, request)).resolves.toEqual({
+        done: 1,
+        failed: 1,
+      });
+      expect(db._commitCount).toBe(1);
+      expect(item.getTagType('topic')).toBe(1);
+      expect(last.hasTag('topic')).toBe(false);
+    },
+  );
+
+  it('restores only the owned tag after SQL refusal and leaves a reentrant tag edit intact', async () => {
+    const item = tagItem(1, { tags: [{ tag: 'topic', type: 1 }] });
+    const { request } = installHost([item], () => {
+      item.addTag('other', 0);
+      throw new Error('SQL refused the tag write');
+    });
+    // A reload through this host restores its stored tags and discards volatile edits.
+    vi.spyOn(item, 'reload').mockImplementation(async () => {
+      item.removeTag('other');
+      item.addTag('topic', 1);
+    });
+    await expect(setItemTag([item], 'topic', false, request)).resolves.toEqual({
+      done: 0,
+      failed: 1,
+    });
+    expect(item.getTagType('topic')).toBe(1);
+    expect(item.hasTag('other')).toBe(true);
+  });
+
+  it('refuses a synchronously replaced tag item before native save', async () => {
+    const item = tagItem(1);
+    const replacement = tagItem(1, { tags: [{ tag: 'other', type: 1 }] });
+    const { byID, request } = installHost([item]);
+    const add = item.addTag.bind(item);
+    vi.spyOn(item, 'addTag').mockImplementationOnce((name, type) => {
+      byID.set(1, replacement);
+      return add(name, type);
+    });
+    await expect(setItemTag([item], 'topic', true, request)).resolves.toEqual({
+      done: 0,
+      unavailable: 1,
+    });
+    expect(item.saves).not.toHaveBeenCalled();
+    expect(replacement.getTags()).toEqual([{ tag: 'other', type: 1 }]);
+  });
+
+  it('rolls back when the item loses write permission during save, even after UI retirement', async () => {
+    const item = tagItem(1);
+    const last = tagItem(2);
+    const { db, request } = installHost([item, last]);
+    let current = true;
+    item.saves.mockImplementationOnce(async () => {
+      current = false;
+      vi.spyOn(item, 'isEditable').mockReturnValue(false);
+      return true;
+    });
+    await expect(
+      setItemTag([item, last], 'topic', true, { ...request, isCurrent: () => current }),
+    ).resolves.toEqual({ done: 0, unavailable: 2 });
+    expect(db._commitCount).toBe(0);
+    expect(item.hasTag('topic')).toBe(false);
+    expect(last.saves).not.toHaveBeenCalled();
+  });
+
+  it('settles the admitted item but denies the rest of the batch after UI retirement', async () => {
+    const item = tagItem(1);
+    const last = tagItem(2);
+    const { db, request } = installHost([item, last]);
+    let current = true;
+    item.saves.mockImplementationOnce(async () => {
+      current = false;
+      return true;
+    });
+    await expect(
+      setItemTag([item, last], 'topic', true, { ...request, isCurrent: () => current }),
+    ).resolves.toEqual({ done: 1, unavailable: 1 });
+    expect(db._commitCount).toBe(1);
+    expect(item.hasTag('topic')).toBe(true);
+    expect(last.saves).not.toHaveBeenCalled();
   });
 });

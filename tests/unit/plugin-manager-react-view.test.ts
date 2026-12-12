@@ -143,6 +143,31 @@ describe('Plugin Manager React presentation', () => {
     view.dispose();
   });
 
+  it('preserves the source draft during lookup but leaves only Back available in the editor', () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const dispatch = vi.fn();
+    const inline = {
+      kind: 'source' as const,
+      resolving: false,
+      curated: [{ label: 'Zotero Bases' }],
+    };
+    const view = mountExtensionsReactView(root, { ...model, inline }, dispatch);
+    const source = view.getElement('install-input') as HTMLInputElement;
+    source.focus();
+    source.value = 'example/project';
+    view.update({ ...model, inline: { ...inline, resolving: true } });
+
+    expect(source.readOnly).toBe(true);
+    expect(source.value).toBe('example/project');
+    expect(document.activeElement).toBe(source);
+    (view.getElement('install-lookup') as HTMLButtonElement).click();
+    root.querySelector<HTMLButtonElement>('[data-neo-curated-index="0"]')!.click();
+    (view.getElement('inline-back') as HTMLButtonElement).click();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'inline-dismiss' });
+    view.dispose();
+  });
+
   it('dispatches selected and batch actions and shows permission, confirmation and partial results', () => {
     const root = document.createElement('div');
     const dispatch = vi.fn();
