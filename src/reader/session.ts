@@ -523,6 +523,7 @@ export class ReaderSession {
           this.#hints?.copy.releaseView(pdfWindow);
         },
         onSelectionChange: (pdfWindow) => {
+          if (this.#annotations?.ownsPendingSelection(pdfWindow)) return;
           this.#interactionRevision += 1;
           if (
             this.state.nativeSelection?.window === pdfWindow &&

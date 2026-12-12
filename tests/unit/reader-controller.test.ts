@@ -1371,6 +1371,7 @@ function configureAnnotationSelection(
       ],
     };
   };
+  let selectedRange = range();
   const selection = {
     anchorNode: node,
     focusNode: node,
@@ -1386,14 +1387,16 @@ function configureAnnotationSelection(
     get rangeCount() {
       return start === end ? 0 : 1;
     },
-    getRangeAt: range,
+    getRangeAt: () => selectedRange,
     toString: () => text.slice(Math.min(start, end), Math.max(start, end)),
     modify: vi.fn(() => {
       end = text.length;
+      selectedRange = range();
     }),
     setBaseAndExtent: (_anchor: Node, first: number, _focus: Node, last: number) => {
       start = first;
       end = last;
+      selectedRange = range();
     },
     removeAllRanges: vi.fn(() => {
       start = end;
@@ -1465,11 +1468,8 @@ function configureAnnotationGeometry(
       height: 20,
     })),
   );
-  const getRangeAt = fixture.selection.getRangeAt;
-  Reflect.set(fixture.selection, 'getRangeAt', () => ({
-    ...getRangeAt(),
-    getClientRects: () => rectangles,
-  }));
+  const selected = fixture.selection.getRangeAt();
+  Reflect.set(selected, 'getClientRects', () => rectangles);
   const querySelectorAll = document.querySelectorAll.bind(document);
   Reflect.set(document, 'querySelectorAll', (selector: string) =>
     selector === '.page[data-page-number]' ? pages : querySelectorAll(selector),
@@ -2156,6 +2156,59 @@ describe('Reader annotation creation ownership', () => {
     ]);
     created.session.dispose();
   });
+
+  it.each(['echo', 'move', 'reverse', 'replace', 'silent replacement', 'return'] as const)(
+    'keeps comment focus only for the admitted selection across %s',
+    async (change) => {
+      vi.useFakeTimers();
+      const saving = Promise.withResolvers<void>();
+      const created = createUnstartedHistorySession({ _lastViewPrimary: true });
+      const events = new EventTarget();
+      const { document } = created.pdfWindow;
+      Reflect.set(document, 'addEventListener', events.addEventListener.bind(events));
+      Reflect.set(document, 'removeEventListener', events.removeEventListener.bind(events));
+      created.session.start();
+      const native = configureNativeCommentSurface(created, [
+        { id: 'CREATED-1', type: 'highlight' },
+      ]);
+      const editor = native.mountInput('CREATED-1');
+      const { selection, node } = configureAnnotationSelection(created, 'alpha alpha');
+      const persistence = configureAnnotationPersistence([created], () => saving.promise);
+      const notify = () => events.dispatchEvent(new Event('selectionchange'));
+      executeReaderAction(created.session, 'enterVisual', created.pdfWindow);
+      executeReaderAction(created.session, 'addNote', created.pdfWindow);
+      const original = selection.getRangeAt();
+      if (change === 'replace' || change === 'silent replacement')
+        selection.setBaseAndExtent(node, 0, node, 5);
+      if (change === 'move' || change === 'reverse' || change === 'return') {
+        // Also exercise mutation of the same live Range, not just a new object.
+        Reflect.set(selection, 'getRangeAt', () => original);
+        if (change === 'reverse') selection.setBaseAndExtent(node, 5, node, 0);
+        else selection.setBaseAndExtent(node, 6, node, 11);
+      }
+      if (change !== 'silent replacement') {
+        notify();
+        if (change === 'return') selection.setBaseAndExtent(node, 0, node, 5);
+        notify();
+      }
+      saving.resolve();
+      await settleReaderMicrotasks();
+      vi.advanceTimersByTime(100);
+      expect(persistence.saved).toMatchObject([{ parentID: 41, annotationText: 'alpha' }]);
+      if (change === 'echo') {
+        expect(document.activeElement).toBe(editor);
+        expect(editor.focus).toHaveBeenCalledOnce();
+        expect(selection.isCollapsed).toBe(true);
+        expect(created.session.mode).toBe('normal');
+      } else {
+        expect(native.select).not.toHaveBeenCalled();
+        expect(editor.focus).not.toHaveBeenCalled();
+        expect(selection.toString()).toBe('alpha');
+        expect(created.session.mode).toBe('visual');
+      }
+      created.session.dispose();
+    },
+  );
 
   it.each(['highlightYellow', 'addNote'] as const)(
     'persists pending %s without clearing or resetting a newer selection',
