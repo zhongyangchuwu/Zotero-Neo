@@ -95,6 +95,7 @@ describe('worksets module lifecycle', () => {
     const old = createWorksetsModule(firstHost, f.ports);
     expect(old.toggleCurrentTarget(false)).toBe(true);
     expect(old.selection.values()).toEqual([{ libraryID: 1, itemID: 10 }]);
+    const captured = old.selection.values();
     expect(old.marks.has({ libraryID: 1, itemID: 10 })).toBe(true);
     expect(old.enter()).toBe(true);
     expect(old.marks.visualRange()).toBeDefined();
@@ -102,7 +103,7 @@ describe('worksets module lifecycle', () => {
     const replacementHost = new ModuleHost(f.logger, () => true);
     const replacement = createWorksetsModule(replacementHost, f.ports);
     expect(old.selection.size).toBe(0);
-    expect(old.selection.remove({ libraryID: 1, itemID: 10 })).toBe(false);
+    expect(old.selection.removeCaptured(captured)).toBe(false);
     expect(old.marks.visualRange()).toBeUndefined();
     expect(old.enter()).toBe(false);
     firstHost.dispose();
@@ -156,13 +157,35 @@ describe('worksets module lifecycle', () => {
     const host = new ModuleHost(f.logger, () => true);
     const module = createWorksetsModule(host, f.ports);
     module.enter();
-    module.extend(1, 1);
+    module.executeVisual('mainSelectDown', 1);
     expect(module.marks.visualRange()).toEqual({ first: 0, last: 1, count: 2 });
     module.manageSelection();
     expect(module.isVisual).toBe(false);
     expect(module.isPanelOpen).toBe(true);
     expect(module.marks.visualRange()).toBeUndefined();
     host.dispose();
+  });
+
+  it('releases every closed panel theme before the next open, without waiting for module disposal', () => {
+    const f = fixture();
+    const host = new ModuleHost(f.logger, () => true);
+    const attached = new Set<HTMLElement>();
+    const release = vi.fn((root: HTMLElement) => attached.delete(root));
+    const module = createWorksetsModule(host, {
+      ...f.ports,
+      themeRoot: (root) => {
+        attached.add(root);
+        return () => release(root);
+      },
+    });
+    for (let i = 0; i < 40; i++) {
+      module.manageSelection();
+      expect(attached.size).toBe(1);
+      module.closePanel();
+      expect(attached.size).toBe(0);
+    }
+    host.dispose();
+    expect(release).toHaveBeenCalledTimes(40);
   });
 
   it('releases a theme acquired during reentrant retirement without focusing the retired overlay', () => {

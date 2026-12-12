@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MainWindow } from '../../src/core/contracts';
-import { resolveMainEffectiveTargets } from '../../src/main/action-targets';
-import { MainItemSelect, nextItemSelectIndex } from '../../src/modules/worksets/item-select';
+import { nextMainRow, resolveMainEffectiveTargets } from '../../src/main/action-targets';
+import { MainItemSelect } from '../../src/modules/worksets/item-select';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import {
   resolveInteractionAppearance,
@@ -276,11 +276,11 @@ describe('Main Selection retirement ownership', () => {
 
 describe('Main Visual Selection', () => {
   it('computes clamped Vim-style range targets', () => {
-    expect(nextItemSelectIndex(3, 10, 1, 4)).toBe(7);
-    expect(nextItemSelectIndex(3, 10, -1, 9)).toBe(0);
-    expect(nextItemSelectIndex(3, 10, 'first', 0)).toBe(0);
-    expect(nextItemSelectIndex(3, 10, 'last', 0)).toBe(9);
-    expect(nextItemSelectIndex(3, 10, 'last', 5)).toBe(4);
+    expect(nextMainRow(3, 10, 1, 4)).toBe(7);
+    expect(nextMainRow(3, 10, -1, 9)).toBe(0);
+    expect(nextMainRow(3, 10, 'first', 0)).toBe(0);
+    expect(nextMainRow(3, 10, 'last', 0)).toBe(9);
+    expect(nextMainRow(3, 10, 'last', 5)).toBe(4);
   });
 
   it('does not toggle the item workset when the collection tree owns focus', () => {
@@ -357,6 +357,48 @@ describe('Main Visual Selection', () => {
       resolveMainEffectiveTargets(host.window, store, feature.currentTarget(host.window)),
     ).toMatchObject({ source: 'visual', refs: [], total: 0 });
   });
+
+  it.each(['unavailable', 'throws', 'retired'] as const)(
+    'publishes no intermediate or rolled-back workset when the native anchor is %s',
+    (outcome) => {
+      const host = harness(1, [0, 1, 2]);
+      const store = new SelectionStore();
+      store.add({ libraryID: 1, itemID: 13 });
+      const seen: number[][] = [];
+      store.observe(() => seen.push(selectedIDs(store)));
+      let current = true;
+      const feature = new MainItemSelect(logger, vi.fn(), () => current);
+      if (outcome === 'unavailable') Reflect.deleteProperty(host.selection, 'select');
+      else
+        host.selection.select.mockImplementationOnce(() => {
+          if (outcome === 'throws') throw new Error('host refused');
+          current = false;
+        });
+      const submit = () => feature.toggleCurrentTarget(host.window, store);
+      if (outcome === 'throws') expect(submit).toThrow('host refused');
+      else expect(submit()).toBe(false);
+      expect(selectedIDs(store)).toEqual([13]);
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it.each(['extend', 'swap'] as const)(
+    'cannot reinstate Visual after native %s retires it',
+    (motion) => {
+      const host = harness();
+      const store = new SelectionStore();
+      const feature = new MainItemSelect(logger, vi.fn(), () => true);
+      feature.addWindow(host.window, store, appearanceSource(), themeRoot);
+      expect(feature.enter(host.window, store)).toBe('entered');
+      feature.extend(host.window, 1, 1, store);
+      host.selection.select.mockImplementationOnce(() => feature.removeWindow(host.window));
+      if (motion === 'extend') feature.extend(host.window, 1, 1, store);
+      else feature.swapEnds(host.window, store);
+      expect(feature.isVisual(host.window)).toBe(false);
+      expect(host.badge.isConnected).toBe(false);
+      expect(store.empty).toBe(true);
+    },
+  );
 
   it('promotes a native multi-selection into persistent Selection with s semantics', () => {
     const host = harness(2, [0, 2, 4]);

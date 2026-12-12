@@ -257,6 +257,26 @@ describe('Main action target contracts', () => {
     expect(h.selection.empty).toBe(true);
   });
 
+  it('publishes one committed batch and preserves newer memberships including re-added IDs', async () => {
+    const items = Array.from({ length: 33 }, (_, i) => attachment(i + 1));
+    const h = harness(items);
+    const refs = items.map(({ id }) => ({ libraryID: 1, itemID: id }));
+    h.selection.toggleTarget(refs.slice(0, 32));
+    const gate = Promise.withResolvers<void>();
+    h.trashTx.mockImplementationOnce(() => gate.promise);
+    const pending = h.navigation.trashSelectedItems(h.selection);
+    h.selection.remove(refs[1]!);
+    h.selection.add(refs[1]!);
+    h.selection.add(refs[32]!);
+    const seen: number[][] = [];
+    h.selection.observe(() => seen.push(h.selection.values().map(({ itemID }) => itemID)));
+    gate.resolve();
+    expect(await pending).toBe(true);
+    expect(h.trashTx).toHaveBeenCalledExactlyOnceWith(items.slice(0, 32).map(({ id }) => id));
+    expect(seen).toEqual([[2, 33]]);
+    expect(h.selection.values()).toEqual([refs[1], refs[32]]);
+  });
+
   it('removes only captured selection members after an asynchronous trash', async () => {
     const first = attachment(10);
     const second = attachment(11);

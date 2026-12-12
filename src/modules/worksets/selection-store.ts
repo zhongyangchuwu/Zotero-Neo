@@ -46,11 +46,16 @@ export class SelectionStore {
   }
 
   add(ref: ItemRef): boolean {
+    if (!this.insert(ref)) return false;
+    this.emitChange();
+    return true;
+  }
+
+  private insert(ref: ItemRef): boolean {
     if (!validRef(ref)) return false;
     const key = keyOf(ref);
     if (this.#items.has(key)) return false;
     this.#items.set(key, { libraryID: ref.libraryID, itemID: ref.itemID });
-    this.emitChange();
     return true;
   }
 
@@ -58,6 +63,18 @@ export class SelectionStore {
     const changed = this.#items.delete(keyOf(ref));
     if (changed) this.emitChange();
     return changed;
+  }
+
+  /** A membership lasts from add to remove. A later add of the same ID owns a new object. */
+  removeCaptured(refs: readonly ItemRef[]): boolean {
+    const before = this.size;
+    for (const ref of refs) {
+      const key = keyOf(ref);
+      if (this.#items.get(key) === ref) this.#items.delete(key);
+    }
+    if (this.size === before) return false;
+    this.emitChange();
+    return true;
   }
 
   clear(): boolean {
@@ -82,26 +99,15 @@ export class SelectionStore {
    * otherwise add every valid member.
    */
   toggleTarget(refs: readonly ItemRef[]): 'added' | 'removed' | 'unchanged' {
-    const target = new Map<string, ItemRef>();
+    const remove = !refs.some((ref) => validRef(ref) && !this.has(ref));
+    const before = this.size;
     for (const ref of refs) {
-      if (validRef(ref)) target.set(keyOf(ref), ref);
+      if (remove) this.#items.delete(keyOf(ref));
+      else this.insert(ref);
     }
-    if (!target.size) return 'unchanged';
-
-    const allSelected = [...target.values()].every((ref) => this.has(ref));
-    if (allSelected) {
-      for (const ref of target.values()) this.#items.delete(keyOf(ref));
-      this.emitChange();
-      return 'removed';
-    }
-
-    for (const ref of target.values()) {
-      const key = keyOf(ref);
-      if (!this.#items.has(key))
-        this.#items.set(key, { libraryID: ref.libraryID, itemID: ref.itemID });
-    }
+    if (this.size === before) return 'unchanged';
     this.emitChange();
-    return 'added';
+    return remove ? 'removed' : 'added';
   }
 
   private emitChange(): void {

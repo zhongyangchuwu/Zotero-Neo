@@ -12,7 +12,11 @@ import {
   selectMainItemCursorAnchor,
   visibleMainSelectionCount,
 } from '../../toolkit/main';
-import { resolveMainCurrentTarget, type MainCurrentTarget } from '../../main/action-targets';
+import {
+  nextMainRow,
+  resolveMainCurrentTarget,
+  type MainCurrentTarget,
+} from '../../main/action-targets';
 import type { ItemRef } from '../../core/item-ref';
 import type { SelectionStore } from './selection-store';
 import type { MainVisualRange } from '../../main/item-state-decoration';
@@ -45,18 +49,6 @@ type VisualState = {
   readonly range: MainVisualRange | undefined;
   readonly revision: number;
 };
-
-export function nextItemSelectIndex(
-  current: number,
-  rowCount: number,
-  direction: ItemSelectDirection,
-  count: number,
-): number {
-  const last = Math.max(0, rowCount - 1);
-  if (direction === 'first') return 0;
-  if (direction === 'last') return count > 0 ? Math.min(count - 1, last) : last;
-  return Math.max(0, Math.min(last, current + direction * Math.max(1, count)));
-}
 
 /**
  * Persistent Selection and transient Visual state are owned by the worksets module.
@@ -106,12 +98,7 @@ export class MainItemSelect {
       this.#refreshDecorations();
       const visual = this.#visual.get(window);
       if (visual) this.showMode(window, visual.range?.count ?? 0, selection);
-      else
-        this.renderSelectionStatus(
-          window,
-          selection.size,
-          visibleMainSelectionCount(window, selection.values()),
-        );
+      else this.renderSelectionStatus(window, selection);
     });
     ui.appearanceCleanup = appearance.observe(() => {
       if (!this.#isCurrent() || this.#ui.get(window) !== ui) return;
@@ -123,29 +110,15 @@ export class MainItemSelect {
     const visual = this.#visual.get(window);
     if (visual) {
       const range = this.resolveVisualRange(window, visual.anchor, visual.head);
-      const changed =
-        range?.first !== visual.range?.first ||
-        range?.last !== visual.range?.last ||
-        range?.count !== visual.range?.count;
-      this.#visual.set(window, {
-        ...visual,
-        range,
-        revision: changed ? ++this.#nextVisualRevision : visual.revision,
-      });
+      if (range?.first !== visual.range?.first || range?.last !== visual.range?.last) {
+        this.#visual.set(window, { ...visual, range, revision: ++this.#nextVisualRevision });
+      }
       this.#refreshDecorations();
       this.showMode(window, range?.count ?? 0, selection);
       return;
     }
     this.#refreshDecorations();
-    this.renderSelectionStatus(
-      window,
-      selection.size,
-      visibleMainSelectionCount(window, selection.values()),
-    );
-  }
-
-  itemsFocused(window: MainWindow): boolean {
-    return this.treeFocused(window, 'items');
+    this.renderSelectionStatus(window, selection);
   }
 
   /** The transient Visual range is the sole source of Main mode ownership. */
@@ -155,8 +128,7 @@ export class MainItemSelect {
 
   currentTarget(window: MainWindow): MainCurrentTarget | null {
     const visual = this.#visual.get(window);
-    if (visual) return { source: 'visual', refs: this.visualRefs(window, visual) };
-    return resolveMainCurrentTarget(window);
+    return resolveMainCurrentTarget(window, visual && this.visualRefs(window, visual));
   }
   visualRevision(window: MainWindow): number | null {
     return this.#visual.get(window)?.revision ?? null;
@@ -176,7 +148,7 @@ export class MainItemSelect {
     selection: SelectionStore,
     shouldDebounce = false,
   ): boolean {
-    if (!this.itemsFocused(window)) return false;
+    if (!mainTreeFocused(window, 'items')) return false;
     const cursor = currentMainItemCursorRef(window);
     const row = mainItemCursorRow(window);
     const rowCount = mainItemRowCount(window);
@@ -184,27 +156,20 @@ export class MainItemSelect {
 
     const target = this.currentTarget(window);
     if (!target?.refs.length) return false;
-    const before = selection.values();
+    // Capture before the host collapses its selection, but publish only after it admits the move.
+    const next = Math.min(rowCount - 1, row + 1);
+    if (!selectMainItemCursorAnchor(window, next, shouldDebounce) || !this.#isCurrent())
+      return false;
     const result = selection.toggleTarget(target.refs);
     if (result === 'unchanged') return false;
-
-    const next = Math.min(rowCount - 1, row + 1);
-    if (!selectMainItemCursorAnchor(window, next, shouldDebounce)) {
-      selection.clear();
-      for (const ref of before) selection.add(ref);
-      return false;
-    }
-
-    const visible = visibleMainSelectionCount(window, selection.values());
-    this.#refreshDecorations();
     this.#logger.debug(
-      `main selection target toggle source=${target.source} target=${target.refs.length} result=${result} total=${selection.size} visible=${visible}`,
+      `main selection target toggle source=${target.source} target=${target.refs.length} result=${result} total=${selection.size}`,
     );
     return true;
   }
 
   enter(window: MainWindow, selection: SelectionStore): ItemSelectEnterResult {
-    if (!this.treeFocused(window, 'items')) return 'pass';
+    if (!mainTreeFocused(window, 'items')) return 'pass';
 
     const cursor = currentMainItemCursorRef(window);
     if (!cursor) {
@@ -218,6 +183,7 @@ export class MainItemSelect {
       return 'unavailable';
     }
 
+    if (!this.#isCurrent()) return 'unavailable';
     this.#visual.set(window, {
       anchor: cursor,
       head: cursor,
@@ -247,53 +213,43 @@ export class MainItemSelect {
       return;
     }
 
-    const next = nextItemSelectIndex(current, rowCount, direction, count);
+    const next = nextMainRow(current, rowCount, direction, count);
     const head = mainItemRefAtRow(window, next);
     if (!head) return;
 
-    const range = this.resolveVisualRange(window, state.anchor, head);
-    if (!range) {
-      this.cancel(window, selection);
-      return;
-    }
-    const nextState = {
-      anchor: state.anchor,
-      head,
-      range,
-      revision: ++this.#nextVisualRevision,
-    };
-    if (!selectMainItemCursorAnchor(window, next, shouldDebounce)) {
-      this.cancel(window, selection);
-      return;
-    }
-
-    this.#visual.set(window, nextState);
-    this.#refreshDecorations();
-    this.showMode(window, range.count, selection);
+    this.moveHead(window, state, state.anchor, head, next, selection, shouldDebounce);
   }
 
   swapEnds(window: MainWindow, selection: SelectionStore): void {
     const state = this.#visual.get(window);
     if (!state) return;
+    this.moveHead(
+      window,
+      state,
+      state.head,
+      state.anchor,
+      mainItemRowForRef(window, state.anchor),
+      selection,
+    );
+  }
 
-    const range = this.resolveVisualRange(window, state.head, state.anchor);
-    if (!range) {
+  private moveHead(
+    window: MainWindow,
+    state: VisualState,
+    anchor: ItemRef,
+    head: ItemRef,
+    row: number | undefined,
+    selection: SelectionStore,
+    shouldDebounce = false,
+  ): void {
+    const range = this.resolveVisualRange(window, anchor, head);
+    if (!range || row === undefined || !selectMainItemCursorAnchor(window, row, shouldDebounce)) {
       this.cancel(window, selection);
       return;
     }
-    const nextState = {
-      anchor: state.head,
-      head: state.anchor,
-      range,
-      revision: ++this.#nextVisualRevision,
-    };
-    const headRow = mainItemRowForRef(window, nextState.head);
-    if (headRow === undefined || !selectMainItemCursorAnchor(window, headRow)) {
-      this.cancel(window, selection);
-      return;
-    }
-
-    this.#visual.set(window, nextState);
+    // Selecting a native row can synchronously retire the module or replace this range.
+    if (!this.#isCurrent() || this.#visual.get(window) !== state) return;
+    this.#visual.set(window, { anchor, head, range, revision: ++this.#nextVisualRevision });
     this.#refreshDecorations();
     this.showMode(window, range.count, selection);
   }
@@ -304,42 +260,27 @@ export class MainItemSelect {
 
     const target = this.visualRefs(window, state);
     const result = selection.toggleTarget(target);
-    const headRow = mainItemRowForRef(window, state.head);
-    if (headRow !== undefined) selectMainItemCursorAnchor(window, headRow);
-    const visible = visibleMainSelectionCount(window, selection.values());
-    this.#visual.delete(window);
-    this.#refreshDecorations();
-
-    this.renderSelectionStatus(window, selection.size, visible);
+    if (this.#visual.get(window) === state) this.leave(window, selection);
     this.#logger.debug(
-      `main visual committed target=${target.length} result=${result} total=${selection.size} visible=${visible}`,
+      `main visual committed target=${target.length} result=${result} total=${selection.size}`,
     );
     return target.length;
   }
 
   cancel(window: MainWindow, selection: SelectionStore): void {
-    const state = this.#visual.get(window);
-    if (!state) return;
-    const cursorRow = mainItemRowForRef(window, state.head);
-    if (cursorRow !== undefined) selectMainItemCursorAnchor(window, cursorRow);
-    const visible = visibleMainSelectionCount(window, selection.values());
-    this.#visual.delete(window);
-    this.#refreshDecorations();
-    this.renderSelectionStatus(window, selection.size, visible);
-    this.#logger.debug(`main visual cancelled total=${selection.size} visible=${visible}`);
+    if (!this.#visual.has(window)) return;
+    this.leave(window, selection);
+    this.#logger.debug(`main visual cancelled total=${selection.size}`);
   }
 
   leave(window: MainWindow, selection: SelectionStore): void {
     const state = this.#visual.get(window);
     const headRow = state ? mainItemRowForRef(window, state.head) : undefined;
     if (headRow !== undefined) selectMainItemCursorAnchor(window, headRow);
+    if (!this.#isCurrent() || this.#visual.get(window) !== state) return;
     this.#visual.delete(window);
     this.#refreshDecorations();
-    this.renderSelectionStatus(
-      window,
-      selection.size,
-      visibleMainSelectionCount(window, selection.values()),
-    );
+    this.renderSelectionStatus(window, selection);
   }
 
   setStatusVisible(window: MainWindow, visible: boolean): void {
@@ -365,7 +306,6 @@ export class MainItemSelect {
 
   clearSelection(window: MainWindow, selection: SelectionStore): boolean {
     const changed = selection.clear();
-    this.#refreshDecorations();
     if (changed)
       this.show(window, { kind: 'message', text: t('workset.cleared', this.#language()) }, false);
     else this.hide(window);
@@ -396,20 +336,17 @@ export class MainItemSelect {
     return refs;
   }
 
-  private treeFocused(window: MainWindow, panel: 'items' | 'collections'): boolean {
-    return mainTreeFocused(window, panel);
-  }
-
   private showMode(window: MainWindow, targetCount: number, selection: SelectionStore): void {
     this.show(window, { kind: 'visual', targetCount, selectionCount: selection.size }, true);
   }
 
-  private renderSelectionStatus(window: MainWindow, total: number, visible: number): void {
-    if (total <= 0) {
+  private renderSelectionStatus(window: MainWindow, selection: SelectionStore): void {
+    if (selection.empty) {
       this.hide(window);
       return;
     }
-    this.show(window, { kind: 'selection', total, visible }, true);
+    const visible = visibleMainSelectionCount(window, selection.values());
+    this.show(window, { kind: 'selection', total: selection.size, visible }, true);
   }
 
   private show(window: MainWindow, status: ItemSelectStatus, persistent: boolean): void {

@@ -1255,12 +1255,11 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       case 'openCommandPalette': {
         const mode = this.bindingMode(window);
+        const worksets = this.worksetsModule(session);
         const targets = resolveMainEffectiveTargets(
           window,
-          this.worksetsModule(session)?.selection ?? null,
-          this.worksetsModule(session)?.isVisual
-            ? this.worksetsModule(session)?.currentTarget()
-            : undefined,
+          worksets?.selection ?? null,
+          worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
         );
         this.openCommandPalette(window, {
           mode: 'main',
@@ -1344,20 +1343,16 @@ class MainWindowController implements MainWindowControllerApi {
         this.worksetsModule(session)?.manageSelection();
         break;
       case 'mainTrashItems': {
-        const currentTarget = this.worksetsModule(session)?.isVisual
-          ? this.worksetsModule(session)?.currentTarget()
-          : undefined;
-        const visualRevision =
-          currentTarget?.source === 'visual'
-            ? (this.worksetsModule(session)?.visualRevision ?? null)
-            : null;
+        const worksets = this.worksetsModule(session);
+        const visualRevision = worksets?.visualRevision;
         this.libraryModule(session)?.trash(
           {
-            selection: this.worksetsModule(session)?.selection ?? null,
-            currentTarget,
+            selection: worksets?.selection ?? null,
+            currentTarget:
+              worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
             afterTrash: () => {
-              if (visualRevision !== null && this.#sessions.get(window) === session)
-                this.worksetsModule(session)?.cancelIfVisualRevision(visualRevision);
+              if (visualRevision != null && this.#sessions.get(window) === session)
+                worksets?.cancelIfVisualRevision(visualRevision);
             },
           },
           this.bindingMode(window),
@@ -1387,16 +1382,19 @@ class MainWindowController implements MainWindowControllerApi {
       case 'focusReaderSplitRight':
         this.#navigation.focusDirection(window, session, 'right');
         break;
+      case 'addTag':
+      case 'removeTag':
       case 'mainYankCitekey': {
-        const visual = this.worksetsModule(session)?.isVisual;
-        const currentTarget = visual ? this.worksetsModule(session)?.currentTarget() : undefined;
+        const worksets = this.worksetsModule(session);
         const targets = MAIN_ITEM_TARGET.resolve(
           window,
-          this.worksetsModule(session)?.selection ?? null,
-          currentTarget,
+          worksets?.selection ?? null,
+          worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
         );
-        if (visual) this.worksetsModule(session)?.cancel();
-        this.libraryModule(session)?.yankCitekeys(targets);
+        if (worksets?.isVisual) worksets.cancel();
+        if (action === 'addTag') this.tagModule(session)?.add(targets);
+        else if (action === 'removeTag') this.tagModule(session)?.remove(targets);
+        else this.libraryModule(session)?.yankCitekeys(targets);
         break;
       }
       case 'mainOpenPDF':
@@ -1412,20 +1410,6 @@ class MainWindowController implements MainWindowControllerApi {
       case 'nextTab':
         this.workspaceModule(session)?.cycleTab(action === 'previousTab' ? -1 : 1, 'main');
         break;
-      case 'addTag':
-      case 'removeTag': {
-        const visual = this.worksetsModule(session)?.isVisual;
-        const currentTarget = visual ? this.worksetsModule(session)?.currentTarget() : undefined;
-        const targets = MAIN_ITEM_TARGET.resolve(
-          window,
-          this.worksetsModule(session)?.selection ?? null,
-          currentTarget,
-        );
-        if (visual) this.worksetsModule(session)?.cancel();
-        if (action === 'addTag') this.tagModule(session)?.add(targets);
-        else this.tagModule(session)?.remove(targets);
-        break;
-      }
       case 'toggleTagFilter':
         this.tagModule(session)?.toggleFilter();
         break;
@@ -1435,18 +1419,14 @@ class MainWindowController implements MainWindowControllerApi {
       case 'addToCollection':
       case 'removeFromCollection':
       case 'moveToCollection': {
-        const visual = this.worksetsModule(session)?.isVisual;
-        const currentTarget = visual ? this.worksetsModule(session)?.currentTarget() : undefined;
-        if (visual) this.worksetsModule(session)?.cancel();
+        const worksets = this.worksetsModule(session);
+        const currentTarget = worksets?.isVisual ? worksets.currentTarget() : undefined;
+        if (worksets?.isVisual) worksets.cancel();
         const resolveTargets = () =>
-          MAIN_ITEM_TARGET.resolve(
-            window,
-            this.worksetsModule(session)?.selection ?? null,
-            currentTarget,
-          );
+          MAIN_ITEM_TARGET.resolve(window, worksets?.selection ?? null, currentTarget);
         const request = {
           source: 'main',
-          label: this.worksetsModule(session)?.selection.size ? 'Selection' : 'context item',
+          label: worksets?.selection.size ? 'Selection' : 'context item',
           resolveTargets,
         } as const;
         const collections = this.collectionsModule(session);
@@ -1492,25 +1472,13 @@ class MainWindowController implements MainWindowControllerApi {
         this.worksetsModule(session)?.enter();
         break;
       case 'mainSelectDown':
-        this.worksetsModule(session)?.extend(1, count, shouldDebounce);
-        break;
       case 'mainSelectUp':
-        this.worksetsModule(session)?.extend(-1, count, shouldDebounce);
-        break;
       case 'mainSelectFirst':
-        this.worksetsModule(session)?.extend('first', count);
-        break;
       case 'mainSelectLast':
-        this.worksetsModule(session)?.extend('last', count);
-        break;
       case 'mainSelectSwapEnds':
-        this.worksetsModule(session)?.swapEnds();
-        break;
       case 'mainSelectFinish':
-        this.worksetsModule(session)?.finish();
-        break;
       case 'mainSelectCancel':
-        this.worksetsModule(session)?.cancel();
+        this.worksetsModule(session)?.executeVisual(action, count, shouldDebounce);
         break;
       default:
         return unhandledAction(action);
