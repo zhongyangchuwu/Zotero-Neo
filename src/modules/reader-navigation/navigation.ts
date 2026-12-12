@@ -6,7 +6,11 @@ import { readerWindow, type ReaderNavigationHost } from '../../toolkit';
 import type { PdfWindow, ReaderRuntime } from '../../reader/types';
 import { outlineEntryKind } from './outline-presentation';
 import type { ReaderNativeOutlineEntry } from '../../toolkit/reader';
-import { type ReaderCaptionTarget, type ReaderCaptionTargets } from './caption-targets';
+import {
+  captionOrdinal,
+  type ReaderCaptionTarget,
+  type ReaderCaptionTargets,
+} from './caption-targets';
 import type { ReaderNativeNavigation } from '../../toolkit';
 import type { NavigationOutcome } from '../../core/navigation';
 
@@ -25,6 +29,10 @@ export class ReaderNavigation {
   readonly #dependencies: ReaderNavigationDependencies;
   readonly #host: ReaderNavigationHost;
   #captionLookup: (() => boolean) | null = null;
+  readonly #landings = new WeakMap<
+    Document,
+    { kind: 'figure' | 'table'; page: number; label: string }
+  >();
 
   constructor(dependencies: ReaderNavigationDependencies) {
     this.#dependencies = dependencies;
@@ -69,6 +77,7 @@ export class ReaderNavigation {
     if (!outline.isCurrent()) return false;
     const entries: {
       entry: ReaderNativeOutlineEntry;
+      label: string;
       page: number;
       top: number;
       order: number;
@@ -112,6 +121,8 @@ export class ReaderNavigation {
               entry: headingPosition
                 ? { ...entry, location: { position: headingPosition } }
                 : entry,
+              label:
+                category === 'heading' ? '' : (documentCaptionIdentity(entry.title)?.label ?? ''),
               page: position.pageIndex,
               top,
               order: currentOrder,
@@ -124,10 +135,7 @@ export class ReaderNavigation {
     visit(outline.outline, 0);
     if (category !== 'heading') {
       const seen = new Map(
-        entries.map((entry) => [
-          `${entry.page}:${documentCaptionIdentity(entry.entry.title)?.label.toLowerCase()}`,
-          entry,
-        ]),
+        entries.map((entry) => [`${entry.page}:${entry.label.toLowerCase()}`, entry]),
       );
       for (const caption of captions) {
         if (caption.kind !== category) continue;
@@ -153,6 +161,7 @@ export class ReaderNavigation {
         }
         const added = {
           entry: caption,
+          label: caption.label,
           page: caption.location.position.pageIndex,
           top,
           order: order++,
@@ -178,7 +187,13 @@ export class ReaderNavigation {
       );
       return false;
     }
-    entries.sort((a, b) => a.page - b.page || b.top - a.top || a.order - b.order);
+    entries.sort(
+      (a, b) =>
+        a.page - b.page ||
+        (category === 'heading' ? 0 : captionOrdinal(a.label) - captionOrdinal(b.label)) ||
+        b.top - a.top ||
+        a.order - b.order,
+    );
     if (!readerWindow(this.#dependencies.reader)) return false;
     const position = this.#host.outlinePosition(pdfWindow);
     if (!position) {
@@ -199,16 +214,22 @@ export class ReaderNavigation {
       const distance = position.top - entry.top;
       return Math.abs(distance) <= position.tolerance ? 0 : distance;
     };
-    let target = direction > 0 ? entries[0] : entries[entries.length - 1];
-    if (direction > 0) target = entries.find((entry) => relative(entry) > 0) ?? target;
-    else {
-      for (let index = entries.length - 1; index >= 0; index -= 1) {
-        if (relative(entries[index]) < 0) {
-          target = entries[index];
-          break;
-        }
-      }
-    }
+    // Two columns can land on the same pixel. Continue by identity only while the
+    // initiating pane is still at that target; after a scroll, use the viewport.
+    const last = this.#landings.get(pdfWindow.document);
+    const index =
+      last?.kind === category
+        ? entries.findIndex(
+            (entry) =>
+              entry.page === last.page && entry.label === last.label && relative(entry) === 0,
+          )
+        : -1;
+    const target =
+      index >= 0
+        ? entries[(index + direction + entries.length) % entries.length]
+        : direction > 0
+          ? (entries.find((entry) => relative(entry) > 0) ?? entries[0])
+          : (entries.findLast((entry) => relative(entry) < 0) ?? entries.at(-1));
     if (!target?.entry.location || !isCurrent() || this.#host.activePdfWindow() !== pdfWindow)
       return false;
     if (category !== 'heading' && !this.#dependencies.captions.sourceCurrent()) return false;
@@ -216,10 +237,8 @@ export class ReaderNavigation {
       return false;
     await this.#host.navigatePosition(outline.view, target.entry.location);
     if (!isCurrent() || this.#host.activePdfWindow() !== pdfWindow) return false;
-    if (category !== 'heading') {
-      const identity = documentCaptionIdentity(target.entry.title);
-      if (identity) this.#reportLanding(category, identity.label, target.page);
-    }
+    if (category !== 'heading' && target.label)
+      this.#reportLanding(pdfWindow, category, target.label, target.page);
     return true;
   }
 
@@ -242,11 +261,17 @@ export class ReaderNavigation {
       !this.#dependencies.captions.sourceCurrent(target)
     )
       return false;
-    this.#reportLanding(target.kind, target.label, target.location.position.pageIndex);
+    this.#reportLanding(pdfWindow, target.kind, target.label, target.location.position.pageIndex);
     return true;
   }
 
-  #reportLanding(kind: 'figure' | 'table', label: string, pageIndex: number): void {
+  #reportLanding(
+    pdfWindow: PdfWindow,
+    kind: 'figure' | 'table',
+    label: string,
+    pageIndex: number,
+  ): void {
+    this.#landings.set(pdfWindow.document, { kind, page: pageIndex, label });
     const language = this.#dependencies.language();
     const object = t(`reader.sidebar.${kind}`, language);
     const page = t('reader.navigation.page', language).replace('{page}', String(pageIndex + 1));

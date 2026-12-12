@@ -789,6 +789,51 @@ describe('ReaderNavigation', () => {
     expect(getReader).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])(
+    'visits both numbered columns with %i point separation, then follows manual scrolling',
+    async (offset) => {
+      const test = harness();
+      const internal = test.reader._internalReader!;
+      Reflect.set(internal, '_state', { outline: [] });
+      test.localFigures.mockResolvedValue([
+        figureRegion('previous', 1, [40, 530, 550, 550], 'Table 8: Previous'),
+        figureRegion('right', 2, [310, 580, 550, 600 + offset], 'Table 10: Right'),
+        figureRegion('left', 2, [40, 580, 280, 600], 'Table 9: Left'),
+      ]);
+      const viewer = { _location: { pageNumber: 1, top: 700, left: 0 } };
+      Reflect.set(test.primary, 'PDFViewerApplication', { pdfViewer: viewer });
+      const stops: number[] = [];
+      Reflect.set(
+        internal._primaryView!,
+        'navigate',
+        ({ position }: { position: ReaderLinkPosition }) => {
+          const rect = position.rects[0];
+          viewer._location = { pageNumber: position.pageIndex + 1, top: rect[3], left: 0 };
+          stops.push(rect[0]);
+        },
+      );
+      const step = (direction: -1 | 1) =>
+        test.navigation.traverseOutline('table', direction, test.primary, () => true);
+      await step(-1);
+      await step(-1);
+      await step(-1);
+      expect(stops).toEqual([310, 40, 40]);
+      expect(viewer._location.pageNumber).toBe(2);
+      const rows = test.captions.entries;
+      expect(rows.map((entry) => entry.label)).toEqual(['8', '9', '10']);
+      await test.navigation.navigateCaption(rows[1], test.primary, () => true);
+      await step(1);
+      expect(stops.at(-1)).toBe(310);
+      viewer._location = { pageNumber: 2, top: 700, left: 0 };
+      await step(1);
+      expect(viewer._location.pageNumber).toBe(2);
+      expect(test.showStatus).toHaveBeenLastCalledWith(
+        expect.stringContaining('表 8 ·'),
+        expect.any(Number),
+      );
+    },
+  );
+
   it('lands a duplicate Figure identity at the supplied image region rather than its bookmark caption', async () => {
     const test = harness();
     const internal = test.reader._internalReader!;
