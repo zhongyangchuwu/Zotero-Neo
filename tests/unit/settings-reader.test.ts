@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { PreferenceStore } from '../../src/core/preference-store';
 import {
@@ -7,12 +8,16 @@ import {
   READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY as VISUAL,
 } from '../../src/core/preferences';
 import { SettingsReader } from '../../src/main/settings-reader';
+import type { SettingsReactModel } from '../../src/main/settings-react-model';
+import { mountSettingsReactView } from '../../src/ui/react/surfaces/settings';
+import { flushSync } from '../../src/ui/react/runtime';
 
 class Preferences implements PreferenceStore {
   readonly values = new Map<string, boolean | number | string>();
   readonly observers = new Map<string, Set<() => void>>();
   readonly writes: Array<[string, boolean | number | string]> = [];
   failKey: string | null = null;
+  failObserveKey: string | null = null;
   has(key: string): boolean {
     return this.values.has(key);
   }
@@ -33,6 +38,7 @@ class Preferences implements PreferenceStore {
     for (const listener of this.observers.get(key) ?? []) listener();
   }
   observe(key: string, listener: () => void): () => void {
+    if (key === this.failObserveKey) throw new Error('Observation failed');
     const group = this.observers.get(key) ?? new Set();
     group.add(listener);
     this.observers.set(key, group);
@@ -44,52 +50,119 @@ function mount() {
   const preferences = new Preferences();
   const changed = vi.fn();
   const page = new SettingsReader(preferences, 'en', changed);
-  return { page, preferences, changed };
+  const set = (id: string, value: boolean | string) => page.dispatch({ type: 'value', id, value });
+  const field = (id: string) =>
+    page
+      .model()
+      .groups.flatMap(({ fields }) => fields)
+      .find((entry) => entry.id === id);
+  return { page, preferences, changed, set, field };
 }
 
 describe('Reader Settings', () => {
   it('switches models and applies canonical numeric normalization, including dependent maximum speed', () => {
-    const { page, preferences } = mount();
-    page.dispatch({ type: 'mode', value: 'step' });
-    page.dispatch({ type: 'number', setting: 'scrollStep', value: '9999' });
+    const { page, preferences, set, field } = mount();
+    set('mode', 'step');
+    set('scrollStep', '9999');
     expect(preferences.writes).toContainEqual([MODE, 'step']);
-    expect(page.model().scroll.scrollStep).toBe(500);
-    page.dispatch({ type: 'mode', value: 'trapezoid' });
-    page.dispatch({ type: 'number', setting: 'initialSpeed', value: '-20' });
-    expect(page.model().scroll.initialSpeed).toBe(50);
-    page.dispatch({ type: 'number', setting: 'initialSpeed', value: '1800' });
-    page.dispatch({ type: 'number', setting: 'maxSpeed', value: '100' });
-    expect(page.model().scroll.maxSpeed).toBe(1800);
-    page.dispatch({ type: 'number', setting: 'scrollStep', value: '' });
-    expect(page.model().scroll.scrollStep).toBe(60);
+    expect(field('scrollStep')).toMatchObject({ value: 500 });
+    expect(field('followSpeed')).toBeUndefined();
+    set('mode', 'trapezoid');
+    expect(field('scrollStep')).toBeUndefined();
+    set('initialSpeed', '-20');
+    expect(field('initialSpeed')).toMatchObject({ value: 50 });
+    set('initialSpeed', '1800');
+    set('maxSpeed', '100');
+    expect(field('maxSpeed')).toMatchObject({ value: 1800 });
+    set('mode', 'step');
+    set('scrollStep', '');
+    expect(field('scrollStep')).toMatchObject({ value: 60 });
     page.dispose();
   });
 
   it('writes preferences immediately, reports failures, observes external writes and releases observers', () => {
-    const { page, preferences, changed } = mount();
-    page.dispatch({ type: 'visual', value: false });
-    page.dispatch({ type: 'marks', value: true });
-    page.dispatch({ type: 'color', value: 'purple' });
+    const { page, preferences, changed, set, field } = mount();
+    set('visual', false);
+    set('marks', true);
+    set('color', 'purple');
     expect(preferences.writes).toEqual([
       [VISUAL, false],
       [MARKS, true],
       [COLOR, 'purple'],
     ]);
     preferences.failKey = MODE;
-    page.dispatch({ type: 'mode', value: 'trapezoid' });
-    expect(page.model().scroll.mode).not.toBe('trapezoid');
-    expect(page.model().status).not.toBe('');
+    set('mode', 'trapezoid');
+    expect(field('mode')).toMatchObject({ value: 'follow' });
+    expect(page.model().status?.error).toBe(true);
     preferences.failKey = null;
     preferences.set(MODE, 'step');
-    expect(page.model().scroll.mode).toBe('step');
-    expect(page.model().status).toBe('');
+    expect(field('mode')).toMatchObject({ value: 'step' });
+    expect(page.model().status).toBeUndefined();
     page.dispose();
     changed.mockClear();
     preferences.set(MARKS, false);
-    page.dispatch({ type: 'marks', value: true });
+    set('marks', true);
     expect(changed).not.toHaveBeenCalled();
     expect([...preferences.observers.values()].every((listeners) => listeners.size === 0)).toBe(
       true,
     );
+  });
+
+  it('releases previously installed observers when a later Reader subscription fails', () => {
+    const preferences = new Preferences();
+    const changed = vi.fn();
+    preferences.failObserveKey = COLOR;
+    expect(() => new SettingsReader(preferences, 'en', changed)).toThrow('Observation failed');
+    preferences.set(VISUAL, false);
+    preferences.set(MODE, 'step');
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the number draft in the focused control until a non-IME Enter commits it once', () => {
+    const { page, preferences } = mount();
+    const root = document.createElement('div');
+    document.body.append(root);
+    const model: SettingsReactModel = {
+      generation: 1,
+      language: 'en',
+      title: 'Settings',
+      closeLabel: 'Close',
+      navigationLabel: 'Settings',
+      helpLabel: 'Help',
+      transfer: { exportLabel: 'Export JSON', importLabel: 'Import JSON', busy: false, status: '' },
+      section: 'Reader',
+      sections: [{ id: 'Reader', label: 'Reader' }],
+      page: { kind: 'form', model: page.model() },
+    };
+    const view = mountSettingsReactView(root, model, (command) => {
+      if (command.type === 'form') page.dispatch(command.command);
+    });
+    try {
+      const field = root.querySelector<HTMLInputElement>(
+        'input[aria-label="Scroll speed (px/s)"]',
+      )!;
+      flushSync(() => field.focus());
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        field,
+        '2501',
+      );
+      flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
+      const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      Object.defineProperty(imeEnter, 'keyCode', { value: 229 });
+      field.dispatchEvent(imeEnter);
+      expect(document.activeElement).toBe(field);
+      expect(preferences.writes).toEqual([]);
+      flushSync(() =>
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+      );
+      expect(document.activeElement).not.toBe(field);
+      expect(preferences.writes).toEqual([['smoothScroll.followSpeed', 2501]]);
+      view.update({ ...model, page: { kind: 'form', model: page.model() } });
+      expect(field.value).toBe('2501');
+    } finally {
+      view.dispose();
+      page.dispose();
+      root.remove();
+    }
   });
 });

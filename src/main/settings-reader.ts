@@ -14,163 +14,155 @@ import {
   readerVisualEnabled,
   readerScrollConfig,
   type PreferencePresenceReader,
+  type ReaderScrollConfig,
+  type ReaderScrollNumberSetting,
+  type ScrollMode,
 } from '../core/preferences';
-import { settingsText, type SettingsLanguage } from './settings-i18n';
-import type { ReaderPageCommand, ReaderPageModel } from './settings-reader-model';
+import { settingsText, type SettingsLanguage, type SettingsMessage } from './settings-i18n';
+import { setting, SettingsFormPage } from './settings-form';
+
+const SCROLL_NUMBERS = [
+  ['scrollStep', 'step', 'Scroll step (px)'],
+  ['followSpeed', 'follow', 'Scroll speed (px/s)'],
+  ['initialSpeed', 'trapezoid', 'Initial speed (px/s)'],
+  ['maxSpeed', 'trapezoid', 'Max speed (px/s)'],
+  ['acceleration', 'trapezoid', 'Acceleration (px/s²)'],
+  ['deceleration', 'trapezoid', 'Deceleration (px/s²)'],
+] as const satisfies readonly (readonly [ReaderScrollNumberSetting, ScrollMode, SettingsMessage])[];
+const MODE_LABELS = { step: 'Step', follow: 'Constant', trapezoid: 'Accelerating' } as const;
+const COLOR_LABELS = {
+  yellow: 'Yellow',
+  red: 'Red',
+  green: 'Green',
+  blue: 'Blue',
+  purple: 'Purple',
+} as const;
 
 /** Owns Reader preferences for one open Settings page. */
-export class SettingsReader {
-  readonly #preferences: PreferenceStore & PreferencePresenceReader;
-  readonly #language: SettingsLanguage;
-  readonly #changed: () => void;
-  readonly #cleanups: Array<() => void> = [];
-  #disposed = false;
-  #status = '';
-
+export class SettingsReader extends SettingsFormPage<ReaderScrollConfig> {
   constructor(
     preferences: PreferenceStore & PreferencePresenceReader,
     language: SettingsLanguage,
     changed: () => void,
   ) {
-    this.#preferences = preferences;
-    this.#language = language;
-    this.#changed = changed;
-    const keys = [
-      READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
-      READER_MARKS_PERSIST_PREFERENCE_KEY,
-      READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
-      READER_SCROLL_MODE_PREFERENCE_KEY,
-      READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
-      ...Object.values(READER_SCROLL_NUMBER_SPECS).map((spec) => spec.key),
-    ];
-    for (const key of keys) {
-      this.#cleanups.push(
-        preferences.observe(key, () => {
-          if (this.#disposed) return;
-          this.#status = '';
-          this.#changed();
-        }),
-      );
-    }
-  }
-
-  model(): ReaderPageModel {
-    const s = (message: Parameters<typeof settingsText>[1]): string =>
-      settingsText(this.#language, message);
-    return {
-      labels: {
+    const s = (message: SettingsMessage) => settingsText(language, message);
+    const zh = language === 'zh-CN';
+    super(
+      preferences,
+      {
         title: s('Reader'),
-        description:
-          this.#language === 'zh-CN'
-            ? '阅读器设置会在修改时保存。'
-            : 'Reader preferences are saved as you change them.',
-        input: s('Reader input'),
-        visual: s('Text Select mode'),
-        visualHint:
-          this.#language === 'zh-CN'
-            ? '按 v 或用鼠标选中文字后，可用 Neo 的选区快捷键。'
-            : 'Press v or select text with the mouse to use Neo’s selection shortcuts.',
-        scrolling: s('Scrolling'),
-        scrollingHint:
-          this.#language === 'zh-CN'
-            ? '选择 j、k、zh 和 zl 在阅读器中的滚动方式。'
-            : 'Choose how j, k, zh, and zl scroll in the reader.',
-        mode: s('Scrolling mode'),
-        modes: { step: s('Step'), follow: s('Constant'), trapezoid: s('Accelerating') },
-        numbers: {
-          scrollStep: s('Scroll step (px)'),
-          followSpeed: s('Scroll speed (px/s)'),
-          initialSpeed: s('Initial speed (px/s)'),
-          maxSpeed: s('Max speed (px/s)'),
-          acceleration: s('Acceleration (px/s²)'),
-          deceleration: s('Deceleration (px/s²)'),
-        },
-        stop:
-          this.#language === 'zh-CN' ? '松开按键时立即停止' : 'Stop as soon as the key is released',
-        stopHint:
-          this.#language === 'zh-CN'
-            ? '关闭后，加速滚动会在松开按键后减速。'
-            : 'Otherwise, accelerating scrolling slows down after release.',
-        marks: s('Marks'),
-        persist: this.#language === 'zh-CN' ? '保存位置标记' : 'Save marks',
-        persistHint:
-          this.#language === 'zh-CN'
-            ? '重启 Zotero 后仍可跳回保存的位置。'
-            : 'Return to marked positions after restarting Zotero.',
-        annotations: s('Annotations'),
-        annotationsHint:
-          this.#language === 'zh-CN'
-            ? '为选中文字添加下划线或创建笔记时，未指定颜色则使用此颜色。'
-            : 'Used when underlining selected text or adding a note without choosing a color.',
-        color: s('Default color'),
-        colors: {
-          yellow: s('Yellow'),
-          red: s('Red'),
-          green: s('Green'),
-          blue: s('Blue'),
-          purple: s('Purple'),
-        },
-        on: s('On'),
-        off: s('Off'),
+        description: zh
+          ? '阅读器设置会在修改时保存。'
+          : 'Reader preferences are saved as you change them.',
+        reader: { on: s('On'), off: s('Off') },
+        groups: [
+          {
+            id: 'input',
+            title: s('Reader input'),
+            fields: [
+              setting(
+                READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
+                {
+                  kind: 'boolean',
+                  id: 'visual',
+                  label: s('Text Select mode'),
+                  description: zh
+                    ? '按 v 或用鼠标选中文字后，可用 Neo 的选区快捷键。'
+                    : 'Press v or select text with the mouse to use Neo’s selection shortcuts.',
+                },
+                () => readerVisualEnabled(preferences),
+              ),
+            ],
+          },
+          {
+            id: 'scrolling',
+            title: s('Scrolling'),
+            description: zh
+              ? '选择 j、k、zh 和 zl 在阅读器中的滚动方式。'
+              : 'Choose how j, k, zh, and zl scroll in the reader.',
+            fields: [
+              setting(
+                READER_SCROLL_MODE_PREFERENCE_KEY,
+                {
+                  kind: 'choice',
+                  id: 'mode',
+                  label: s('Scrolling mode'),
+                  options: SCROLL_MODES.map((value) => ({ value, label: s(MODE_LABELS[value]) })),
+                },
+                (scroll: ReaderScrollConfig) => scroll.mode,
+              ),
+              ...SCROLL_NUMBERS.map(([id, mode, label]) => {
+                const { key, minimum, maximum, step } = READER_SCROLL_NUMBER_SPECS[id];
+                return setting(
+                  key,
+                  { kind: 'number', id, label: s(label), minimum, maximum, step },
+                  (scroll: ReaderScrollConfig) => scroll[id],
+                  {
+                    visible: (scroll) => scroll.mode === mode,
+                    normalize: (value) => normalizeReaderScrollNumber(id, value),
+                  },
+                );
+              }),
+              setting(
+                READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
+                {
+                  kind: 'boolean',
+                  id: 'stop',
+                  label: zh ? '松开按键时立即停止' : 'Stop as soon as the key is released',
+                  description: zh
+                    ? '关闭后，加速滚动会在松开按键后减速。'
+                    : 'Otherwise, accelerating scrolling slows down after release.',
+                },
+                (scroll: ReaderScrollConfig) => scroll.stopOnRelease,
+                { visible: (scroll) => scroll.mode === 'trapezoid' },
+              ),
+            ],
+          },
+          {
+            id: 'marks',
+            title: s('Marks'),
+            fields: [
+              setting(
+                READER_MARKS_PERSIST_PREFERENCE_KEY,
+                {
+                  kind: 'boolean',
+                  id: 'marks',
+                  label: zh ? '保存位置标记' : 'Save marks',
+                  description: zh
+                    ? '重启 Zotero 后仍可跳回保存的位置。'
+                    : 'Return to marked positions after restarting Zotero.',
+                },
+                () => readerMarksPersist(preferences),
+              ),
+            ],
+          },
+          {
+            id: 'annotations',
+            title: s('Annotations'),
+            description: zh
+              ? '为选中文字添加下划线或创建笔记时，未指定颜色则使用此颜色。'
+              : 'Used when underlining selected text or adding a note without choosing a color.',
+            fields: [
+              setting(
+                READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
+                {
+                  kind: 'choice',
+                  id: 'color',
+                  label: s('Default color'),
+                  options: HIGHLIGHT_COLORS.map((value) => ({
+                    value,
+                    label: s(COLOR_LABELS[value]),
+                  })),
+                },
+                () => readerDefaultHighlightColor(preferences),
+              ),
+            ],
+          },
+        ],
       },
-      visual: readerVisualEnabled(this.#preferences),
-      marks: readerMarksPersist(this.#preferences),
-      color: readerDefaultHighlightColor(this.#preferences),
-      scroll: readerScrollConfig(this.#preferences),
-      status: this.#status,
-    };
-  }
-
-  dispatch(command: ReaderPageCommand): void {
-    if (this.#disposed || !command || typeof command !== 'object') return;
-    let key: string;
-    let value: string | number | boolean;
-    switch (command.type) {
-      case 'visual':
-      case 'marks':
-      case 'stop':
-        if (typeof command.value !== 'boolean') return;
-        key = {
-          visual: READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
-          marks: READER_MARKS_PERSIST_PREFERENCE_KEY,
-          stop: READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
-        }[command.type];
-        value = command.value;
-        break;
-      case 'mode':
-        if (!SCROLL_MODES.includes(command.value)) return;
-        key = READER_SCROLL_MODE_PREFERENCE_KEY;
-        value = command.value;
-        break;
-      case 'color':
-        if (!HIGHLIGHT_COLORS.includes(command.value)) return;
-        key = READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY;
-        value = command.value;
-        break;
-      case 'number':
-        if (
-          !Object.hasOwn(READER_SCROLL_NUMBER_SPECS, command.setting) ||
-          typeof command.value !== 'string'
-        )
-          return;
-        key = READER_SCROLL_NUMBER_SPECS[command.setting].key;
-        value = normalizeReaderScrollNumber(command.setting, Number.parseInt(command.value, 10));
-        break;
-      default:
-        return;
-    }
-    try {
-      this.#preferences.set(key, value);
-      this.#status = '';
-    } catch {
-      this.#status = settingsText(this.#language, 'Could not update Reader settings.');
-    }
-    this.#changed();
-  }
-
-  dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    for (const cleanup of this.#cleanups.splice(0)) cleanup();
+      () => readerScrollConfig(preferences),
+      s('Could not update Reader settings.'),
+      changed,
+    );
   }
 }

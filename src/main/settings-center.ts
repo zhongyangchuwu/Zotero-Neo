@@ -35,6 +35,8 @@ import { SettingsKeybindings } from './settings-keybindings';
 import { SettingsModules } from './settings-modules';
 import { SettingsReader } from './settings-reader';
 import type {
+  SettingsPageCommand,
+  SettingsPageKind,
   SettingsPagePresentation,
   SettingsReactCommand,
   SettingsReactModel,
@@ -42,25 +44,44 @@ import type {
 } from './settings-react-model';
 
 const H = 'http://www.w3.org/1999/xhtml';
-const SECTIONS: readonly SettingsSection[] = [
-  'Appearance',
-  'Interaction',
-  'Reader',
-  'Keybindings',
-  'Modules',
-  'Advanced',
-];
-
 // The native pickers and preferences are shared by all Main windows in the profile.
-let transferOwner: HTMLElement | null = null;
+let transferOwner: HTMLElement | undefined;
 
-type ActivePage =
-  | { readonly section: 'Appearance'; readonly controller: SettingsAppearance }
-  | { readonly section: 'Interaction'; readonly controller: SettingsInteraction }
-  | { readonly section: 'Reader'; readonly controller: SettingsReader }
-  | { readonly section: 'Keybindings'; readonly controller: SettingsKeybindings }
-  | { readonly section: 'Modules'; readonly controller: SettingsModules }
-  | { readonly section: 'Advanced'; readonly controller: SettingsAdvanced };
+interface Page {
+  present(): SettingsPagePresentation;
+  dispatch(command: SettingsPageCommand): void;
+  dispose(): void;
+}
+
+interface Workspace {
+  readonly panel: HTMLElement;
+  readonly previous: Element | null;
+  readonly cleanups: Array<() => void>;
+  view?: NativeReactView<SettingsReactModel>;
+  page?: { readonly language: SettingsLanguage; controller?: Page };
+  generation: number;
+  focusPart: 'heading' | 'export-json';
+  composing: boolean;
+  transferStatus: string;
+}
+
+function bindPage<K extends SettingsPageKind>(
+  kind: K,
+  controller: {
+    model(): SettingsPagePresentation<K>['model'];
+    dispatch(command: SettingsPageCommand<K>['command']): void;
+    dispose(): void;
+  },
+): Page {
+  return {
+    present: () => ({ kind, model: controller.model() }) as SettingsPagePresentation,
+    dispatch(command) {
+      if (command.type === kind)
+        controller.dispatch(command.command as SettingsPageCommand<K>['command']);
+    },
+    dispose: () => controller.dispose(),
+  };
+}
 
 // Gecko can return client rects for controls hidden inside a closed disclosure.
 function insideClosedDetails(node: Element, panel: Element): boolean {
@@ -89,25 +110,44 @@ export class SettingsCenter {
   readonly #preferences: PreferenceStore & PreferencePresenceReader;
   readonly #modules: BuiltinModuleRuntime;
   readonly #logger = new ZoteroLogger();
-  #panel: HTMLElement | null = null;
-  #backdrop: HTMLElement | null = null;
-  #view: NativeReactView<SettingsReactModel> | null = null;
-  #previousElement: Element | null = null;
-  #themeCleanup: (() => void) | null = null;
-  #activePage: ActivePage | null = null;
-  #mountedLanguage: SettingsLanguage | null = null;
-  #listeners: Array<() => void> = [];
+  #workspace: Workspace | undefined;
   #section: SettingsSection = 'Appearance';
-  #pageEpoch = 0;
-  #generation = 0;
-  #composing = false;
-  #focusPart = 'heading';
-  #transferStatus = '';
   readonly #appearanceState: SettingsAppearanceState = {
     view: 'library',
     editingThemeId: null,
     paletteMode: 'light',
   };
+  readonly #pages: Record<
+    SettingsSection,
+    (language: SettingsLanguage, changed: () => void) => Page
+  > = {
+    Appearance: (language, changed) =>
+      bindPage(
+        'appearance',
+        new SettingsAppearance(
+          this.#window,
+          this.#preferences,
+          this.#appearance,
+          this.#appearanceState,
+          language,
+          changed,
+        ),
+      ),
+    Interaction: (language, changed) =>
+      bindPage('form', new SettingsInteraction(this.#window, this.#preferences, language, changed)),
+    Reader: (language, changed) =>
+      bindPage('form', new SettingsReader(this.#preferences, language, changed)),
+    Keybindings: (language, changed) =>
+      bindPage('keybindings', new SettingsKeybindings(this.#preferences, language, changed)),
+    Modules: (language, changed) =>
+      bindPage(
+        'form',
+        new SettingsModules(this.#window, this.#preferences, this.#modules, language, changed),
+      ),
+    Advanced: (language, changed) =>
+      bindPage('form', new SettingsAdvanced(this.#window, this.#preferences, language, changed)),
+  };
+  readonly #sections = Object.keys(this.#pages) as SettingsSection[];
 
   constructor(
     window: MainWindow,
@@ -124,21 +164,24 @@ export class SettingsCenter {
   }
 
   get open(): boolean {
-    return this.#panel !== null;
+    return !!this.#workspace && this.#isCurrent(this.#workspace);
   }
   get section(): SettingsSection {
     return this.#section;
   }
   contains(target: EventTarget | null): boolean {
-    return !!target && !!this.#panel?.contains(target as Node);
+    return (
+      !!target && !!this.#workspace && this.open && this.#workspace.panel.contains(target as Node)
+    );
   }
   #language(): SettingsLanguage {
     return settingsLanguage(this.#preferences, zoteroLocale());
   }
 
-  #panelIsCurrent(panel: HTMLElement): boolean {
+  #isCurrent(workspace: Workspace): boolean {
+    const { panel } = workspace;
     return (
-      this.#panel === panel &&
+      this.#workspace === workspace &&
       !isDeadObject(this.#window) &&
       !this.#window.closed &&
       !isDeadObject(panel) &&
@@ -147,13 +190,22 @@ export class SettingsCenter {
     );
   }
 
+  #focus(workspace: Workspace): void {
+    if (this.#isCurrent(workspace))
+      (workspace.view?.getElement(workspace.focusPart) ?? workspace.panel).focus();
+  }
+
   openWorkspace(focusTransfer = false): void {
-    this.#focusPart = focusTransfer ? 'export-json' : 'heading';
-    if (this.#panel) {
-      this.#render();
-      (this.#view?.getElement(this.#focusPart) ?? this.#panel).focus();
+    const focusPart = focusTransfer ? 'export-json' : 'heading';
+    const existing = this.#workspace;
+    if (existing && this.#isCurrent(existing)) {
+      existing.focusPart = focusPart;
+      this.#render(existing);
+      this.#focus(existing);
       return;
     }
+    if (existing) this.close();
+    if (this.#workspace || isDeadObject(this.#window) || this.#window.closed) return;
     const doc = this.#window.document;
     const backdrop = doc.createElementNS(H, 'div');
     backdrop.id = 'zotero-neo-settings-backdrop';
@@ -165,93 +217,102 @@ export class SettingsCenter {
     panel.setAttribute('aria-modal', 'true');
     panel.tabIndex = -1;
     panel.style.cssText = SETTINGS_PANEL_STYLE;
-    this.#previousElement = doc.activeElement;
-    this.#backdrop = backdrop;
-    this.#panel = panel;
+    const workspace: Workspace = {
+      panel,
+      previous: doc.activeElement,
+      cleanups: [() => backdrop.remove(), () => panel.remove()],
+      generation: 0,
+      focusPart,
+      composing: false,
+      transferStatus: '',
+    };
+    this.#workspace = workspace;
+    const isCurrent = () => this.#isCurrent(workspace);
+    const own = (cleanup: () => void): void => {
+      if (this.#workspace === workspace) workspace.cleanups.push(cleanup);
+      else cleanup();
+    };
     const listen = (
       target: EventTarget,
       type: string,
       listener: EventListener,
       capture = false,
-    ): void => {
+    ) => {
       target.addEventListener(type, listener, capture);
-      this.#listeners.push(() => target.removeEventListener(type, listener, capture));
+      own(() => target.removeEventListener(type, listener, capture));
     };
-    listen(backdrop, 'click', (event) => {
-      if (event.target === backdrop) this.close();
-    });
-    listen(panel, 'compositionstart', () => {
-      this.#composing = true;
-    });
-    listen(panel, 'compositionend', () => {
-      this.#composing = false;
-    });
-    listen(panel, 'keydown', (event) => this.#keyDown(event as KeyboardEvent), true);
-    // Let React/native defaults inside the owned root run, but not unrelated host commands.
-    listen(panel, 'keydown', (event) => event.stopPropagation());
-    this.#listeners.push(
-      this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(true)),
-    );
-    (doc.body ?? doc.documentElement).append(backdrop, panel);
-    const removeBackdropTheme = this.#theme.add(backdrop);
-    const removePanelTheme = this.#theme.add(panel);
-    this.#themeCleanup = () => {
-      removeBackdropTheme();
-      removePanelTheme();
-    };
-    this.#render();
-    const language = this.#language();
-    const isCurrent = () => this.#panelIsCurrent(panel);
-    const view = mountNativeReactView<SettingsReactModel, SettingsReactCommand>({
-      surface: 'settings',
-      root: panel,
-      model: this.#model(),
-      dispatch: (command) => this.#dispatch(command),
-      isCurrent,
-      loadingText: language === 'zh-CN' ? '正在准备设置界面…' : 'Preparing Settings…',
-      errorText:
-        language === 'zh-CN'
+    try {
+      listen(backdrop, 'click', (event) => {
+        if (event.target === backdrop && isCurrent()) this.close();
+      });
+      listen(panel, 'compositionstart', () => {
+        workspace.composing = true;
+      });
+      listen(panel, 'compositionend', () => {
+        workspace.composing = false;
+      });
+      listen(panel, 'keydown', (event) => this.#keyDown(workspace, event as KeyboardEvent), true);
+      // Let React/native defaults run, but not unrelated host commands.
+      listen(panel, 'keydown', (event) => event.stopPropagation());
+      (doc.body ?? doc.documentElement).append(backdrop, panel);
+      if (!isCurrent()) return;
+      own(this.#theme.add(backdrop));
+      if (!isCurrent()) return;
+      own(this.#theme.add(panel));
+      if (!isCurrent()) return;
+      own(this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)));
+      this.#render(workspace);
+      const model = this.#model(workspace);
+      if (!model) return;
+      const zh = model.language === 'zh-CN';
+      const view = mountNativeReactView<SettingsReactModel, SettingsReactCommand>({
+        surface: 'settings',
+        root: panel,
+        model,
+        dispatch: (command) => this.#dispatch(workspace, command),
+        isCurrent,
+        loadingText: zh ? '正在准备设置界面…' : 'Preparing Settings…',
+        errorText: zh
           ? '无法打开设置界面。按 Escape 关闭。'
           : 'Could not load Settings. Press Escape to close.',
-      onError: (error) => this.#logger.debug(`Settings renderer failed: ${String(error)}`),
-    });
-    this.#view = view;
-    panel.focus();
-    void view.ready.then(
-      () => {
-        if (isCurrent()) (view.getElement(this.#focusPart) ?? panel).focus();
-      },
-      () => undefined,
-    );
+        onError: (error) => this.#logger.debug(`Settings renderer failed: ${String(error)}`),
+      });
+      if (!isCurrent()) {
+        view.dispose();
+        return;
+      }
+      workspace.view = view;
+      panel.focus();
+      void view.ready.then(
+        () => this.#focus(workspace),
+        () => undefined,
+      );
+    } catch (error) {
+      const failure = new CleanupFailure();
+      failure.record(error);
+      if (this.#workspace === workspace) failure.run(() => this.close());
+      failure.rethrow();
+    } finally {
+      if (this.#workspace === workspace && !isCurrent()) this.close();
+    }
   }
 
   close(): void {
-    const panel = this.#panel;
-    if (!panel) return;
-    const restore = this.contains(this.#window.document.activeElement);
-    const previous = this.#previousElement;
-    const page = this.#activePage;
-    const view = this.#view;
-    const backdrop = this.#backdrop;
-    this.#panel = this.#backdrop = null;
-    this.#view = null;
-    this.#activePage = null;
-    this.#previousElement = null;
-    this.#mountedLanguage = null;
-    this.#transferStatus = '';
-    this.#composing = false;
-    this.#pageEpoch++;
+    const workspace = this.#workspace;
+    if (!workspace) return;
+    const { panel, previous, page, view, cleanups } = workspace;
+    const restore = this.#isCurrent(workspace) && panel.contains(panel.ownerDocument.activeElement);
+    this.#workspace = undefined;
+    workspace.page = undefined;
+    workspace.view = undefined;
     const failure = new CleanupFailure();
-    failure.run(() => page?.controller.dispose());
+    failure.run(() => page?.controller?.dispose());
     failure.run(() => view?.dispose());
-    for (const remove of this.#listeners.splice(0)) failure.run(remove);
-    failure.run(() => this.#themeCleanup?.());
-    this.#themeCleanup = null;
-    failure.run(() => panel.remove());
-    failure.run(() => backdrop?.remove());
-    if (restore && previous?.isConnected) {
+    while (cleanups.length) failure.run(cleanups.pop()!);
+    if (restore && !this.#workspace && previous && !isDeadObject(previous)) {
       try {
-        (previous as HTMLElement).focus();
+        if (previous.isConnected && this.#window.document === previous.ownerDocument)
+          (previous as HTMLElement).focus();
       } catch {
         /* A native focus target may retire with its document. */
       }
@@ -259,9 +320,9 @@ export class SettingsCenter {
     failure.rethrow();
   }
 
-  #keyDown(event: KeyboardEvent): void {
-    const panel = this.#panel;
-    if (!panel || compositionOwnsKey(event, this.#composing)) return;
+  #keyDown(workspace: Workspace, event: KeyboardEvent): void {
+    const { panel, composing } = workspace;
+    if (!this.#isCurrent(workspace) || compositionOwnsKey(event, composing)) return;
     const { key } = event;
     if (key !== 'Tab' && key !== 'Escape') return;
     const target = asElement(event.target);
@@ -275,131 +336,64 @@ export class SettingsCenter {
       this.close();
       return;
     }
-    const focusable: HTMLElement[] = [];
-    for (const candidate of Array.from(
-      panel.querySelectorAll(
-        'button,input,select,textarea,summary,a[href],[tabindex],[contenteditable="true"]',
-      ),
-    )) {
-      const element = asElement(candidate);
-      if (!element) continue;
-      const node = element as HTMLElement;
+    let first: HTMLElement | undefined;
+    let last: HTMLElement | undefined;
+    let activeIsFocusable = false;
+    const controls = panel.querySelectorAll<HTMLElement>(
+      'button,input,select,textarea,summary,a[href],[tabindex],[contenteditable="true"]',
+    );
+    for (let i = 0; i < controls.length; i++) {
+      const node = controls[i];
       if (
         node.tabIndex >= 0 &&
         !(node as HTMLButtonElement).disabled &&
         node.getClientRects().length > 0 &&
         !insideClosedDetails(node, panel) &&
         this.#window.getComputedStyle(node)?.visibility !== 'hidden'
-      )
-        focusable.push(node);
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (!first || !last) {
-      event.preventDefault();
-      panel.focus();
-      return;
-    }
-    if (event.shiftKey && (active === first || !focusable.includes(active as HTMLElement))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (active === last || !focusable.includes(active as HTMLElement))) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  #render(force = false): void {
-    if (!this.#panel) return;
-    const language = this.#language();
-    this.#panel.setAttribute('aria-label', settingsText(language, 'Zotero Neo Settings'));
-    if (
-      force ||
-      !this.#activePage ||
-      this.#activePage.section !== this.#section ||
-      this.#mountedLanguage !== language
-    ) {
-      const epoch = ++this.#pageEpoch;
-      this.#activePage?.controller.dispose();
-      this.#activePage = null;
-      this.#mountedLanguage = language;
-      const changed = (): void => {
-        if (this.#panel && this.#pageEpoch === epoch) this.#publish();
-      };
-      switch (this.#section) {
-        case 'Appearance':
-          this.#activePage = {
-            section: 'Appearance',
-            controller: new SettingsAppearance(
-              this.#window,
-              this.#preferences,
-              this.#appearance,
-              this.#appearanceState,
-              language,
-              changed,
-            ),
-          };
-          break;
-        case 'Interaction':
-          this.#activePage = {
-            section: 'Interaction',
-            controller: new SettingsInteraction(this.#window, this.#preferences, language, changed),
-          };
-          break;
-        case 'Reader':
-          this.#activePage = {
-            section: 'Reader',
-            controller: new SettingsReader(this.#preferences, language, changed),
-          };
-          break;
-        case 'Keybindings':
-          this.#activePage = {
-            section: 'Keybindings',
-            controller: new SettingsKeybindings(this.#preferences, language, changed),
-          };
-          break;
-        case 'Modules':
-          this.#activePage = {
-            section: 'Modules',
-            controller: new SettingsModules(
-              this.#window,
-              this.#preferences,
-              this.#modules,
-              language,
-              changed,
-            ),
-          };
-          break;
-        case 'Advanced':
-          this.#activePage = {
-            section: 'Advanced',
-            controller: new SettingsAdvanced(this.#window, this.#preferences, language, changed),
-          };
-          break;
+      ) {
+        first ??= node;
+        last = node;
+        activeIsFocusable ||= node === active;
       }
     }
-    this.#publish();
-  }
-
-  #presentation(): SettingsPagePresentation {
-    const page = this.#activePage;
-    if (!page) throw new Error('Settings page is not active');
-    switch (page.section) {
-      case 'Appearance':
-        return { kind: 'appearance', model: page.controller.model() };
-      case 'Keybindings':
-        return { kind: 'keybindings', model: page.controller.model() };
-      case 'Reader':
-        return { kind: 'reader', model: page.controller.model() };
-      default:
-        return { kind: 'form', model: page.controller.model() };
+    if (!activeIsFocusable || active === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      ((event.shiftKey ? last : first) ?? panel).focus();
     }
   }
 
-  #model(): SettingsReactModel {
+  #render(workspace: Workspace, replacePage = false): void {
+    if (!this.#isCurrent(workspace)) return;
     const language = this.#language();
+    const previous = workspace.page;
+    if (replacePage || !previous?.controller || previous.language !== language) {
+      const section = this.#section;
+      const slot: NonNullable<Workspace['page']> = { language };
+      workspace.page = slot;
+      ++workspace.generation;
+      previous?.controller?.dispose();
+      const ownsPage = () => workspace.page === slot && this.#isCurrent(workspace);
+      if (!ownsPage()) return;
+      const controller = this.#pages[section](language, () => {
+        if (slot.controller && ownsPage()) this.#render(workspace);
+      });
+      if (!ownsPage()) {
+        controller.dispose();
+        return;
+      }
+      slot.controller = controller;
+      workspace.panel.setAttribute('aria-label', settingsText(language, 'Zotero Neo Settings'));
+    }
+    this.#publish(workspace);
+  }
+
+  #model(workspace: Workspace): SettingsReactModel | undefined {
+    if (!this.#isCurrent(workspace)) return;
+    const page = workspace.page;
+    if (!page?.controller) return;
+    const { language } = page;
     return {
-      generation: ++this.#generation,
+      generation: ++workspace.generation,
       language,
       title: settingsText(language, 'Zotero Neo Settings'),
       closeLabel: settingsText(language, 'Close Neo Settings'),
@@ -408,38 +402,43 @@ export class SettingsCenter {
       transfer: {
         exportLabel: t('settingsJSON.export', language),
         importLabel: t('settingsJSON.import', language),
-        busy: transferOwner === this.#panel,
-        status: this.#transferStatus,
+        busy: transferOwner === workspace.panel,
+        status: workspace.transferStatus,
       },
       section: this.#section,
-      sections: SECTIONS.map((id) => ({ id, label: settingsText(language, id) })),
-      page: this.#presentation(),
+      sections: this.#sections.map((id) => ({ id, label: settingsText(language, id) })),
+      page: page.controller.present(),
     };
   }
 
-  #publish(): void {
-    if (this.#panel && this.#activePage && this.#view) this.#view.update(this.#model());
+  #publish(workspace: Workspace): void {
+    const view = workspace.view;
+    if (!view) return;
+    const model = this.#model(workspace);
+    if (model?.generation === workspace.generation && this.#workspace === workspace)
+      view.update(model);
   }
 
-  async #transferSettings(type: 'export-json' | 'import-json'): Promise<void> {
-    const panel = this.#panel;
-    if (!panel) return;
-    const isCurrent = () => this.#panelIsCurrent(panel);
-    if (!isCurrent()) return;
+  async #transferSettings(
+    workspace: Workspace,
+    type: 'export-json' | 'import-json',
+  ): Promise<void> {
+    const isCurrent = () => this.#isCurrent(workspace);
     const text = (key: string) => t(`settingsJSON.${key}`, this.#language());
     if (transferOwner) {
-      if (transferOwner !== panel) {
-        this.#transferStatus = text('blocked');
-        this.#publish();
+      if (transferOwner !== workspace.panel) {
+        workspace.transferStatus = text('blocked');
+        this.#publish(workspace);
       }
       return;
     }
-    transferOwner = panel;
+    transferOwner = workspace.panel;
     let status = 'cancelled';
     let count = 0;
     try {
-      this.#transferStatus = text('busy');
-      this.#publish();
+      workspace.transferStatus = text('busy');
+      this.#publish(workspace);
+      if (!isCurrent()) return;
       if (type === 'export-json') {
         const json = exportSettingsJSON(
           { neo: manifest.version, zotero: zoteroVersion() },
@@ -470,58 +469,37 @@ export class SettingsCenter {
             ? 'importFailed'
             : 'exportFailed';
     } finally {
-      transferOwner = null;
+      transferOwner = undefined;
       if (isCurrent()) {
-        this.#transferStatus = text(status).replace('{count}', String(count));
-        this.#publish();
+        workspace.transferStatus = text(status).replace('{count}', String(count));
+        this.#render(workspace);
       }
     }
   }
 
-  #dispatch(command: SettingsReactCommand): void {
-    if (
-      !this.#panel ||
-      !command ||
-      typeof command !== 'object' ||
-      command.generation !== this.#generation
-    )
+  #dispatch(workspace: Workspace, command: SettingsReactCommand): void {
+    if (!this.#isCurrent(workspace) || !command || command.generation !== workspace.generation)
       return;
-    const page = this.#activePage;
     switch (command.type) {
       case 'help':
         openSettingsHelp();
         return;
       case 'import-json':
       case 'export-json':
-        void this.#transferSettings(command.type);
+        void this.#transferSettings(workspace, command.type);
         return;
       case 'close':
         this.close();
         return;
       case 'section':
-        if (SECTIONS.includes(command.section)) {
+        if (this.#sections.includes(command.section)) {
+          const changed = this.#section !== command.section;
           this.#section = command.section;
-          this.#render();
+          this.#render(workspace, changed);
         }
         return;
-      case 'appearance':
-        if (page?.section === 'Appearance') page.controller.dispatch(command.command);
-        return;
-      case 'keybindings':
-        if (page?.section === 'Keybindings') page.controller.dispatch(command.command);
-        return;
-      case 'reader':
-        if (page?.section === 'Reader') page.controller.dispatch(command.command);
-        return;
-      case 'form':
-        if (
-          page &&
-          page.section !== 'Appearance' &&
-          page.section !== 'Keybindings' &&
-          page.section !== 'Reader'
-        )
-          page.controller.dispatch(command.command);
-        return;
+      default:
+        workspace.page?.controller?.dispatch(command);
     }
   }
 }

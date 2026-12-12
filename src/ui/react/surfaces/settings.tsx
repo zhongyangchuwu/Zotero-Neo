@@ -1,6 +1,7 @@
 import { React } from '../runtime';
 import { createReactView } from '../view';
 import { Button, Field, Kbd, Status } from '../components';
+import { compositionOwnsKey } from '../../../input/composition';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import type {
   SettingsFormCommand,
@@ -11,107 +12,43 @@ import type {
 import type { SettingsReactCommand, SettingsReactModel } from '../../../main/settings-react-model';
 import { AppearancePage, APPEARANCE_REACT_CSS } from './settings-appearance';
 import { KeybindingsPage, KEYBINDINGS_REACT_CSS } from './settings-keybindings';
-import { ReaderPage, READER_REACT_CSS } from './settings-reader';
 
-function FormControl({
+type Dispatch = (command: SettingsFormCommand) => void;
+
+function EditableField({
   field,
-  dispatch,
+  write,
 }: {
-  field: SettingsFormField;
-  dispatch: (command: SettingsFormCommand) => void;
+  field: Extract<SettingsFormField, { kind: 'text' | 'number' }>;
+  write: (value: string) => void;
 }) {
-  const value = 'value' in field ? field.value : '';
-  const [raw, setRaw] = React.useState(String(value));
-  const currentValue = React.useRef(value);
-  currentValue.current = value;
-  React.useEffect(() => setRaw(String(value)), [field.id, value]);
-  const commit = (next: string): void => {
-    if (field.kind === 'number') {
-      const number = Number(next);
-      if (!next.trim() || !Number.isFinite(number)) {
-        setRaw(String(currentValue.current));
-        return;
-      }
-      dispatch({ type: 'value', id: field.id, value: number });
-    } else if (field.kind === 'text') {
-      dispatch({ type: 'value', id: field.id, value: next });
-    }
-    setRaw(String(currentValue.current));
+  const [draft, setDraft] = React.useState<string | null>(null);
+  const value = String(field.value);
+  const number = field.kind === 'number' ? field : undefined;
+  React.useEffect(() => {
+    if (!number) setDraft(null);
+  }, [field.kind, value]);
+  const commit = (next: string) => {
+    if (!number || next !== value) write(next);
+    setDraft(null);
   };
-  if (field.kind === 'boolean')
-    return (
-      <input
-        type="checkbox"
-        aria-label={field.label}
-        checked={field.value}
-        disabled={field.disabled}
-        onChange={(event) =>
-          dispatch({ type: 'value', id: field.id, value: event.currentTarget.checked })
-        }
-      />
-    );
-  if (field.kind === 'choice')
-    return (
-      <select
-        aria-label={field.label}
-        value={field.value}
-        disabled={field.disabled}
-        onChange={(event) =>
-          dispatch({ type: 'value', id: field.id, value: event.currentTarget.value })
-        }
-      >
-        {field.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    );
-  if (field.kind === 'action')
-    return (
-      <Button
-        primary={field.primary}
-        disabled={field.disabled}
-        onClick={() => dispatch({ type: 'action', id: field.id })}
-      >
-        {field.label}
-      </Button>
-    );
-  const change = (next: string): void => {
-    setRaw(next);
-    if (field.kind === 'text' && field.commit === 'input') commit(next);
-  };
-  if (field.kind === 'text' && field.multiline)
-    return (
-      <textarea
-        aria-label={field.label}
-        placeholder={field.placeholder}
-        disabled={field.disabled}
-        aria-invalid={field.invalid || undefined}
-        value={raw}
-        onChange={(event) => change(event.currentTarget.value)}
-        onBlur={(event) => {
-          if (field.commit !== 'input') commit(event.currentTarget.value);
-        }}
-      />
-    );
   return (
     <input
-      type={field.kind === 'number' ? 'number' : 'text'}
+      type={field.kind}
       aria-label={field.label}
-      placeholder={field.kind === 'text' ? field.placeholder : undefined}
-      disabled={field.disabled}
-      aria-invalid={field.kind === 'text' ? field.invalid || undefined : undefined}
-      min={field.kind === 'number' ? field.minimum : undefined}
-      max={field.kind === 'number' ? field.maximum : undefined}
-      step={field.kind === 'number' ? field.step : undefined}
-      value={raw}
-      onChange={(event) => change(event.currentTarget.value)}
-      onBlur={(event) => {
-        if (field.kind !== 'text' || field.commit !== 'input') commit(event.currentTarget.value);
+      min={number?.minimum}
+      max={number?.maximum}
+      step={number?.step}
+      value={draft ?? value}
+      onFocus={(event) => {
+        if (number) setDraft(event.currentTarget.value);
       }}
+      onChange={(event) => setDraft(event.currentTarget.value)}
+      onBlur={(event) => commit(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+        if (event.key !== 'Enter' || compositionOwnsKey(event.nativeEvent, false)) return;
+        if (number) event.currentTarget.blur();
+        else {
           event.preventDefault();
           commit(event.currentTarget.value);
         }
@@ -120,56 +57,129 @@ function FormControl({
   );
 }
 
+function FormControl({
+  field,
+  dispatch,
+  buttons,
+}: {
+  field: SettingsFormField;
+  dispatch: Dispatch;
+  buttons: boolean;
+}) {
+  const write = (value: boolean | string) => dispatch({ type: 'value', id: field.id, value });
+  switch (field.kind) {
+    case 'boolean':
+      return (
+        <input
+          type="checkbox"
+          aria-label={buttons ? undefined : field.label}
+          checked={field.value}
+          onChange={(event) => write(event.currentTarget.checked)}
+        />
+      );
+    case 'choice':
+      return buttons ? (
+        <div className="neo-reader-actions">
+          {field.options.map(({ value, label }) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={field.value === value}
+              onClick={() => write(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <select
+          aria-label={field.label}
+          value={field.value}
+          onChange={(event) => write(event.currentTarget.value)}
+        >
+          {field.options.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      );
+    case 'action':
+      return (
+        <Button onClick={() => dispatch({ type: 'action', id: field.id })}>{field.label}</Button>
+      );
+    default:
+      return <EditableField field={field} write={write} />;
+  }
+}
+
 function FormGroup({
   group,
   dispatch,
+  reader,
 }: {
   group: SettingsFormGroup;
-  dispatch: (command: SettingsFormCommand) => void;
+  dispatch: Dispatch;
+  reader: SettingsFormModel['reader'];
 }) {
-  return (
-    <section className="neo-settings-group">
-      <div className="neo-settings-group-heading">
-        <h3>{group.title}</h3>
-        {group.description && <p className="neo-muted">{group.description}</p>}
-      </div>
-      <div className="neo-settings-fields">
-        {group.fields.map((field) =>
-          field.kind === 'action' ? (
-            <div key={field.id} className="neo-settings-action">
-              <FormControl field={field} dispatch={dispatch} />
-              {field.description && <p className="neo-muted">{field.description}</p>}
-              {field.note && <p className="neo-muted">{field.note}</p>}
-            </div>
+  const fields = group.fields.map((field) => {
+    const control = <FormControl field={field} dispatch={dispatch} buttons={!!reader} />;
+    if (reader) {
+      const Row = field.kind === 'choice' ? 'div' : 'label';
+      return (
+        <Row key={field.id} className="neo-reader-row">
+          <span>
+            {field.label}
+            {field.description && <small>{field.description}</small>}
+          </span>
+          {field.kind === 'boolean' ? (
+            <span>
+              {control} {field.value ? reader.on : reader.off}
+            </span>
           ) : (
-            <Field key={field.id} label={field.label} description={field.description}>
-              <div className="neo-settings-field-body">
-                <FormControl field={field} dispatch={dispatch} />
-                {field.note && <span className="neo-muted">{field.note}</span>}
-              </div>
-            </Field>
-          ),
-        )}
+            control
+          )}
+        </Row>
+      );
+    }
+    return field.kind === 'action' ? (
+      <div key={field.id} className="neo-settings-action">
+        {control}
+        {field.description && <p className="neo-muted">{field.description}</p>}
       </div>
+    ) : (
+      <Field key={field.id} label={field.label} description={field.description}>
+        <div className="neo-settings-field-body">
+          {control}
+          {field.note && <span className="neo-muted">{field.note}</span>}
+        </div>
+      </Field>
+    );
+  });
+  return (
+    <section className={reader ? 'neo-reader-group' : 'neo-settings-group'}>
+      <h3>{group.title}</h3>
+      {group.description && <p className={reader ? undefined : 'neo-muted'}>{group.description}</p>}
+      {reader ? fields : <div className="neo-settings-fields">{fields}</div>}
     </section>
   );
 }
 
-function SettingsForm({
-  model,
-  dispatch,
-}: {
-  model: SettingsFormModel;
-  dispatch: (command: SettingsFormCommand) => void;
-}) {
+function SettingsForm({ model, dispatch }: { model: SettingsFormModel; dispatch: Dispatch }) {
   return (
-    <div className="neo-settings-form">
+    <div className={model.reader ? 'neo-settings-reader' : 'neo-settings-form'}>
       {model.notice && <Status>{model.notice}</Status>}
       {model.description && <p className="neo-muted">{model.description}</p>}
       {model.groups.map((group) => (
-        <FormGroup key={group.id} group={group} dispatch={dispatch} />
+        <FormGroup key={group.id} group={group} dispatch={dispatch} reader={model.reader} />
       ))}
-      {model.status?.text && <Status error={model.status.error}>{model.status.text}</Status>}
+      {model.reader ? (
+        <p role="status" aria-live="polite" className="neo-reader-error">
+          {model.status?.text}
+        </p>
+      ) : (
+        model.status?.text && <Status error={model.status.error}>{model.status.text}</Status>
+      )}
     </div>
   );
 }
@@ -190,18 +200,24 @@ export const SETTINGS_REACT_CSS = `
 .neo-settings-header button[aria-disabled=true] { opacity:.55; cursor:default; }
 .neo-settings-page { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; padding:20px; }
 .neo-settings-group { margin-bottom:20px; }
-.neo-settings-group-heading h3 { margin-bottom:5px; }
+.neo-settings-group > h3 { margin-bottom:5px; }
 .neo-settings-fields { border:1px solid var(--zotero-neo-border); border-radius:var(--neo-radius-small); overflow:hidden; }
 .neo-settings-field-body { display:flex; flex-direction:column; gap:5px; min-width:0; max-width:420px; }
-.neo-settings-field-body input:not([type=checkbox]), .neo-settings-field-body select, .neo-settings-field-body textarea { width:100%; }
-.neo-settings-field-body textarea { min-width:280px; min-height:70px; }
+.neo-settings-field-body input:not([type=checkbox]), .neo-settings-field-body select { width:100%; }
 .neo-settings-action { padding:11px 14px; border-bottom:1px solid var(--zotero-neo-border); }
 .neo-settings-action:last-child { border-bottom:0; }
 .neo-settings-action p { margin:5px 0 0; }
-@media(max-width:760px) { .neo-ui.neo-settings { grid-template-columns:145px minmax(0,1fr); } .neo-settings-page { padding:14px; } .neo-settings .neo-field { align-items:flex-start; flex-direction:column; gap:8px; } .neo-settings-field-body { width:100%; } .neo-settings-field-body textarea { min-width:0; } }
+@media(max-width:760px) { .neo-ui.neo-settings { grid-template-columns:145px minmax(0,1fr); } .neo-settings-page { padding:14px; } .neo-settings .neo-field { align-items:flex-start; flex-direction:column; gap:8px; } .neo-settings-field-body { width:100%; } }
 ${APPEARANCE_REACT_CSS}
 ${KEYBINDINGS_REACT_CSS}
-${READER_REACT_CSS}
+.neo-settings-reader { padding: 16px 20px; overflow: auto; }
+.neo-settings-reader .neo-reader-group { margin: 0 0 1.2em; }
+.neo-settings-reader h3 { margin: 0 0 .4em; }
+.neo-settings-reader p { margin: .3em 0 .6em; }
+.neo-settings-reader .neo-reader-row { display: flex; align-items: center; justify-content: space-between; gap: 1em; margin: .5em 0; }
+.neo-settings-reader .neo-reader-row small { display: block; color: var(--zotero-neo-muted); }
+.neo-settings-reader .neo-reader-actions { display: flex; flex-wrap: wrap; gap: .4em; }
+.neo-settings-reader .neo-reader-error { color: var(--zotero-neo-error); }
 `;
 
 export function mountSettingsReactView(
@@ -217,9 +233,7 @@ export function mountSettingsReactView(
       const heading =
         page.kind === 'form'
           ? page.model.title
-          : page.kind === 'reader'
-            ? page.model.labels.title
-            : model.sections.find((section) => section.id === model.section)?.label;
+          : model.sections.find((section) => section.id === model.section)?.label;
       return (
         <div className="neo-ui neo-settings">
           <nav className="neo-settings-navigation" aria-label={model.navigationLabel}>
@@ -284,12 +298,6 @@ export function mountSettingsReactView(
                 <KeybindingsPage
                   model={page.model}
                   dispatch={(command) => dispatch({ type: 'keybindings', command, generation })}
-                />
-              )}
-              {page.kind === 'reader' && (
-                <ReaderPage
-                  model={page.model}
-                  dispatch={(command) => dispatch({ type: 'reader', command, generation })}
                 />
               )}
               {page.kind === 'form' && (

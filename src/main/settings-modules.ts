@@ -1,15 +1,13 @@
-import { CleanupScope } from '../core/cleanup';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
-import { modulePreferenceKey } from '../core/module-catalog';
+import {
+  modulePreferenceKey,
+  type BuiltinModuleId,
+  type OptionalModuleId,
+} from '../core/module-catalog';
 import { OPTIONAL_MODULES } from '../modules';
-import type { OptionalModuleId } from '../core/module-catalog';
-import type {
-  SettingsFormCommand,
-  SettingsFormGroup,
-  SettingsFormModel,
-} from './settings-form-model';
+import { setting, settingsAction, SettingsFormPage } from './settings-form';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
 
 const MODULE_DESCRIPTIONS: Record<OptionalModuleId, { en: string; 'zh-CN': string }> = {
@@ -23,17 +21,15 @@ const MODULE_DESCRIPTIONS: Record<OptionalModuleId, { en: string; 'zh-CN': strin
   },
 };
 
-/** Saves feature requests immediately while retaining startup-applied state. */
-export class SettingsModules {
-  readonly #owner: object;
-  readonly #preferences: PreferenceStore;
-  readonly #modules: BuiltinModuleRuntime;
-  readonly #language: SettingsLanguage;
-  readonly #changed: () => void;
-  readonly #cleanups = new CleanupScope();
-  #status = '';
-  #disposed = false;
+type ModuleStates = readonly {
+  readonly id: BuiltinModuleId;
+  readonly requested: boolean;
+  readonly pendingRestart: boolean;
+  readonly status: string;
+}[];
 
+/** Saves feature requests immediately while retaining startup-applied state. */
+export class SettingsModules extends SettingsFormPage<ModuleStates> {
   constructor(
     window: MainWindow,
     preferences: PreferenceStore,
@@ -41,125 +37,79 @@ export class SettingsModules {
     language: SettingsLanguage,
     changed: () => void,
   ) {
-    this.#owner = window;
-    this.#preferences = preferences;
-    this.#modules = modules;
-    this.#language = language;
-    this.#changed = changed;
-    try {
-      for (const { id } of OPTIONAL_MODULES) {
-        this.#cleanups.add(preferences.observe(modulePreferenceKey(id), () => this.#notify()));
-      }
-      this.#cleanups.add(modules.subscribe(() => this.#notify()));
-    } catch (error) {
-      this.dispose();
-      throw error;
-    }
-  }
-
-  model(): SettingsFormModel {
-    const language = this.#language;
-    const requested = this.#modules.requested();
-    const states = new Map(
-      this.#modules.inspect(this.#owner).map((state) => [state.id, state] as const),
-    );
-    const groups: SettingsFormGroup[] = [
+    const zh = language === 'zh-CN';
+    super(
+      preferences,
       {
-        id: 'module-actions',
-        title: language === 'zh-CN' ? '启用与停用' : 'Turn features on or off',
-        fields: [
+        title: settingsText(language, 'Optional enhancements'),
+        notice: (states) =>
+          states.some(({ pendingRestart }) => pendingRestart)
+            ? settingsText(language, 'Restart Zotero to apply these changes')
+            : undefined,
+        groups: [
           {
-            kind: 'action',
-            id: 'modules.restore',
-            label: language === 'zh-CN' ? '恢复功能默认值' : 'Restore feature defaults',
-            description:
-              language === 'zh-CN'
-                ? '只重置本页的功能开关，立即保存。'
-                : 'Resets only the feature switches on this page and saves immediately.',
+            id: 'module-actions',
+            title: zh ? '启用与停用' : 'Turn features on or off',
+            fields: [
+              settingsAction(
+                {
+                  kind: 'action',
+                  id: 'modules.restore',
+                  label: zh ? '恢复功能默认值' : 'Restore feature defaults',
+                  description: zh
+                    ? '只重置本页的功能开关，立即保存。'
+                    : 'Resets only the feature switches on this page and saves immediately.',
+                },
+                () => {
+                  let failed = false;
+                  for (const { id } of OPTIONAL_MODULES) {
+                    try {
+                      preferences.clear(modulePreferenceKey(id));
+                    } catch {
+                      failed = true;
+                    }
+                  }
+                  if (failed)
+                    return settingsText(
+                      language,
+                      'Could not restore module requests. Some requests may already be restored.',
+                    );
+                },
+              ),
+            ],
           },
+          ...OPTIONAL_MODULES.map(({ id, names }) => {
+            const name = names[language];
+            const state = (states: ModuleStates) => states.find((entry) => entry.id === id);
+            return {
+              id: `module.${id}`,
+              title: name,
+              description: MODULE_DESCRIPTIONS[id][language],
+              fields: [
+                setting(
+                  modulePreferenceKey(id),
+                  {
+                    kind: 'boolean',
+                    id: `modules.request.${id}`,
+                    label: zh ? `启用${name}` : `Enable ${name}`,
+                  },
+                  (states: ModuleStates) => state(states)?.requested ?? modules.requested()[id],
+                  {
+                    note: (states) =>
+                      state(states)?.status === 'failed'
+                        ? settingsText(language, 'This feature could not start in this window.')
+                        : undefined,
+                  },
+                ),
+              ],
+            };
+          }),
         ],
       },
-    ];
-    for (const descriptor of OPTIONAL_MODULES) {
-      const state = states.get(descriptor.id);
-      groups.push({
-        id: `module.${descriptor.id}`,
-        title: descriptor.names[language],
-        description: MODULE_DESCRIPTIONS[descriptor.id][language],
-        fields: [
-          {
-            kind: 'boolean',
-            id: `modules.request.${descriptor.id}`,
-            label:
-              language === 'zh-CN'
-                ? `启用${descriptor.names[language]}`
-                : `Enable ${descriptor.names[language]}`,
-            value: requested[descriptor.id],
-            ...(state?.status === 'failed'
-              ? { note: settingsText(language, 'This feature could not start in this window.') }
-              : {}),
-          },
-        ],
-      });
-    }
-    return {
-      title: settingsText(language, 'Optional enhancements'),
-      ...(OPTIONAL_MODULES.some(({ id }) => requested[id] !== this.#modules.applied[id])
-        ? { notice: settingsText(language, 'Restart Zotero to apply these changes') }
-        : {}),
-      groups,
-      ...(this.#status ? { status: { text: this.#status, error: true } } : {}),
-    };
-  }
-
-  dispatch(command: SettingsFormCommand): void {
-    if (this.#disposed) return;
-    if (command.type === 'value') {
-      const descriptor = OPTIONAL_MODULES.find(({ id }) => command.id === `modules.request.${id}`);
-      if (descriptor) {
-        if (typeof command.value !== 'boolean') return;
-        try {
-          this.#preferences.set(modulePreferenceKey(descriptor.id), command.value);
-          this.#status = '';
-        } catch {
-          this.#status = settingsText(
-            this.#language,
-            'Could not save this setting. Values will be read back.',
-          );
-        }
-        this.#notify();
-        return;
-      }
-    } else if (command.id === 'modules.restore') {
-      this.#restoreDefaults();
-      return;
-    }
-  }
-
-  #restoreDefaults(): void {
-    let failed = false;
-    for (const { id } of OPTIONAL_MODULES) {
-      try {
-        this.#preferences.clear(modulePreferenceKey(id));
-      } catch {
-        failed = true;
-      }
-    }
-    this.#status = failed
-      ? settingsText(
-          this.#language,
-          'Could not restore module requests. Some requests may already be restored.',
-        )
-      : '';
-    this.#notify();
-  }
-
-  #notify(): void {
-    if (!this.#disposed) this.#changed();
-  }
-
-  dispose(): void {
-    this.#disposed = true;
-    this.#cleanups.dispose();
+      () => modules.inspect(window),
+      settingsText(language, 'Could not save this setting. Values will be read back.'),
+      changed,
+      (listener) => modules.subscribe(listener),
+    );
   }
 }

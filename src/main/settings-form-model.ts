@@ -6,7 +6,6 @@ interface SettingsFieldBase {
   readonly id: string;
   readonly label: string;
   readonly description?: string;
-  readonly disabled?: boolean;
   readonly note?: string;
 }
 export type SettingsFormField = SettingsFieldBase &
@@ -19,20 +18,13 @@ export type SettingsFormField = SettingsFieldBase &
         readonly maximum: number;
         readonly step: number;
       }
-    | {
-        readonly kind: 'text';
-        readonly value: string;
-        readonly placeholder?: string;
-        readonly multiline?: boolean;
-        readonly commit?: 'input' | 'change';
-        readonly invalid?: boolean;
-      }
+    | { readonly kind: 'text'; readonly value: string }
     | {
         readonly kind: 'choice';
         readonly value: string;
         readonly options: readonly SettingsChoiceOption[];
       }
-    | { readonly kind: 'action'; readonly primary?: boolean }
+    | { readonly kind: 'action' }
   );
 export interface SettingsFormGroup {
   readonly id: string;
@@ -44,6 +36,7 @@ export interface SettingsFormModel {
   readonly title: string;
   readonly description?: string;
   readonly notice?: string;
+  readonly reader?: { readonly on: string; readonly off: string };
   readonly groups: readonly SettingsFormGroup[];
   readonly status?: { readonly text: string; readonly error?: boolean };
 }
