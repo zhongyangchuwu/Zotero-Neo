@@ -934,8 +934,8 @@ export class ReaderSession {
     if (!document) return;
     if (!this.#dependencies.tutor) {
       const { reader, host } = this.#dependencies;
-      const flush = () => {
-        void flushReaderAnnotations(reader).catch((error: unknown) =>
+      const flush = (exit: 'blur' | 'pagehide' | 'dispose') => {
+        void flushReaderAnnotations(reader, exit).catch((error: unknown) =>
           reportDiagnosticError(host.logger, 'Could not submit pending Reader annotations', error),
         );
       };
@@ -943,13 +943,16 @@ export class ReaderSession {
         document,
         'focusout',
         (event) => {
-          if (isEditableElement(asElement(event.target))) flush();
+          if (isEditableElement(asElement(event.target))) flush('blur');
         },
         true,
       );
       if (typeof window.addEventListener === 'function')
-        this.#scope.addEventListener(window, 'pagehide', flush);
-      this.#scope.add(flush);
+        this.#scope.addEventListener(window, 'pagehide', (event) => {
+          if (event.target === document && !('persisted' in event && event.persisted))
+            flush('pagehide');
+        });
+      this.#scope.add(() => flush('dispose'));
     }
     this.#scope.addEventListener(
       document,

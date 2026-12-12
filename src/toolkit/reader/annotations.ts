@@ -39,17 +39,46 @@ export async function saveReaderAnnotation(
 }
 
 interface NativeSaveQueue {
-  readonly _unsavedAnnotations?: { readonly size: number };
+  readonly _unsavedAnnotations?: ReadonlyMap<string, NativeReaderAnnotationRuntime | null>;
+  readonly _savingInProgress?: boolean;
   _lastSaveTime?: number;
   _triggerSaving?(): Promise<void>;
 }
 
 /**
- * Zotero 10 debounces comment edits inside the disposable iframe; closing the
- * tab flushes reading position only. Expire this batch's debounce, leaving
- * serialization, permissions, notifications and the actual write to Zotero.
+ * A busy native writer resumes in the iframe, which no longer exists after pagehide.
+ * Capture only the accepted comment, never a DOM draft or a replayable annotation
+ * blob. Serialize behind the original save; a competing edit or replacement wins.
  */
-export async function flushReaderAnnotations(reader: ReaderRuntime): Promise<void> {
+async function finishComment(parent: Zotero.Item, key: string, comment: string): Promise<void> {
+  const { id, libraryID } = parent;
+  const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
+  if (!item || !item.isAnnotation() || item.parentID !== id) return;
+  const previous = item.annotationComment ?? '';
+  if (previous === comment) return;
+  await Zotero.DB.executeTransaction(async () => {
+    if (
+      Zotero.Items.get(id) !== parent ||
+      parent.deleted ||
+      Zotero.Items.getByLibraryAndKey(libraryID, key) !== item ||
+      item.parentID !== id ||
+      item.deleted ||
+      item.annotationIsExternal ||
+      !item.isEditable() ||
+      item.hasChanged() ||
+      (item.annotationComment ?? '') !== previous
+    )
+      return;
+    item.annotationComment = comment;
+    await item.save({ skipSelect: true });
+  });
+}
+
+/** Expire the native debounce while live. Only a retiring iframe can relinquish a busy tail. */
+export async function flushReaderAnnotations(
+  reader: ReaderRuntime,
+  exit: 'blur' | 'pagehide' | 'dispose',
+): Promise<void> {
   const internal = (reader as NativeReaderRuntime)._internalReader;
   if (!internal || isDeadObject(internal)) return;
   const queue = (internal as { readonly _annotationManager?: NativeSaveQueue })._annotationManager;
@@ -59,8 +88,20 @@ export async function flushReaderAnnotations(reader: ReaderRuntime): Promise<voi
     !queue._triggerSaving
   )
     return;
-  // The native manager resets the clock when it accepts the batch. If busy,
-  // its own completion triggers the queued batch without another one-second wait.
+  if (
+    queue._savingInProgress &&
+    (exit === 'pagehide' || (exit === 'dispose' && readerIsClosed(reader)))
+  ) {
+    const parent = reader.itemID && Zotero.Items.get(reader.itemID);
+    if (!parent || !parent.isAttachment() || parent.deleted || internal._state?.readOnly) return;
+    const pending: Promise<void>[] = [];
+    for (const [key, edit] of queue._unsavedAnnotations) {
+      if (edit?.id !== key || edit.readOnly || typeof edit.comment !== 'string') continue;
+      pending.push(finishComment(parent, key, edit.comment));
+    }
+    await Promise.all(pending);
+    return;
+  }
   queue._lastSaveTime = 0;
   await queue._triggerSaving();
 }

@@ -226,7 +226,7 @@ Reader 导航拥有页面/滚动/缩放/搜索、语义与批注位置遍历、m
 
 Reader 选择拥有 DOM 范围、文本 motions、Flash 输入/标签、复制/搜索及动作面板；Surface 仍保留模式、输入仲裁、精确视图和共享滚动。交互同时捕获 ReaderView 与 Document，新的动作/原生选择接纳前先退休替换视图；旧输入、可用性判断和晚到结果不能操作后继界面。临时样式、anchor、主题与监听均随所属交互释放，具体边界见[架构](internal/ARCHITECTURE.md#reader)。
 
-Reader 批注模块拥有创建、删除、改色、过滤和复制；评论动作显示目标批注并将焦点交给 Zotero 原生评论框。只有可写批注可进入编辑，输入、保存和 Escape 由宿主处理。
+Reader 批注模块拥有创建、删除、改色、过滤和复制。评论动作只把可写目标交给 Zotero 原生评论框。正常输入、保存和 Escape 都由宿主处理。若页面销毁时首笔保存仍在途，Toolkit 在宿主事务中只接手既有批注已接纳的评论；目标、权限或评论已变则不覆盖。Tutor 不接入此通道。用两个独立空库分别运行 `tools/verify-reading.mjs PORT PROFILE DATA PDF escape` 和 `direct`，核对 `busy: true` 及关页后的数据库全文。
 
 批注改动需用专用 profile 的自有附件验证 Select 高亮、下划线、添加评论、Normal 改色/过滤/删除确认，以及 Normal `i` / `Enter`、Select `za` / `i` 和选区面板添加评论能聚焦原生输入并保存；还需核对只读批注、蓝色下划线链接和普通文字点击。
 
