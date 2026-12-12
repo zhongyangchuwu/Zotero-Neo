@@ -15,9 +15,8 @@ interface ReaderHostKeyBridgeDependencies {
 }
 
 interface HostKeyPatch {
-  readonly original: (event: KeyboardEvent) => unknown;
-  readonly wrapper: (event: KeyboardEvent) => unknown;
-  readonly view: ReaderViewRuntime;
+  installed(): boolean;
+  restore(): void;
 }
 
 /**
@@ -28,8 +27,7 @@ interface HostKeyPatch {
  */
 export class ReaderHostKeyBridge {
   readonly #dependencies: ReaderHostKeyBridgeDependencies;
-  readonly #keyPatches = new Map<ReaderViewRuntime, HostKeyPatch>();
-  #disposed = false;
+  #patches: Map<ReaderViewRuntime, HostKeyPatch> | null = new Map();
   #syncing = false;
 
   constructor(dependencies: ReaderHostKeyBridgeDependencies) {
@@ -37,77 +35,95 @@ export class ReaderHostKeyBridge {
   }
 
   sync(): void {
-    if (this.#disposed || this.#syncing) return;
+    const patches = this.#patches;
+    if (!patches || this.#syncing) return;
     this.#syncing = true;
     try {
-      const primary = readerPresentationView(this.#dependencies.reader, true);
-      const secondary = readerPresentationView(this.#dependencies.reader, false);
-      this.#releasePatches(primary, secondary);
-      this.#patchKeyForwarding(primary);
-      if (secondary !== primary) this.#patchKeyForwarding(secondary);
+      const { reader } = this.#dependencies;
+      this.#syncViews(
+        patches,
+        readerPresentationView(reader, true),
+        readerPresentationView(reader, false),
+      );
     } finally {
       this.#syncing = false;
     }
   }
 
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#releasePatches();
+    const patches = this.#patches;
+    if (!patches) return;
+    this.#patches = null;
+    this.#syncViews(patches);
   }
 
-  #releasePatches(primary?: ReaderViewRuntime, secondary?: ReaderViewRuntime): void {
+  #syncViews(
+    patches: Map<ReaderViewRuntime, HostKeyPatch>,
+    primary?: ReaderViewRuntime,
+    secondary?: ReaderViewRuntime,
+  ): void {
     let retired: HostKeyPatch[] | undefined;
-    // Unpublish all removed patches before any live restoration can throw or reenter.
-    for (const [view, patch] of this.#keyPatches) {
-      if (view === primary || view === secondary) continue;
-      this.#keyPatches.delete(view);
-      (retired ??= []).push(patch);
+    let failure: CleanupFailure | undefined;
+    for (const [view, patch] of patches) {
+      try {
+        if ((view === primary || view === secondary) && patch.installed()) continue;
+      } catch (error) {
+        (failure ??= new CleanupFailure()).record(error);
+        continue;
+      }
+      if (patches.delete(view)) (retired ??= []).push(patch);
     }
-    if (!retired) return;
-    const failure = new CleanupFailure();
-    for (const patch of retired) failure.run(() => this.#restore(patch));
-    failure.rethrow();
+    // All outgoing wrappers are inert before any host setter can reenter.
+    if (retired) {
+      failure ??= new CleanupFailure();
+      for (const patch of retired) failure.run(patch.restore);
+    }
+    failure?.rethrow();
+    this.#install(primary);
+    if (secondary !== primary) this.#install(secondary);
   }
 
-  #restore({ view, wrapper, original }: HostKeyPatch): void {
-    if (!isDeadObject(view) && view._onKeyDown === wrapper) view._onKeyDown = original;
-  }
-
-  #patchKeyForwarding(view: ReaderViewRuntime | undefined): void {
-    if (!view || this.#disposed || isDeadObject(view)) return;
+  #install(view: ReaderViewRuntime | undefined): void {
+    const patches = this.#patches;
+    if (!patches || !view || patches.has(view) || isDeadObject(view)) return;
     const original = view._onKeyDown;
-    if (original === this.#keyPatches.get(view)?.wrapper) return;
-    this.#keyPatches.delete(view);
+    if (typeof original !== 'function') return;
+    const window = view._iframeWindow;
+    if (window && isDeadObject(window)) return;
+    const document = window?.document;
     const { reader, nativeEditableFocused, consumesKey, debug } = this.#dependencies;
-    if (!original || this.#disposed || !readerHasPresentation(reader, view)) return;
+    const current = () =>
+      !isDeadObject(view) &&
+      view._iframeWindow === window &&
+      (!window || (!isDeadObject(window) && window.document === document)) &&
+      (!document || !isDeadObject(document));
+    if (!readerHasPresentation(reader, view) || this.#patches !== patches) return;
+    const owns = () => this.#patches?.get(view) === patch;
     const wrapper = (event: KeyboardEvent): unknown => {
-      if (
-        this.#keyPatches.get(view) !== patch ||
-        !readerHasPresentation(reader, view) ||
-        view._onKeyDown !== wrapper
-      )
-        return original.call(view, event);
-      const window = view._iframeWindow;
-      if (window && isDeadObject(window)) return original.call(view, event);
-      if (nativeEditableFocused()) return undefined;
-      if (!compositionOwnsKey(event, false)) {
-        const key = keyString(event);
-        if (key && consumesKey(key, window)) return undefined;
+      if (owns() && readerHasPresentation(reader, view) && patch.installed() && owns()) {
+        if (nativeEditableFocused()) return undefined;
+        if (!compositionOwnsKey(event, false)) {
+          const key = keyString(event);
+          if (key && consumesKey(key, window)) return undefined;
+        }
       }
       return original.call(view, event);
     };
-    const patch = { view, original, wrapper };
+    const patch: HostKeyPatch = {
+      installed: () => current() && view._onKeyDown === wrapper,
+      restore: () => {
+        if (!isDeadObject(view) && view._onKeyDown === wrapper) view._onKeyDown = original;
+      },
+    };
     try {
       view._onKeyDown = wrapper;
-      if (readerHasPresentation(reader, view) && view._onKeyDown === wrapper && !this.#disposed) {
-        this.#keyPatches.set(view, patch);
-        return;
-      }
+      if (readerHasPresentation(reader, view) && patch.installed() && this.#patches === patches)
+        patches.set(view, patch);
     } catch (error) {
       debug(`reader key forwarding patch failed: ${String(error)}`);
+    } finally {
+      // The setter may commit after reentrant disposal or before throwing.
+      if (patches.get(view) !== patch) patch.restore();
     }
-    // The setter may commit the wrapper after reentrant disposal or before throwing.
-    this.#restore(patch);
   }
 }
