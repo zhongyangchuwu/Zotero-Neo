@@ -31,6 +31,7 @@ import type {
   ReaderLinkOverlay,
   ReaderLinkPosition,
   ReaderNativeOutlineEntry,
+  TutorSave,
 } from '../../src/toolkit/reader';
 import type {
   InternalReaderRuntime,
@@ -41,6 +42,7 @@ import type {
 } from '../fixtures/reader-native-types';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import type * as NativeUI from '../../src/platform/native-ui';
+import type * as Tutor from '../../src/toolkit/reader/tutor';
 import { appliedModuleFlags } from '../fixtures/module-flags';
 
 // The Reader harness uses a lightweight PDF document, not Gecko's script loader.
@@ -93,6 +95,15 @@ vi.mock('../../src/platform/native-ui', async (importOriginal) => {
     },
   };
 });
+
+// The Toolkit's native mount establishes this attestation after a PDF has loaded.
+// Fake that boundary without replacing Neo input, geometry, or actions.
+const isolatedTutorReaders = new WeakMap<ReaderRuntime, TutorSave>();
+vi.mock('../../src/toolkit/reader/tutor', async (importOriginal) => ({
+  ...(await importOriginal<typeof Tutor>()),
+  isTutorReader: (reader: ReaderRuntime, save: TutorSave) =>
+    isolatedTutorReaders.has(reader) && isolatedTutorReaders.get(reader) === save,
+}));
 
 const originalZotero = Reflect.get(globalThis, 'Zotero');
 const originalServices = Reflect.get(globalThis, 'Services');
@@ -1431,6 +1442,187 @@ function recordReaderDocumentEvents(document: Document) {
     for (const listener of listeners.get(type) ?? []) listener(event);
   };
 }
+
+describe('isolated Reader Tutor session', () => {
+  it('rejects a missing, foreign, or mismatched save capability before attaching Reader input', () => {
+    const created = createUnstartedHistorySession();
+    created.session.dispose();
+    const { controller, reader } = created;
+    const emit = recordReaderDocumentEvents(created.readerWindow.document);
+    const save = vi.fn<TutorSave>(() => 'PRACTICE');
+    expect(() => controller.attachTutor(reader, undefined as unknown as TutorSave)).toThrow(
+      'Isolated Tutor Reader required',
+    );
+    expect(() => controller.attachTutor(reader, save)).toThrow('Isolated Tutor Reader required');
+    isolatedTutorReaders.set(reader, save);
+    expect(() => controller.attachTutor(reader, () => 'foreign')).toThrow(
+      'Isolated Tutor Reader required',
+    );
+    const key = readerKey('v');
+    emit('keydown', key.event);
+    expect(key.preventDefault).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('starts Flash with the default Tutor key even when ordinary Visual mode is off', async () => {
+    const created = createUnstartedHistorySession({}, {}, DEFAULT_BINDINGS, () => {}, {
+      'mode.visual.enabled': false,
+    });
+    created.session.dispose();
+    configureAnnotationSelection(created, 'beta', 0, 0);
+    const emit = recordReaderDocumentEvents(created.readerWindow.document);
+    const save = vi.fn<TutorSave>(() => 'PRACTICE');
+    isolatedTutorReaders.set(created.reader, save);
+    const detach = created.controller.attachTutor(created.reader, save);
+    try {
+      emit('keydown', readerKey('v').event);
+      const input = pdfOverlayNodes(created).find(
+        (node) => node.dataset.zoteroNeoFlashInput === '1',
+      );
+      if (!input) throw new Error('Expected Tutor Flash query input');
+      Reflect.set(input, 'value', 'beta');
+      const changed = vi
+        .mocked(input.addEventListener)
+        .mock.calls.find(([type]) => type === 'input')?.[1];
+      if (typeof changed !== 'function') throw new Error('Expected Flash input listener');
+      changed({ target: input } as unknown as Event);
+      for (const key of ['Enter', 'z', 'y']) emit('keydown', readerKey(key).event);
+      await settleReaderMicrotasks();
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          text: 'beta',
+          position: JSON.stringify({ pageIndex: 0, rects: [[10, 460, 42, 480]] }),
+        }),
+      );
+    } finally {
+      detach();
+    }
+  });
+
+  it('uses native movement, selected geometry, and local comment focus without crossing into ordinary Reader', async () => {
+    vi.useFakeTimers();
+    const navigationForReader = vi.fn(() => null);
+    const openReaderTagPicker = vi.fn();
+    const openSettingsFromReader = vi.fn();
+    const openCommandPalette = vi.fn();
+    const created = createUnstartedHistorySession(
+      {},
+      { navigationForReader, openSettingsFromReader },
+      DEFAULT_BINDINGS,
+      openCommandPalette,
+      { 'mode.visual.enabled': false, 'scroll.mode': 'step' },
+      openReaderTagPicker,
+    );
+    created.session.dispose();
+    const { controller, reader, preferences } = created;
+    const { service } = createReaderRegistryHarness();
+    const persistence = configureAnnotationPersistence([created]);
+    // A detached Reader stays isolated even if a bogus attachment ID is exposed.
+    Reflect.deleteProperty(reader, 'tabID');
+    const attachmentReads = vi.spyOn(Reflect.get(globalThis, 'Zotero').Items, 'get');
+    const preferenceWrite = vi.spyOn(preferences, 'set');
+    const preferenceClear = vi.spyOn(preferences, 'clear');
+    const { selection, text, container } = configureAnnotationGeometry(created, [1], 2);
+    const native = configureNativeCommentSurface(created, []);
+    const save = vi.fn<TutorSave>(() => {
+      native.state.annotations.push({ id: 'PRACTICE', type: 'highlight' });
+      return 'PRACTICE';
+    });
+    isolatedTutorReaders.set(reader, save);
+    const emit = recordReaderDocumentEvents(created.readerWindow.document);
+    const press = (key: string, options?: Parameters<typeof readerKey>[1]) => {
+      const command = readerKey(key, options);
+      emit('keydown', command.event);
+      return command;
+    };
+    controller.start('zotero-neo@zotero-neo');
+    const detach = controller.attachTutor(reader, save);
+    try {
+      const outsiderAvailable = vi.fn(() => true);
+      controller.registerSelectionAction({
+        id: 'outsider',
+        label: 'Outsider',
+        isAvailable: outsiderAvailable,
+        run: vi.fn(),
+      });
+      const onAddAnnotation = vi.fn();
+      service.dispatch('renderToolbar', { reader });
+      service.dispatch('renderTextSelectionPopup', {
+        reader,
+        params: {
+          onAddAnnotation,
+          annotation: { text, position: { pageIndex: 0, rects: [[1, 2, 3, 4]] } },
+        },
+      });
+      // Authoritative ordinary inventory can be empty while the practice window is live.
+      controller.rescan(created.ownerWindow);
+      const indicator = created.bodyChildren.find(
+        (node) => node.id === 'zotero-vim-mode-indicator',
+      );
+      press('j');
+      expect(container.scrollBy).toHaveBeenCalledOnce();
+      for (const keys of [[' ', 't', 'a'], [' ', 'p', 's'], [':'], ['m']]) {
+        for (const key of keys) expect(press(key).preventDefault).toHaveBeenCalledOnce();
+        expect(indicator?.textContent).toBe('This command is unavailable in Neo Tutor.');
+      }
+      expect(press('o', { ctrl: true }).preventDefault).toHaveBeenCalledOnce();
+      expect(indicator?.textContent).toBe('This command is unavailable in Neo Tutor.');
+
+      press('v');
+      expect(controller.getSelection()).toBeNull();
+      press('a');
+      expect(
+        pdfOverlayNodes(created).find((node) => node.dataset.zoteroNeoSelectionActions === '1')
+          ?.textContent,
+      ).toContain('Underline selection');
+      expect(outsiderAvailable).not.toHaveBeenCalled();
+      press('Escape');
+      press('z');
+      press('y');
+      await settleReaderMicrotasks();
+      expect(save).toHaveBeenCalledExactlyOnceWith({
+        type: 'highlight',
+        color: '#ffd400',
+        text,
+        position: JSON.stringify({
+          pageIndex: 1,
+          rects: [
+            [10, 460, 18, 480],
+            [20, 460, 28, 480],
+          ],
+        }),
+        pageLabel: 'ii',
+        sortIndex: '00001|000000|00020',
+      });
+      expect(selection.removeAllRanges).toHaveBeenCalledOnce();
+      expect(onAddAnnotation).not.toHaveBeenCalled();
+      expect(persistence.drafts).toEqual([]);
+      expect(attachmentReads).not.toHaveBeenCalled();
+
+      native.state.sidebarOpen = true;
+      native.state.selectedAnnotationIDs = ['PRACTICE'];
+      const input = native.mountInput('PRACTICE', 'sidebar');
+      press('i');
+      expect(created.readerWindow.document.activeElement).toBe(input);
+      expect(press('k', { target: input }).preventDefault).not.toHaveBeenCalled();
+      expect(openReaderTagPicker).not.toHaveBeenCalled();
+      expect(openSettingsFromReader).not.toHaveBeenCalled();
+      expect(openCommandPalette).not.toHaveBeenCalled();
+      expect(navigationForReader).not.toHaveBeenCalled();
+      expect(preferenceWrite).not.toHaveBeenCalled();
+      expect(preferenceClear).not.toHaveBeenCalled();
+
+      detach();
+      service.dispatch('renderToolbar', { reader });
+      Reflect.set(created.readerWindow.document, 'activeElement', null);
+      expect(press('j').preventDefault).not.toHaveBeenCalled();
+      expect(container.scrollBy).toHaveBeenCalledOnce();
+    } finally {
+      detach();
+      controller.shutdown();
+    }
+  });
+});
 
 function startSingleReaderSelectionFixture(initial: Readonly<Record<string, boolean>> = {}) {
   const created = createHistorySession();

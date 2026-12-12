@@ -37,7 +37,7 @@ import { InputRuntime, type InputTimerHost } from '../input/runtime';
 import { keyGuideTimeout } from '../input/key-guide-config';
 import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
-import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
+import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
 import {
   READER_NORMAL_ACTIONS,
@@ -123,7 +123,8 @@ import {
   type ReaderSessionState,
   type ReaderViewRuntime,
 } from './types';
-import type { AnnotationSelectionParams, ReaderTimer } from '../toolkit/reader';
+import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../toolkit/reader';
+import { isTutorAction } from './tutor-actions';
 
 interface SessionSelectionBridge {
   readonly registered: (
@@ -141,8 +142,13 @@ interface SessionDependencies {
   readonly bindings: () => BindingSnapshot;
   readonly release: () => void;
   readonly jumpHost: ReaderJumpHostAdapter;
-  readonly selection?: SessionSelectionBridge;
 }
+
+type ReaderSessionDependencies = SessionDependencies &
+  (
+    | { readonly selection?: SessionSelectionBridge; readonly tutor?: never }
+    | { readonly selection?: never; readonly tutor: { readonly save: TutorSave } }
+  );
 
 function annotationText(value: string): string {
   return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
@@ -180,7 +186,7 @@ const READER_INPUT_TIMERS: InputTimerHost = {
 };
 
 export class ReaderSession {
-  readonly #dependencies: SessionDependencies;
+  readonly #dependencies: ReaderSessionDependencies;
   readonly #scope = new CleanupScope();
   readonly #pendingTimers = new Set<ReaderTimer>();
   readonly #hostKeyBridge: ReaderHostKeyBridge;
@@ -191,6 +197,10 @@ export class ReaderSession {
   readonly #navigationHost: ReaderNavigationHost;
   readonly #workspace: ReaderWorkspaceModule | null;
   readonly #annotationNavigation = new ReaderAnnotationNavigationState();
+  #tutorBindingCache: {
+    readonly source: BindingSnapshot;
+    readonly allowed: BindingSnapshot;
+  } | null = null;
   readonly #modules: BuiltinModuleScope<'reader'>;
   readonly #library: ReaderLibraryModule | null;
   readonly #hints: ReaderHintsModule | null;
@@ -209,8 +219,9 @@ export class ReaderSession {
   #selectionWindow: PdfWindow | null = null;
   readonly state: ReaderSessionState;
 
-  constructor(dependencies: SessionDependencies) {
+  constructor(dependencies: ReaderSessionDependencies) {
     this.#dependencies = dependencies;
+    const tutor = dependencies.tutor;
     this.state = {
       selectionParams: null,
       indicator: null,
@@ -220,34 +231,40 @@ export class ReaderSession {
       kind: 'reader',
       identity: this,
       isCurrent: () => !this.#scope.disposed,
-      mainOwner: () => readerOwnerWindow(dependencies.reader) ?? null,
-      mainForContribution: (context, action) =>
-        context === 'reader-normal' && action === 'mainAddByIdentifier'
+      mainOwner: () => (tutor ? null : (readerOwnerWindow(dependencies.reader) ?? null)),
+      mainForContribution: (context, action) => {
+        if (tutor) return null;
+        return context === 'reader-normal' && action === 'mainAddByIdentifier'
           ? (readerMainWindow(dependencies.reader) ?? null)
-          : (readerOwnerWindow(dependencies.reader) ?? null),
+          : (readerOwnerWindow(dependencies.reader) ?? null);
+      },
     });
     try {
-      this.#library = this.#modules.activate('library', () =>
-        createReaderLibraryModule(this.#modules.host, {
-          status: (message) => this.showStatus(message),
-          language: () => this.keyGuideLanguage(),
-          logger: dependencies.host.logger,
-        }),
-      );
-      this.#hints = this.#modules.activate('reader-hints', () =>
-        createReaderHintsModule(this.#modules.host, {
-          reader: dependencies.reader,
-          viewForWindow: (pdfWindow) => this.readerViewForWindow(pdfWindow),
-          executeNavigation: (pdfWindow, intent, perform) =>
-            this.executeReaderNavigation(pdfWindow, intent, perform),
-          copyText: (text) => this.copyText(text),
-          themeRoot: (root) => this.themeRoot(root),
-          showStatus: (message, duration) => this.showStatus(message, duration),
-          text: (key) => t(key, this.keyGuideLanguage()),
-          debug: (message) => dependencies.host.logger.debug(message),
-          diagnostic: (message) => dependencies.host.logger.diagnostic(message),
-        }),
-      );
+      this.#library = tutor
+        ? null
+        : this.#modules.activate('library', () =>
+            createReaderLibraryModule(this.#modules.host, {
+              status: (message) => this.showStatus(message),
+              language: () => this.keyGuideLanguage(),
+              logger: dependencies.host.logger,
+            }),
+          );
+      this.#hints = tutor
+        ? null
+        : this.#modules.activate('reader-hints', () =>
+            createReaderHintsModule(this.#modules.host, {
+              reader: dependencies.reader,
+              viewForWindow: (pdfWindow) => this.readerViewForWindow(pdfWindow),
+              executeNavigation: (pdfWindow, intent, perform) =>
+                this.executeReaderNavigation(pdfWindow, intent, perform),
+              copyText: (text) => this.copyText(text),
+              themeRoot: (root) => this.themeRoot(root),
+              showStatus: (message, duration) => this.showStatus(message, duration),
+              text: (key) => t(key, this.keyGuideLanguage()),
+              debug: (message) => dependencies.host.logger.debug(message),
+              diagnostic: (message) => dependencies.host.logger.diagnostic(message),
+            }),
+          );
       this.#nativeInput = new ReaderNativeInput((pdfWindow) => {
         this.setMode('normal');
         pdfWindow.focus();
@@ -255,6 +272,7 @@ export class ReaderSession {
       this.#annotations = this.#modules.activate('reader-annotations', () =>
         createReaderAnnotationsModule(this.#modules.host, {
           reader: dependencies.reader,
+          tutor,
           capturePresentation: (window) => this.invocationCurrent(window),
           captureView: (pdfWindow) => {
             const current = this.invocationCurrent(pdfWindow, null);
@@ -300,9 +318,11 @@ export class ReaderSession {
         reader: dependencies.reader,
         host: dependencies.jumpHost,
         navigation: () =>
-          dependencies.host.main.navigationForReader(
-            readerOwnerWindow(dependencies.reader) ?? null,
-          ),
+          tutor
+            ? null
+            : dependencies.host.main.navigationForReader(
+                readerOwnerWindow(dependencies.reader) ?? null,
+              ),
         debug: (message) => dependencies.host.logger.debug(message),
       });
       this.#navigationHost = new ReaderNavigationHost({
@@ -329,14 +349,16 @@ export class ReaderSession {
           ),
         debug: (message) => dependencies.host.logger.debug(message),
       });
-      this.#workspace = this.#modules.activate('workspace', () =>
-        createReaderWorkspaceModule(this.#modules.host, {
-          isViewCurrent: (window) => this.readerViewCurrent(window),
-          toggleSplit: (type) => this.#navigationHost.toggleSplit(type),
-          focusDirection: (direction) => this.#navigationHost.focusDirection(direction),
-          canFocusDirection: (direction) => this.#navigationHost.canFocusDirection(direction),
-        }),
-      );
+      this.#workspace = tutor
+        ? null
+        : this.#modules.activate('workspace', () =>
+            createReaderWorkspaceModule(this.#modules.host, {
+              isViewCurrent: (window) => this.readerViewCurrent(window),
+              toggleSplit: (type) => this.#navigationHost.toggleSplit(type),
+              focusDirection: (direction) => this.#navigationHost.focusDirection(direction),
+              canFocusDirection: (direction) => this.#navigationHost.canFocusDirection(direction),
+            }),
+          );
       const layout = new ReaderLocalLayout(dependencies.reader);
       this.#scope.add(() => layout.dispose());
       this.#startNavigation = () => {
@@ -360,20 +382,22 @@ export class ReaderSession {
                   (!!ownerWindow && readerSelectedTabID(ownerWindow) === reader.tabID))
               );
             },
-            marks: {
-              capturePresentation: () => {
-                const window = this.#navigationHost.activePdfWindow();
-                return window ? this.invocationCurrent(window) : () => false;
-              },
-              preferences: dependencies.host.preferences,
-              itemForReader: (reader) => this.itemForReader(reader),
-              schedule: (delay, task) => this.schedule(delay, task),
-              showStatus: (message, duration) => this.showStatus(message, duration),
-              log: (message) => dependencies.host.logger.debug(message),
-              pageNavigationSupported: (_reader, pdfWindow) =>
-                this.#navigationHost.pageNavigationSupported(pdfWindow),
-              onJump: (pdfWindow, perform) => this.recordMarkJump(pdfWindow, perform),
-            },
+            marks: tutor
+              ? null
+              : {
+                  capturePresentation: () => {
+                    const window = this.#navigationHost.activePdfWindow();
+                    return window ? this.invocationCurrent(window) : () => false;
+                  },
+                  preferences: dependencies.host.preferences,
+                  itemForReader: (reader) => this.itemForReader(reader),
+                  schedule: (delay, task) => this.schedule(delay, task),
+                  showStatus: (message, duration) => this.showStatus(message, duration),
+                  log: (message) => dependencies.host.logger.debug(message),
+                  pageNavigationSupported: (_reader, pdfWindow) =>
+                    this.#navigationHost.pageNavigationSupported(pdfWindow),
+                  onJump: (pdfWindow, perform) => this.recordMarkJump(pdfWindow, perform),
+                },
             beginCaptionJump: (window) => this.#beginCaptionJump(window),
             sidebar: {
               bindings: () =>
@@ -432,7 +456,7 @@ export class ReaderSession {
             showStatus: (message, duration) => this.showStatus(message, duration),
             debug: (message) => dependencies.host.logger.debug(message),
           });
-          module.marks.load(dependencies.reader);
+          module.marks?.load(dependencies.reader);
           module.sidebar.start();
           return module;
         });
@@ -625,7 +649,9 @@ export class ReaderSession {
     const capture = (): ReaderJumpLocation | null =>
       tabID ? this.#dependencies.jumpHost.captureReader(reader, tabID, view) : null;
 
-    const port = this.#dependencies.host.main.navigationForReader(ownerWindow ?? null);
+    const port = this.#dependencies.tutor
+      ? null
+      : this.#dependencies.host.main.navigationForReader(ownerWindow ?? null);
     if (port) {
       const operation: NavigationOperation = {
         dispatch: 'inline',
@@ -764,7 +790,7 @@ export class ReaderSession {
   }
 
   get marks(): Readonly<Record<string, Mark>> {
-    return this.#navigationModule?.marks.values() ?? {};
+    return this.#navigationModule?.marks?.values() ?? {};
   }
 
   start(): void {
@@ -780,6 +806,11 @@ export class ReaderSession {
     this.activateInteraction();
     this.installOuterReaderListeners();
     this.#startNavigation();
+    if (
+      this.#dependencies.tutor &&
+      (!this.#selection || !this.#annotations || !this.#navigationModule)
+    )
+      throw new Error('Tutor Reader actions are not available');
     const reader = this.#dependencies.reader;
     const logger = this.#dependencies.host.logger;
     const outlineError = (error: unknown): void =>
@@ -789,6 +820,7 @@ export class ReaderSession {
     } catch (error) {
       outlineError(error);
     }
+    if (this.#dependencies.tutor) return;
     try {
       this.#scope.add(
         mountReaderCommentLinks(reader, (uri) => openSafeURI(uri, readerMainWindow(reader))),
@@ -831,7 +863,7 @@ export class ReaderSession {
   }
 
   acceptSelectionParams(params: AnnotationSelectionParams): void {
-    if (this.#scope.disposed) return;
+    if (this.#scope.disposed || this.#dependencies.tutor) return;
     this.#viewLifecycle.sync();
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
@@ -1041,7 +1073,7 @@ export class ReaderSession {
     }
     const key = keyString(event);
     if (!key) return;
-    const bindings = this.availableBindings();
+    const bindings = this.inputBindings();
     if (this.handleMarkChord(event, key, pdfWindow, bindings)) return;
     if (this.#navigationModule?.smooth.isRepeat(event)) {
       this.input.replace(this.input.keyBuffer, this.input.countBuffer);
@@ -1065,7 +1097,7 @@ export class ReaderSession {
         return;
       }
       const direction = focusDirectionForAction(decision.action);
-      if (direction) {
+      if (direction && !this.#dependencies.tutor) {
         if (this.#workspace?.focusDirection(direction, pdfWindow)) {
           event.preventDefault();
           event.stopImmediatePropagation();
@@ -1074,7 +1106,12 @@ export class ReaderSession {
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!hadCount && this.startSmoothHold(event, pdfWindow, decision.action)) return;
+      if (
+        !hadCount &&
+        (!this.#dependencies.tutor || isTutorAction(decision.action)) &&
+        this.startSmoothHold(event, pdfWindow, decision.action)
+      )
+        return;
       this.executeAction(decision.action, decision.count, pdfWindow);
       return;
     }
@@ -1117,6 +1154,16 @@ export class ReaderSession {
       event.preventDefault();
       event.stopImmediatePropagation();
     };
+    if (
+      this.#dependencies.tutor &&
+      ((!keyBuffer.length && (key === 'm' || key === '`')) ||
+        (single === 'd' && (key === 'm' || key === 'M')))
+    ) {
+      this.input.reset();
+      consume();
+      this.showTutorUnavailable();
+      return true;
+    }
     if (!keyBuffer.length && (key === 'm' || key === '`')) {
       this.input.replace([key], '');
       this.armMarkTimer();
@@ -1189,7 +1236,7 @@ export class ReaderSession {
         mode: readerBindingMode(this.#surfaceMode),
         keyBuffer,
         countBuffer,
-        bindings: this.availableBindings(),
+        bindings: this.inputBindings(),
         allowCountPrefix: this.#surfaceMode === 'normal',
       },
       key,
@@ -1197,12 +1244,17 @@ export class ReaderSession {
     if (transition.kind === 'pass') return false;
     if (transition.kind !== 'execute') return true;
     if (!isReaderActionForMode(this.#surfaceMode, transition.action)) return true;
+    if (this.#dependencies.tutor && !isTutorAction(transition.action)) return true;
     const direction = focusDirectionForAction(transition.action);
     return direction ? (this.#workspace?.canFocusDirection(direction) ?? false) : true;
   }
 
   private executeAction(action: ActionId, count: number, pdfWindow: PdfWindow | null): void {
     if (this.#scope.disposed || this.#nativeInput.ownsInput) return;
+    if (this.#dependencies.tutor && !isTutorAction(action)) {
+      this.showTutorUnavailable();
+      return;
+    }
     this.#annotations?.cancelCommentFocus();
     // Drain a replaced view before a fresh action can acquire resources in its reused Window.
     this.#viewLifecycle.sync();
@@ -1452,7 +1504,9 @@ export class ReaderSession {
         input: this.input,
         mode: readerBindingMode(this.mode),
         bindings: this.availableBindings(),
-        enabled: config.enabled && !this.#nativeInput.ownsInput,
+        enabled:
+          (this.#dependencies.tutor !== undefined || config.enabled) &&
+          !this.#nativeInput.ownsInput,
         language: this.keyGuideLanguage(),
         delayMs: config.delayMs,
         fontSizePx: config.fontSizePx,
@@ -1559,7 +1613,10 @@ export class ReaderSession {
   }
 
   private modeEnabled(mode: Exclude<ReaderMode, 'normal'>): boolean {
-    return readerModeEnabled(this.#dependencies.host.preferences, mode);
+    return (
+      this.#dependencies.tutor !== undefined ||
+      readerModeEnabled(this.#dependencies.host.preferences, mode)
+    );
   }
 
   private scrollStep(): number {
@@ -1661,7 +1718,7 @@ export class ReaderSession {
   }
 
   selectionContext(): ReaderSelectionContext | null {
-    return this.#selection?.context() ?? null;
+    return this.#dependencies.tutor ? null : (this.#selection?.context() ?? null);
   }
 
   private copyText(text: string): void {
@@ -1688,7 +1745,24 @@ export class ReaderSession {
   }
 
   private availableBindings(): BindingSnapshot {
-    return this.#modules.filterBindings(this.#dependencies.bindings());
+    const bindings = this.#modules.filterBindings(this.#dependencies.bindings());
+    if (!this.#dependencies.tutor) return bindings;
+    const cached = this.#tutorBindingCache;
+    if (cached?.source === bindings) return cached.allowed;
+    const allowed = new BindingSnapshot(
+      bindings.entries.filter(({ action }) => isTutorAction(action)),
+    );
+    this.#tutorBindingCache = { source: bindings, allowed };
+    return allowed;
+  }
+
+  private inputBindings(): BindingSnapshot {
+    // Recognize unavailable default chords for feedback, but never advertise them in the guide.
+    return this.#dependencies.tutor ? this.#dependencies.bindings() : this.availableBindings();
+  }
+
+  private showTutorUnavailable(): void {
+    this.showStatus(t('reader.tutor.unavailable', this.keyGuideLanguage()));
   }
 
   /**
@@ -1713,7 +1787,7 @@ export class ReaderSession {
   }
 
   private itemForReader(reader: ReaderRuntime): ItemRuntime | null {
-    if (reader.itemID === undefined) return null;
+    if (this.#dependencies.tutor || reader.itemID === undefined) return null;
     return (zoteroItem(reader.itemID) as ItemRuntime | undefined) ?? null;
   }
 

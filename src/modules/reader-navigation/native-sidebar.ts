@@ -46,7 +46,7 @@ interface NativeSidebarWindow extends Window {
 export interface ReaderNativeSidebarHost {
   readonly isCurrent: () => boolean;
   readonly reader: ReaderRuntime;
-  readonly marks: ReaderMarks;
+  readonly marks: ReaderMarks | null;
   readonly captions: ReaderCaptionTargets;
   readonly onCaptionTarget: (target: ReaderCaptionTarget, pdfWindow: PdfWindow) => void;
   readonly onAnnotation: (key: string | null) => void;
@@ -132,6 +132,7 @@ export class ReaderNativeSidebar {
       ['reader-thumbnails', READER_THUMBNAILS_ACTIONS],
     ] as const;
     for (const [context, actions] of capabilities) {
+      if (context === 'reader-marks' && !host.marks) continue;
       const invokers = new Map<ActionId, (event: KeyboardEvent | null) => boolean>();
       for (const action of actions) {
         invokers.set(
@@ -215,7 +216,7 @@ export class ReaderNativeSidebar {
   }
 
   toggle(group: 'outline' | 'marks', _pdfWindow: PdfWindow): void {
-    if (!this.isCurrent()) return;
+    if (!this.isCurrent() || (group === 'marks' && !this.#host.marks)) return;
     this.start();
     const state = readerSidebarState(this.#host.reader);
     if (!state) return;
@@ -232,7 +233,7 @@ export class ReaderNativeSidebar {
   }
 
   focus(group: SidebarPane, _pdfWindow: PdfWindow): void {
-    if (!this.isCurrent()) return;
+    if (!this.isCurrent() || (group === 'marks' && !this.#host.marks)) return;
     this.start();
     this.#local.deactivate();
     setReaderSidebar(this.#host.reader, group === 'marks' ? 'outline' : group);
@@ -453,7 +454,7 @@ export class ReaderNativeSidebar {
       return;
     }
     this.refreshCaptions();
-    if (!this.#marksRoot || this.#marksRoot.parentElement !== wrapper) {
+    if (this.#host.marks && (!this.#marksRoot || this.#marksRoot.parentElement !== wrapper)) {
       this.#releaseSection('marks');
       const root = document.createElement('section');
       this.#marksRoot = root;
@@ -582,13 +583,12 @@ export class ReaderNativeSidebar {
 
   refreshMarks(): void {
     const root = this.#marksRoot;
-    if (!this.isCurrent() || !root || isDeadObject(root)) return;
+    const marks = this.#host.marks;
+    if (!this.isCurrent() || !marks || !root || isDeadObject(root)) return;
     const language = this.#host.language();
     const labels = readerPageLabels(this.#host.reader) ?? [];
     this.#pageLabels = readerPageLabels(this.#host.reader);
-    const entries = Object.entries(this.#host.marks.values()).sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
+    const entries = Object.entries(marks.values()).sort(([a], [b]) => a.localeCompare(b));
     const signature = JSON.stringify([
       language,
       entries.map(([char, mark]) => [
@@ -777,10 +777,11 @@ export class ReaderNativeSidebar {
   }
 
   private jumpMark(char: string): void {
-    if (!this.isCurrent()) return;
+    const marks = this.#host.marks;
+    if (!this.isCurrent() || !marks) return;
     const pdfWindow = this.#host.activePdfWindow();
     if (!pdfWindow) return;
-    void this.#host.marks
+    void marks
       .jump(this.#host.reader, pdfWindow, char, this.#host.onAnnotation)
       .catch((error: unknown) => {
         if (this.isCurrent()) this.#host.log(`reader bookmark jump failed: ${String(error)}`);
@@ -788,12 +789,11 @@ export class ReaderNativeSidebar {
   }
 
   private deleteMark(char: string | null): void {
-    if (char === '' || !this.isCurrent()) return;
+    const marks = this.#host.marks;
+    if (char === '' || !this.isCurrent() || !marks) return;
     // onChange keeps focus synchronously; persistence must never reclaim later ownership.
     const deletion =
-      char === null
-        ? this.#host.marks.clear(this.#host.reader)
-        : this.#host.marks.delete(this.#host.reader, char);
+      char === null ? marks.clear(this.#host.reader) : marks.delete(this.#host.reader, char);
     void deletion.catch((error: unknown) => {
       if (this.isCurrent()) this.#host.log(`reader bookmark deletion failed: ${String(error)}`);
     });

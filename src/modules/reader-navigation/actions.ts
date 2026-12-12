@@ -56,7 +56,7 @@ interface Request {
 export function bindReaderNavigationActions(
   scope: ModuleScope,
   navigation: ReaderNavigation,
-  marks: ReaderMarks,
+  marks: ReaderMarks | null,
   sidebar: ReaderNativeSidebar,
   captions: ReaderCaptionTargets,
   ports: ReaderNavigationActionPorts,
@@ -340,6 +340,7 @@ export function bindReaderNavigationActions(
           }
           case 'prevBookmark':
           case 'nextBookmark':
+            if (!marks) break;
             void marks
               .traverse(
                 ports.reader,

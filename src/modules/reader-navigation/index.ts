@@ -28,7 +28,7 @@ export interface ReaderNavigationModulePorts {
   readonly marks: Omit<
     MarksHost,
     'isCurrent' | 'onChange' | 'scrollToPageRatio' | 'scrollDocumentToRatio' | 'annotationPageRatio'
-  >;
+  > | null;
   readonly scrollTo: (window: PdfWindow, top: number) => boolean;
   readonly markViewCurrent: (window: PdfWindow) => boolean;
   readonly sidebar: Omit<
@@ -43,7 +43,7 @@ export interface ReaderNavigationModulePorts {
 
 export interface ReaderNavigationModule {
   readonly smooth: ReaderSmoothScroller;
-  readonly marks: ReaderMarks;
+  readonly marks: ReaderMarks | null;
   readonly sidebar: ReaderNativeSidebar;
   executeAction(action: ReaderNavigationAction, window: PdfWindow, count: number): boolean;
   setMark(window: PdfWindow, key: string): Promise<void>;
@@ -65,41 +65,43 @@ export function createReaderNavigationModule(
 ): ReaderNavigationModule {
   return host.activate('reader-navigation', (scope) => {
     let sidebar: ReaderNativeSidebar | undefined;
-    const marks = new ReaderMarks({
-      ...ports.marks,
-      isCurrent: () => scope.isCurrent(),
-      scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
-        for (let attempt = 0; attempt <= 10; attempt += 1) {
-          if (!scope.isCurrent() || !invocationCurrent() || !ports.markViewCurrent(window))
-            return false;
-          const top = readerPageRatioTop(window, pageIndex, ratio);
-          if (top !== null) return ports.scrollTo(window, top);
-          if (attempt === 10) return false;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          setTimeout(resolve, 80);
-          await promise;
-        }
-        return false;
-      },
-      scrollDocumentToRatio: (window, ratio, invocationCurrent) => {
-        if (!scope.isCurrent() || !invocationCurrent()) return false;
-        const container = readerScrollContainer(window);
-        return ports.scrollTo(
-          window,
-          ratio * Math.max(0, container.scrollHeight - container.clientHeight),
-        );
-      },
-      annotationPageRatio: (window, annotation) =>
-        readerAnnotationPageRatio(window, annotation.annotationPosition),
-      onChange: () => {
-        try {
-          sidebar?.refreshMarks();
-        } catch (error) {
-          ports.debug(`reader bookmark presentation failed: ${String(error)}`);
-        }
-      },
-    });
-    scope.add(() => marks.dispose());
+    const marks =
+      ports.marks &&
+      new ReaderMarks({
+        ...ports.marks,
+        isCurrent: () => scope.isCurrent(),
+        scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
+          for (let attempt = 0; attempt <= 10; attempt += 1) {
+            if (!scope.isCurrent() || !invocationCurrent() || !ports.markViewCurrent(window))
+              return false;
+            const top = readerPageRatioTop(window, pageIndex, ratio);
+            if (top !== null) return ports.scrollTo(window, top);
+            if (attempt === 10) return false;
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 80);
+            await promise;
+          }
+          return false;
+        },
+        scrollDocumentToRatio: (window, ratio, invocationCurrent) => {
+          if (!scope.isCurrent() || !invocationCurrent()) return false;
+          const container = readerScrollContainer(window);
+          return ports.scrollTo(
+            window,
+            ratio * Math.max(0, container.scrollHeight - container.clientHeight),
+          );
+        },
+        annotationPageRatio: (window, annotation) =>
+          readerAnnotationPageRatio(window, annotation.annotationPosition),
+        onChange: () => {
+          try {
+            sidebar?.refreshMarks();
+          } catch (error) {
+            ports.debug(`reader bookmark presentation failed: ${String(error)}`);
+          }
+        },
+      });
+    if (marks) scope.add(() => marks.dispose());
     const captions = new ReaderCaptionTargets(
       ports.reader.itemID,
       () => sidebar?.refreshCaptions(),
@@ -183,13 +185,14 @@ export function createReaderNavigationModule(
       executeAction,
       startSmooth,
       setMark: (window, key) =>
-        scope.isCurrent()
+        marks && scope.isCurrent()
           ? marks.set(ports.reader, window, key, ports.actions.selectedAnnotationKey())
           : Promise.resolve(),
       jumpMark: (window, key) =>
-        marks.jump(ports.reader, window, key, ports.actions.rememberAnnotation),
-      clearMarks: () => marks.clear(ports.reader),
-      deleteMark: (key) => marks.delete(ports.reader, key),
+        marks?.jump(ports.reader, window, key, ports.actions.rememberAnnotation) ??
+        Promise.resolve(false),
+      clearMarks: () => marks?.clear(ports.reader) ?? Promise.resolve(),
+      deleteMark: (key) => marks?.delete(ports.reader, key) ?? Promise.resolve(),
     };
   });
 }

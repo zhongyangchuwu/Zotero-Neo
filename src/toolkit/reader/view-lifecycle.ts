@@ -212,15 +212,11 @@ export class ReaderViewLifecycle {
       } else remove();
       return false;
     };
-    const windowListener = (
-      type: string,
-      listener: EventListener,
-      options?: boolean | AddEventListenerOptions,
-    ): boolean =>
+    const windowListener = (type: string, listener: EventListener, capture?: boolean): boolean =>
       acquire(
-        () => pdfWindow.addEventListener(type, listener, options),
+        () => pdfWindow.addEventListener(type, listener, capture),
         () => {
-          if (!isDeadObject(pdfWindow)) pdfWindow.removeEventListener(type, listener, options);
+          if (!isDeadObject(pdfWindow)) pdfWindow.removeEventListener(type, listener, capture);
         },
       );
     try {
@@ -240,10 +236,11 @@ export class ReaderViewLifecycle {
         )
       )
         return;
-      if (!windowListener('resize', resize, { passive: true })) return;
+      // Neither event is cancelable. Avoid passing a privileged options object into the PDF realm.
+      if (!windowListener('resize', resize)) return;
       if (
         !acquire(
-          () => scrollTarget.addEventListener('scroll', scroll, { passive: true }),
+          () => scrollTarget.addEventListener('scroll', scroll),
           () => {
             if (!isDeadObject(scrollTarget)) scrollTarget.removeEventListener('scroll', scroll);
           },

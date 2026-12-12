@@ -6,6 +6,8 @@ export { observeReaderOutline } from './outline-follow';
 export { installReaderCommentLinks } from './comment-links';
 export { ReaderJumpHostAdapter } from './jump-host';
 export { ReaderJumpHistoryBridge } from './history-bridge';
+export { isTutorReader, startTutorReader } from './tutor';
+export type { AttachTutor, TutorMount, TutorNotice, TutorSave } from './tutor';
 export type {
   ReaderNativeNavigation,
   ReaderOwnedNavigation,

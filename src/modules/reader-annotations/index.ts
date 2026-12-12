@@ -28,12 +28,13 @@ import {
   type PdfWindow,
   type ReaderRuntime,
 } from '../../reader/types';
-import type { AnnotationSelectionParams, ReaderTimer } from '../../toolkit/reader';
+import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../../toolkit/reader';
 import { bindReaderAnnotationActions, type ReaderAnnotationAction } from './actions';
 export type { ReaderAnnotationAction } from './actions';
 
 export interface ReaderAnnotationsModulePorts {
   readonly reader: ReaderRuntime;
+  readonly tutor?: { readonly save: TutorSave };
   readonly capturePresentation: (window: PdfWindow) => () => boolean;
   readonly captureView: (window: PdfWindow) => () => boolean;
   readonly selectionParams: (window: PdfWindow) => AnnotationSelectionParams | null;
@@ -86,6 +87,16 @@ export function createReaderAnnotationsModule(
 ): ReaderAnnotationsModule {
   return host.activate('reader-annotations', (scope) => {
     let filter: AnnotationColor | null = null;
+    const tutor = ports.tutor;
+    const prepareSave = ():
+      | ((draft: Parameters<TutorSave>[0]) => string | Promise<string>)
+      | null => {
+      if (tutor) return tutor.save;
+      const attachment = ports.itemForReader();
+      if (!attachment?.id || attachment.libraryID === undefined) return null;
+      const { id, libraryID } = attachment;
+      return (draft) => saveReaderAnnotation(libraryID, id, draft);
+    };
     let commentFocus: { window: PdfWindow; timer?: ReaderTimer } | null = null;
     const cancelCommentFocus = (window?: PdfWindow): void => {
       if (!commentFocus || (window && window !== commentFocus.window)) return;
@@ -214,7 +225,7 @@ export function createReaderAnnotationsModule(
       const current = capturePresentation(window);
       if (!current()) return;
       const focusCurrent = focusComment ? captureView(window) : null;
-      const params = ports.selectionParams(window);
+      const params = tutor ? null : ports.selectionParams(window);
       const selection = window.getSelection();
       const hasDomSelection = selection && !selection.isCollapsed;
       const filtered = readerSelectionIsFiltered(window);
@@ -255,8 +266,8 @@ export function createReaderAnnotationsModule(
         }
         drafts = [{ ...computed, text: readerSelectionText(window, selection) }];
       }
-      const attachment = ports.itemForReader();
-      if (!attachment?.id || attachment.libraryID === undefined) {
+      const save = prepareSave();
+      if (!save) {
         if (current()) statusText('reader.annotation.noAttachment', 2000);
         return;
       }
@@ -271,7 +282,8 @@ export function createReaderAnnotationsModule(
       let key: string | undefined;
       try {
         for (const { text = '', position, sortIndex, pageLabel } of drafts) {
-          const savedKey = await saveReaderAnnotation(attachment.libraryID, attachment.id, {
+          if (tutor && !current()) return;
+          const savedKey = await save({
             type: annotationType,
             color,
             text: annotationText(text),
@@ -300,6 +312,7 @@ export function createReaderAnnotationsModule(
       }
     };
     const deleteAnnotation = async (window: PdfWindow): Promise<void> => {
+      if (tutor) return;
       const current = capturePresentation(window);
       if (!current()) return;
       const language = ports.language();
@@ -348,6 +361,7 @@ export function createReaderAnnotationsModule(
       }
     };
     const recolor = async (window: PdfWindow, color: AnnotationColor): Promise<void> => {
+      if (tutor) return;
       const current = capturePresentation(window);
       if (!current()) return;
       const result: BatchOutcome = { done: 0 };

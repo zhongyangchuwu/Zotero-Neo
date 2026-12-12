@@ -13,6 +13,8 @@ const expected = [
   'content/react-runtime.js',
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
+  'content/tutor.pdf',
+  'content/tutor.xhtml',
   'content/zotero-neo.js',
   'icons/icon-128x128.png',
   'icons/icon-16x16.png',
@@ -49,6 +51,17 @@ for (const [member, source] of [
   if (!readZipMember(archive, member).equals(readFileSync(source))) {
     throw new Error(`Packaged license notice differs from authoritative source: ${member}`);
   }
+}
+
+for (const member of ['content/tutor.pdf', 'content/tutor.xhtml']) {
+  if (
+    !readZipMember(archive, member).equals(readFileSync(resolve(root, 'assets/package', member)))
+  ) {
+    throw new Error(`Packaged tutor resource differs from source: ${member}`);
+  }
+}
+if (!readZipMember(archive, 'content/tutor.pdf').subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+  throw new Error('Packaged tutor document is not a PDF');
 }
 
 const manifest = JSON.parse(readFileSync(resolve(root, 'build/addon/manifest.json'), 'utf8'));

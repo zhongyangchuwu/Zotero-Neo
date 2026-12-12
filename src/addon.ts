@@ -2,7 +2,6 @@ import type {
   CommandPaletteContext,
   MainWindow,
   MainWindowControllerApi,
-  ReaderControllerApi,
   ReaderSelectionApi,
 } from './core/contracts';
 import { NEO_READER_API_CHANGED } from './core/contracts';
@@ -10,9 +9,16 @@ import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
 import type { BuiltinModuleRuntime } from './core/module-runtime';
 import { createBuiltinModuleRuntime } from './modules/runtime';
-import { migrateInteractionPreferences, migrateReaderPreferences } from './core/preferences';
+import {
+  migrateInteractionPreferences,
+  migrateReaderPreferences,
+  neoCommandLanguage,
+} from './core/preferences';
 import { migrateBindingPreferences } from './input/binding-preferences';
 import { createMainWindowController } from './main/controller';
+import { Tutor } from './main/tutor';
+import { t } from './i18n';
+import { zoteroLocale } from './platform/zotero-app';
 import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
@@ -49,7 +55,9 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #preferences: ZoteroPreferenceStore;
   readonly #modules: BuiltinModuleRuntime;
   readonly #mainWindows = new Map<Window, MainWindow>();
-  readonly #reader: ReaderControllerApi;
+  readonly #reader: ReaderController;
+  readonly #tutor: Tutor;
+  #tutorMenu: string | false = false;
   readonly #main: MainWindowControllerApi;
   readonly api: ZoteroNeoPublicApi;
   #context: AddonContext | null = null;
@@ -72,6 +80,11 @@ class ZoteroNeoAddon implements ZoteroNeoController {
         return main;
       },
     });
+    this.#tutor = new Tutor(
+      (reader, save) => this.#reader.attachTutor(reader, save),
+      () => neoCommandLanguage(this.#preferences, zoteroLocale()),
+      this.#logger,
+    );
     const main = createMainWindowController({
       modules: this.#modules,
       preferences: this.#preferences,
@@ -99,6 +112,28 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     migrateReaderPreferences(this.#preferences);
     this.#registerPreferences();
     this.#reader.start(context.id);
+    if (!this.#tutorMenu && Zotero.MenuManager) {
+      this.#tutorMenu = Zotero.MenuManager.registerMenu({
+        menuID: 'neo-tutor',
+        pluginID: context.id,
+        target: 'main/menubar/help',
+        menus: [
+          {
+            menuType: 'menuitem',
+            onShowing: (_, { menuElem }) => {
+              menuElem.setAttribute(
+                'label',
+                t('tutor.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
+              );
+            },
+            onCommand: (_, { menuElem }) => {
+              const owner = menuElem.ownerDocument.defaultView;
+              if (owner && this.#context) this.#tutor.open(owner);
+            },
+          },
+        ],
+      });
+    }
     const host = Zotero as ZoteroWithNeo;
     if (host.Neo !== this.api) {
       host.Neo = this.api;
@@ -119,6 +154,10 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#context = null;
     const failure = new CleanupFailure();
     this.#mainWindows.clear();
+    const menu = this.#tutorMenu;
+    this.#tutorMenu = false;
+    if (menu) failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
+    failure.run(() => this.#tutor.close());
     failure.run(() => this.#reader.shutdown());
     failure.run(() => this.#main.shutdown());
     const releaseNativeUI = this.#releaseNativeUI;
@@ -140,6 +179,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     const identity = nativeObjectIdentity(window);
     const owner = this.#mainWindows.get(identity) ?? window;
     this.#mainWindows.delete(identity);
+    this.#tutor.close(owner);
     this.#main.removeWindow(owner);
   }
 

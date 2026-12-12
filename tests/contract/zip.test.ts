@@ -13,6 +13,8 @@ const expectedMembers = [
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
   'content/react-runtime.js',
+  'content/tutor.pdf',
+  'content/tutor.xhtml',
   'content/zotero-neo.js',
   'icons/icon-128x128.png',
   'icons/icon-16x16.png',
@@ -63,9 +65,14 @@ describe('ZIP package contract', () => {
         ['content/preferences/pane.js', 'window.Pane = true;'],
         ['content/native-ui.js', 'window.NativeUI = true;'],
         ['content/react-runtime.js', 'window.ReactRuntime = true;'],
+        ['content/tutor.xhtml', '<window/>'],
       ] as const) {
         writeFixtureFile(source, member, contents);
       }
+      writeFileSync(
+        join(source, 'content/tutor.pdf'),
+        readFileSync(join(repositoryRoot, 'assets/package/content/tutor.pdf')),
+      );
       for (const [member, licenseSource] of [
         ['LICENSE', join(repositoryRoot, 'LICENSE')],
         ['licenses/fuzzysort-LICENSE', join(repositoryRoot, 'vendor/fuzzysort/LICENSE')],
@@ -89,6 +96,10 @@ describe('ZIP package contract', () => {
 
       expect(readFileSync(secondArchive)).toEqual(readFileSync(firstArchive));
       expect(listZipMembers(firstArchive)).toEqual(expectedMembers);
+      expect(readZipMember(firstArchive, 'content/tutor.pdf')).toEqual(
+        readFileSync(join(repositoryRoot, 'assets/package/content/tutor.pdf')),
+      );
+      expect(readZipMember(firstArchive, 'content/tutor.xhtml').toString()).toBe('<window/>');
       expect(readZipMember(firstArchive, 'LICENSE')).toEqual(
         readFileSync(join(repositoryRoot, 'LICENSE')),
       );
