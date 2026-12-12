@@ -25,7 +25,7 @@ import {
   pickerMouseEnabled,
   readerDefaultHighlightColor,
   readerMarksPersist,
-  readerModeEnabled,
+  readerVisualEnabled,
   readerScrollConfig,
   scrollModeFromPreferences,
   smoothScrollConfig,
@@ -209,7 +209,7 @@ describe('scroll preferences', () => {
 
   it('normalizes Reader mode, marks, and highlight preferences', () => {
     const defaults = new TestPreferences({});
-    expect(readerModeEnabled(defaults, 'visual')).toBe(true);
+    expect(readerVisualEnabled(defaults)).toBe(true);
     expect(readerMarksPersist(defaults)).toBe(false);
     expect(readerDefaultHighlightColor(defaults)).toBe('yellow');
 
@@ -218,7 +218,7 @@ describe('scroll preferences', () => {
       'marks.persist': true,
       defaultHighlightColor: 'purple',
     });
-    expect(readerModeEnabled(configured, 'visual')).toBe(false);
+    expect(readerVisualEnabled(configured)).toBe(false);
     expect(readerMarksPersist(configured)).toBe(true);
     expect(readerDefaultHighlightColor(configured)).toBe('purple');
 
@@ -829,6 +829,53 @@ describe('interaction preference migration', () => {
 });
 
 describe('binding schema migrations', () => {
+  it('replays every historic schema after either rejected write without interpreting modern entries as old input', () => {
+    for (let version = 0; version < BINDING_SCHEMA_VERSION; version++) {
+      const raw = JSON.stringify({
+        'main: enter': 'findNotes',
+        'main-normal:<Space><Space>zx': 'previousTab',
+        'reader-normal:gc': 'copyIdentifier',
+        'reader-normal:yy': null,
+        'reader-select:h': null,
+      });
+      const original = { 'bindings.schemaVersion': version, bindings: raw };
+      const uninterrupted = new TestPreferences(original);
+      migrateBindingPreferences(uninterrupted);
+      for (const key of ['bindings', 'bindings.schemaVersion']) {
+        const retry = new TestPreferences(original);
+        retry.failKey = key;
+        expect(() => migrateBindingPreferences(retry)).toThrow('Write failed');
+        expect(retry.get('bindings.schemaVersion', -1)).toBe(version);
+        expect(retry.get('bindings', '')).toBe(raw);
+        retry.failKey = null;
+        migrateBindingPreferences(retry);
+        expect(retry.get('bindings', '')).toBe(uninterrupted.get('bindings', ''));
+        expect(retry.get('bindings.schemaVersion', -1)).toBe(BINDING_SCHEMA_VERSION);
+        const writes = retry.writes.length;
+        migrateBindingPreferences(retry);
+        expect(retry.writes).toHaveLength(writes);
+      }
+    }
+  });
+
+  it.each(['bindings', 'bindings.schemaVersion'])(
+    'detects silently rejected %s writes before marking a profile ready',
+    (blocked) => {
+      const raw = '{"main: enter":"findNotes"}';
+      const prefs = new TestPreferences({ 'bindings.schemaVersion': 11, bindings: raw });
+      const save = prefs.set.bind(prefs);
+      prefs.set = (key, value) => {
+        if (key !== blocked) save(key, value);
+      };
+      expect(() => migrateBindingPreferences(prefs)).toThrow(/did not persist/);
+      expect(prefs.get('bindings.schemaVersion', 0)).toBe(11);
+      expect(prefs.get('bindings', '')).toBe(raw);
+      prefs.set = save;
+      migrateBindingPreferences(prefs);
+      expect(JSON.parse(prefs.get('bindings', ''))).toEqual({ 'main-normal:enter': 'findNotes' });
+    },
+  );
+
   it('preserves schema-19 custom Select actions and carries explicit character unbindings to H/L', () => {
     const raw = JSON.stringify({
       'reader-select:h': null,
@@ -973,18 +1020,17 @@ describe('binding schema migrations', () => {
     });
   });
 
-  it('retries an already-persisted cutover after schema persistence fails', () => {
+  it('keeps the old grammar paired with its payload when schema persistence fails', () => {
     const preferences = new TestPreferences({
       'bindings.schemaVersion': 17,
       bindings: '{"reader-normal:[":null}',
     });
     preferences.failKey = 'bindings.schemaVersion';
     expect(() => migrateBindingPreferences(preferences)).toThrow('Write failed');
-    const persisted = preferences.get('bindings', '');
-    expect(JSON.parse(persisted)).toEqual({ 'reader-normal:[a': null });
+    expect(JSON.parse(preferences.get('bindings', ''))).toEqual({ 'reader-normal:[': null });
     preferences.failKey = null;
     migrateBindingPreferences(preferences);
-    expect(preferences.get('bindings', '')).toBe(persisted);
+    expect(JSON.parse(preferences.get('bindings', ''))).toEqual({ 'reader-normal:[a': null });
     expect(preferences.get('bindings.schemaVersion', 0)).toBe(BINDING_SCHEMA_VERSION);
   });
 

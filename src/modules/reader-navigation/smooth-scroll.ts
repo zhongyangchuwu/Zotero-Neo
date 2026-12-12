@@ -1,9 +1,10 @@
 import { CleanupFailure } from '../../core/cleanup';
 import {
-  smoothScrollConfig,
+  READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
+  readerScrollNumber,
+  scrollModeFromPreferences,
   type PreferencePresenceReader,
   type ScrollMode,
-  type SmoothScrollConfig,
 } from '../../core/preferences';
 import type { ActionId } from '../../core/actions';
 import { isDeadObject } from '../../platform/cross-compartment';
@@ -40,16 +41,16 @@ export function smoothScrollSpec(action: ActionId): SmoothScrollActionSpec | nul
   return isSmoothScrollAction(action) ? SMOOTH_SCROLL_SPECS[action] : null;
 }
 
-interface HoldState {
-  active: boolean;
-  releasing: boolean;
+interface HoldState extends SmoothScrollSpec {
+  readonly pdfWindow: PdfWindow;
+  readonly isCurrent?: () => boolean;
+  readonly onFinished?: () => void;
+  readonly tick: (timestamp: number) => void;
+  /** Only a decelerating hold has no physical key. No hold means idle. */
   key: string | null;
-  axis: 'x' | 'y' | null;
-  direction: -1 | 0 | 1;
   speed: number;
   rafId: number | null;
   lastTimestamp: number;
-  onFinished: (() => void) | null;
 }
 
 export interface ReaderSmoothScrollerHost {
@@ -60,37 +61,18 @@ export interface ReaderSmoothScrollerHost {
 /** Owns continuous Reader scroll hold state and its requestAnimationFrame lifecycle. */
 export class ReaderSmoothScroller {
   readonly #host: ReaderSmoothScrollerHost;
-  readonly #hold: HoldState = {
-    active: false,
-    releasing: false,
-    key: null,
-    axis: null,
-    direction: 0,
-    speed: 0,
-    rafId: null,
-    lastTimestamp: 0,
-    onFinished: null,
-  };
-  #pdfWindow: PdfWindow | null = null;
-  #isCurrent: (() => boolean) | null = null;
-  #generation = 0;
+  #hold: HoldState | null = null;
 
   constructor(host: ReaderSmoothScrollerHost) {
     this.#host = host;
   }
 
   get mode(): ScrollMode {
-    return this.#config().mode;
+    return scrollModeFromPreferences(this.#host.preferences);
   }
 
   isRepeat(event: KeyboardEvent): boolean {
-    return (
-      this.#hold.active &&
-      this.#hold.key === event.key &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    );
+    return this.#hold?.key === event.key && !event.ctrlKey && !event.metaKey && !event.altKey;
   }
 
   start(
@@ -100,122 +82,103 @@ export class ReaderSmoothScroller {
     onFinished?: () => void,
     isCurrent?: () => boolean,
   ): boolean {
-    const config = this.#config();
-    if (config.mode === 'step') return false;
-
-    if (this.#pdfWindow) this.stop(true);
-    this.#pdfWindow = pdfWindow;
-    this.#hold.active = true;
-    this.#hold.releasing = false;
-    this.#hold.key = key;
-    this.#hold.axis = spec.axis;
-    this.#hold.direction = spec.direction;
-    this.#hold.speed = config.mode === 'follow' ? config.followSpeed : config.initialSpeed;
-    this.#hold.lastTimestamp = 0;
-    this.#hold.onFinished = onFinished ?? null;
-    this.#isCurrent = isCurrent ?? null;
-
-    this.#scrollBySpeed(pdfWindow, 1 / 120);
-    const generation = this.#generation;
-    this.#hold.rafId = pdfWindow.requestAnimationFrame((timestamp) =>
-      this.#tick(timestamp, generation),
-    );
+    const mode = this.mode;
+    if (mode === 'step' || (isCurrent && !isCurrent())) return false;
+    if (this.#hold) {
+      this.stop(true);
+      // Completion may have synchronously admitted a newer motion.
+      if (this.#hold || (isCurrent && !isCurrent())) return false;
+    }
+    const hold: HoldState = {
+      pdfWindow,
+      key,
+      axis: spec.axis,
+      direction: spec.direction,
+      onFinished,
+      isCurrent,
+      speed: readerScrollNumber(
+        this.#host.preferences,
+        mode === 'follow' ? 'followSpeed' : 'initialSpeed',
+      ),
+      lastTimestamp: 0,
+      rafId: null,
+      tick: (timestamp) => this.#tick(hold, timestamp),
+    };
+    this.#hold = hold;
+    this.#advance(hold, 1 / 120);
     return true;
   }
 
   handleKeyUp(event: KeyboardEvent): boolean {
-    if (this.#hold.key !== event.key) return false;
-    const config = this.#config();
-    this.stop(config.mode === 'follow' || config.stopOnRelease);
+    if (this.#hold?.key !== event.key) return false;
+    this.stop(
+      this.mode === 'follow' ||
+        this.#host.preferences.get(READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY, false),
+    );
     return true;
   }
 
   stop(immediate: boolean): void {
-    if (!immediate && this.#hold.active) {
-      this.#hold.active = false;
-      this.#hold.releasing = true;
-      this.#hold.key = null;
+    const hold = this.#hold;
+    if (!hold) return;
+    if (!immediate && hold.key !== null) {
+      hold.key = null;
       return;
     }
-    this.#generation += 1;
-    const pdfWindow = this.#pdfWindow;
-    const rafId = this.#hold.rafId;
-    const onFinished = this.#hold.onFinished;
-    this.#pdfWindow = null;
-    this.#isCurrent = null;
-    this.#hold.rafId = null;
-    this.#hold.onFinished = null;
-    this.#hold.active = false;
-    this.#hold.releasing = false;
-    this.#hold.key = null;
-    this.#hold.axis = null;
-    this.#hold.direction = 0;
-    this.#hold.speed = 0;
-    this.#hold.lastTimestamp = 0;
+    this.#hold = null;
+    const { pdfWindow, rafId, onFinished } = hold;
     const failure = new CleanupFailure();
     failure.run(() => {
-      if (pdfWindow && rafId !== null && !isDeadObject(pdfWindow))
-        pdfWindow.cancelAnimationFrame(rafId);
+      if (rafId !== null && !isDeadObject(pdfWindow)) pdfWindow.cancelAnimationFrame(rafId);
     });
     failure.run(() => onFinished?.());
     failure.rethrow();
   }
 
   releaseView(pdfWindow: PdfWindow): void {
-    if (this.#pdfWindow === pdfWindow) this.stop(true);
+    if (this.#hold?.pdfWindow === pdfWindow) this.stop(true);
   }
 
   dispose(): void {
     this.stop(true);
   }
 
-  #tick(timestamp: number, generation: number): void {
-    if (generation !== this.#generation) return;
-    const pdfWindow = this.#pdfWindow;
-    if (
-      !pdfWindow ||
-      (this.#isCurrent !== null && !this.#isCurrent()) ||
-      (!this.#hold.active && !this.#hold.releasing) ||
-      !this.#hold.axis ||
-      !this.#hold.direction
-    ) {
+  #tick(hold: HoldState, timestamp: number): void {
+    if (this.#hold !== hold) return;
+    hold.rafId = null;
+    if (hold.isCurrent && !hold.isCurrent()) {
       this.stop(true);
       return;
     }
-
-    const seconds = this.#hold.lastTimestamp
-      ? Math.min(0.05, Math.max(0.001, (timestamp - this.#hold.lastTimestamp) / 1000))
+    const seconds = hold.lastTimestamp
+      ? Math.min(0.05, Math.max(0.001, (timestamp - hold.lastTimestamp) / 1000))
       : 0.016;
-    this.#hold.lastTimestamp = timestamp;
-    const config = this.#config();
-    if (this.#hold.active && config.mode === 'trapezoid') {
-      this.#hold.speed = Math.min(
-        config.maxSpeed,
-        Math.max(config.initialSpeed, this.#hold.speed + config.acceleration * seconds),
+    hold.lastTimestamp = timestamp;
+    const preferences = this.#host.preferences;
+    if (hold.key === null) {
+      hold.speed -= readerScrollNumber(preferences, 'deceleration') * seconds;
+      if (hold.speed <= 0) return this.stop(true);
+    } else if (this.mode === 'trapezoid') {
+      hold.speed = Math.max(
+        readerScrollNumber(preferences, 'initialSpeed'),
+        Math.min(
+          readerScrollNumber(preferences, 'maxSpeed'),
+          hold.speed + readerScrollNumber(preferences, 'acceleration') * seconds,
+        ),
       );
     }
-    if (this.#hold.releasing) {
-      this.#hold.speed = Math.max(0, this.#hold.speed - config.deceleration * seconds);
-      if (!this.#hold.speed) {
-        this.stop(true);
-        return;
-      }
+    this.#advance(hold, seconds);
+  }
+
+  #advance(hold: HoldState, seconds: number): void {
+    const delta = hold.direction * hold.speed * seconds;
+    const { pdfWindow, axis } = hold;
+    try {
+      this.#host.scrollBy(pdfWindow, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0);
+      if (this.#hold === hold) hold.rafId = pdfWindow.requestAnimationFrame(hold.tick);
+    } catch (error) {
+      if (this.#hold === hold) this.stop(true);
+      throw error;
     }
-
-    this.#scrollBySpeed(pdfWindow, seconds);
-    this.#hold.rafId = pdfWindow.requestAnimationFrame((next) => this.#tick(next, generation));
-  }
-
-  #scrollBySpeed(pdfWindow: PdfWindow, seconds: number): void {
-    const delta = this.#hold.direction * this.#hold.speed * seconds;
-    this.#host.scrollBy(
-      pdfWindow,
-      this.#hold.axis === 'x' ? delta : 0,
-      this.#hold.axis === 'y' ? delta : 0,
-    );
-  }
-
-  #config(): SmoothScrollConfig {
-    return smoothScrollConfig(this.#host.preferences);
   }
 }

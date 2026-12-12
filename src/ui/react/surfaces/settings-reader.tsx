@@ -1,18 +1,11 @@
 import { React } from '../runtime';
 import {
+  HIGHLIGHT_COLORS,
+  SCROLL_MODES,
   READER_SCROLL_NUMBER_SPECS,
   type ReaderScrollNumberSetting,
 } from '../../../core/preferences';
 import type { ReaderPageCommand, ReaderPageModel } from '../../../main/settings-reader-model';
-
-const STEPS: Record<ReaderScrollNumberSetting, number> = {
-  scrollStep: 10,
-  followSpeed: 50,
-  initialSpeed: 10,
-  maxSpeed: 50,
-  acceleration: 100,
-  deceleration: 100,
-};
 
 type Dispatch = (command: ReaderPageCommand) => void;
 
@@ -36,7 +29,7 @@ function NumberField({
         aria-label={label}
         min={spec.minimum}
         max={spec.maximum}
-        step={STEPS[setting]}
+        step={spec.step}
         value={draft ?? String(model.scroll[setting])}
         onFocus={(event) => setDraft(event.currentTarget.value)}
         onChange={(event) => setDraft(event.currentTarget.value)}
@@ -89,7 +82,7 @@ export function ReaderPage({ model, dispatch }: { model: ReaderPageModel; dispat
         <div className="neo-reader-row">
           <span>{l.mode}</span>
           <div className="neo-reader-actions">
-            {(['step', 'follow', 'trapezoid'] as const).map((mode) => (
+            {SCROLL_MODES.map((mode) => (
               <button
                 type="button"
                 key={mode}
@@ -128,7 +121,7 @@ export function ReaderPage({ model, dispatch }: { model: ReaderPageModel; dispat
         <div className="neo-reader-row">
           <span>{l.color}</span>
           <div className="neo-reader-actions">
-            {(['yellow', 'red', 'green', 'blue', 'purple'] as const).map((color) => (
+            {HIGHLIGHT_COLORS.map((color) => (
               <button
                 type="button"
                 key={color}

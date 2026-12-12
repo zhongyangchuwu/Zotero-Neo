@@ -1,5 +1,7 @@
 import type { PreferenceStore } from '../core/preference-store';
 import {
+  HIGHLIGHT_COLORS,
+  SCROLL_MODES,
   READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
   READER_MARKS_PERSIST_PREFERENCE_KEY,
   READER_SCROLL_MODE_PREFERENCE_KEY,
@@ -9,7 +11,7 @@ import {
   normalizeReaderScrollNumber,
   readerDefaultHighlightColor,
   readerMarksPersist,
-  readerModeEnabled,
+  readerVisualEnabled,
   readerScrollConfig,
   type PreferencePresenceReader,
 } from '../core/preferences';
@@ -111,7 +113,7 @@ export class SettingsReader {
         on: s('On'),
         off: s('Off'),
       },
-      visual: readerModeEnabled(this.#preferences, 'visual'),
+      visual: readerVisualEnabled(this.#preferences),
       marks: readerMarksPersist(this.#preferences),
       color: readerDefaultHighlightColor(this.#preferences),
       scroll: readerScrollConfig(this.#preferences),
@@ -136,12 +138,12 @@ export class SettingsReader {
         value = command.value;
         break;
       case 'mode':
-        if (!['step', 'follow', 'trapezoid'].includes(command.value)) return;
+        if (!SCROLL_MODES.includes(command.value)) return;
         key = READER_SCROLL_MODE_PREFERENCE_KEY;
         value = command.value;
         break;
       case 'color':
-        if (!['yellow', 'red', 'green', 'blue', 'purple'].includes(command.value)) return;
+        if (!HIGHLIGHT_COLORS.includes(command.value)) return;
         key = READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY;
         value = command.value;
         break;

@@ -8,12 +8,12 @@ import {
   keyGuideConfig,
   normalizeKeyGuideNumber,
 } from '../core/preferences';
-import { bindingsFromPreferences } from '../input/binding-preferences';
+import { bindingsFromPreferences, saveBindings } from '../input/binding-preferences';
 import { ACTION_LABELS } from '../input/action-labels';
 import type { ActionId } from '../core/actions';
 import { actionsForBindingMode } from '../input/binding-capabilities';
 import { inspectShortcut, type BindingEditTarget } from '../input/binding-editor';
-import { DEFAULT_BINDING_SNAPSHOT, bindingEntry, encodeBindingOverrides } from '../input/bindings';
+import { DEFAULT_BINDING_SNAPSHOT, bindingEntry } from '../input/bindings';
 import {
   BINDING_CONTEXTS,
   BindingSnapshot,
@@ -297,10 +297,7 @@ export class SettingsKeybindings {
     const next = bindings.entries.filter((entry) => entry.key !== key && entry.key !== previous);
     next.push(bindingEntry({ key, mode, sequence, tokens: edit.tokens }, action));
     try {
-      this.#preferences.set(
-        BINDINGS_PREFERENCE_KEY,
-        encodeBindingOverrides(new BindingSnapshot(next)),
-      );
+      saveBindings(this.#preferences, new BindingSnapshot(next));
     } catch {
       this.#edit = edit;
       this.#editError = this.#labels['Could not save bindings.'];
@@ -349,7 +346,7 @@ export class SettingsKeybindings {
     text = '',
   ): void {
     try {
-      this.#preferences.set(BINDINGS_PREFERENCE_KEY, encodeBindingOverrides(next));
+      saveBindings(this.#preferences, next);
     } catch {
       text = this.#labels['Could not save bindings.'];
     }

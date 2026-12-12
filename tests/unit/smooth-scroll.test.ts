@@ -67,7 +67,7 @@ function createHarness(values: Readonly<Record<string, boolean | number | string
   };
   const scrollBy = vi.fn();
   const scroller = new ReaderSmoothScroller({ preferences, scrollBy });
-  return { scroller, scrollBy };
+  return { scroller, scrollBy, preferences };
 }
 
 const down: SmoothScrollSpec = { axis: 'y', direction: 1 };
@@ -88,6 +88,74 @@ function trapezoidPreferences(
 }
 
 describe('ReaderSmoothScroller', () => {
+  it.each(['start', 'frame'] as const)(
+    'does not schedule a retired split after scrollBy replaces it during %s',
+    (phase) => {
+      const old = fakePdfWindow();
+      const next = fakePdfWindow();
+      const { scroller, scrollBy } = createHarness({ 'scroll.mode': 'follow' });
+      const finished = vi.fn();
+      const replace = () => scroller.start(next.pdfWindow, 'l', right);
+      if (phase === 'start') scrollBy.mockImplementationOnce(replace);
+      scroller.start(old.pdfWindow, 'j', down, finished);
+      if (phase === 'frame') {
+        scrollBy.mockImplementationOnce(replace);
+        old.runNext(16);
+      }
+      expect(finished).toHaveBeenCalledOnce();
+      expect(old.pendingFrames()).toBe(0);
+      expect(next.pendingFrames()).toBe(1);
+      scroller.dispose();
+      expect(next.pendingFrames()).toBe(0);
+    },
+  );
+
+  it('admits neither an expired request nor one superseded during completion', () => {
+    const window = fakePdfWindow();
+    const { scroller, scrollBy } = createHarness();
+    scroller.start(window.pdfWindow, 'j', down, () => scroller.start(window.pdfWindow, 'l', right));
+    expect(scroller.start(window.pdfWindow, 'k', down, undefined, () => false)).toBe(false);
+    expect(scroller.isRepeat(keyboardEvent('j'))).toBe(true);
+    expect(scroller.start(window.pdfWindow, 'k', down)).toBe(false);
+    expect(scroller.isRepeat(keyboardEvent('l'))).toBe(true);
+    expect(scrollBy).toHaveBeenCalledTimes(2);
+    expect(window.pendingFrames()).toBe(1);
+    scroller.dispose();
+  });
+
+  it('samples only the live mode while following and observes an acceleration change on the next frame', () => {
+    const window = fakePdfWindow();
+    const values = {
+      ...trapezoidPreferences(),
+      'scroll.mode': 'follow',
+      'smoothScroll.followSpeed': 1200,
+    };
+    const { scroller, scrollBy, preferences } = createHarness(values);
+    const read = vi.spyOn(preferences, 'get');
+    scroller.start(window.pdfWindow, 'j', down);
+    read.mockClear();
+    for (let frame = 1; frame <= 240; frame++) window.runNext(frame * 16);
+    expect(read.mock.calls.map(([key]) => key)).toEqual(Array(240).fill('scroll.mode'));
+    expect(scrollBy).toHaveBeenLastCalledWith(window.pdfWindow, 0, 19.2);
+    values['scroll.mode'] = 'trapezoid';
+    window.runNext(241 * 16);
+    expect(scrollBy).toHaveBeenLastCalledWith(window.pdfWindow, 0, 1216 * 0.016);
+    scroller.dispose();
+  });
+
+  it('settles and relinquishes a hold whose native frame request fails', () => {
+    const window = fakePdfWindow();
+    const { scroller } = createHarness();
+    const finished = vi.fn();
+    window.requestAnimationFrame.mockImplementationOnce(() => {
+      throw new Error('view detached');
+    });
+    expect(() => scroller.start(window.pdfWindow, 'j', down, finished)).toThrow('view detached');
+    expect(scroller.isRepeat(keyboardEvent('j'))).toBe(false);
+    scroller.dispose();
+    expect(finished).toHaveBeenCalledOnce();
+  });
+
   it('owns follow hold repeat and keyup release state', () => {
     const window = fakePdfWindow();
     const { scroller, scrollBy } = createHarness({
