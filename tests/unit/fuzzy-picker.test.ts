@@ -138,8 +138,9 @@ describe('fuzzy picker bibliographic items', () => {
     await provider.load();
 
     expect(getAll).toHaveBeenCalledWith(7, true, false);
-    expect(provider.title).toBe('All items');
-    expect(provider.placeholder).toBe('Search all items…');
+    expect(provider.title).toBe('My Library');
+    expect(provider.placeholder).toContain('first author');
+    expect(provider.emptyText?.('')).toContain('standalone PDFs');
   });
 
   it('keeps a long citation key out of the highlighted title cell', () => {
@@ -271,6 +272,7 @@ describe('bibliographic picker previews', () => {
     expect(session.picker.items.map((candidate) => candidate.id)).toEqual([item.id]);
 
     expect(pickerModel(session)).toMatchObject({
+      shortcutHelp: expect.stringContaining('Enter Show in library'),
       rows: [{ cells: { title: 'Preview item', author: 'Author', year: '2026', icon } }],
       previewTitle: 'Preview item',
       previewMeta: 'Author · 2026',

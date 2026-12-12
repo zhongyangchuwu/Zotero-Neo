@@ -106,6 +106,7 @@ import {
   readerScrollContainer,
   readerPagePositionTop,
   readerFindInputFocused,
+  flushReaderAnnotations,
   type ReaderNativeNavigation,
   type ReaderOwnedCompletion,
   type ReaderOwnedNavigation,
@@ -930,6 +931,25 @@ export class ReaderSession {
     const window = readerWindow(this.#dependencies.reader);
     const document = window?.document;
     if (!document) return;
+    if (!this.#dependencies.tutor) {
+      const { reader, host } = this.#dependencies;
+      const flush = () => {
+        void flushReaderAnnotations(reader).catch((error: unknown) =>
+          reportDiagnosticError(host.logger, 'Could not submit pending Reader annotations', error),
+        );
+      };
+      this.#scope.addEventListener(
+        document,
+        'focusout',
+        (event) => {
+          if (isEditableElement(asElement(event.target))) flush();
+        },
+        true,
+      );
+      if (typeof window.addEventListener === 'function')
+        this.#scope.addEventListener(window, 'pagehide', flush);
+      this.#scope.add(flush);
+    }
     this.#scope.addEventListener(
       document,
       'focusin',

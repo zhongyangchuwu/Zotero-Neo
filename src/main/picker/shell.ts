@@ -712,6 +712,7 @@ export class FuzzyPicker {
       searching ? 'picker-input' : 'picker-list',
       picker.panes,
       picker.marked !== null,
+      provider?.confirmLabel,
     );
     const marked: number[] = [];
     if (picker.marked?.size) {
@@ -1119,7 +1120,12 @@ export class FuzzyPicker {
     return this.text('markedCount').replace('{count}', String(count));
   }
 
-  private shortcutReference(context: BindingContext, panes: 1 | 2, multiSelect: boolean): string {
+  private shortcutReference(
+    context: BindingContext,
+    panes: 1 | 2,
+    multiSelect: boolean,
+    confirmLabel?: string,
+  ): string {
     const bindings = this.#bindings();
     const key = (action: ActionId, preferred: string): string => {
       const sequence =
@@ -1141,7 +1147,7 @@ export class FuzzyPicker {
     return [
       move && `${move} ${this.text('shortcutMove')}`,
       multiSelect && `Tab ${this.text('shortcutMultiSelect')}`,
-      confirm && `${confirm} ${this.text('shortcutConfirm')}`,
+      confirm && `${confirm} ${confirmLabel ?? this.text('shortcutConfirm')}`,
       !multiSelect && panes === 2 && `Tab ${this.text('shortcutFocus')}`,
       close && `${close} ${this.text('shortcutClose')}`,
     ]

@@ -1541,6 +1541,12 @@ describe('isolated Reader Tutor session', () => {
     const preferenceClear = vi.spyOn(preferences, 'clear');
     const { selection, text, container } = configureAnnotationGeometry(created, [1], 2);
     const native = configureNativeCommentSurface(created, []);
+    const trigger = vi.fn();
+    Reflect.set(reader._internalReader!, '_annotationManager', {
+      _lastSaveTime: 50,
+      _unsavedAnnotations: new Map([['PRACTICE', 'private']]),
+      _triggerSaving: trigger,
+    });
     const save = vi.fn<TutorSave>(() => {
       native.state.annotations.push({ id: 'PRACTICE', type: 'highlight' });
       return 'PRACTICE';
@@ -1630,6 +1636,7 @@ describe('isolated Reader Tutor session', () => {
       expect(preferenceClear).not.toHaveBeenCalled();
 
       detach();
+      expect(trigger).not.toHaveBeenCalled();
       service.dispatch('renderToolbar', { reader });
       Reflect.set(created.readerWindow.document, 'activeElement', null);
       expect(press('j').preventDefault).not.toHaveBeenCalled();
@@ -4729,6 +4736,45 @@ describe('Reader native passthrough ownership', () => {
 });
 
 describe('Reader native annotation comment focus', () => {
+  it.each(['focusout', 'close', 'busy'] as const)(
+    'submits the full pending native comment before a Reader is lost (%s)',
+    (exit) => {
+      vi.useFakeTimers();
+      const saved: string[] = ['w'];
+      const queue = {
+        _lastSaveTime: Date.now(),
+        _unsavedAnnotations: new Map([['ANN-1', 'which sample']]),
+        busy: exit === 'busy',
+        async _triggerSaving() {
+          if (this.busy || Date.now() - this._lastSaveTime < 1000) return;
+          saved.push(...this._unsavedAnnotations.values());
+          this._unsavedAnnotations.clear();
+          this._lastSaveTime = Date.now();
+        },
+      };
+      const created = createUnstartedHistorySession();
+      Reflect.set(created.reader._internalReader!, '_annotationManager', queue);
+      const dispatch = recordReaderDocumentEvents(created.readerWindow.document);
+      created.session.start();
+      const edit = configureNativeCommentSurface(created, [
+        { id: 'ANN-1', type: 'highlight' },
+      ]).mountInput('ANN-1');
+      edit.focus();
+      dispatch('keydown', readerKey('e', { target: edit }).event);
+      expect(saved).toEqual(['w']);
+      if (exit === 'close') created.session.dispose();
+      else dispatch('focusout', { target: edit } as unknown as Event);
+      if (queue.busy) {
+        expect(saved).toEqual(['w']);
+        queue.busy = false;
+        void queue._triggerSaving();
+      }
+      expect(saved).toEqual(['w', 'which sample']);
+      created.session.dispose();
+      expect(saved).toHaveLength(2);
+    },
+  );
+
   it.each(['i', 'Enter'] as const)(
     'focuses the mounted native sidebar comment with Normal %s and leaves editing native',
     (key) => {

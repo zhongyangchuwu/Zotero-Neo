@@ -55,6 +55,7 @@ export interface PickerOpenOptions {
 export interface PickerProvider {
   readonly title: string;
   readonly placeholder: string;
+  readonly confirmLabel?: string;
   readonly initialFocusPane?: PickerPane;
   readonly loadingText?: string;
   readonly help?: { readonly query: string; readonly list: string };
