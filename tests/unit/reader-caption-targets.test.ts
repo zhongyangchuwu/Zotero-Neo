@@ -155,6 +155,70 @@ describe('Reader caption targets', () => {
     }
   });
 
+  it('indexes a split heading only on its earliest page without decoding paragraph content', async () => {
+    const body = vi.fn(() => 'Body must not be decoded');
+    const test = harness([
+      {
+        type: 'paragraph',
+        get text() {
+          return body();
+        },
+        anchor: { pageRects: [[3, 10, 10, 20, 20]] },
+      },
+      {
+        type: 'heading',
+        text: '1.Scope',
+        anchor: {
+          pageRects: [
+            [4, 10, 50, 30, 60],
+            [3, 10, 30, 20, 40],
+            [3, 20, 30, 30, 40],
+          ],
+        },
+      },
+      {
+        type: 'heading',
+        text: 'Scope',
+        anchor: {
+          pageRects: [
+            [3, 10, 30, 20, 40],
+            [4, 2, 4, 1, 8],
+          ],
+        },
+      },
+      {
+        type: 'heading',
+        reference: true,
+        text: 'Scope',
+        anchor: { pageRects: [[3, 10, 30, 20, 40]] },
+      },
+    ]);
+    const lookup = (pageIndex: number) =>
+      test.targets.headingPosition({
+        title: 'Scope',
+        location: { position: { pageIndex, rects: [] } },
+      });
+    await test.targets.loadHeadings();
+    expect(lookup(2)).toEqual({
+      pageIndex: 3,
+      rects: [
+        [10, 30, 20, 40],
+        [20, 30, 30, 40],
+      ],
+    });
+    expect(lookup(4)).toBeNull();
+    expect(body).not.toHaveBeenCalled();
+    test.isCurrent.mockReturnValue(false);
+    expect(lookup(2)).toBeNull();
+  });
+
+  it('returns an empty receipt if the loading notification closes the Reader synchronously', async () => {
+    const test = harness([]);
+    test.onChange.mockImplementationOnce(() => test.targets.dispose());
+    await expect(test.targets.load()).resolves.toEqual([]);
+    expect(test.figures).not.toHaveBeenCalled();
+  });
+
   it('does not expose a late result after the loaded PDF source retires', async () => {
     const test = harness([]);
     const pending = Promise.withResolvers<readonly DocumentRegion[]>();

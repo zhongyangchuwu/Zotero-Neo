@@ -72,7 +72,6 @@ function selectionModule(source?: PdfWindow) {
   } as unknown as ReaderRuntime;
   const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
   const layout = {
-    ensureVisible: vi.fn(async () => {}),
     visibleRegions: vi.fn(() => []),
     visibleSnapshot: vi.fn(() => null),
     prepareVisiblePage: vi.fn(async () => {}),
@@ -133,7 +132,7 @@ describe('Reader selection module isolation', () => {
     const modify = vi.spyOn(fixture.module.range, 'modify').mockImplementation(() => {});
     expect(fixture.module.executeAction('extendSentenceForward', fixture.window)).toBe(true);
     expect(modify).toHaveBeenCalledWith(fixture.window, 'forward', 'sentence', null);
-    expect(fixture.layout.ensureVisible).not.toHaveBeenCalled();
+    expect(fixture.layout.prepareVisiblePage).not.toHaveBeenCalled();
     fixture.host.dispose();
   });
 

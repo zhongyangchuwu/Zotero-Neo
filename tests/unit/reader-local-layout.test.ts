@@ -133,11 +133,32 @@ describe('Reader-local PDF layout', () => {
     const t = harness([page()], (names) => {
       if (names.includes('AbortController')) vi.stubGlobal('AbortController', GeckoAbortController);
     });
-    await t.layout.ensureVisible(t.primary);
+    await t.layout.prepareVisiblePage(t.primary, 0);
     expect(t.getPage).toHaveBeenCalledWith(1);
     t.layout.dispose();
     expect(t.destroy).toHaveBeenCalledOnce();
   });
+
+  it.each(['open', 'page'] as const)(
+    'shares a failed %s but recovers on the next explicit scan',
+    async (stage) => {
+      const source = page([item('Table IV: Results', 50, 635, 160)]);
+      const t = harness([source]);
+      if (stage === 'open') t.getData.mockRejectedValueOnce(new Error('interrupted'));
+      else source.getTextContent.mockRejectedValueOnce(new Error('interrupted'));
+      const failed = t.layout.figures();
+      expect(t.layout.figures()).toBe(failed);
+      await expect(failed).rejects.toThrow('interrupted');
+      expect(t.getData).toHaveBeenCalledOnce();
+      const next = t.layout.figures();
+      expect(t.layout.figures()).toBe(next);
+      expect((await next).map((region) => region.text)).toEqual(['Table IV: Results']);
+      expect(t.getData).toHaveBeenCalledTimes(stage === 'open' ? 2 : 1);
+      expect(t.getDocument).toHaveBeenCalledOnce();
+      t.layout.dispose();
+      expect(t.destroy).toHaveBeenCalledOnce();
+    },
+  );
 
   it('reads text on every page and operators only on caption candidates, then reuses the scan', async () => {
     const prose = page([item(PROSE, 50, 700, 465)], [[50, 500, 300, 630]]);
@@ -184,7 +205,7 @@ describe('Reader-local PDF layout', () => {
       expect(source.getOperatorList).toHaveBeenCalledOnce();
     expect(await t.layout.figures()).toBe(regions);
     t.show(2);
-    await t.layout.ensureVisible(t.primary);
+    await t.layout.prepareVisiblePage(t.primary, 1);
     expect(figure.getOperatorList).toHaveBeenCalledOnce();
     expect(t.layout.visibleRegions(t.primary).some((region) => region.kind === 'image')).toBe(true);
     expect(t.getData).toHaveBeenCalledOnce();
@@ -211,7 +232,10 @@ describe('Reader-local PDF layout', () => {
     );
     const other = page([item('Another page of actual text.', 50, 690, 210)]);
     const t = harness([prose, other]);
-    await Promise.all([t.layout.ensureVisible(t.primary), t.layout.ensureVisible(t.primary)]);
+    await Promise.all([
+      t.layout.prepareVisiblePage(t.primary, 0),
+      t.layout.prepareVisiblePage(t.primary, 0),
+    ]);
     expect(t.getPage.mock.calls).toEqual([[1]]);
     const result = t.layout.visibleRegions(t.primary);
     expect(result.map(({ text, flow }) => [text, flow])).toEqual([
@@ -223,14 +247,14 @@ describe('Reader-local PDF layout', () => {
     expect(t.layout.visibleRegions(t.primary)).toBe(result);
     expect(t.layout.visibleRegions(t.primary, [1])).toBe(result);
     expect(t.layout.visibleRegions(t.secondary)).toEqual([]);
-    await t.layout.ensureVisible(t.secondary);
+    await t.layout.prepareVisiblePage(t.secondary, 1);
     expect(other.getOperatorList).toHaveBeenCalledOnce();
     t.replaceSplitPdf();
     expect(t.layout.visibleRegions(t.secondary)).toEqual([]);
     t.reflow();
     expect(t.layout.visibleRegions(t.primary)).toEqual([]);
     expect(t.layout.visibleRegions(t.overlay)).toEqual([]);
-    await t.layout.ensureVisible(t.overlay, [0, 1]);
+    for (const index of [0, 1]) await t.layout.prepareVisiblePage(t.overlay, index, [0, 1]);
     expect(t.layout.visibleRegions(t.overlay, [1, 0]).map((region) => region.pageIndex)).toEqual([
       0, 0, 0, 0, 1,
     ]);
@@ -249,7 +273,7 @@ describe('Reader-local PDF layout', () => {
     });
     const scan = t.layout.figures();
     await started.promise;
-    const visible = t.layout.ensureVisible(t.primary);
+    const visible = t.layout.prepareVisiblePage(t.primary, 0);
     operators.resolve({ fnArray: [], argsArray: [] });
     const [captions] = await Promise.all([scan, visible]);
     expect(captions.map((region) => region.text)).toEqual(['Table IV: Results']);
@@ -272,10 +296,10 @@ describe('Reader-local PDF layout', () => {
       started.resolve();
       return textPending.promise;
     });
-    const original = t.layout.ensureVisible(t.primary);
+    const original = t.layout.prepareVisiblePage(t.primary, 0);
     await started.promise;
     t.show(2);
-    const visible = t.layout.ensureVisible(t.primary);
+    const visible = t.layout.prepareVisiblePage(t.primary, 1);
     textPending.resolve({ items: [item(PROSE, 50, 700, 465)], styles: {} });
     await Promise.all([original, visible]);
     expect(first.getOperatorList).not.toHaveBeenCalled();
@@ -363,7 +387,7 @@ describe('Reader-local PDF layout', () => {
     expect(held?.ready.get(0)).toHaveLength(1);
     for (let page = 2; page <= 18; page++) {
       t.showSplit(page);
-      await t.layout.ensureVisible(t.secondary);
+      await t.layout.prepareVisiblePage(t.secondary, page - 1);
     }
     expect(t.layout.visibleRegions(t.primary)).toEqual([]);
     expect(t.layout.visibleSnapshot(t.primary)).toBe(held);
@@ -374,18 +398,18 @@ describe('Reader-local PDF layout', () => {
     const t = harness(Array.from({ length: 17 }, () => page()));
     for (let number = 1; number <= 16; number++) {
       t.show(number);
-      await t.layout.ensureVisible(t.primary);
+      await t.layout.prepareVisiblePage(t.primary, number - 1);
     }
     t.show(1);
-    await t.layout.ensureVisible(t.primary);
+    await t.layout.prepareVisiblePage(t.primary, 0);
     expect(t.getPage).toHaveBeenCalledTimes(16);
     t.show(17);
-    await t.layout.ensureVisible(t.primary);
+    await t.layout.prepareVisiblePage(t.primary, 16);
     t.show(1);
     expect(t.layout.visibleRegions(t.primary)).toHaveLength(1);
     t.show(2);
     expect(t.layout.visibleRegions(t.primary)).toEqual([]);
-    await t.layout.ensureVisible(t.primary);
+    await t.layout.prepareVisiblePage(t.primary, 1);
     expect(t.getPage.mock.calls.slice(-2)).toEqual([[17], [2]]);
     t.layout.dispose();
   });

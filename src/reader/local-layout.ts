@@ -22,9 +22,8 @@ type Regions = readonly DocumentRegion[];
 interface PageWork {
   scan: boolean;
   screened: boolean;
-  foreground: boolean;
   resume?: () => void;
-  readonly visible: Set<() => boolean>;
+  visible?: Array<() => boolean>;
   readonly promise: Promise<Regions | null>;
 }
 
@@ -40,19 +39,12 @@ export interface ReaderVisibleLayout {
   readonly ready: ReadonlyMap<number, Regions>;
 }
 
-interface VisibleRequest {
-  readonly viewport: ReaderPdfViewport;
-  readonly mappedPages: readonly number[] | undefined;
-}
-
 /** Geometry belongs to exactly one loaded PDF and never outlives the Reader session. */
 export class ReaderLocalLayout {
   readonly #reader: ReaderRuntime;
   readonly #abort = createAbortController();
-  readonly #retired = Promise.withResolvers<void>();
   readonly #pages = new Map<number, Regions>();
   readonly #pending = new Map<number, PageWork>();
-  readonly #requests = new Map<PdfWindow, VisibleRequest>();
   #views = new WeakMap<PdfWindow, VisibleSnapshot>();
   #admissionViews = new WeakMap<
     PdfWindow,
@@ -60,8 +52,7 @@ export class ReaderLocalLayout {
   >();
   #source: ReaderPdfSource | null = null;
   #pdf: Promise<PdfExtractionSource> | null = null;
-  #figures: Promise<Regions> | null = null;
-  #visibleLoad: Promise<void> | null = null;
+  #figures: PromiseWithResolvers<Regions> | null = null;
 
   constructor(reader: ReaderRuntime) {
     this.#reader = reader;
@@ -81,23 +72,16 @@ export class ReaderLocalLayout {
 
   figures(): Promise<Regions> {
     if (!this.isCurrent()) return Promise.resolve(EMPTY);
-    if (this.#figures) return this.#figures;
+    if (this.#figures) return this.#figures.promise;
     const source = (this.#source ??= readerPdfSource(this.#reader));
     if (!source) return Promise.reject(new Error('Loaded PDF source unavailable'));
-    return (this.#figures = Promise.race([
-      this.#scanFigures(source.pageCount),
-      this.#retired.promise.then(() => EMPTY),
-    ]));
-  }
-
-  ensureVisible(window: PdfWindow, mappedPages?: readonly number[]): Promise<void> {
-    const viewport = this.#viewport(window, mappedPages);
-    if (!viewport?.pages.length) return Promise.resolve();
-    this.#requests.set(window, { viewport, mappedPages });
-    return (this.#visibleLoad ??= Promise.race([
-      Promise.resolve().then(() => this.#loadVisible()),
-      this.#retired.promise,
-    ]));
+    const scan = (this.#figures = Promise.withResolvers<Regions>());
+    void this.#scanFigures(source.pageCount).then(scan.resolve, (error) => {
+      // Share the failure among current callers, not the next explicit command.
+      this.#figures = null;
+      scan.reject(error);
+    });
+    return scan.promise;
   }
 
   visibleRegions(window: PdfWindow, mappedPages?: readonly number[]): Regions {
@@ -167,30 +151,24 @@ export class ReaderLocalLayout {
   ): Promise<void> {
     const requested = this.#viewport(window, mappedPages);
     if (!requested || !this.#admissionPage(requested, page) || (wanted && !wanted())) return;
-    await this.#page(
-      page,
-      false,
-      () => {
-        if (wanted && !wanted()) return false;
-        const viewport = this.#viewport(window, mappedPages);
-        return (
-          viewport?.identity === requested.identity &&
-          viewport.presentation === requested.presentation &&
-          viewport.document === requested.document &&
-          this.#admissionPage(viewport, page)
-        );
-      },
-      false,
-    );
+    await this.#page(page, () => {
+      if (wanted && !wanted()) return false;
+      const viewport = this.#viewport(window, mappedPages);
+      return (
+        viewport?.identity === requested.identity &&
+        viewport.presentation === requested.presentation &&
+        viewport.document === requested.document &&
+        this.#admissionPage(viewport, page)
+      );
+    });
   }
 
   dispose(): void {
     if (this.#abort.signal.aborted) return;
-    this.#retired.resolve();
+    this.#figures?.resolve(EMPTY);
     this.#abort.abort();
     this.#pages.clear();
     this.#pending.clear();
-    this.#requests.clear();
     this.#admissionViews = new WeakMap();
     this.#views = new WeakMap();
     this.#source = null;
@@ -218,7 +196,7 @@ export class ReaderLocalLayout {
     const figures: DocumentRegion[] = [];
     try {
       for (let index = 0; index < pageCount && this.isCurrent(); index++) {
-        const regions = await this.#page(index, true);
+        const regions = await this.#page(index);
         if (!regions) continue;
         for (const region of regions)
           if (region.kind === 'caption' || region.kind === 'image' || region.kind === 'table')
@@ -230,41 +208,8 @@ export class ReaderLocalLayout {
     return this.isCurrent() ? figures : EMPTY;
   }
 
-  async #loadVisible(): Promise<void> {
-    try {
-      for (const [window, { viewport: requested, mappedPages }] of this.#requests) {
-        this.#requests.delete(window);
-        for (const index of requested.pages.slice(0, VISIBLE_PAGE_BUDGET)) {
-          if (this.#requests.has(window)) break;
-          const current = (): boolean => {
-            const latest = this.#requests.get(window);
-            const viewport = this.#viewport(window, latest ? latest.mappedPages : mappedPages);
-            const offset = viewport?.pages.indexOf(index) ?? -1;
-            return (
-              viewport?.identity === requested.identity &&
-              viewport.presentation === requested.presentation &&
-              viewport.document === requested.document &&
-              offset >= 0 &&
-              offset < VISIBLE_PAGE_BUDGET
-            );
-          };
-          if (current()) await this.#page(index, false, current);
-        }
-      }
-    } catch (error) {
-      this.#requests.clear();
-      if (this.isCurrent()) throw error;
-    } finally {
-      this.#visibleLoad = null;
-    }
-  }
-
-  #page(
-    index: number,
-    scan: boolean,
-    visible?: () => boolean,
-    foreground = true,
-  ): Promise<Regions | null> {
+  /** A scan requests caption screening; only a live viewport requests unconditional geometry. */
+  #page(index: number, visible?: () => boolean): Promise<Regions | null> {
     const cached = this.#pages.get(index);
     if (cached) {
       if (visible) {
@@ -275,17 +220,16 @@ export class ReaderLocalLayout {
     }
     const pending = this.#pending.get(index);
     if (pending) {
-      pending.scan ||= scan;
-      if (visible) pending.visible.add(visible);
-      if (foreground) {
-        pending.foreground = true;
+      if (visible) (pending.visible ??= []).push(visible);
+      else {
+        pending.scan = true;
         pending.resume?.();
       }
       return pending.promise.then((regions) => {
         if (regions) return regions;
         // A newer consumer may attach after the previous geometry decision.
-        if (visible?.() || (scan && !pending.screened && this.isCurrent()))
-          return this.#page(index, scan, visible, foreground);
+        if (visible ? visible() : !pending.screened && this.isCurrent())
+          return this.#page(index, visible);
         return null;
       });
     }
@@ -293,10 +237,9 @@ export class ReaderLocalLayout {
       .then(() => this.#readPage(index, work))
       .finally(() => this.#pending.delete(index));
     const work: PageWork = {
-      scan,
+      scan: !visible,
       screened: false,
-      foreground,
-      visible: new Set(visible ? [visible] : []),
+      visible: visible ? [visible] : undefined,
       promise,
     };
     this.#pending.set(index, work);
@@ -306,11 +249,18 @@ export class ReaderLocalLayout {
   async #readPage(index: number, work: PageWork): Promise<Regions | null> {
     const source = this.#source;
     const visible = (): boolean => {
-      for (const current of work.visible) if (current()) return true;
+      if (work.visible) for (const current of work.visible) if (current()) return true;
       return false;
     };
     if (!source || !this.isCurrent() || (!work.scan && !visible())) return null;
-    const pdf = await (this.#pdf ??= openPdfSource(source.read, this.#abort.signal, source.realm));
+    const pdf = await (this.#pdf ??= openPdfSource(
+      source.read,
+      this.#abort.signal,
+      source.realm,
+    ).catch((error) => {
+      this.#pdf = null;
+      throw error;
+    }));
     if (!this.isCurrent() || (!work.scan && !visible())) return null;
     if (pdf.pageCount !== source.pageCount) throw new Error('Loaded PDF page count changed');
     const page = await pdf.readPage(
@@ -324,7 +274,7 @@ export class ReaderLocalLayout {
       },
       () => {
         if (!this.isCurrent() || (!work.scan && !visible())) return false;
-        if (work.foreground) return true;
+        if (work.scan) return true;
         const host = source.realm ?? zoteroMainWindow();
         if (!host || host.closed) throw new Error('PDF layout host unavailable');
         return this.#yieldGeometry(host, work).then(

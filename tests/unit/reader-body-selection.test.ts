@@ -117,7 +117,6 @@ function layoutFixture(regions?: readonly DocumentRegion[]) {
   };
   let current = true;
   const layout = {
-    ensureVisible: vi.fn(async () => {}),
     visibleRegions: () => [],
     visibleSnapshot: vi.fn(() => snapshot),
     isCurrent: () => current,
