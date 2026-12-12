@@ -22,23 +22,23 @@ export function readerStructuredParagraphs(
     ) - 1;
   if (!Number.isInteger(focusPage) || focusPage < 0) return null;
 
-  const byPage = new Map<number, DocumentRegion[]>();
+  const byPage = new Map<number, { regions: DocumentRegion[]; spans: ReaderTextSpan[] }>();
   for (const region of regions) {
     if (Math.abs(region.pageIndex - focusPage) > 1) continue;
     const page = byPage.get(region.pageIndex);
-    if (page) page.push(region);
-    else byPage.set(region.pageIndex, [region]);
+    if (page) page.regions.push(region);
+    else byPage.set(region.pageIndex, { regions: [region], spans: [] });
   }
   if (!byPage.has(focusPage)) return null;
-  const spansByPage = new Map<number, ReaderTextSpan[]>();
+  const inSourceOrder: { regions: DocumentRegion[]; spans: ReaderTextSpan[] }[] = [];
   for (const span of readerTextSpans(window, new Set(byPage.keys()))) {
-    const page = span.sourcePageIndex;
-    if (page === undefined) continue;
-    const spans = spansByPage.get(page);
-    if (spans) spans.push(span);
-    else spansByPage.set(page, [span]);
+    const page = span.sourcePageIndex === undefined ? undefined : byPage.get(span.sourcePageIndex);
+    if (!page) continue;
+    if (!page.spans.length) inSourceOrder.push(page);
+    page.spans.push(span);
   }
-  return Array.from(spansByPage).flatMap(([page, spans]) =>
-    mapDocumentParagraphs(byPage.get(page)!, spans).map(({ index }) => index),
-  );
+  const paragraphs: MappedTextIndex[] = [];
+  for (const { regions, spans } of inSourceOrder)
+    for (const { index } of mapDocumentParagraphs(regions, spans)) paragraphs.push(index);
+  return paragraphs;
 }

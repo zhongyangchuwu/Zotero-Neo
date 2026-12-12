@@ -2,6 +2,7 @@ import type { DocumentRegion } from '../../document-analysis/contracts';
 import { documentTextBlocks, documentText } from '../../document-analysis/text-blocks';
 import type { ReaderTextSpan } from '../../toolkit/reader';
 import { buildMappedTextIndex, type MappedTextIndex } from './token-boundaries';
+import type { Pointer } from '../../toolkit/reader';
 
 interface MappedParagraph {
   readonly id: string;
@@ -17,8 +18,10 @@ export function mapDocumentParagraphs(
   spans: readonly ReaderTextSpan[],
 ): readonly MappedParagraph[] {
   const raw = buildMappedTextIndex(spans);
-  const dropHyphens = new Map<Text, number>();
-  spans.forEach((span, i) => {
+  const pages = new Map<Text, number | undefined>();
+  const lineHyphens = new Map<Text, number>();
+  for (const [i, span] of spans.entries()) {
+    pages.set(span.textNode, span.sourcePageIndex);
     const next = spans[i + 1];
     if (
       next &&
@@ -26,65 +29,73 @@ export function mapDocumentParagraphs(
       /^\p{Ll}/u.test(next.text) &&
       Math.abs(next.rect.top - span.rect.top) > Math.min(next.rect.height, span.rect.height) * 0.5
     )
-      dropHyphens.set(span.textNode, span.text.length - 1);
-  });
-  const characters: string[] = [],
-    pointers: MappedTextIndex['pointers'][number][] = [],
-    ends: MappedTextIndex['ends'][number][] = [];
+      lineHyphens.set(span.textNode, span.text.length - 1);
+  }
+
+  const offsets: number[] = [];
+  const characters: string[] = [];
   for (let i = 0; i < raw.text.length; i++) {
-    const pointer = raw.pointers[i]!;
-    if (
-      /\s|\u00ad/u.test(raw.text[i]!) ||
-      (raw.text[i] === '-' && dropHyphens.get(pointer.textNode) === pointer.offset)
-    )
-      continue;
-    characters.push(raw.text[i]!);
-    pointers.push(pointer);
-    ends.push(raw.ends[i]!);
+    const character = raw.text[i]!;
+    if (/\s|\u00ad/u.test(character)) continue;
+    if (character === '-') {
+      const { textNode, offset } = raw.pointers[i]!;
+      if (lineHyphens.get(textNode) === offset) continue;
+    }
+    offsets.push(i);
+    characters.push(character);
   }
   const text = characters.join('');
-  const sourcePages = new Map(spans.map((span) => [span.textNode, span.sourcePageIndex]));
-  const matches: { id: string; start: number; end: number; index: MappedTextIndex }[] = [];
+  const matches: { id: string; start: number; end: number; expected: string }[] = [];
   for (const block of documentTextBlocks(regions)) {
     if (
-      block.regions.some((r) => r.flow === 'excluded' || !['text', 'markdown'].includes(r.format))
+      block.regions.some(
+        (r) =>
+          r.flow === 'excluded' ||
+          (r.format !== 'text' && r.format !== 'markdown') ||
+          r.kind === 'image' ||
+          r.kind === 'table' ||
+          r.kind === 'other',
+      )
     )
       continue;
-    if (block.regions.some((r) => ['image', 'table', 'other'].includes(r.kind))) continue;
-    const expected = documentText(block.text),
-      query = expected.replace(/\s/gu, '');
+    const expected = documentText(block.text);
+    const query = expected.replace(/\s/gu, '');
     if (!query) continue;
     const start = text.indexOf(query);
     if (start < 0 || text.indexOf(query, start + 1) >= 0) continue;
-    const pages = new Set(block.regions.map((region) => region.pageIndex));
-    const firstPage = sourcePages.get(pointers[start]!.textNode);
-    const lastPage = sourcePages.get(ends[start + query.length - 1]!.textNode);
-    if (firstPage !== undefined && !pages.has(firstPage)) continue;
-    if (lastPage !== undefined && !pages.has(lastPage)) continue;
-    const mappedPointers = [],
-      mappedEnds = [];
-    let at = start;
-    for (let i = 0; i < expected.length; i++) {
-      const space = /\s/u.test(expected[i]!);
-      const pointer = pointers[at] ?? ends[at - 1]!;
-      mappedPointers.push(pointer);
-      mappedEnds.push(space ? pointer : ends[at]!);
-      if (!space) at++;
-    }
-    matches.push({
-      id: block.id,
-      start,
-      end: at,
-      index: { text: expected, pointers: mappedPointers, ends: mappedEnds },
-    });
-  }
-  return matches
-    .filter(
-      (match) =>
-        !matches.some(
-          (other) => other !== match && other.start < match.end && other.end > match.start,
-        ),
+    const end = start + query.length;
+    const firstPage = pages.get(raw.pointers[offsets[start]!]!.textNode);
+    const lastPage = pages.get(raw.ends[offsets[end - 1]!]!.textNode);
+    if (
+      (firstPage !== undefined && !block.regions.some((r) => r.pageIndex === firstPage)) ||
+      (lastPage !== undefined && !block.regions.some((r) => r.pageIndex === lastPage))
     )
-    .sort((a, b) => a.start - b.start)
-    .map(({ id, index }) => ({ id, index }));
+      continue;
+    matches.push({ id: block.id, start, end, expected });
+  }
+
+  // Once sorted, only the furthest earlier end and the next start can prove overlap.
+  matches.sort((a, b) => a.start - b.start);
+  const result: MappedParagraph[] = [];
+  let earlierEnd = -1;
+  for (const [i, { id, start, end, expected }] of matches.entries()) {
+    const overlaps = start < earlierEnd || (matches[i + 1]?.start ?? Infinity) < end;
+    earlierEnd = Math.max(earlierEnd, end);
+    if (overlaps) continue;
+    const pointers: Pointer[] = [];
+    const ends: Pointer[] = [];
+    let at = start;
+    for (let unit = 0; unit < expected.length; unit++) {
+      const offset = offsets[at]!;
+      const pointer = raw.pointers[offset]!;
+      pointers.push(pointer);
+      if (expected[unit] === ' ') ends.push(pointer);
+      else {
+        ends.push(raw.ends[offset]!);
+        at++;
+      }
+    }
+    result.push({ id, index: { text: expected, pointers, ends } });
+  }
+  return result;
 }

@@ -23,9 +23,9 @@ export function documentTextBlocks(
   const blocks = new Map<string, { id: string; text: string; regions: DocumentRegion[] }>();
   for (const region of regions) {
     const id = region.sourceBlock?.id ?? region.id;
-    const block = blocks.get(id) ?? { id, text: region.text, regions: [] };
-    block.regions.push(region);
-    blocks.set(id, block);
+    const block = blocks.get(id);
+    if (block) block.regions.push(region);
+    else blocks.set(id, { id, text: region.text, regions: [region] });
   }
   return [...blocks.values()];
 }

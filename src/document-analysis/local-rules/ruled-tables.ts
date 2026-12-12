@@ -1,22 +1,17 @@
 import { algorithmPanelLines } from './body-evidence';
-import { bounds, centerY, contains, gapY, height, intersects, width } from './geometry';
-import type { Caption, ComponentLink, Line, LocalRuleRect, RuleContext } from './types';
+import { centerY, contains, gapY, height, intersects, union, width } from './geometry';
+import type { ComponentLink, Line, LocalRuleRect, PageTextLayout, RuleContext } from './types';
 
 /** Independent link proposals; shared assembly alone owns component joining. */
 export function ruledTableLinks(
   boxes: readonly LocalRuleRect[],
   labels: readonly ReadonlySet<Line>[],
-  lines: readonly Line[],
-  captions: readonly Caption[],
-  barriers: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
+  layout: PageTextLayout,
   context: RuleContext,
 ): readonly ComponentLink[] {
   const links: ComponentLink[] = [];
   if (!context.profile.rules.ruledTables.enabled) return links;
-  const captionLines = new Set(captions.flatMap((c) => c.lines));
-  const barrierLines = [...barriers];
+  const { lines, captions, captionLines, barrierLines, unit, leading } = layout;
   // Booktabs-style tables have disconnected horizontal rules. Join only with aligned endpoints,
   // intervening cell text, and no prose/caption barrier; empty whitespace is not table evidence.
   for (let i = 0; i < boxes.length; i++) {
@@ -31,7 +26,7 @@ export function ruledTableLinks(
         gapY(a, b) < unit * 0.5
       )
         continue;
-      const enclosure = bounds([a, b]);
+      const enclosure = union(a, b);
       let authored: readonly Line[] | undefined;
       context.observe?.({
         pageIndex: context.pageIndex,
@@ -52,9 +47,7 @@ export function ruledTableLinks(
           authored ??= context.profile.rules.graphicLabels.enabled
             ? algorithmPanelLines(
                 enclosure,
-                lines,
-                captions,
-                unit,
+                layout,
                 context.profile.rules.graphicLabels.maxFontSizeEm,
               )
             : [];

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { structuralTextPosition } from '../../src/modules/reader-selection/text-boundary-motion';
+import {
+  indexedStructuralTextPosition,
+  structuralTextPosition,
+} from '../../src/modules/reader-selection/text-boundary-motion';
+import { buildMappedTextIndex } from '../../src/modules/reader-selection/token-boundaries';
 
 describe('structured selection boundaries', () => {
   const textNode = {} as Text,
@@ -36,6 +40,20 @@ describe('structured selection boundaries', () => {
     expect(
       structuralTextPosition(source, { textNode, offset: 0 }, 'backward', 'sentence'),
     ).toBeNull();
+  });
+
+  it('moves to a paragraph end in the continuation node of a split grapheme', () => {
+    const head = { length: 1 } as Text;
+    const source = [
+      { textNode: head, text: 'A' },
+      { textNode: next, text: '\u0301' },
+    ];
+    const start = { textNode: head, offset: 0 };
+    const end = { textNode: next, offset: 1 };
+    const paragraphs = [buildMappedTextIndex(source)];
+    expect(structuralTextPosition([source], start, 'forward', 'paragraph')).toEqual(end);
+    expect(indexedStructuralTextPosition(paragraphs, start, 'forward', 'paragraph')).toEqual(end);
+    expect(indexedStructuralTextPosition(paragraphs, end, 'backward', 'paragraph')).toEqual(start);
   });
 
   it('skips whitespace-only blocks and sentence segments without inventing a source endpoint', () => {

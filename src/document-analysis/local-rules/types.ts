@@ -1,19 +1,13 @@
+import type { DocumentRect, DocumentRegion } from '../contracts';
 import type { DocumentCaptionIdentity } from './caption-identity';
 import type { LocalRuleProfile } from './profile';
 
-export type LocalRuleRect = readonly [number, number, number, number];
+export type LocalRuleRect = DocumentRect;
 
-export interface LocalRuleRegion {
-  readonly id: string;
-  readonly pageIndex: number;
+export interface LocalRuleRegion extends DocumentRegion {
   readonly kind: 'caption' | 'image' | 'table' | 'text' | 'heading';
-  readonly rect: LocalRuleRect;
-  readonly text: string;
   readonly format: 'text';
   readonly flow: 'body' | 'auxiliary';
-  readonly anchorPrecision: 'region';
-  readonly sourceObject?: { readonly id: string; readonly kind: 'figure' | 'table' };
-  readonly sourceBlock?: { readonly id: string; readonly order: number };
 }
 
 export interface LocalRuleDiagnostic {
@@ -60,7 +54,6 @@ export interface TextRow {
 }
 export interface Caption {
   readonly identity: DocumentCaptionIdentity;
-  readonly lines: readonly Line[];
   readonly rect: LocalRuleRect;
   readonly text: string;
 }
@@ -70,18 +63,16 @@ export interface Graphic {
   /** Text membership proved by local adjacency or repeated caption-bounded cells. */
   readonly labels: ReadonlySet<Line>;
 }
-export interface Body {
-  readonly graphic: Graphic;
-  readonly rect: LocalRuleRect;
-  readonly text: string;
-}
 
 export interface PageTextLayout {
   readonly unit: number;
   readonly leading: number;
   readonly lines: readonly Line[];
   readonly captions: readonly Caption[];
+  readonly captionLines: ReadonlySet<Line>;
   readonly barriers: ReadonlySet<Line>;
+  readonly barrierLines: readonly Line[];
+  readonly algorithmLeads: readonly Line[];
 }
 
 export interface TextEvidence {

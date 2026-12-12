@@ -782,21 +782,25 @@ describe('hosted PDF geometry regressions', () => {
 
 describe('painted structures and neighboring object ownership', () => {
   it('keeps diagram labels out of caption wrapping and resolves stacked figures from an uncontested anchor', () => {
-    const regions = localFigureRegions([
-      page(
-        [
-          text('Figure 1: Two related panels.', [50, 460, 280, 470]),
-          text('600', [65, 450, 85, 458], 9),
-          text('Figure 2: An independent diagram.', [50, 300, 280, 310]),
-        ],
-        [
-          [50, 500, 140, 620],
-          [210, 500, 280, 620],
-          [50, 400, 280, 459],
-          [50, 330, 280, 386],
-        ],
-      ),
-    ]);
+    const input = page(
+      [
+        text('Figure 1: Two related panels.', [50, 460, 280, 470]),
+        text('600', [65, 450, 85, 458], 9),
+        text('Figure 2: An independent diagram.', [50, 300, 280, 310]),
+      ],
+      [
+        [50, 500, 140, 620],
+        [210, 500, 280, 620],
+        [50, 400, 280, 459],
+        [50, 330, 280, 386],
+      ],
+    );
+    const accepted: DocumentRect[] = [];
+    const regions = localFigureRegions([input], undefined, (event) => {
+      if (event.reason === 'uncontested-body' && event.rect) accepted.push(event.rect);
+    });
+    expect(localFigureRegions([input])).toEqual(regions);
+    expect(accepted).toEqual(bodies(regions).map((body) => body.rect));
     const first = caption(regions, '1');
     const second = caption(regions, '2');
     expect(first.rect).toEqual([50, 460, 280, 470]);

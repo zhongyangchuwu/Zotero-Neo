@@ -77,6 +77,17 @@ describe('literal source paragraph mapping', () => {
     );
   });
 
+  it('rejects separated fragments nested inside the same ambiguous paragraph', () => {
+    const source = span('Alpha Bravo Charlie Delta Echo.');
+    const paragraphs = [
+      region('Alpha Bravo Charlie Delta', 'container'),
+      region('Bravo', 'inner-first'),
+      region('Charlie', 'inner-second'),
+      region('Echo.', 'outside'),
+    ];
+    expect(mapDocumentParagraphs(paragraphs, [source]).map(({ id }) => id)).toEqual(['outside']);
+  });
+
   it('rejects a literal occurrence on another source page', () => {
     const a = { ...span('This is a unique paragraph.'), sourcePageIndex: 1 };
     expect(mapDocumentParagraphs([region(a.text)], [a])).toEqual([]);

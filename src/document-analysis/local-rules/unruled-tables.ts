@@ -1,5 +1,5 @@
 import {
-  bounds,
+  boundsOf,
   centerY,
   contains,
   corridor,
@@ -7,10 +7,18 @@ import {
   height,
   intersects,
   overlapY,
+  union,
   width,
 } from './geometry';
 import { proseLine, textLines } from './text';
-import type { Caption, Line, LocalFigureText, LocalRuleRect, RuleContext } from './types';
+import type {
+  Line,
+  LocalFigureText,
+  LocalRuleRect,
+  PageTextLayout,
+  RuleContext,
+  TextEvidence,
+} from './types';
 
 /**
  * Repeated cells can prove a table without painted rules. Reconstruct their whitespace from
@@ -19,26 +27,22 @@ import type { Caption, Line, LocalFigureText, LocalRuleRect, RuleContext } from 
  * repeated cells, not the rules alone, must still prove its rows and columns.
  */
 export function tableTextGroups(
-  lines: readonly Line[],
-  captions: readonly Caption[],
+  { lines, captions, barriers, unit, leading }: PageTextLayout,
   graphics: readonly LocalRuleRect[],
-  barriers: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
   context: RuleContext,
-): { rect: LocalRuleRect; labels: Set<Line> }[] {
+): TextEvidence[] {
   const { minRows, minColumns, enabled } = context.profile.rules.unruledTables;
   if (!enabled) return [];
   if (!captions.some((caption) => caption.identity.kind === 'table')) return [];
   const cells = textLines(
-    lines.flatMap((line) => line.chunks).filter((chunk) => chunk.fontSize >= unit * 0.85),
+    lines.flatMap((line) => line.chunks.filter((chunk) => chunk.fontSize >= unit * 0.85)),
     unit,
     unit * 0.75,
   );
   const paragraphLines = lines.filter((line) => barriers.has(line) || proseLine(line, unit));
   const chunkLines = new Map<LocalFigureText, Line>();
   for (const line of lines) for (const chunk of line.chunks) chunkLines.set(chunk, line);
-  const groups: { rect: LocalRuleRect; labels: Set<Line> }[] = [];
+  const groups: TextEvidence[] = [];
   for (const caption of captions) {
     if (caption.identity.kind !== 'table') continue;
     let left = caption.rect[0] - unit * 3;
@@ -73,7 +77,7 @@ export function tableTextGroups(
       if (other.rect[2] < caption.rect[0]) left = Math.max(left, other.rect[2] + unit * 0.5);
       if (other.rect[0] > caption.rect[2]) right = Math.min(right, other.rect[0] - unit * 0.5);
     }
-    const rows: Line[][] = [];
+    const rows: { cells: Line[]; rect: LocalRuleRect }[] = [];
     for (const cell of cells) {
       if (
         cell.rect[0] < left ||
@@ -82,21 +86,20 @@ export function tableTextGroups(
       )
         continue;
       const last = rows[rows.length - 1];
-      if (last && Math.abs(centerY(last[0]!.rect) - centerY(cell.rect)) <= unit * 0.4)
-        last.push(cell);
-      else rows.push([cell]);
+      if (last && Math.abs(centerY(last.cells[0]!.rect) - centerY(cell.rect)) <= unit * 0.4) {
+        last.cells.push(cell);
+        last.rect = union(last.rect, cell.rect);
+      } else rows.push({ cells: [cell], rect: cell.rect });
     }
     const grid = rows.filter(
-      (row) =>
-        row.length >= minColumns &&
-        row.some((cell) => !proseLine(cell, unit)) &&
-        Math.max(...row.map((cell) => cell.rect[0])) -
-          Math.min(...row.map((cell) => cell.rect[0])) >=
-          unit * 2.5,
+      ({ cells, rect }) =>
+        cells.length >= minColumns &&
+        cells.some((cell) => !proseLine(cell, unit)) &&
+        cells.some((cell) => cell.rect[0] - rect[0] >= unit * 2.5),
     );
-    const columns: { x: number; rows: Set<Line[]> }[] = [];
+    const columns: { x: number; rows: Set<(typeof rows)[number]> }[] = [];
     for (const row of grid) {
-      for (const cell of row) {
+      for (const cell of row.cells) {
         let column = columns.find(
           (candidate) => Math.abs(candidate.x - cell.rect[0]) <= unit * 0.6,
         );
@@ -108,9 +111,10 @@ export function tableTextGroups(
       }
     }
     const stable = columns.filter((column) => column.rows.size >= minRows);
-    const supported = grid.filter(
-      (row) => stable.filter((column) => column.rows.has(row)).length >= minColumns,
-    );
+    const supported = grid.filter((row) => {
+      let needed = minColumns;
+      return stable.some((column) => column.rows.has(row) && --needed <= 0);
+    });
     if (stable.length < minColumns || supported.length < minRows) {
       context.observe?.({
         pageIndex: context.pageIndex,
@@ -120,40 +124,42 @@ export function tableTextGroups(
         rect: caption.rect,
       });
     }
-    const chains: Line[][][] = [];
+    const chains: (typeof rows)[] = [];
     for (const row of supported) {
-      const previous = chains[chains.length - 1];
-      const previousRow = previous?.[previous.length - 1];
-      const previousRect = previousRow && bounds(previousRow.map((cell) => cell.rect));
-      const rect = bounds(row.map((cell) => cell.rect));
-      const passage = previousRect && corridor(previousRect, rect);
-      const separated =
-        previousRect &&
-        (gapY(previousRect, rect) > leading * 2.2 ||
-          captions.some((other) => intersects(other.rect, passage!)) ||
-          // Subscripts extend a member's source line into the row gap; they are not a paragraph barrier.
-          paragraphLines.some(
-            (line) =>
-              intersects(line.rect, passage!) &&
-              !row.some((cell) => cell.chunks.some((chunk) => chunkLines.get(chunk) === line)) &&
-              !previousRow!.some((cell) =>
-                cell.chunks.some((chunk) => chunkLines.get(chunk) === line),
-              ),
-          ));
-      if (separated && previousRect && gapY(previousRect, rect) <= leading * 2.2)
+      const chain = chains[chains.length - 1];
+      const previous = chain?.[chain.length - 1];
+      if (!previous || !chain || gapY(previous.rect, row.rect) > leading * 2.2) {
+        chains.push([row]);
+        continue;
+      }
+      const passage = corridor(previous.rect, row.rect);
+      // Subscripts extend a member's source line into the gap without becoming barriers.
+      if (
+        captions.some((other) => intersects(other.rect, passage)) ||
+        paragraphLines.some(
+          (line) =>
+            intersects(line.rect, passage) &&
+            !row.cells.some((cell) =>
+              cell.chunks.some((chunk) => chunkLines.get(chunk) === line),
+            ) &&
+            !previous.cells.some((cell) =>
+              cell.chunks.some((chunk) => chunkLines.get(chunk) === line),
+            ),
+        )
+      ) {
         context.observe?.({
           pageIndex: context.pageIndex,
           ruleId: 'unruledTables',
           outcome: 'rejected',
           reason: 'prose-or-caption-barrier',
-          rect: passage!,
+          rect: passage,
         });
-      if (!previous || separated) chains.push([row]);
-      else previous.push(row);
+        chains.push([row]);
+      } else chain.push(row);
     }
     for (const chain of chains) {
       if (chain.length < minRows) continue;
-      let rect = bounds(chain.flatMap((row) => row.map((cell) => cell.rect)));
+      let rect = boundsOf(chain, (row) => row.rect);
       context.observe?.({
         pageIndex: context.pageIndex,
         ruleId: 'unruledTables',
@@ -161,21 +167,20 @@ export function tableTextGroups(
         reason: 'repeated-cell-grid',
         rect,
       });
+      const passage = corridor(caption.rect, rect);
       if (
         gapY(caption.rect, rect) > leading * 6 ||
         intersects(caption.rect, rect) ||
         captions.some(
           (other) =>
-            other !== caption &&
-            (intersects(other.rect, rect) || intersects(other.rect, corridor(caption.rect, rect))),
+            other !== caption && (intersects(other.rect, rect) || intersects(other.rect, passage)),
         )
       )
         continue;
-      const members = new Set(chain.flat());
+      const members = new Set(chain.flatMap((row) => row.cells));
       // Include adjacent headers and full-width numeric rows, but never an ordinary paragraph.
       // A lexical header needs a real separator between it and the established cell grid.
-      for (const row of rows) {
-        const rowRect = bounds(row.map((cell) => cell.rect));
+      for (const { cells: row, rect: rowRect } of rows) {
         if (gapY(rowRect, rect) > leading * 1.6) continue;
         const aligned = row.some((cell) =>
           stable.some((column) => Math.abs(column.x - cell.rect[0]) <= unit * 0.6),
@@ -199,20 +204,22 @@ export function tableTextGroups(
           !header
         )
           continue;
-        const expanded = bounds([rect, rowRect]);
+        const expanded = union(rect, rowRect);
         if (captions.some((other) => intersects(other.rect, expanded))) continue;
         for (const cell of row) members.add(cell);
       }
-      rect = bounds([...members].map((cell) => cell.rect));
+      rect = boundsOf(members, (cell) => cell.rect);
       const labels = new Set<Line>();
       for (const cell of members)
         for (const chunk of cell.chunks) labels.add(chunkLines.get(chunk)!);
       for (const line of lines)
         if (line.fontSize < unit * 0.85 && contains(rect, line.rect, unit * 0.8)) labels.add(line);
+      const bodyPassage = corridor(caption.rect, rect);
       if (
-        paragraphLines.some((line) => !labels.has(line) && intersects(line.rect, rect)) ||
         paragraphLines.some(
-          (line) => !labels.has(line) && intersects(line.rect, corridor(caption.rect, rect)),
+          (line) =>
+            !labels.has(line) &&
+            (intersects(line.rect, rect) || intersects(line.rect, bodyPassage)),
         )
       ) {
         context.observe?.({
@@ -231,7 +238,7 @@ export function tableTextGroups(
         reason: 'caption-bounded-cells',
         rect,
       });
-      groups.push({ rect: bounds([rect, ...[...labels].map((line) => line.rect)]), labels });
+      groups.push({ rect: boundsOf(labels, (line) => line.rect, rect), labels });
     }
   }
   return groups;

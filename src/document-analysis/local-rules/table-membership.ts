@@ -1,8 +1,8 @@
-import { bounds, contains, gapY, height, intersects, overlapX, overlapY, width } from './geometry';
+import { contains, gapY, height, intersects, overlapX, overlapY, union, width } from './geometry';
 import type {
-  Caption,
   Line,
   LocalRuleRect,
+  PageTextLayout,
   PaintedComponent,
   RuleContext,
   TextEvidence,
@@ -37,22 +37,17 @@ function hasVerticalSpan(
   return false;
 }
 
-/** Table-owned text independently licenses compatible painted separators, not arbitrary labels. */
-export function tableComponentLabels(
+/** Table evidence independently licenses compatible separators, then joins their labels. */
+export function addTableComponentLabels(
   tables: readonly TextEvidence[],
   groups: readonly PaintedComponent[],
-  captions: readonly Caption[],
-  barriers: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
+  labels: readonly Set<Line>[],
+  layout: PageTextLayout,
   context: RuleContext,
-): readonly ReadonlySet<Line>[] {
-  const barrierLines = [...barriers];
-  const labels = [
-    ...groups.map(() => new Set<Line>()),
-    ...tables.map((table) => new Set(table.labels)),
-  ];
-  tables.forEach((table) => {
+): void {
+  const { captions, barrierLines, unit, leading } = layout;
+  tables.forEach((table, index) => {
+    for (const line of table.labels) labels[groups.length + index]!.add(line);
     groups.forEach((group, graphicIndex) => {
       const r = group.rect;
       const contained = contains(table.rect, r, unit * 0.8);
@@ -87,7 +82,7 @@ export function tableComponentLabels(
         ) &&
         hasVerticalSpan(group.members, height(table.rect) * 0.8, unit);
       if (!contained && !separator && !scaffold) return;
-      const enclosure = bounds([r, table.rect]);
+      const enclosure = union(r, table.rect);
       if (
         captions.some((caption) => intersects(caption.rect, enclosure)) ||
         barrierLines.some((line) => !table.labels.has(line) && intersects(line.rect, enclosure))
@@ -104,5 +99,4 @@ export function tableComponentLabels(
       for (const line of table.labels) labels[graphicIndex]!.add(line);
     });
   });
-  return labels;
 }

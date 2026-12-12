@@ -1,131 +1,97 @@
-import { readerReadingMode, readerTextSpans } from '../../toolkit/reader';
+import { readerReadingMode, readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
 import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';
 
-interface RectLike {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-interface TextSpanGeometry {
-  readonly pointer: Pointer;
-  readonly rect: RectLike;
-}
-
-interface TextLineGeometry {
-  readonly spans: TextSpanGeometry[];
-}
+type TextRect = ReaderTextSpan['rect'];
+type VisualLine = { textNode: Text; rect: TextRect }[];
 
 interface VerticalTextMotion {
   readonly pointer: Pointer;
   readonly preferredX: number;
 }
 
-function validRect(rect: RectLike): boolean {
+function validRect(rect: TextRect): boolean {
   return (
-    [rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
-      Number.isFinite,
-    ) && rect.height > 0
+    rect.height > 0 &&
+    Number.isFinite(rect.left) &&
+    Number.isFinite(rect.right) &&
+    Number.isFinite(rect.top) &&
+    Number.isFinite(rect.bottom) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height)
   );
 }
 
-function verticalOverlap(left: RectLike, right: RectLike): number {
-  return Math.max(0, Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top));
-}
-
-function sameVisualLine(left: RectLike, right: RectLike): boolean {
-  const minimumHeight = Math.max(1, Math.min(left.height, right.height));
-  const overlap = verticalOverlap(left, right);
-  if (overlap >= minimumHeight * 0.3) return true;
-  const leftCenter = (left.top + left.bottom) / 2;
-  const rightCenter = (right.top + right.bottom) / 2;
-  return Math.abs(leftCenter - rightCenter) <= Math.max(2, minimumHeight * 0.25);
-}
-
-function caretRect(pdfWindow: PdfWindow, pointer: Pointer): RectLike | null {
-  try {
-    const range = pdfWindow.document.createRange();
-    range.setStart(pointer.textNode, Math.min(pointer.offset, pointer.textNode.length));
-    range.collapse(true);
-    const rect = range.getBoundingClientRect();
-    return validRect(rect) ? rect : null;
-  } catch {
-    return null;
-  }
-}
-
-function textLines(pdfWindow: PdfWindow): TextLineGeometry[] {
-  const lines: TextLineGeometry[] = [];
-  for (const { textNode, rect } of readerTextSpans(pdfWindow)) {
-    let rectangles: readonly RectLike[] = [rect];
-    if (readerReadingMode(pdfWindow)) {
-      const range = pdfWindow.document.createRange();
-      range.selectNodeContents(textNode);
-      rectangles = Array.from(range.getClientRects() ?? []).filter(validRect);
+/** One scratch range per geometry operation; glyphs may fall back to the PDF.js span box. */
+export function textGeometry(document: Document, mode: 'caret' | 'glyph') {
+  let range: Range | undefined;
+  return (textNode: Text, offset: number): TextRect | null => {
+    try {
+      range ??= document.createRange();
+      const length = textNode.length;
+      const start = Math.min(offset, length);
+      range.setStart(textNode, start);
+      if (mode === 'glyph') range.setEnd(textNode, Math.min(length, start + 1));
+      else range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      if (validRect(rect)) return rect;
+      if (mode === 'glyph') {
+        const parent = textNode.parentElement?.getBoundingClientRect();
+        if (parent && validRect(parent)) return parent;
+      }
+    } catch {
+      // PDF.js can discard the text layer while a range is being measured.
     }
-    for (const rectangle of rectangles) {
-      const geometry: TextSpanGeometry = { pointer: { textNode, offset: 0 }, rect: rectangle };
+    return null;
+  };
+}
+
+function sameVisualLine(left: TextRect, right: TextRect): boolean {
+  const height = Math.max(1, Math.min(left.height, right.height));
+  const overlap = Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top);
+  return (
+    overlap >= height * 0.3 ||
+    Math.abs((left.top + left.bottom) / 2 - (right.top + right.bottom) / 2) <=
+      Math.max(2, height * 0.25)
+  );
+}
+
+function textLines(pdfWindow: PdfWindow, spans: readonly ReaderTextSpan[]): VisualLine[] {
+  const lines: VisualLine[] = [];
+  const reflow = readerReadingMode(pdfWindow);
+  let range: Range | undefined;
+  for (const { textNode, rect } of spans) {
+    let rectangles: ArrayLike<TextRect>;
+    if (reflow) {
+      range ??= pdfWindow.document.createRange();
+      range.selectNodeContents(textNode);
+      rectangles = range.getClientRects() ?? [];
+    } else rectangles = [rect];
+    for (let i = 0; i < rectangles.length; i++) {
+      const rectangle = rectangles[i]!;
+      if (reflow && !validRect(rectangle)) continue;
+      const geometry = { textNode, rect: rectangle };
       const current = lines.at(-1);
-      if (current?.spans.some((entry) => sameVisualLine(entry.rect, rectangle)))
-        current.spans.push(geometry);
-      else lines.push({ spans: [geometry] });
+      if (current?.some((entry) => sameVisualLine(entry.rect, rectangle))) current.push(geometry);
+      else lines.push([geometry]);
     }
   }
   return lines;
 }
 
-function lineBounds(line: TextLineGeometry): { readonly left: number; readonly right: number } {
-  return {
-    left: Math.min(...line.spans.map((span) => span.rect.left)),
-    right: Math.max(...line.spans.map((span) => span.rect.right)),
-  };
-}
-
-function targetPreferredX(
-  currentLine: TextLineGeometry,
-  targetLine: TextLineGeometry,
-  currentX: number,
-): number {
-  const current = lineBounds(currentLine);
-  const target = lineBounds(targetLine);
-  const horizontallyDisjoint = target.left > current.right || current.left > target.right;
-  if (!horizontallyDisjoint) return currentX;
-
-  const currentWidth = Math.max(0, current.right - current.left);
-  const targetWidth = Math.max(0, target.right - target.left);
-  const offset = Math.min(currentWidth, Math.max(0, currentX - current.left));
-  return target.left + Math.min(offset, targetWidth);
-}
-
-function nearestCaret(
-  pdfWindow: PdfWindow,
-  line: TextLineGeometry,
-  preferredX: number,
-  stops?: ReadonlyMap<Text, readonly number[]>,
-): Pointer | null {
-  let best: { readonly pointer: Pointer; readonly distance: number } | null = null;
-  for (const span of line.spans) {
-    const offsets = stops
-      ? (stops.get(span.pointer.textNode) ?? [])
-      : Array.from({ length: span.pointer.textNode.length + 1 }, (_, offset) => offset);
-    for (const offset of offsets) {
-      const pointer = { textNode: span.pointer.textNode, offset };
-      const rect = caretRect(pdfWindow, pointer);
-      if (!rect || !sameVisualLine(rect, span.rect)) continue;
-      const distance = Math.abs(rect.left - preferredX);
-      if (!best || distance < best.distance) best = { pointer, distance };
-    }
+function lineBounds(line: VisualLine): { left: number; right: number } {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const { rect } of line) {
+    left = Math.min(left, rect.left);
+    right = Math.max(right, rect.right);
   }
-  return best?.pointer ?? null;
+  return { left, right };
 }
 
 /**
- * Resolves one vertical caret step from source geometry while preserving DOM reading order.
- * Reflow Text nodes can contribute several visual lines without becoming separate source nodes.
+ * Move in DOM reading order through visual lines, keeping the unsnapped preferred X.
+ * Only translated columns change that preference. Token motions may skip lines without stops.
  */
 export function verticalTextPosition(
   pdfWindow: PdfWindow,
@@ -133,38 +99,64 @@ export function verticalTextPosition(
   direction: -1 | 1,
   preferredX: number | null,
   allowedStops?: readonly Pointer[],
+  spans = readerTextSpans(pdfWindow),
 ): VerticalTextMotion | null {
-  const lines = textLines(pdfWindow);
-  const pointerRect = caretRect(pdfWindow, pointer);
-  const lineIndex = lines.findIndex((line) =>
-    line.spans.some(
-      (entry) =>
-        entry.pointer.textNode === pointer.textNode &&
-        (!pointerRect || sameVisualLine(entry.rect, pointerRect)),
-    ),
-  );
-  if (lineIndex < 0) return null;
-  const currentLine = lines[lineIndex]!;
-  const currentSpan = currentLine.spans.find(
-    (entry) => entry.pointer.textNode === pointer.textNode,
-  );
-  const currentRect = caretRect(pdfWindow, pointer) ?? currentSpan?.rect ?? null;
-  if (!currentRect) return null;
-  const sourceX = preferredX ?? currentRect.left;
-  let stops: Map<Text, number[]> | undefined;
-  if (allowedStops) {
-    stops = new Map();
-    for (const pointer of allowedStops) {
-      const offsets = stops.get(pointer.textNode) ?? [];
-      offsets.push(pointer.offset);
-      stops.set(pointer.textNode, offsets);
+  const lines = textLines(pdfWindow, spans);
+  const measure = textGeometry(pdfWindow.document, 'caret');
+  const caret = measure(pointer.textNode, pointer.offset);
+  let lineIndex = -1;
+  let currentRect = caret;
+  for (const [index, line] of lines.entries()) {
+    const span = line.find(
+      ({ textNode, rect }) =>
+        textNode === pointer.textNode && (!caret || sameVisualLine(caret, rect)),
+    );
+    if (span) {
+      lineIndex = index;
+      currentRect ??= span.rect;
+      break;
     }
   }
-  for (let index = lineIndex + direction; index >= 0 && index < lines.length; index += direction) {
-    const targetLine = lines[index]!;
-    const targetX = targetPreferredX(currentLine, targetLine, sourceX);
-    const target = nearestCaret(pdfWindow, targetLine, targetX, stops);
-    if (target) return { pointer: target, preferredX: targetX };
+  if (lineIndex < 0 || !currentRect) return null;
+  const sourceX = preferredX ?? currentRect.left;
+  const source = lineBounds(lines[lineIndex]!);
+  const stops = allowedStops && new Map<Text, Pointer[]>();
+  if (stops && allowedStops) {
+    for (const stop of allowedStops) {
+      const list = stops.get(stop.textNode);
+      if (list) list.push(stop);
+      else stops.set(stop.textNode, [stop]);
+    }
+  }
+  for (let i = lineIndex + direction; i >= 0 && i < lines.length; i += direction) {
+    const line = lines[i]!;
+    const target = lineBounds(line);
+    const disjoint = target.left > source.right || source.left > target.right;
+    const x = disjoint
+      ? target.left +
+        Math.min(
+          Math.max(0, sourceX - source.left),
+          Math.max(0, source.right - source.left),
+          Math.max(0, target.right - target.left),
+        )
+      : sourceX;
+    let best: Pointer | undefined;
+    let nearest = Infinity;
+    for (const { textNode, rect } of line) {
+      const choices = stops?.get(textNode);
+      const count = stops ? (choices?.length ?? 0) : textNode.length + 1;
+      for (let j = 0; j < count; j++) {
+        const choice = choices?.[j];
+        const offset = choice?.offset ?? j;
+        const point = measure(textNode, offset);
+        if (!point || !sameVisualLine(point, rect)) continue;
+        const distance = Math.abs(point.left - x);
+        if (best && !(distance < nearest)) continue;
+        nearest = distance;
+        best = choice ?? { textNode, offset };
+      }
+    }
+    if (best) return { pointer: best, preferredX: x };
     if (!stops) return null;
   }
   return null;

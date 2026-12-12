@@ -2,6 +2,9 @@ import { isDeadObject } from '../../platform/cross-compartment';
 import { CleanupFailure } from '../../core/cleanup';
 import { readerReadingMode } from './presentation';
 import type { NativePdfWindow } from './private-types';
+import { pdfPageIndex, pdfPageView, pdfTextPage } from './painted-text-layer';
+import { pdfTextRect } from './selection-pages';
+import { readingSourceBlockId } from './reading-text';
 
 export interface ReaderTextSourceLocation {
   readonly pageIndex: number | null;
@@ -63,7 +66,8 @@ export function leaseReaderTextAdmission(
     validate,
     marked,
     visits: 0,
-    current: () => !disposed && current() && !isDeadObject(window) && window.document === document,
+    current: () =>
+      !disposed && !isDeadObject(window) && current() && !disposed && window.document === document,
     dispose: () => {
       if (disposed) return;
       disposed = true;
@@ -88,7 +92,7 @@ export function captureReaderTextAdmission(window: Window): ReaderTextAdmission 
   return {
     accepts: admission.accepts,
     ready: admission.ready,
-    current: () => admission.current() && admission.validate() === true,
+    current: () => admission.current() && admission.validate() === true && admission.current(),
   };
 }
 
@@ -108,10 +112,23 @@ export function activateReaderTextFilter(window: Window): () => void {
 /** Latch Neo Select intent at its anchor. Warming a page never takes over an existing selection. */
 export function beginReaderTextSelection(window: Window, anchor: Text): (() => void) | null {
   const admission = admissions.get(window);
-  if (!admission?.current() || admission.validate() !== true) return null;
-  const location = sourceLocation(window, anchor);
-  if (!admission.ready(location) || !admission.accepts(location)) return null;
+  const previous = selectFilters.get(window);
+  if (
+    !admission?.current() ||
+    admission.validate() !== true ||
+    textExcluded(window, admission, anchor) !== false ||
+    !admission.current()
+  )
+    return null;
   const releaseStyle = activateReaderTextFilter(window);
+  if (
+    admissions.get(window) !== admission ||
+    selectFilters.get(window) !== previous ||
+    window.document !== admission.document
+  ) {
+    releaseStyle();
+    return null;
+  }
   const filter = { admission, releaseStyle, invalid: false };
   selectFilters.set(window, filter);
   return () => {
@@ -145,8 +162,7 @@ export async function validateReaderSelection(window: Window): Promise<boolean> 
   } catch {
     // Missing or changed source geometry cannot authorize a filtered write.
   }
-  valid = valid && admissions.get(window) === admission && admission.current();
-  if (!valid || selectFilters.get(window) !== filter) return invalidate();
+  if (!valid || !admission.current() || selectFilters.get(window) !== filter) return invalidate();
   const latest = window.getSelection();
   return (
     !!endpoints &&
@@ -165,64 +181,54 @@ export function readerSelectionIsFiltered(window: Window): boolean {
 
 /** Read PDF source coordinates or the native SDT block identity without exposing private view objects. */
 function sourceLocation(window: Window, text: Text, bounds?: DOMRect): ReaderTextSourceLocation {
-  if (readerReadingMode(window)) {
-    const path = text.parentElement?.closest<HTMLElement>('[data-ref-path]')?.dataset.refPath;
-    const top = path?.split('.')[0];
-    return {
-      pageIndex: null,
-      rect: null,
-      sourceBlockId: top && /^\d+$/u.test(top) ? `native:${top}` : null,
-    };
-  }
-  const page = text.parentElement?.closest<HTMLElement>('.page[data-page-number]');
-  const pageIndex = Number(page?.dataset.pageNumber) - 1;
-  const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
-  const viewport =
-    viewer?._pages?.[pageIndex]?.viewport ?? viewer?.getPageView?.(pageIndex)?.viewport;
-  if (!page || !Number.isInteger(pageIndex) || pageIndex < 0 || !viewport?.convertToPdfPoint)
+  if (readerReadingMode(window))
+    return { pageIndex: null, rect: null, sourceBlockId: readingSourceBlockId(text) };
+  const page = pdfTextPage(text);
+  const pageIndex = pdfPageIndex(page);
+  if (!page || !Number.isInteger(pageIndex) || pageIndex < 0)
     return { pageIndex: null, rect: null, sourceBlockId: null };
+  const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
+  const viewport = pdfPageView(viewer, pageIndex)?.viewport;
+  if (!viewport?.convertToPdfPoint) return { pageIndex: null, rect: null, sourceBlockId: null };
   if (!bounds) {
     const range = window.document.createRange();
     range.selectNodeContents(text);
     bounds = range.getBoundingClientRect();
   }
-  const box = page.getBoundingClientRect();
-  const a = viewport.convertToPdfPoint(bounds.left - box.left, bounds.top - box.top);
-  const b = viewport.convertToPdfPoint(bounds.right - box.left, bounds.bottom - box.top);
-  if (!a || !b) return { pageIndex, rect: null, sourceBlockId: null };
-  const rect = [
-    Math.min(a[0], b[0]),
-    Math.min(a[1], b[1]),
-    Math.max(a[0], b[0]),
-    Math.max(a[1], b[1]),
-  ];
+  const rect = pdfTextRect(bounds, page.getBoundingClientRect(), viewport);
   const rotation = Number.parseFloat(
     text.parentElement?.style?.getPropertyValue('--rotate') ?? '0',
   );
   return {
     pageIndex,
-    rect: rect.every(Number.isFinite) ? rect : null,
+    rect,
     sourceBlockId: null,
     vertical: Number.isFinite(rotation) && Math.abs(rotation % 180) === 90,
   };
 }
 
-/** Mark the current text layer; only an admitted Neo Select gesture hides nodes from motions. */
-export function readerTextNodeAllowed(window: Window, text: Text, bounds?: DOMRect): boolean {
-  const admission = admissions.get(window);
-  if (!admission?.current()) return true;
+function textExcluded(window: Window, admission: Admission, text: Text, bounds?: DOMRect) {
   const location = sourceLocation(window, text, bounds);
-  const excluded = admission.ready(location) && !admission.accepts(location);
+  return admission.ready(location) ? !admission.accepts(location) : undefined;
+}
+
+function markReaderTextNode(
+  window: Window,
+  admission: Admission,
+  text: Text,
+  bounds?: DOMRect,
+): boolean {
+  const excluded = textExcluded(window, admission, text, bounds);
+  if (!admission.current()) return false;
   const element = text.parentElement;
   if (element) {
     if (excluded) {
-      if (!admission.marked.has(element))
+      if (!admission.marked.has(element)) {
         admission.marked.set(element, element.getAttribute(ATTRIBUTE));
-      element.setAttribute(ATTRIBUTE, admission.id);
-    } else if (element.getAttribute(ATTRIBUTE) === admission.id) {
-      const previous = admission.marked.get(element);
-      if (previous == null) element.removeAttribute(ATTRIBUTE);
-      else element.setAttribute(ATTRIBUTE, previous);
+        element.setAttribute(ATTRIBUTE, admission.id);
+      }
+    } else if (admission.marked.has(element)) {
+      restoreAttribute(element, admission.marked.get(element) ?? null, admission.id);
       admission.marked.delete(element);
     }
   }
@@ -232,8 +238,40 @@ export function readerTextNodeAllowed(window: Window, text: Text, bounds?: DOMRe
         restoreAttribute(element, previous, admission.id);
         admission.marked.delete(element);
       }
+  return !excluded;
+}
+
+/** Mark the current text layer; only an admitted Neo Select gesture hides nodes from motions. */
+export function readerTextNodeAllowed(window: Window, text: Text, bounds?: DOMRect): boolean {
+  const admission = admissions.get(window);
+  if (!admission?.current()) return true;
+  const allowed = markReaderTextNode(window, admission, text, bounds);
   const filter = selectFilters.get(window);
-  return !excluded || filter?.invalid === true || filter?.admission !== admission;
+  return allowed || filter?.invalid === true || filter?.admission !== admission;
+}
+
+/** Walk only selected text, including partial nodes and element-boundary endpoints. */
+export function* readerRangeTextNodes(range: Range, document: Document): IterableIterator<Text> {
+  const root = range.commonAncestorContainer;
+  if (root.nodeType === 3) {
+    yield root as Text;
+    return;
+  }
+  const walker = document.createTreeWalker(root, 4);
+  walker.currentNode = range.startContainer;
+  let node = range.startContainer.nodeType === 3 ? range.startContainer : walker.nextNode();
+  for (; node; node = walker.nextNode()) {
+    if (range.comparePoint(node, 0) > 0) return;
+    if (range.intersectsNode(node)) yield node as Text;
+  }
+}
+
+/** Fence derived geometry against a replacement body-selection gesture. */
+export function captureReaderSelectionFilter(window: Window): () => boolean {
+  const filter = selectFilters.get(window);
+  return () =>
+    (!filter || (!filter.invalid && filter.admission.current())) &&
+    selectFilters.get(window) === filter;
 }
 
 /** Split at excluded source text: DOM Range itself still contains user-select:none descendants in Gecko. */
@@ -249,27 +287,25 @@ export function readerSelectedTextRanges(window: Window, selection: Selection): 
       continue;
     }
     if (selected.commonAncestorContainer.nodeType === 3) {
-      if (readerTextNodeAllowed(window, selected.commonAncestorContainer as Text))
+      if (markReaderTextNode(window, filter.admission, selected.commonAncestorContainer as Text))
         result.push(selected);
       continue;
     }
-    const walker = window.document.createTreeWalker(selected.commonAncestorContainer, 4);
     let run: Range | null = null;
     let page: Element | null | undefined;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (selected.comparePoint(node, 0) > 0) break;
-      if (!selected.intersectsNode(node)) continue;
+    for (const node of readerRangeTextNodes(selected, window.document)) {
+      const start = node === selected.startContainer ? selected.startOffset : 0;
+      const end = node === selected.endContainer ? selected.endOffset : node.length;
+      if (admissions.get(window) !== filter.admission) return [];
       if (separatePages) {
-        const nextPage = (node as Text).parentElement?.closest('.page[data-page-number]');
+        const nextPage = pdfTextPage(node);
         if (nextPage !== page) run = null;
         page = nextPage;
       }
-      if (!readerTextNodeAllowed(window, node as Text)) {
+      if (!markReaderTextNode(window, filter.admission, node)) {
         run = null;
         continue;
       }
-      const start = node === selected.startContainer ? selected.startOffset : 0;
-      const end = node === selected.endContainer ? selected.endOffset : (node as Text).length;
       if (end <= start) continue;
       if (!run) {
         run = window.document.createRange();
@@ -279,7 +315,10 @@ export function readerSelectedTextRanges(window: Window, selection: Selection): 
       run.setEnd(node, end);
     }
   }
-  return result;
+  return !filter ||
+    (!filter.invalid && filter.admission.current() && selectFilters.get(window) === filter)
+    ? result
+    : [];
 }
 
 /** Preserve text-layer line boundaries without reserializing the unfiltered Gecko Selection. */
@@ -287,13 +326,9 @@ export function readerTextRangeText(range: Range): string {
   if (range.startContainer === range.endContainer) return range.toString();
   const document = range.startContainer.ownerDocument;
   if (!document) return range.toString();
-  const walker = document.createTreeWalker(range.commonAncestorContainer, 4);
   let previousBlock: Element | null | undefined;
   const parts: string[] = [];
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (range.comparePoint(node, 0) > 0) break;
-    if (!range.intersectsNode(node)) continue;
-    const text = node as Text;
+  for (const text of readerRangeTextNodes(range, document)) {
     const parent = text.parentElement;
     const block = parent?.closest('p,li,td,th,pre,figcaption,h1,h2,h3,h4,h5,h6,.textLayer');
     if (
@@ -313,6 +348,10 @@ export function readerTextRangeText(range: Range): string {
 }
 
 export function readerSelectionText(window: Window, selection: Selection): string {
-  if (!readerSelectionIsFiltered(window)) return selection.toString();
-  return readerSelectedTextRanges(window, selection).map(readerTextRangeText).join(' ');
+  const filter = selectFilters.get(window);
+  if (!filter) return selection.toString();
+  const text = readerSelectedTextRanges(window, selection).map(readerTextRangeText).join(' ');
+  return !filter.invalid && filter.admission.current() && selectFilters.get(window) === filter
+    ? text
+    : '';
 }

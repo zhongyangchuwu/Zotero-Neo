@@ -1,48 +1,44 @@
-import { contains, gapX, height, intersects, overlapY } from './geometry';
+import { contains, gapX, height, intersects, overlapX, overlapY } from './geometry';
 import { proseLine } from './text';
-import type { Caption, Line, LocalRuleRect } from './types';
+import type { Line, LocalRuleRect, PageTextLayout } from './types';
 
 /** An authored algorithm lead and repeated instructions prove text inside a painted frame. */
 export function algorithmPanelLines(
   rect: LocalRuleRect,
-  lines: readonly Line[],
-  captions: readonly Caption[],
-  unit: number,
+  layout: PageTextLayout,
   maxFontSizeEm = 1.4,
 ): readonly Line[] {
-  const enclosed = lines.filter(
-    (line) =>
-      line.fontSize <= unit * maxFontSizeEm &&
-      contains(rect, line.rect, unit * 0.2) &&
-      !captions.some((caption) => intersects(caption.rect, line.rect)),
-  );
-  if (
-    !enclosed.some(
-      (line) => /^Algorithm\s+\d+\b/iu.test(line.text) && rect[3] - line.rect[3] <= unit * 2,
-    )
-  )
+  const { lines, captions, unit, algorithmLeads } = layout;
+  const enclosed = (line: Line) =>
+    line.fontSize <= unit * maxFontSizeEm &&
+    contains(rect, line.rect, unit * 0.2) &&
+    !captions.some((caption) => intersects(caption.rect, line.rect));
+  if (!algorithmLeads.some((line) => rect[3] - line.rect[3] <= unit * 2 && enclosed(line)))
     return [];
-  const numbered = enclosed.filter((line) => /^\d+:\s*\S/u.test(line.text));
-  const controls = enclosed.filter((line) =>
-    /^(?:\d+:\s*)?(?:if|for|while|return|end\s+(?:if|for|while))\b/iu.test(line.text),
-  );
-  return numbered.length >= 3 || controls.length >= 3 ? enclosed : [];
+  const members = lines.filter(enclosed);
+  let numbered = 0;
+  let controls = 0;
+  for (const line of members) {
+    if (/^\d+:\s*\S/u.test(line.text) && ++numbered === 3) return members;
+    if (
+      /^(?:\d+:\s*)?(?:if|for|while|return|end\s+(?:if|for|while))\b/iu.test(line.text) &&
+      ++controls === 3
+    )
+      return members;
+  }
+  return [];
 }
 
 /** Prove authored panel text and shared definitions against complete painted enclosures. */
 export function algorithmPanelLabels(
   boxes: readonly LocalRuleRect[],
-  lines: readonly Line[],
-  captions: readonly Caption[],
-  unit: number,
-  leading: number,
+  layout: PageTextLayout,
   maxFontSizeEm: number,
   maxGapEm: number,
 ): Set<Line>[] {
-  const labels = boxes.map(
-    (rect) => new Set(algorithmPanelLines(rect, lines, captions, unit, maxFontSizeEm)),
-  );
-  const captionLines = new Set(captions.flatMap((caption) => caption.lines));
+  if (!layout.algorithmLeads.length) return boxes.map(() => new Set<Line>());
+  const { lines, captions, captionLines, unit, leading } = layout;
+  const labels = boxes.map((rect) => new Set(algorithmPanelLines(rect, layout, maxFontSizeEm)));
   // Shared small-type definitions need authored peers, an explicit reference and an equation.
   labels.forEach((members, index) => {
     if (!members.size) return;
@@ -77,4 +73,22 @@ export function algorithmPanelLabels(
     });
   });
   return labels;
+}
+
+function overlapArea(a: LocalRuleRect, b: LocalRuleRect): number {
+  return Math.max(0, overlapX(a, b)) * Math.max(0, overlapY(a, b));
+}
+
+/** Keep accepted edge tolerance, but never grow label bounds farther into prose or a caption. */
+export function expansionBarrier(
+  base: LocalRuleRect,
+  expanded: LocalRuleRect,
+  { captions, barrierLines }: PageTextLayout,
+  members: ReadonlySet<Line>,
+): 'prose-barrier' | 'caption-barrier' | null {
+  if (contains(base, expanded)) return null;
+  const growsInto = ({ rect }: { rect: LocalRuleRect }) =>
+    overlapArea(expanded, rect) > overlapArea(base, rect);
+  if (barrierLines.some((line) => !members.has(line) && growsInto(line))) return 'prose-barrier';
+  return captions.some(growsInto) ? 'caption-barrier' : null;
 }

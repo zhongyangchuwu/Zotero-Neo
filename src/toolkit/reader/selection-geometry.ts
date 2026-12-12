@@ -1,16 +1,144 @@
 import type { ComputedAnnotationPosition, PdfWindow } from './contracts';
-import type { NativePdfWindow } from './private-types';
+import type { NativePdfWindow, PdfPageViewRuntime, PdfViewerRuntime } from './private-types';
+import { PDF_PAGE_SELECTOR, pdfPageIndex, pdfPageView, pdfTextPage } from './painted-text-layer';
 import { currentReaderPresentation, readerReadingMode } from './presentation';
 import {
+  captureReaderSelectionFilter,
+  readerRangeTextNodes,
   readerSelectedTextRanges,
   readerSelectionIsFiltered,
   readerTextRangeText,
 } from './text-admission';
 import {
   groupReaderSelectionPages,
+  pdfTextRect,
+  validTextPosition,
   type ReaderSelectionPage,
   type ReaderSelectionPart,
 } from './selection-pages';
+
+type PdfSelectionPage = ReaderSelectionPage & {
+  readonly viewport: PdfPageViewRuntime['viewport'];
+  rects: number[][];
+  text: string;
+  sortIndex: string;
+};
+
+function collectPdfSelection(
+  window: PdfWindow,
+  selection: Selection,
+  viewer: PdfViewerRuntime,
+  filtered: boolean,
+) {
+  const document = window.document;
+  const pages = new Map<number, PdfSelectionPage>();
+  const bounds = new Map<HTMLElement, DOMRect>();
+  const pageBounds = (page: HTMLElement) => {
+    let rect = bounds.get(page);
+    if (!rect) bounds.set(page, (rect = page.getBoundingClientRect()));
+    return rect;
+  };
+  let fallbackPages: NodeListOf<HTMLElement> | undefined;
+  let piece: Range | undefined;
+  let incomplete = false;
+  let first = Infinity;
+  let last = -Infinity;
+  for (const range of readerSelectedTextRanges(window, selection)) {
+    const text = filtered
+      ? readerTextRangeText(range).normalize('NFC').replace(/\s+/gu, ' ').trim()
+      : '';
+    let textPage: PdfSelectionPage | undefined;
+    for (const node of readerRangeTextNodes(range, document)) {
+      const source = pdfTextPage(node);
+      const sourceIndex = pdfPageIndex(source);
+      let fragment = range;
+      if (node !== range.commonAncestorContainer) {
+        fragment = piece ??= document.createRange();
+        fragment.selectNodeContents(node);
+        if (node === range.startContainer) fragment.setStart(node, range.startOffset);
+        if (node === range.endContainer) fragment.setEnd(node, range.endOffset);
+      }
+      const rects = fragment.getClientRects();
+      if (!rects) {
+        incomplete = true;
+        continue;
+      }
+      for (const rect of rects) {
+        if (!(rect.width > 1 && rect.height > 1)) continue;
+        const center = (rect.top + rect.bottom) / 2;
+        let page = source;
+        if (!page && !filtered) {
+          // Text outside a page subtree can still have a native PDF position.
+          // Only that fallback needs to inspect the viewer's page divs.
+          fallbackPages ??= document.querySelectorAll<HTMLElement>(PDF_PAGE_SELECTOR);
+          for (let i = 0; i < fallbackPages.length; i++) {
+            const candidate = fallbackPages[i]!;
+            const box = pageBounds(candidate);
+            if (center >= box.top && center <= box.bottom) {
+              page = candidate;
+              break;
+            }
+          }
+        }
+        const index = source ? sourceIndex : pdfPageIndex(page);
+        const box = page && pageBounds(page);
+        if (
+          !box ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          (!filtered && !(center >= box.top && center <= box.bottom))
+        ) {
+          incomplete = true;
+          continue;
+        }
+        let group = pages.get(index);
+        const viewport = group ? group.viewport : pdfPageView(viewer, index)?.viewport;
+        const converted = pdfTextRect(rect, box, viewport);
+        if (!filtered || text) {
+          if (!group) {
+            group = {
+              pageIndex: index,
+              pageLabel: viewer._pageLabels?.[index] ?? String(index + 1),
+              viewport,
+              rects: [],
+              sortIndex: '',
+              text: '',
+            };
+            pages.set(index, group);
+            first = Math.min(first, index);
+            last = Math.max(last, index);
+          }
+          if (filtered && textPage && textPage !== group) incomplete = true;
+          textPage = group;
+        }
+        if (converted) {
+          for (let i = 0; i < converted.length; i++)
+            converted[i] = Math.round(converted[i]! * 1000) / 1000;
+        }
+        if (
+          !converted ||
+          !converted.every(Number.isFinite) ||
+          !(converted[2]! > converted[0]! && converted[3]! > converted[1]!)
+        ) {
+          incomplete = true;
+          continue;
+        }
+        if (textPage) {
+          if (!textPage.rects.length) {
+            const y = Math.max(0, Math.floor((viewport?.height ?? 0) - converted[3]!));
+            textPage.sortIndex = `${String(index).padStart(5, '0')}|000000|${String(y).padStart(5, '0')}`;
+          }
+          textPage.rects.push(converted);
+        }
+      }
+    }
+    if (filtered && text) {
+      if (!textPage) incomplete = true;
+      else textPage.text += textPage.text ? ` ${text}` : text;
+    }
+  }
+  return { pages, incomplete, first, last };
+}
 
 /** Use the same page partition as native selection. Never bound several runs with one rectangle. */
 export function filteredReaderPdfSelection(
@@ -19,69 +147,62 @@ export function filteredReaderPdfSelection(
 ): readonly ReaderSelectionPart[] | null {
   const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
   if (!viewer || !readerSelectionIsFiltered(window)) return null;
-  const pages = new Map<number, ReaderSelectionPage & { rects: number[][]; text: string }>();
-  for (const fragment of readerSelectedTextRanges(window, selection)) {
-    const start = fragment.startContainer;
-    const page = (start as Text).parentElement?.closest<HTMLElement>('.page[data-page-number]');
-    const index = Number(page?.dataset.pageNumber) - 1;
-    const viewport = viewer._pages?.[index]?.viewport ?? viewer.getPageView?.(index)?.viewport;
-    if (!page || !Number.isInteger(index) || index < 0 || !viewport?.convertToPdfPoint) return null;
-    const bounds = page.getBoundingClientRect();
-    const rects: number[][] = [];
-    const convert = (range: Range): boolean => {
-      const clientRects = range.getClientRects();
-      if (!clientRects) return false;
-      for (const rect of clientRects) {
-        if (!(rect.width > 1 && rect.height > 1)) continue;
-        const a = viewport.convertToPdfPoint!(rect.left - bounds.left, rect.top - bounds.top);
-        const b = viewport.convertToPdfPoint!(rect.right - bounds.left, rect.bottom - bounds.top);
-        if (!a || !b) return false;
-        const values = [
-          Math.min(a[0], b[0]),
-          Math.min(a[1], b[1]),
-          Math.max(a[0], b[0]),
-          Math.max(a[1], b[1]),
-        ].map((value) => Math.round(value * 1000) / 1000);
-        if (!values.every(Number.isFinite) || values[2]! <= values[0]! || values[3]! <= values[1]!)
-          return false;
-        rects.push(values);
-      }
-      return true;
-    };
-    if (start === fragment.endContainer) {
-      if (!convert(fragment)) return null;
-    } else {
-      const walker = window.document.createTreeWalker(fragment.commonAncestorContainer, 4);
-      walker.currentNode = start;
-      const piece = window.document.createRange();
-      for (let node: Node | null = start; node; node = walker.nextNode()) {
-        const last = node === fragment.endContainer;
-        if (node.nodeType !== 3) return null;
-        piece.setStart(node, node === start ? fragment.startOffset : 0);
-        piece.setEnd(node, last ? fragment.endOffset : (node as Text).length);
-        if (!convert(piece)) return null;
-        if (last) break;
-      }
-    }
-    const text = readerTextRangeText(fragment).normalize('NFC').replace(/\s+/gu, ' ').trim();
-    if (!text) continue;
-    if (!rects.length) return null;
-    const existing = pages.get(index);
-    if (existing) {
-      existing.text += ` ${text}`;
-      for (const rect of rects) existing.rects.push(rect);
-    } else {
-      const y = Math.max(0, Math.floor((viewport.height ?? 0) - rects[0]![3]!));
-      pages.set(index, {
-        pageIndex: index,
-        rects,
-        text,
-        sortIndex: `${String(index).padStart(5, '0')}|000000|${String(y).padStart(5, '0')}`,
-        pageLabel: viewer._pageLabels?.[index] ?? String(index + 1),
-      });
-    }
+  const current = captureReaderSelectionFilter(window);
+  const { pages, incomplete } = collectPdfSelection(window, selection, viewer, true);
+  return !incomplete && pages.size && current()
+    ? groupReaderSelectionPages([...pages.values()])
+    : null;
+}
+
+function readingSelectionPosition(
+  window: PdfWindow,
+  selection: Selection,
+  filtered: boolean,
+): ComputedAnnotationPosition | null {
+  const filterCurrent = captureReaderSelectionFilter(window);
+  const document = window.document;
+  const view = currentReaderPresentation(window);
+  const current = () =>
+    filterCurrent() && window.document === document && currentReaderPresentation(window) === view;
+  const ranges = filtered ? readerSelectedTextRanges(window, selection) : [selection.getRangeAt(0)];
+  const pages = new Map<number, (readonly number[])[]>();
+  let first: { sortIndex: string; pageLabel: string } | undefined;
+  const append = (page: number, rects: readonly (readonly number[])[]) => {
+    let group = pages.get(page);
+    if (!group) pages.set(page, (group = []));
+    for (const rect of rects) group.push(rect);
+  };
+  for (const range of ranges) {
+    if (!current()) return null;
+    const annotation = view?.getAnnotationFromRange?.(range, 'highlight');
+    if (!current()) return null;
+    if (
+      !annotation ||
+      !validTextPosition(annotation.position) ||
+      typeof annotation.sortIndex !== 'string' ||
+      typeof annotation.pageLabel !== 'string'
+    )
+      return filtered
+        ? { position: null, pageLabel: first?.pageLabel ?? '', failure: 'invalid-geometry' }
+        : null;
+    const { position, sortIndex, pageLabel } = annotation;
+    if (!filtered) return { position: JSON.stringify(position), sortIndex, pageLabel };
+    if (!first || sortIndex < first.sortIndex) first = annotation;
+    append(position.pageIndex, position.rects);
+    if (position.nextPageRects?.length) append(position.pageIndex + 1, position.nextPageRects);
   }
-  return pages.size ? groupReaderSelectionPages([...pages.values()]) : null;
+  if (!first) return null;
+  const { sortIndex, pageLabel } = first;
+  const ordered = [...pages].sort(([a], [b]) => a - b);
+  const [pageIndex, rects] = ordered[0]!;
+  const next = ordered[1];
+  if (pages.size > 2 || (next && next[0] !== pageIndex + 1))
+    return { position: null, pageLabel, failure: 'unsupported-page-span' };
+  return {
+    position: JSON.stringify({ pageIndex, rects, ...(next ? { nextPageRects: next[1] } : {}) }),
+    sortIndex,
+    pageLabel,
+  };
 }
 
 /** Converts only selected text-node fragments; canvas/page boxes are not annotation text. */
@@ -90,178 +211,37 @@ export function computeSelectionPosition(
   selection: Selection,
 ): ComputedAnnotationPosition | null {
   if (!selection.rangeCount) return null;
-  if (readerReadingMode(pdfWindow)) {
-    if (readerSelectionIsFiltered(pdfWindow)) {
-      const view = currentReaderPresentation(pdfWindow);
-      const fragments = readerSelectedTextRanges(pdfWindow, selection);
-      if (!fragments.length) return null;
-      const pages = new Map<number, (readonly number[])[]>();
-      let first: { sortIndex: string; pageLabel: string } | null = null;
-      for (const fragment of fragments) {
-        const annotation = view?.getAnnotationFromRange?.(fragment, 'highlight');
-        if (!annotation?.position.rects.length)
-          return { position: null, pageLabel: first?.pageLabel ?? '', failure: 'invalid-geometry' };
-        if (!first || annotation.sortIndex < first.sortIndex) first = annotation;
-        for (const [index, rects] of [
-          [annotation.position.pageIndex, annotation.position.rects],
-          [annotation.position.pageIndex + 1, annotation.position.nextPageRects ?? []],
-        ] as const) {
-          if (!rects.length) continue;
-          const group = pages.get(index) ?? [];
-          group.push(...rects);
-          pages.set(index, group);
-        }
-      }
-      const ordered = [...pages].sort(([a], [b]) => a - b);
-      const a = ordered[0]!,
-        b = ordered[1];
-      if (ordered.length > 2 || (b && b[0] !== a[0] + 1))
-        return { position: null, pageLabel: first!.pageLabel, failure: 'unsupported-page-span' };
-      return {
-        position: JSON.stringify({
-          pageIndex: a[0],
-          rects: a[1],
-          ...(b ? { nextPageRects: b[1] } : {}),
-        }),
-        sortIndex: first!.sortIndex,
-        pageLabel: first!.pageLabel,
-      };
-    }
-    const annotation = currentReaderPresentation(pdfWindow)?.getAnnotationFromRange?.(
-      selection.getRangeAt(0),
-      'highlight',
-    );
-    return annotation
-      ? {
-          position: JSON.stringify(annotation.position),
-          sortIndex: annotation.sortIndex,
-          pageLabel: annotation.pageLabel,
-        }
-      : null;
-  }
-  if (readerSelectionIsFiltered(pdfWindow)) {
+  const filtered = readerSelectionIsFiltered(pdfWindow);
+  if (readerReadingMode(pdfWindow)) return readingSelectionPosition(pdfWindow, selection, filtered);
+  if (filtered) {
     const parts = filteredReaderPdfSelection(pdfWindow, selection);
     if (!parts?.length) return { position: null, pageLabel: '', failure: 'invalid-geometry' };
-    const first = parts[0]!;
-    if (parts.length > 1)
-      return { position: null, pageLabel: first.pageLabel, failure: 'unsupported-page-span' };
-    const { position, sortIndex, pageLabel } = first;
+    const { position, sortIndex, pageLabel } = parts[0]!;
+    if (parts.length > 1) return { position: null, pageLabel, failure: 'unsupported-page-span' };
     return { position: JSON.stringify(position), sortIndex, pageLabel };
   }
   const viewer = (pdfWindow as NativePdfWindow).PDFViewerApplication?.pdfViewer;
   if (!viewer) return null;
-  const rectangles: DOMRect[] = [];
-  let incomplete = false;
-  const collect = (fragment: Range) => {
-    const bounds = fragment.getClientRects();
-    if (!bounds) {
-      incomplete = true;
-      return;
-    }
-    for (const rectangle of bounds) {
-      if (rectangle.width > 1 && rectangle.height > 1) rectangles.push(rectangle);
-    }
-  };
-  for (const range of readerSelectedTextRanges(pdfWindow, selection)) {
-    if (range.commonAncestorContainer.nodeType === 3) {
-      collect(range);
-    } else {
-      const walker = pdfWindow.document.createTreeWalker(range.commonAncestorContainer, 4);
-      walker.currentNode = range.startContainer;
-      let node = range.startContainer.nodeType === 3 ? range.startContainer : walker.nextNode();
-      for (; node; node = walker.nextNode()) {
-        if (range.comparePoint(node, 0) > 0) break;
-        if (!range.intersectsNode(node)) continue;
-        const fragment = pdfWindow.document.createRange();
-        fragment.selectNodeContents(node);
-        if (node === range.startContainer) fragment.setStart(node, range.startOffset);
-        if (node === range.endContainer) fragment.setEnd(node, range.endOffset);
-        collect(fragment);
-      }
-    }
-  }
-  const pages = Array.from(
-    pdfWindow.document.querySelectorAll('.page[data-page-number]'),
-  ) as HTMLElement[];
-  const pageBounds = new Array<DOMRect>(pages.length);
-  const groups = new Map<number, { bounds: DOMRect; rectangles: DOMRect[] }>();
-  for (const rectangle of rectangles) {
-    const center = (rectangle.top + rectangle.bottom) / 2;
-    let page: HTMLElement | undefined;
-    let bounds: DOMRect | undefined;
-    for (let index = 0; index < pages.length; index += 1) {
-      const candidate = pages[index]!;
-      const candidateBounds = (pageBounds[index] ??= candidate.getBoundingClientRect());
-      if (center >= candidateBounds.top && center <= candidateBounds.bottom) {
-        page = candidate;
-        bounds = candidateBounds;
-        break;
-      }
-    }
-    const index = Number(page?.dataset.pageNumber) - 1;
-    if (!bounds || !Number.isInteger(index) || index < 0) {
-      incomplete = true;
-      continue;
-    }
-    const group = groups.get(index);
-    if (group) group.rectangles.push(rectangle);
-    else groups.set(index, { bounds, rectangles: [rectangle] });
-  }
-  const ordered = [...groups.entries()].sort(([left], [right]) => left - right);
-  const first = ordered[0];
-  if (!first) return null;
-  const pageLabel = viewer._pageLabels?.[first[0]] ?? String(first[0] + 1);
-  const next = ordered[1];
-  if (ordered.length > 2 || (next && next[0] !== first[0] + 1)) {
-    return { position: null, pageLabel, failure: 'unsupported-page-span' };
-  }
+  const { pages, first, last, incomplete } = collectPdfSelection(
+    pdfWindow,
+    selection,
+    viewer,
+    false,
+  );
+  const page = pages.get(first);
+  if (!page) return null;
+  const { pageLabel, sortIndex, rects } = page;
+  if (last > first + 1) return { position: null, pageLabel, failure: 'unsupported-page-span' };
   if (incomplete) return { position: null, pageLabel, failure: 'invalid-geometry' };
-  const convert = ([pageIndex, group]: [number, { bounds: DOMRect; rectangles: DOMRect[] }]):
-    | number[][]
-    | null => {
-    const pageView = viewer._pages?.[pageIndex] ?? viewer.getPageView?.(pageIndex);
-    const viewport = pageView?.viewport;
-    if (!viewport?.convertToPdfPoint) return null;
-    const converted: number[][] = [];
-    for (const rectangle of group.rectangles) {
-      const upperLeft = viewport.convertToPdfPoint(
-        rectangle.left - group.bounds.left,
-        rectangle.top - group.bounds.top,
-      );
-      const lowerRight = viewport.convertToPdfPoint(
-        rectangle.right - group.bounds.left,
-        rectangle.bottom - group.bounds.top,
-      );
-      if (!upperLeft || !lowerRight) return null;
-      const rect = [
-        Math.min(upperLeft[0], lowerRight[0]),
-        Math.min(upperLeft[1], lowerRight[1]),
-        Math.max(upperLeft[0], lowerRight[0]),
-        Math.max(upperLeft[1], lowerRight[1]),
-      ].map((value) => Math.round(value * 1000) / 1000);
-      if (!rect.every(Number.isFinite) || rect[2]! <= rect[0]! || rect[3]! <= rect[1]!) return null;
-      converted.push(rect);
-    }
-    return converted;
+  return {
+    position: JSON.stringify({
+      pageIndex: first,
+      rects,
+      ...(last === first ? {} : { nextPageRects: pages.get(last)!.rects }),
+    }),
+    sortIndex,
+    pageLabel,
   };
-  const rects = convert(first);
-  if (!rects?.length) return { position: null, pageLabel, failure: 'invalid-geometry' };
-  const position: { pageIndex: number; rects: number[][]; nextPageRects?: number[][] } = {
-    pageIndex: first[0],
-    rects,
-  };
-  if (next) {
-    const nextRects = convert(next);
-    if (!nextRects?.length) return { position: null, pageLabel, failure: 'invalid-geometry' };
-    position.nextPageRects = nextRects;
-  }
-  const pageHeight =
-    viewer._pages?.[first[0]]?.viewport?.height ??
-    viewer.getPageView?.(first[0])?.viewport?.height ??
-    0;
-  const y = rects[0]?.[3] ?? 0;
-  const sortIndex = `${String(first[0]).padStart(5, '0')}|000000|${String(Math.max(0, Math.floor(pageHeight - y))).padStart(5, '0')}`;
-  return { position: JSON.stringify(position), sortIndex, pageLabel };
 }
 
 /** Uses the native scroll surface where present, with the existing DOM fallback. */

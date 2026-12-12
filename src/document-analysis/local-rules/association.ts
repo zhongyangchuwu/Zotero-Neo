@@ -1,6 +1,6 @@
-import { algorithmPanelLines } from './body-evidence';
+import { algorithmPanelLines, expansionBarrier } from './body-evidence';
 import {
-  bounds,
+  boundsOf,
   contains,
   corridor,
   gapY,
@@ -8,40 +8,58 @@ import {
   intersects,
   overlapX,
   overlapY,
+  union,
   width,
 } from './geometry';
 import { compoundPanelBands } from './compound-panels';
-import { expansionBarrier } from './expansion';
+import { region } from './regions';
 import { sameColumn } from './text';
-import type { Body, Caption, Graphic, Line, RuleContext } from './types';
+import type {
+  Caption,
+  Graphic,
+  LocalRuleDiagnostic,
+  LocalRuleRect,
+  LocalRuleRegion,
+  PageTextLayout,
+  RuleContext,
+} from './types';
 
-export function bodiesForCaption(
+function proposeBand(
   caption: Caption,
-  captions: readonly Caption[],
+  captionId: string,
   graphics: readonly Graphic[],
-  lines: readonly Line[],
-  barriers: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
+  layout: PageTextLayout,
   context: RuleContext,
-): Body[] {
+): readonly Graphic[] {
+  const { captions, barrierLines, unit, leading } = layout;
   const { maxDistanceLines, minWidthEm, minHeightEm } = context.profile.association;
-  const captionId = context.observe
-    ? `local:${context.pageIndex}:caption:${captions.indexOf(caption)}`
-    : undefined;
+  const distanceLimit = leading * maxDistanceLines;
+  const { pageIndex, observe } = context;
+  const report =
+    observe &&
+    ((
+      outcome: LocalRuleDiagnostic['outcome'],
+      reason: string,
+      candidateIds: readonly string[],
+      rect?: LocalRuleRect,
+    ) =>
+      context.observe?.({
+        pageIndex,
+        ruleId: 'captionAssociation',
+        outcome,
+        reason,
+        captionId,
+        candidateIds,
+        ...(rect ? { rect } : {}),
+      }));
   const above: Graphic[] = [],
     below: Graphic[] = [];
-  const barrierLines = [...barriers];
   for (const graphic of graphics) {
     const r = graphic.rect;
+    if (!sameColumn(caption.rect, r, unit)) continue;
     if (width(r) < unit * minWidthEm || height(r) < unit * minHeightEm) continue;
     // Independently headed algorithm panels are not measurement-table continuations.
-    if (
-      caption.identity.kind === 'table' &&
-      algorithmPanelLines(r, lines, captions, unit).length > 0
-    )
-      continue;
-    if (!sameColumn(caption.rect, r, unit)) continue;
+    if (caption.identity.kind === 'table' && algorithmPanelLines(r, layout).length > 0) continue;
     const direction =
       r[1] >= caption.rect[3] - unit * 0.15
         ? above
@@ -51,26 +69,18 @@ export function bodiesForCaption(
     if (!direction) continue;
     // A separately captioned object of another kind is not a continuation of this band.
     if (
-      gapY(caption.rect, r) > leading * maxDistanceLines &&
+      gapY(caption.rect, r) > distanceLimit &&
       captions.some(
         (other) =>
           other !== caption &&
           other.identity.kind !== caption.identity.kind &&
           sameColumn(other.rect, r, unit) &&
           !intersects(other.rect, r) &&
-          gapY(other.rect, r) <= leading * maxDistanceLines,
+          gapY(other.rect, r) <= distanceLimit,
       )
     )
       continue;
-    context.observe?.({
-      pageIndex: context.pageIndex,
-      ruleId: 'captionAssociation',
-      outcome: 'candidate',
-      reason: 'aligned-body',
-      captionId,
-      candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-      rect: r,
-    });
+    report?.('candidate', 'aligned-body', [`graphic:${pageIndex}:${graphic.index}`], r);
     const passage = corridor(caption.rect, r);
     if (
       barrierLines.some(
@@ -80,15 +90,7 @@ export function bodiesForCaption(
           overlapY(line.rect, r) > height(line.rect) * 0.5,
       )
     ) {
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'captionAssociation',
-        outcome: 'rejected',
-        reason: 'prose-barrier',
-        captionId,
-        candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-        rect: r,
-      });
+      report?.('rejected', 'prose-barrier', [`graphic:${pageIndex}:${graphic.index}`], r);
       continue;
     }
     if (
@@ -97,32 +99,23 @@ export function bodiesForCaption(
           other !== caption && (intersects(other.rect, passage) || intersects(other.rect, r)),
       )
     ) {
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'captionAssociation',
-        outcome: 'rejected',
-        reason: 'caption-barrier',
-        captionId,
-        candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-        rect: passage,
-      });
+      report?.('rejected', 'caption-barrier', [`graphic:${pageIndex}:${graphic.index}`], passage);
       continue;
     }
     direction.push(graphic);
   }
   // Keep complete same-kind bands until ownership resolution. Pruning a distant panel because
   // another same-kind caption is closer would split one repeated stack into unique claims.
-  const bands: Graphic[][] = [];
+  const bands: (readonly Graphic[])[] = [];
   for (const direction of [above, below]) {
     for (const connected of compoundPanelBands(direction, unit, context)) {
       // Test a compound band's passage against all its proved labels, not only its farthest
       // panel's labels. A nearer panel subcaption is not intervening document prose.
-      const band = bounds(connected.map((graphic) => graphic.rect));
+      const band = boundsOf(connected, (graphic) => graphic.rect);
       const passage = corridor(caption.rect, band);
+      const nearby = connected.some((graphic) => gapY(graphic.rect, caption.rect) <= distanceLimit);
       if (
-        connected.some(
-          (graphic) => gapY(graphic.rect, caption.rect) <= leading * maxDistanceLines,
-        ) &&
+        nearby &&
         !barrierLines.some(
           (line) =>
             (intersects(line.rect, band) || intersects(line.rect, passage)) &&
@@ -130,7 +123,7 @@ export function bodiesForCaption(
         ) &&
         !captions.some((other) => other !== caption && intersects(other.rect, band))
       ) {
-        bands.push([...connected]);
+        bands.push(connected);
         if (connected.length > 1)
           context.observe?.({
             pageIndex: context.pageIndex,
@@ -144,83 +137,152 @@ export function bodiesForCaption(
             rect: band,
           });
       } else
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'captionAssociation',
-          outcome: 'rejected',
-          reason: connected.every(
-            (graphic) => gapY(graphic.rect, caption.rect) > leading * maxDistanceLines,
-          )
-            ? 'outside-association-distance'
-            : 'prose-or-caption-barrier',
-          captionId,
-          candidateIds: connected.map((graphic) => `graphic:${context.pageIndex}:${graphic.index}`),
-          rect: band,
-        });
+        report?.(
+          'rejected',
+          nearby ? 'prose-or-caption-barrier' : 'outside-association-distance',
+          connected.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
+          band,
+        );
     }
   }
   // Both directions, or disconnected nearby bands, are competing hypotheses. Do not guess.
-  if (bands.length !== 1) {
-    context.observe?.({
-      pageIndex: context.pageIndex,
-      ruleId: 'captionAssociation',
-      outcome: bands.length > 1 ? 'ambiguous' : 'rejected',
-      reason: bands.length > 1 ? 'competing-bands' : 'missing-uncontested-band',
-      captionId,
-      candidateIds: bands.flatMap((band) =>
-        band.map((graphic) => `graphic:${context.pageIndex}:${graphic.index}`),
-      ),
-    });
-    return [];
-  }
-  const selected = bands[0]!.sort((a, b) => a.index - b.index);
-  const allCaptionLines = new Set(captions.flatMap((c) => c.lines));
-  return selected.map((graphic) => {
-    const labels: Line[] = [];
-    let rect = graphic.rect;
-    for (const line of lines) {
-      if (
-        allCaptionLines.has(line) ||
-        (barriers.has(line) && !graphic.labels.has(line)) ||
-        (caption.identity.kind !== 'table' &&
-          !context.profile.rules.graphicLabels.enabled &&
-          !graphic.labels.has(line)) ||
-        line.fontSize >
-          unit *
-            (caption.identity.kind === 'table'
-              ? 1.4
-              : context.profile.rules.graphicLabels.maxFontSizeEm) ||
-        !contains(
-          graphic.rect,
-          line.rect,
-          unit *
-            (caption.identity.kind === 'table'
-              ? 0.8
-              : context.profile.rules.graphicLabels.maxGapEm),
-        )
-      )
-        continue;
-      const expanded = bounds([rect, line.rect]);
-      const barrier = expansionBarrier(rect, expanded, captions, barriers, graphic.labels);
-      if (barrier) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'captionAssociation',
-          outcome: 'rejected',
-          reason: `label-expansion-${barrier}`,
-          captionId,
-          candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-          rect: expanded,
-        });
-        continue;
-      }
-      rect = expanded;
-      labels.push(line);
+  if (bands.length === 1) return [...bands[0]!].sort((a, b) => a.index - b.index);
+  report?.(
+    bands.length > 1 ? 'ambiguous' : 'rejected',
+    bands.length > 1 ? 'competing-bands' : 'missing-uncontested-band',
+    bands.flatMap((band) => band.map((graphic) => `graphic:${pageIndex}:${graphic.index}`)),
+  );
+  return [];
+}
+
+interface BodyEvidence {
+  readonly rect: LocalRuleRect;
+  readonly text: string;
+}
+
+function bodyEvidence(
+  graphic: Graphic,
+  caption: Caption,
+  captionId: string,
+  layout: PageTextLayout,
+  context: RuleContext,
+): BodyEvidence {
+  const { lines, captionLines, barriers, unit } = layout;
+  const { enabled, maxFontSizeEm, maxGapEm } = context.profile.rules.graphicLabels;
+  const table = caption.identity.kind === 'table';
+  const maxFontSize = unit * (table ? 1.4 : maxFontSizeEm);
+  const margin = unit * (table ? 0.8 : maxGapEm);
+  const labels: string[] = [];
+  let rect = graphic.rect;
+  for (const line of lines) {
+    if (
+      captionLines.has(line) ||
+      ((barriers.has(line) || (!table && !enabled)) && !graphic.labels.has(line)) ||
+      line.fontSize > maxFontSize ||
+      !contains(graphic.rect, line.rect, margin)
+    )
+      continue;
+    const expanded = union(rect, line.rect);
+    const barrier = expansionBarrier(rect, expanded, layout, graphic.labels);
+    if (barrier) {
+      context.observe?.({
+        pageIndex: context.pageIndex,
+        ruleId: 'captionAssociation',
+        outcome: 'rejected',
+        reason: `label-expansion-${barrier}`,
+        captionId,
+        candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
+        rect: expanded,
+      });
+      continue;
     }
-    return {
-      graphic,
-      rect,
-      text: labels.map((l) => l.text).join('\n'),
-    };
+    rect = expanded;
+    labels.push(line.text);
+  }
+  return { rect, text: labels.join('\n') };
+}
+
+export function pageFigureRegions(
+  layout: PageTextLayout,
+  graphics: readonly Graphic[],
+  context: RuleContext,
+): LocalRuleRegion[] {
+  const { captions } = layout;
+  const { pageIndex, observe } = context;
+  if (!captions.length) return [];
+  const ids = captions.map((_, index) => `local:${pageIndex}:caption:${index}`);
+  const owners = new Map<Graphic, number>();
+  const claims = new Map<Graphic, number>();
+  // Only tracing needs provisional label evidence in every round, in event order.
+  const traced: BodyEvidence[][] | undefined = observe ? [] : undefined;
+  let proposals: readonly (readonly Graphic[])[];
+  for (let round = 0; ; round++) {
+    claims.clear();
+    proposals = captions.map((caption, index) => {
+      const candidates = owners.size
+        ? graphics.filter((graphic) => (owners.get(graphic) ?? index) === index)
+        : graphics;
+      const proposal = proposeBand(caption, ids[index]!, candidates, layout, context);
+      if (traced)
+        traced[index] = proposal.map((graphic) =>
+          bodyEvidence(graphic, caption, ids[index]!, layout, context),
+        );
+      for (const graphic of proposal) claims.set(graphic, (claims.get(graphic) ?? 0) + 1);
+      return proposal;
+    });
+    if (round === captions.length || (!observe && captions.length === 1)) break;
+    // Reserve only uncontested bands: two equally supported claims must remain ambiguous.
+    const before = owners.size;
+    proposals.forEach((proposal, index) => {
+      if (proposal.every((graphic) => claims.get(graphic) === 1))
+        for (const graphic of proposal) owners.set(graphic, index);
+    });
+    if (owners.size === before) break;
+  }
+  const regions: LocalRuleRegion[] = [];
+  captions.forEach((caption, index) => {
+    const id = ids[index]!;
+    const proposed = proposals[index]!;
+    const conflict = proposed.some((graphic) => claims.get(graphic)! > 1);
+    const object =
+      !conflict && proposed.length
+        ? { id: `object:${id}`, kind: caption.identity.kind }
+        : undefined;
+    regions.push(region(id, pageIndex, 'caption', caption.rect, caption.text, object));
+    if (conflict) {
+      context.observe?.({
+        pageIndex,
+        ruleId: 'ownership',
+        outcome: 'ambiguous',
+        reason: 'shared-body-ownership',
+        captionId: id,
+        candidateIds: proposed.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
+      });
+      return;
+    }
+    proposed.forEach((graphic, bodyIndex) => {
+      const { rect, text } =
+        traced?.[index]?.[bodyIndex] ?? bodyEvidence(graphic, caption, id, layout, context);
+      context.observe?.({
+        pageIndex,
+        ruleId: 'captionAssociation',
+        outcome: 'accepted',
+        reason: 'uncontested-body',
+        captionId: id,
+        candidateIds: [`graphic:${pageIndex}:${graphic.index}`],
+        rect,
+      });
+      regions.push(
+        region(
+          `local:${pageIndex}:body:${graphic.index}`,
+          pageIndex,
+          caption.identity.kind === 'table' ? 'table' : 'image',
+          rect,
+          text,
+          object,
+        ),
+      );
+    });
   });
+  return regions;
 }

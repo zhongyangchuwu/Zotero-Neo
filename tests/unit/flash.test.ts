@@ -171,7 +171,7 @@ function createFlashWindow(specs: readonly TextSpec[], focusIndex = 0) {
           );
         },
         emit: (type: string, event: Partial<Event> = {}) => {
-          const synthetic = { ...event, target: event.target ?? element } as Event;
+          const synthetic = { type, ...event, target: event.target ?? element } as Event;
           for (const listener of listeners.get(type) ?? []) listener(synthetic);
         },
         focus: vi.fn(),
@@ -201,6 +201,7 @@ function createFlashWindow(specs: readonly TextSpec[], focusIndex = 0) {
       },
     }),
   };
+  for (const { node } of spans) Reflect.set(node, 'ownerDocument', document);
   const selection = {
     focusNode: spans[focusIndex]?.node ?? null,
     focusOffset: 0,
@@ -951,6 +952,25 @@ describe('Reader Flash lifecycle', () => {
     expect(flash.handleKey(flashKey('Enter'), created.pdfWindow)).toBe(false);
     expect(activations).toHaveLength(0);
     expect(created.bodyChildren).toHaveLength(0);
+  });
+
+  it('keeps only the newer badges when removing an old badge reenters query rendering', () => {
+    const created = createFlashWindow([{ value: 'first target', left: 20, top: 20 }]);
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'first');
+    const [hint] = flashHints(created.bodyChildren);
+    const remove = hint!.remove.bind(hint);
+    Reflect.set(hint!, 'remove', () => {
+      remove();
+      setFlashQuery(created.bodyChildren, 'target');
+    });
+
+    setFlashQuery(created.bodyChildren, 'missing');
+    expect(flashHints(created.bodyChildren)).toHaveLength(1);
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Enter to select the match');
+    flash.handleKey(flashKey('Enter'), created.pdfWindow);
+    expect(activations[0]?.target.start.offset).toBe(6);
   });
 
   it('does not focus a window after Escape cleanup opens a successor', () => {

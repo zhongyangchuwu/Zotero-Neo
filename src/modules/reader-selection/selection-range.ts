@@ -7,6 +7,7 @@ import {
   readerSelectionIsFiltered,
   readerTextNodeAllowed,
   readerTextBoundaryPosition,
+  readerTextSpans,
 } from '../../toolkit/reader';
 import { indexedStructuralTextPosition } from './text-boundary-motion';
 import { buildMappedTextIndex, mappedTextContains, type MappedTextIndex } from './token-boundaries';
@@ -16,11 +17,15 @@ import type { FlashIntent, FlashSelectionTarget } from './flash';
 import { verticalTextPosition } from './text-motion';
 import {
   readerTokens,
+  isTextNode,
+  liveTextPointer,
+  setTextSelection,
+  textPointer,
   tokenAtPointer,
   selectionToToken,
   tokenSelectionChoices,
   horizontalTokenSelection,
-  sameTextPointer,
+  tokenFocusUsesStart,
   compareTextPointers,
   type DirectedTokenSelection,
   type SourceToken,
@@ -42,68 +47,53 @@ interface ReaderSelectionRangeHost {
   readonly openFlash: (pdfWindow: PdfWindow, intent: FlashIntent) => void;
 }
 
-function isTextNode(node: Node | null): node is Text {
-  return node?.nodeType === 3;
+interface SelectionView {
+  readonly window: PdfWindow;
+  readonly document: Document;
+  readonly current: () => boolean;
+  style?: SelectionStyleLease;
+}
+
+interface RangeAnchor {
+  readonly view: SelectionView;
+  pointer: Pointer;
+  preferredX: number | null;
 }
 
 interface SelectionStyleLease {
-  dispose: (() => void) | null;
-  readonly current: () => boolean;
-  cursorRoot: HTMLElement | null;
-  unthemeCursor: (() => void) | null;
+  dispose?: () => void;
+  cursor?: { readonly root: HTMLElement; untheme?: () => void };
 }
 
 /**
- * Owns Neo's temporary DOM Selection compatibility range for Reader Select mode.
- *
- * Zotero's private semantic PDF selection remains authoritative for native mouse selection, but
- * it has no supported mutation seam. This owner therefore keeps only Neo's DOM-range anchor and
- * preferred vertical X while ReaderSession retains mode/input policy and native popup geometry.
+ * Owns Neo's temporary DOM range, not Zotero's semantic native selection.
+ * Actions capture a view before querying or modifying its selection.
  */
 export class ReaderSelectionRange {
   readonly #host: ReaderSelectionRangeHost;
-  #anchor: Pointer | null = null;
-  #anchorWindow: PdfWindow | null = null;
-  #anchorCurrent: (() => boolean) | null = null;
+  #anchor: RangeAnchor | null = null;
+  #filter: { window: PdfWindow; release: () => void } | null = null;
   #disposed = false;
-  #revision = 0;
-  #preferredX: number | null = null;
-  #releaseFilter: (() => void) | null = null;
-  readonly #styledViews = new Map<PdfWindow, SelectionStyleLease>();
+  #views = new Map<PdfWindow, SelectionView>();
 
   constructor(host: ReaderSelectionRangeHost) {
     this.#host = host;
   }
 
   enter(pdfWindow: PdfWindow): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    const releaseFilter = this.#releaseFilter;
-    this.#releaseFilter = null;
-    releaseFilter?.();
-    const selection = pdfWindow.getSelection();
+    const view = this.#capture(pdfWindow);
+    if (!view) return;
     this.#anchor = null;
-    this.#anchorWindow = null;
-    this.#anchorCurrent = null;
-    this.#preferredX = null;
-    if (
+    this.#releaseFilter();
+    if (!view.current() || this.#anchor) return;
+    const selection = pdfWindow.getSelection();
+    const anchor =
       selection &&
       !selection.isCollapsed &&
-      isTextNode(selection.anchorNode) &&
-      !isDeadObject(selection.anchorNode) &&
-      selection.anchorNode.isConnected &&
-      selection.anchorNode.ownerDocument === pdfWindow.document
-    ) {
-      this.#anchor = { textNode: selection.anchorNode, offset: selection.anchorOffset };
-      this.#anchorWindow = pdfWindow;
-      this.#anchorCurrent = current;
-      this.#startFilter(pdfWindow, selection.anchorNode);
-      this.#host.setModeVisual();
-      if (!this.#current(pdfWindow) || !current() || this.#anchorWindow !== pdfWindow) return;
-      this.refresh(pdfWindow, true);
-      return;
-    }
-    if (current()) this.#host.openFlash(pdfWindow, 'visual-start');
+      textPointer(selection.anchorNode, selection.anchorOffset);
+    if (anchor && liveTextPointer(anchor, view.document)) {
+      this.#startVisual(view, anchor);
+    } else if (view.current()) this.#host.openFlash(pdfWindow, 'visual-start');
   }
 
   activateFlashTarget(
@@ -111,118 +101,53 @@ export class ReaderSelectionRange {
     pdfWindow: PdfWindow,
     target: FlashSelectionTarget,
   ): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    if (
-      isDeadObject(target.start.textNode) ||
-      isDeadObject(target.end.textNode) ||
-      !target.start.textNode.isConnected ||
-      !target.end.textNode.isConnected
-    )
-      return;
-    if (
-      target.start.textNode.ownerDocument !== pdfWindow.document ||
-      target.end.textNode.ownerDocument !== pdfWindow.document
-    )
-      return;
+    const view = this.#capture(pdfWindow);
+    if (!view) return;
+    const { start, end } = target;
+    const live = (): boolean =>
+      liveTextPointer(start, view.document) && liveTextPointer(end, view.document);
     const selection = pdfWindow.getSelection();
-    if (!selection) return;
-    const revision = this.#revision;
+    if (!selection || !live() || !view.current()) return;
+    const previous = this.#anchor;
+    const previousPointer = previous?.pointer;
     this.#host.invalidateNativeSelection();
-    if (!this.#current(pdfWindow) || !current() || this.#revision !== revision) return;
-    this.#preferredX = null;
-
+    if (
+      !view.current() ||
+      this.#anchor !== previous ||
+      previous?.pointer !== previousPointer ||
+      !live()
+    )
+      return;
     if (intent === 'visual-start') {
-      this.#anchor = target.start;
-      this.#anchorWindow = pdfWindow;
-      this.#anchorCurrent = current;
-      this.#startFilter(pdfWindow, target.start.textNode);
-      this.#host.setModeVisual();
-      if (!this.#current(pdfWindow) || !current() || this.#anchorWindow !== pdfWindow) return;
-      selection.setBaseAndExtent(
-        target.start.textNode,
-        target.start.offset,
-        target.end.textNode,
-        target.end.offset,
-      );
-      this.refresh(pdfWindow, true);
+      this.#startVisual(view, start, end);
       return;
     }
-
     if (this.#host.mode() !== 'visual') return;
-    this.#ensureAnchor(pdfWindow);
-    const anchor = this.#anchor;
-    if (!anchor?.textNode.isConnected) return;
-    const forward =
-      !isTextNode(selection.focusNode) ||
-      this.#comparePointers(anchor, {
-        textNode: selection.focusNode,
-        offset: selection.focusOffset,
-      }) <= 0;
-    const before = this.#comparePointers(target.end, anchor) <= 0;
-    const overlapsAnchor = this.#comparePointers(target.start, anchor) < 0;
-    const useStart = before || (overlapsAnchor && !forward);
-    const focus = useStart ? target.start : target.end;
+    const owner = this.#ensureAnchor(view);
+    if (!owner) return;
+    const anchor = owner.pointer;
+    const previousFocus = textPointer(selection.focusNode, selection.focusOffset) ?? anchor;
+    const forward = compareTextPointers(anchor, previousFocus) <= 0;
+    const useStart = tokenFocusUsesStart(target, anchor, forward);
+    const focus = useStart ? start : end;
     const tokens = readerTokens(pdfWindow, [anchor, focus]);
-    const targetIndex = tokenAtPointer(tokens, focus, useStart ? 'start' : 'end');
-    const previousFocus = isTextNode(selection.focusNode)
-      ? { textNode: selection.focusNode, offset: selection.focusOffset }
-      : anchor;
-    const directed =
-      targetIndex === null ? null : selectionToToken(tokens, anchor, previousFocus, targetIndex);
-    if (!this.#current(pdfWindow) || !current() || this.#revision !== revision) return;
-    const nextAnchor = directed?.anchor ?? anchor;
-    const nextFocus = directed?.focus ?? focus;
-    this.#anchor = nextAnchor;
-    selection.setBaseAndExtent(
-      nextAnchor.textNode,
-      nextAnchor.offset,
-      nextFocus.textNode,
-      nextFocus.offset,
-    );
-    this.refresh(pdfWindow, true);
+    const index = tokenAtPointer(tokens, focus, useStart ? 'start' : 'end');
+    const next = index === null ? null : selectionToToken(tokens, anchor, previousFocus, index);
+    this.#commit(view, owner, anchor, next ?? { anchor, focus }, null, tokens);
   }
 
   /** Moves the active token while retaining the whole anchor token when crossing it. */
   extendByToken(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    this.#ensureAnchor(pdfWindow);
-    const selection = pdfWindow.getSelection();
-    if (!selection || !this.#anchor || !isTextNode(selection.focusNode)) return;
-    const tokens = readerTokens(pdfWindow, [
-      this.#anchor,
-      { textNode: selection.focusNode, offset: selection.focusOffset },
-    ]);
-    const next = horizontalTokenSelection(
-      tokens,
-      this.#anchor,
-      { textNode: selection.focusNode, offset: selection.focusOffset },
-      direction,
-    );
-    if (next) this.#applyTokenSelection(pdfWindow, next, null, current, tokens);
+    this.#extend(pdfWindow, direction, 'token');
   }
 
   /** Chooses the nearest complete-token endpoint on the next visual line. */
   extendByTokenLine(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    this.#ensureAnchor(pdfWindow);
-    const selection = pdfWindow.getSelection();
-    const anchor = this.#anchor;
-    if (!selection || !anchor || !isTextNode(selection.focusNode)) return;
-    const focus = { textNode: selection.focusNode, offset: selection.focusOffset };
-    const tokens = readerTokens(pdfWindow, [anchor, focus]);
-    const choices = tokenSelectionChoices(tokens, anchor, focus);
-    const target = verticalTextPosition(
-      pdfWindow,
-      focus,
-      direction,
-      this.#preferredX,
-      choices.map((choice) => choice.focus),
-    );
-    const next = target && choices.find((choice) => sameTextPointer(choice.focus, target.pointer));
-    if (next) this.#applyTokenSelection(pdfWindow, next, target.preferredX, current, tokens);
+    this.#extend(pdfWindow, direction, 'token-line');
+  }
+
+  extendByLine(pdfWindow: PdfWindow, direction: -1 | 1): void {
+    this.#extend(pdfWindow, direction, 'line');
   }
 
   modify(
@@ -231,207 +156,42 @@ export class ReaderSelectionRange {
     granularity: 'character' | 'word' | 'sentence' | 'paragraph',
     prepared?: readonly MappedTextIndex[] | null,
   ): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    this.#preferredX = null;
-    this.#ensureAnchor(pdfWindow);
-    const anchor = this.#anchor;
-    const revision = this.#revision;
-    this.#host.invalidateNativeSelection();
-    if (
-      !this.#current(pdfWindow) ||
-      !current() ||
-      this.#revision !== revision ||
-      this.#anchor !== anchor
-    )
-      return;
-    const selection = pdfWindow.getSelection();
-    const paragraphs =
-      prepared ??
-      (granularity === 'sentence' || granularity === 'paragraph'
-        ? readerTextParagraphs(pdfWindow)?.map(buildMappedTextIndex)
-        : null);
-    if (
-      paragraphs &&
-      selection &&
-      anchor &&
-      isTextNode(selection.focusNode) &&
-      (granularity === 'sentence' || granularity === 'paragraph')
-    ) {
-      const focus = { textNode: selection.focusNode, offset: selection.focusOffset };
-      if (!paragraphs.some((index) => mappedTextContains(index, focus))) {
-        this.extendByToken(pdfWindow, direction === 'forward' ? 1 : -1);
-        return;
-      }
-      const target = indexedStructuralTextPosition(paragraphs, focus, direction, granularity);
-      if (target)
-        selection.setBaseAndExtent(anchor.textNode, anchor.offset, target.textNode, target.offset);
-      else if (prepared) {
-        this.extendByToken(pdfWindow, direction === 'forward' ? 1 : -1);
-        return;
-      }
-    } else if (granularity === 'sentence' || granularity === 'paragraph') {
-      this.extendByToken(pdfWindow, direction === 'forward' ? 1 : -1);
-      return;
-    } else selection?.modify('extend', direction, granularity);
-    this.refresh(pdfWindow, true);
-  }
-
-  extendByLine(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    this.#ensureAnchor(pdfWindow);
-    const selection = pdfWindow.getSelection();
-    const anchor = this.#anchor;
-    if (!selection || !anchor || !isTextNode(selection.focusNode)) return;
-    const pointer = { textNode: selection.focusNode, offset: selection.focusOffset };
-    const target = verticalTextPosition(pdfWindow, pointer, direction, this.#preferredX);
-    if (!target) return;
-    this.#host.invalidateNativeSelection();
-    if (!this.#current(pdfWindow) || !current() || this.#anchor !== anchor) return;
-    this.#preferredX = target.preferredX;
-    selection.setBaseAndExtent(
-      anchor.textNode,
-      anchor.offset,
-      target.pointer.textNode,
-      target.pointer.offset,
-    );
-    this.refresh(pdfWindow, true);
+    this.#modify(pdfWindow, direction, granularity, prepared);
   }
 
   extendLineBoundary(pdfWindow: PdfWindow, end: boolean): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    this.#preferredX = null;
-    this.#ensureAnchor(pdfWindow);
-    const anchor = this.#anchor;
-    const revision = this.#revision;
-    this.#host.invalidateNativeSelection();
-    if (
-      !this.#current(pdfWindow) ||
-      !current() ||
-      this.#revision !== revision ||
-      this.#anchor !== anchor
-    )
-      return;
-    pdfWindow.getSelection()?.modify('extend', end ? 'forward' : 'backward', 'lineboundary');
-    this.refresh(pdfWindow, true);
+    this.#modify(pdfWindow, end ? 'forward' : 'backward', 'lineboundary');
   }
 
   swapEnds(pdfWindow: PdfWindow): void {
-    if (!this.#current(pdfWindow)) return;
-    this.#ensureAnchor(pdfWindow);
+    const view = this.#capture(pdfWindow);
+    if (!view) return;
+    const owner = this.#ensureAnchor(view);
     const selection = pdfWindow.getSelection();
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !this.#anchor) return;
+    if (!owner || !selection?.rangeCount || selection.isCollapsed) return;
+    const anchor = owner.pointer;
     const range = selection.getRangeAt(0);
-    const anchorIsStart =
-      this.#anchor.textNode === range.startContainer && this.#anchor.offset === range.startOffset;
-    const focusNode = anchorIsStart ? range.endContainer : range.startContainer;
-    const focusOffset = anchorIsStart ? range.endOffset : range.startOffset;
-    if (!isTextNode(focusNode)) return;
-    selection.setBaseAndExtent(focusNode, focusOffset, this.#anchor.textNode, this.#anchor.offset);
-    this.#anchor = { textNode: focusNode, offset: focusOffset };
-    this.#preferredX = null;
-    this.refresh(pdfWindow, true);
+    const atStart = anchor.textNode === range.startContainer && anchor.offset === range.startOffset;
+    const next = textPointer(
+      atStart ? range.endContainer : range.startContainer,
+      atStart ? range.endOffset : range.startOffset,
+    );
+    if (next) this.#commit(view, owner, anchor, { anchor: next, focus: anchor }, null);
   }
 
   /** Reuse tokens only inside the same synchronous action; never retain a full-document index. */
   refresh(pdfWindow: PdfWindow, autoPan: boolean, actionTokens?: readonly SourceToken[]): void {
-    if (!this.#current(pdfWindow)) return;
-    const current = this.#host.captureView(pdfWindow);
-    const cursor = this.#styledViews.get(pdfWindow)?.cursorRoot;
-    if (cursor && !isDeadObject(cursor)) cursor.replaceChildren();
-    if (!this.#current(pdfWindow) || !current()) return;
-    if (this.#host.mode() !== 'visual') return;
-    const document = pdfWindow.document;
-    let lease = this.#styledViews.get(pdfWindow);
-    if (lease && !lease.current()) {
-      this.#styledViews.delete(pdfWindow);
-      this.#releaseStyle(lease);
-      if (!this.#current(pdfWindow) || !current()) return;
-      lease = this.#styledViews.get(pdfWindow);
-    }
-    if (!lease) {
-      lease = { dispose: null, current, cursorRoot: null, unthemeCursor: null };
-      this.#styledViews.set(pdfWindow, lease);
-      try {
-        const dispose = decorateReaderSelection(pdfWindow);
-        if (
-          this.#styledViews.get(pdfWindow) !== lease ||
-          !this.#current(pdfWindow) ||
-          !lease.current()
-        ) {
-          if (this.#styledViews.get(pdfWindow) === lease) this.#styledViews.delete(pdfWindow);
-          dispose();
-          return;
-        }
-        lease.dispose = dispose;
-      } catch (error) {
-        if (this.#styledViews.get(pdfWindow) === lease) this.#styledViews.delete(pdfWindow);
-        throw error;
-      }
-    } else if (!lease.dispose) return;
-
-    this.#normalizeFocus(pdfWindow);
-    const selection = pdfWindow.getSelection();
-    const focus = selection?.focusNode ?? null;
-    const anchor =
-      this.#anchorWindow === pdfWindow && this.#anchorCurrent?.() ? this.#anchor : null;
-    const node = isTextNode(focus) ? focus : anchor?.textNode;
-    const offset = isTextNode(focus) ? (selection?.focusOffset ?? 0) : (anchor?.offset ?? 0);
-    if (!node || isDeadObject(node) || !node.isConnected || node.ownerDocument !== document) return;
-    const range = document.createRange();
-    range.setStart(node, Math.min(offset, node.length));
-    range.collapse(true);
-    const rect = range.getBoundingClientRect();
-    if (!rect.width && !rect.height) return;
-
-    const tokens =
-      actionTokens ??
-      readerTokens(pdfWindow, [{ textNode: node, offset }, ...(anchor ? [anchor] : [])]);
-    const forward = !anchor || compareTextPointers(anchor, { textNode: node, offset }) <= 0;
-    const tokenIndex = tokenAtPointer(
-      tokens,
-      { textNode: node, offset },
-      forward ? 'end' : 'start',
-    );
-    if (tokenIndex !== null) {
-      this.#showActiveToken(pdfWindow, tokens[tokenIndex]!, current, lease);
-    }
-
-    this.#host.noteOwner();
-    if (!this.#current(pdfWindow) || !lease.current() || this.#styledViews.get(pdfWindow) !== lease)
-      return;
-    this.#host.updateIndicator();
-    if (!this.#current(pdfWindow) || !lease.current() || this.#styledViews.get(pdfWindow) !== lease)
-      return;
-    if (autoPan) {
-      const container = this.#host.scrollContainer(pdfWindow);
-      if (
-        !this.#current(pdfWindow) ||
-        !lease.current() ||
-        this.#styledViews.get(pdfWindow) !== lease
-      )
-        return;
-      if (rect.top < 20) this.#host.scrollBy(pdfWindow, 0, rect.top - 40);
-      else if (rect.bottom > container.clientHeight - 20)
-        this.#host.scrollBy(pdfWindow, 0, rect.bottom - container.clientHeight + 40);
-    }
+    const view = this.#capture(pdfWindow);
+    if (view) this.#refresh(view, autoPan, actionTokens);
   }
 
   leave(): void {
-    this.#revision += 1;
     this.#anchor = null;
-    this.#anchorWindow = null;
-    this.#anchorCurrent = null;
-    this.#preferredX = null;
-    const styles = [...this.#styledViews.values()];
-    this.#styledViews.clear();
+    const views = this.#views;
+    this.#views = new Map();
     const failure = new CleanupFailure();
-    const releaseFilter = this.#releaseFilter;
-    this.#releaseFilter = null;
-    failure.run(() => releaseFilter?.());
-    for (const lease of styles) failure.run(() => this.#releaseStyle(lease));
+    failure.run(() => this.#releaseFilter());
+    for (const { style } of views.values()) if (style) failure.run(() => this.#releaseStyle(style));
     failure.rethrow();
   }
 
@@ -441,105 +201,326 @@ export class ReaderSelectionRange {
   }
 
   releaseView(pdfWindow: PdfWindow): void {
+    const view = this.#views.get(pdfWindow);
+    this.#views.delete(pdfWindow);
+    if (view && this.#anchor?.view === view) this.#anchor = null;
     const failure = new CleanupFailure();
-    if (this.#anchorWindow === pdfWindow) {
-      const releaseFilter = this.#releaseFilter;
-      this.#releaseFilter = null;
-      this.#anchor = null;
-      this.#anchorWindow = null;
-      this.#anchorCurrent = null;
-      this.#preferredX = null;
-      failure.run(() => releaseFilter?.());
+    failure.run(() => this.#releaseFilter(pdfWindow));
+    if (view?.style) {
+      const { style } = view;
+      failure.run(() => this.#releaseStyle(style));
     }
-    const lease = this.#styledViews.get(pdfWindow);
-    this.#styledViews.delete(pdfWindow);
-    if (lease) failure.run(() => this.#releaseStyle(lease));
     failure.rethrow();
   }
 
-  #startFilter(pdfWindow: PdfWindow, anchor: Text): void {
-    this.#releaseFilter?.();
-    this.#releaseFilter = beginReaderTextSelection(pdfWindow, anchor);
+  #capture(window: PdfWindow): SelectionView | null {
+    const views = this.#views;
+    const previous = views.get(window);
+    if (previous?.current()) return previous;
+    if (this.#disposed || isDeadObject(window) || !this.#host.isCurrent(window)) return null;
+    const document = window.document;
+    const captured = this.#host.captureView(window);
+    const live = (): boolean =>
+      !this.#disposed &&
+      !isDeadObject(window) &&
+      this.#host.isCurrent(window) &&
+      captured() &&
+      window.document === document;
+    if (!live() || this.#views !== views || views.get(window) !== previous) return null;
+    if (previous) this.releaseView(window);
+    if (!live() || this.#views !== views || views.has(window)) return null;
+    const view: SelectionView = {
+      window,
+      document,
+      current: () =>
+        this.#views === views &&
+        views.get(window) === view &&
+        live() &&
+        this.#views.get(window) === view,
+    };
+    views.set(window, view);
+    return view;
   }
 
-  #current(pdfWindow: PdfWindow): boolean {
-    return !this.#disposed && !isDeadObject(pdfWindow) && this.#host.isCurrent(pdfWindow);
+  #releaseFilter(window?: PdfWindow): void {
+    const filter = this.#filter;
+    if (!filter || (window && filter.window !== window)) return;
+    this.#filter = null;
+    filter.release();
   }
 
-  /** Commits only to the captured live view; cleanup/reentry cannot mutate its replacement. */
-  #applyTokenSelection(
-    pdfWindow: PdfWindow,
-    next: DirectedTokenSelection,
-    preferredX: number | null,
-    current: () => boolean,
-    actionTokens: readonly SourceToken[],
+  #startVisual(view: SelectionView, pointer: Pointer, focus?: Pointer): void {
+    if (!view.current() || !liveTextPointer(pointer, view.document)) return;
+    const owner: RangeAnchor = { view, pointer, preferredX: null };
+    this.#anchor = owner;
+    this.#releaseFilter();
+    if (!this.#ownsAnchor(view, owner, pointer)) return;
+    const release = beginReaderTextSelection(view.window, pointer.textNode);
+    if (!this.#ownsAnchor(view, owner, pointer)) {
+      release?.();
+      return;
+    }
+    if (release) this.#filter = { window: view.window, release };
+    this.#host.setModeVisual();
+    if (!this.#ownsAnchor(view, owner, pointer)) return;
+    if (focus) this.#commit(view, owner, pointer, { anchor: pointer, focus }, null);
+    else this.#refresh(view, true);
+  }
+
+  #anchorFor(view: SelectionView): RangeAnchor | null {
+    const owner = this.#anchor;
+    return owner?.view === view && liveTextPointer(owner.pointer, view.document) ? owner : null;
+  }
+
+  #ensureAnchor(view: SelectionView): RangeAnchor | null {
+    const previous = this.#anchor;
+    const owner = this.#anchorFor(view);
+    if (owner) {
+      this.#normalizeFocus(view, owner);
+      return view.current() && this.#anchor === owner ? owner : null;
+    }
+    const selection = view.window.getSelection();
+    const native = selection && textPointer(selection.anchorNode, selection.anchorOffset);
+    const pointer = liveTextPointer(native, view.document)
+      ? native
+      : firstReaderTextPosition(view.window);
+    if (!view.current() || this.#anchor !== previous) return null;
+    this.#anchor = pointer ? { view, pointer, preferredX: null } : null;
+    return this.#anchor;
+  }
+
+  #ownsAnchor(view: SelectionView, owner: RangeAnchor, at: Pointer): boolean {
+    return view.current() && this.#anchor === owner && owner.pointer === at;
+  }
+
+  #extend(window: PdfWindow, direction: -1 | 1, motion: 'token' | 'line' | 'token-line'): void {
+    const view = this.#capture(window);
+    if (view) this.#extendCaptured(view, direction, motion);
+  }
+
+  #extendCaptured(
+    view: SelectionView,
+    direction: -1 | 1,
+    motion: 'token' | 'line' | 'token-line',
+    invalidate = true,
   ): void {
-    if (!this.#current(pdfWindow) || !current()) return;
-    const revision = this.#revision;
-    const anchor = this.#anchor;
-    const pointersCurrent = (): boolean =>
-      [next.anchor, next.focus].every(
-        (pointer) =>
-          !isDeadObject(pointer.textNode) &&
-          pointer.textNode.isConnected &&
-          pointer.textNode.ownerDocument === pdfWindow.document &&
-          pointer.offset >= 0 &&
-          pointer.offset <= pointer.textNode.length,
+    if (!view.current()) return;
+    const owner = this.#ensureAnchor(view);
+    const selection = view.window.getSelection();
+    const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
+    if (!owner || !focus) return;
+    const anchor = owner.pointer;
+    const spans = motion === 'token-line' ? readerTextSpans(view.window) : undefined;
+    const tokens =
+      motion === 'line' ? undefined : readerTokens(view.window, [anchor, focus], spans);
+    let next: DirectedTokenSelection | null | undefined;
+    let preferredX: number | null = null;
+    if (motion === 'token' && tokens) {
+      next = horizontalTokenSelection(tokens, anchor, focus, direction);
+    } else {
+      const choices = tokens && tokenSelectionChoices(tokens, anchor, focus);
+      const target = verticalTextPosition(
+        view.window,
+        focus,
+        direction,
+        owner.preferredX,
+        choices?.map((choice) => choice.focus),
+        spans,
       );
-    if (!pointersCurrent()) return;
-    this.#host.invalidateNativeSelection();
+      if (target) {
+        preferredX = target.preferredX;
+        next = choices
+          ? choices.find((choice) => choice.focus === target.pointer)
+          : { anchor, focus: target.pointer };
+      }
+    }
     if (
-      !this.#current(pdfWindow) ||
-      !current() ||
-      this.#revision !== revision ||
-      this.#anchor !== anchor ||
-      !pointersCurrent()
+      !next ||
+      !this.#ownsAnchor(view, owner, anchor) ||
+      !liveTextPointer(next.anchor, view.document) ||
+      !liveTextPointer(next.focus, view.document)
     )
       return;
-    this.#anchor = next.anchor;
-    this.#anchorWindow = pdfWindow;
-    this.#anchorCurrent = current;
-    this.#preferredX = preferredX;
-    pdfWindow
-      .getSelection()
-      ?.setBaseAndExtent(
-        next.anchor.textNode,
-        next.anchor.offset,
-        next.focus.textNode,
-        next.focus.offset,
-      );
-    if (this.#current(pdfWindow) && current()) this.refresh(pdfWindow, true, actionTokens);
+    if (invalidate) this.#host.invalidateNativeSelection();
+    this.#commit(view, owner, anchor, next, preferredX, tokens);
   }
 
-  /** Draws view-local, noninteractive outlines around the active token's actual glyph rectangles. */
+  #modify(
+    window: PdfWindow,
+    direction: 'forward' | 'backward',
+    granularity: 'character' | 'word' | 'sentence' | 'paragraph' | 'lineboundary',
+    prepared?: readonly MappedTextIndex[] | null,
+  ): void {
+    const view = this.#capture(window);
+    if (!view) return;
+    const owner = this.#ensureAnchor(view);
+    const anchor = owner?.pointer;
+    if (owner) owner.preferredX = null;
+    if (!view.current() || this.#anchor !== owner) return;
+    this.#host.invalidateNativeSelection();
+    if (!view.current() || this.#anchor !== owner || owner?.pointer !== anchor) return;
+    const selection = window.getSelection();
+    if (granularity === 'sentence' || granularity === 'paragraph') {
+      const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
+      const paragraphs = prepared ?? readerTextParagraphs(window)?.map(buildMappedTextIndex);
+      const current = focus && paragraphs?.findIndex((index) => mappedTextContains(index, focus));
+      if (owner && anchor && focus && paragraphs && current != null && current >= 0) {
+        const target = indexedStructuralTextPosition(
+          paragraphs,
+          focus,
+          direction,
+          granularity,
+          current,
+        );
+        if (target) {
+          this.#commit(view, owner, anchor, { anchor, focus: target }, null);
+          return;
+        }
+        if (!prepared) {
+          this.#refresh(view, true);
+          return;
+        }
+      }
+      this.#extendCaptured(view, direction === 'forward' ? 1 : -1, 'token', false);
+      return;
+    }
+    if (view.current() && this.#anchor === owner && owner?.pointer === anchor) {
+      selection?.modify('extend', direction, granularity);
+      if (this.#anchor === owner && owner?.pointer === anchor) this.#refresh(view, true);
+    }
+  }
+
+  /** All directed ranges commit through the same exact-view and live-source fences. */
+  #commit(
+    view: SelectionView,
+    owner: RangeAnchor,
+    previous: Pointer,
+    { anchor, focus }: DirectedTokenSelection,
+    preferredX: number | null,
+    tokens?: readonly SourceToken[],
+  ): void {
+    if (
+      !this.#ownsAnchor(view, owner, previous) ||
+      !liveTextPointer(anchor, view.document) ||
+      !liveTextPointer(focus, view.document)
+    )
+      return;
+    const selection = view.window.getSelection();
+    if (!selection || !this.#ownsAnchor(view, owner, previous)) return;
+    owner.pointer = anchor;
+    owner.preferredX = preferredX;
+    setTextSelection(selection, anchor, focus);
+    if (this.#ownsAnchor(view, owner, anchor)) this.#refresh(view, true, tokens);
+  }
+
+  #normalizeFocus(view: SelectionView, owner: RangeAnchor): void {
+    const { window, document } = view;
+    if (!readerSelectionIsFiltered(window)) return;
+    const selection = window.getSelection();
+    const node = selection?.focusNode;
+    if (
+      !selection ||
+      !node ||
+      isDeadObject(node) ||
+      (isTextNode(node) && readerTextNodeAllowed(window, node))
+    )
+      return;
+    const anchor = owner.pointer;
+    const boundary = document.createRange();
+    boundary.setStart(node, selection.focusOffset);
+    boundary.collapse(true);
+    const reverse = boundary.comparePoint(anchor.textNode, anchor.offset) > 0;
+    const focus = readerTextBoundaryPosition(
+      window,
+      node,
+      selection.focusOffset,
+      reverse ? 'backward' : 'forward',
+    );
+    if (focus && liveTextPointer(focus, document) && this.#ownsAnchor(view, owner, anchor))
+      setTextSelection(selection, anchor, focus);
+  }
+
+  #refresh(view: SelectionView, autoPan: boolean, actionTokens?: readonly SourceToken[]): void {
+    if (!view.current()) return;
+    const { window, document } = view;
+    const cursor = view.style?.cursor?.root;
+    if (cursor && !isDeadObject(cursor)) cursor.replaceChildren();
+    if (!view.current() || this.#host.mode() !== 'visual') return;
+    const lease = this.#style(view);
+    if (!lease) return;
+    const current = view.current;
+    const owner = this.#anchorFor(view);
+    if (owner) this.#normalizeFocus(view, owner);
+    const selection = window.getSelection();
+    const anchor = owner?.pointer;
+    const focus = (selection && textPointer(selection.focusNode, selection.focusOffset)) ?? anchor;
+    if (!focus || !liveTextPointer(focus, document) || !current()) return;
+    const range = document.createRange();
+    range.setStart(focus.textNode, focus.offset);
+    range.collapse(true);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+
+    const tokens = actionTokens ?? readerTokens(window, anchor ? [focus, anchor] : [focus]);
+    const forward = !anchor || compareTextPointers(anchor, focus) <= 0;
+    const token = tokenAtPointer(tokens, focus, forward ? 'end' : 'start');
+    if (token !== null) this.#showActiveToken(view, tokens[token]!, current, lease);
+    if (!current()) return;
+    this.#host.noteOwner();
+    if (!current()) return;
+    this.#host.updateIndicator();
+    if (!autoPan || !current()) return;
+    const container = this.#host.scrollContainer(window);
+    if (!current()) return;
+    if (rect.top < 20) this.#host.scrollBy(window, 0, rect.top - 40);
+    else if (rect.bottom > container.clientHeight - 20)
+      this.#host.scrollBy(window, 0, rect.bottom - container.clientHeight + 40);
+  }
+
+  #style(view: SelectionView): SelectionStyleLease | undefined {
+    if (view.style) return view.style.dispose ? view.style : undefined;
+    const lease: SelectionStyleLease = {};
+    view.style = lease;
+    try {
+      const dispose = decorateReaderSelection(view.window);
+      if (view.current()) {
+        lease.dispose = dispose;
+        return lease;
+      }
+      dispose();
+    } finally {
+      if (!lease.dispose) delete view.style;
+    }
+  }
+
   #showActiveToken(
-    pdfWindow: PdfWindow,
-    token: SourceToken,
+    view: SelectionView,
+    { start, end }: SourceToken,
     current: () => boolean,
     lease: SelectionStyleLease,
   ): void {
-    if (!this.#current(pdfWindow) || !current()) return;
-    const document = pdfWindow.document;
     if (
-      token.start.textNode.ownerDocument !== document ||
-      token.end.textNode.ownerDocument !== document
+      !current() ||
+      !liveTextPointer(start, view.document) ||
+      !liveTextPointer(end, view.document)
     )
       return;
-    const range = document.createRange();
-    range.setStart(token.start.textNode, token.start.offset);
-    range.setEnd(token.end.textNode, token.end.offset);
+    const range = view.document.createRange();
+    range.setStart(start.textNode, start.offset);
+    range.setEnd(end.textNode, end.offset);
     for (const rect of Array.from(range.getClientRects() ?? [])) {
-      if (!this.#current(pdfWindow) || !current() || this.#styledViews.get(pdfWindow) !== lease)
-        return;
+      if (!current()) return;
       if (
-        ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ||
         rect.width <= 0 ||
-        rect.height <= 0
+        rect.height <= 0 ||
+        ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
       )
         continue;
-      const root = lease.cursorRoot ?? this.#mountCursorRoot(pdfWindow, lease);
+      const root = lease.cursor
+        ? lease.cursor.untheme && lease.cursor.root
+        : this.#mountCursor(view.document, lease, current);
       if (!root || isDeadObject(root)) return;
-      const marker = document.createElement('span');
+      const marker = view.document.createElement('span');
       marker.dataset.zvCursor = 'token';
       marker.setAttribute('aria-hidden', 'true');
       marker.style.cssText = PDF_SELECTION_CURSOR_STYLE;
@@ -547,124 +528,46 @@ export class ReaderSelectionRange {
       marker.style.top = `${rect.top}px`;
       marker.style.width = `${rect.width}px`;
       marker.style.height = `${rect.height}px`;
+      if (!current()) return;
       try {
         root.appendChild(marker);
       } finally {
-        if (!this.#current(pdfWindow) || !current() || this.#styledViews.get(pdfWindow) !== lease) {
-          if (!isDeadObject(marker)) marker.remove();
-        }
+        if (!current() && !isDeadObject(marker)) marker.remove();
       }
     }
   }
 
-  #ensureAnchor(pdfWindow: PdfWindow): void {
-    if (
-      this.#anchorWindow === pdfWindow &&
-      this.#anchor &&
-      this.#anchorCurrent?.() &&
-      !isDeadObject(this.#anchor.textNode) &&
-      this.#anchor.textNode.isConnected &&
-      this.#anchor.textNode.ownerDocument === pdfWindow.document
-    ) {
-      this.#normalizeFocus(pdfWindow);
-      return;
-    }
-    this.#anchor = null;
-    this.#anchorWindow = null;
-    this.#anchorCurrent = null;
-    this.#preferredX = null;
-    const current = this.#host.captureView(pdfWindow);
-    const selection = pdfWindow.getSelection();
-    const anchor = selection?.anchorNode ?? null;
-    if (
-      isTextNode(anchor) &&
-      !isDeadObject(anchor) &&
-      anchor.isConnected &&
-      anchor.ownerDocument === pdfWindow.document
-    )
-      this.#anchor = { textNode: anchor, offset: selection?.anchorOffset ?? 0 };
-    else this.#anchor = firstReaderTextPosition(pdfWindow);
-    if (!current()) this.#anchor = null;
-    if (this.#anchor) {
-      this.#anchorWindow = pdfWindow;
-      this.#anchorCurrent = current;
-    }
-  }
-
-  #normalizeFocus(window: PdfWindow): void {
-    if (
-      !readerSelectionIsFiltered(window) ||
-      this.#anchorWindow !== window ||
-      !this.#anchorCurrent?.() ||
-      !this.#anchor ||
-      isDeadObject(this.#anchor.textNode) ||
-      !this.#anchor.textNode.isConnected ||
-      this.#anchor.textNode.ownerDocument !== window.document
-    )
-      return;
-    const selection = window.getSelection();
-    const focus = selection?.focusNode;
-    if (!selection || !focus || (isTextNode(focus) && readerTextNodeAllowed(window, focus))) return;
-    const boundary = window.document.createRange();
-    boundary.setStart(focus, selection.focusOffset);
-    boundary.collapse(true);
-    const reverse = boundary.comparePoint(this.#anchor.textNode, this.#anchor.offset) > 0;
-    const pointer = readerTextBoundaryPosition(
-      window,
-      focus,
-      selection.focusOffset,
-      reverse ? 'backward' : 'forward',
-    );
-    if (pointer)
-      selection.setBaseAndExtent(
-        this.#anchor.textNode,
-        this.#anchor.offset,
-        pointer.textNode,
-        pointer.offset,
-      );
-  }
-
-  #comparePointers(left: Pointer, right: Pointer): number {
-    if (left.textNode === right.textNode) return left.offset - right.offset;
-    const compare = left.textNode.compareDocumentPosition?.(right.textNode) ?? 0;
-    if (compare & 4) return -1;
-    if (compare & 2) return 1;
-    return 0;
-  }
-
-  #mountCursorRoot(pdfWindow: PdfWindow, lease: SelectionStyleLease): HTMLElement | null {
-    const document = pdfWindow.document;
+  #mountCursor(
+    document: Document,
+    lease: SelectionStyleLease,
+    current: () => boolean,
+  ): HTMLElement | undefined {
     const body = document.body;
-    if (!body) return null;
+    if (!body) return;
     const root = document.createElement('div');
     root.className = 'neo-appearance neo-reader-overlay';
     root.style.display = 'contents';
-    lease.cursorRoot = root;
-    const current = (): boolean =>
-      this.#styledViews.get(pdfWindow) === lease && this.#current(pdfWindow) && lease.current();
+    const cursor: NonNullable<SelectionStyleLease['cursor']> = { root };
+    lease.cursor = cursor;
     const failure = new CleanupFailure();
     failure.run(() => {
       body.appendChild(root);
       if (!current()) return;
       const untheme = this.#host.themeRoot(root);
-      if (current()) lease.unthemeCursor = untheme;
+      if (current()) cursor.untheme = untheme;
       else untheme();
     });
-    if (lease.unthemeCursor) return root;
-    lease.cursorRoot = null;
+    if (cursor.untheme) return root;
+    if (lease.cursor === cursor) delete lease.cursor;
     if (!isDeadObject(root)) failure.run(() => root.remove());
     failure.rethrow();
-    return null;
   }
 
-  #releaseStyle(lease: SelectionStyleLease): void {
-    const { dispose, cursorRoot, unthemeCursor } = lease;
-    lease.cursorRoot = null;
-    lease.unthemeCursor = null;
+  #releaseStyle({ dispose, cursor }: SelectionStyleLease): void {
     const failure = new CleanupFailure();
     failure.run(() => dispose?.());
-    failure.run(() => unthemeCursor?.());
-    if (cursorRoot && !isDeadObject(cursorRoot)) failure.run(() => cursorRoot.remove());
+    failure.run(() => cursor?.untheme?.());
+    if (cursor && !isDeadObject(cursor.root)) failure.run(() => cursor.root.remove());
     failure.rethrow();
   }
 }
