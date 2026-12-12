@@ -76,7 +76,7 @@ vi.mock('../../src/platform/native-ui', async (importOriginal) => {
           dispose: () => {},
         };
       }
-      if (options.surface === 'key-guide') {
+      if (options.surface === 'key-guide' || options.surface === 'reader-sidebar') {
         return {
           ready: Promise.resolve(),
           update: () => {},
@@ -4002,7 +4002,7 @@ describe('Reader annotation deletion safety', () => {
     });
     const annotation = { key: 'ANN-1', annotationType: 'highlight', eraseTx };
     const annotations = [annotation];
-    const item = { getAnnotations: () => annotations };
+    const item = { id: 41, getAnnotations: () => annotations };
     const clearHostSelection = vi.fn((keys: readonly string[]) => {
       events.push(keys.length ? 'select' : 'clear');
     });
@@ -4574,18 +4574,19 @@ describe('Reader leader timer guards', () => {
 });
 
 describe('Reader native passthrough ownership', () => {
-  function startReaderDocumentKeydown(created: ReaderDocumentKeydownHarness) {
+  function startReaderDocumentKeydown(created: ReaderDocumentKeydownHarness, frame?: Document) {
     const listeners = new Map<string, EventListener[]>();
-    const document = {
-      ...created.readerWindow.document,
-      activeElement: null as Element | null,
-      addEventListener: (type: string, listener: EventListener) => {
-        const entries = listeners.get(type) ?? [];
-        entries.push(listener);
-        listeners.set(type, entries);
+    const document = Object.assign(
+      frame ?? { ...created.readerWindow.document, activeElement: null },
+      {
+        addEventListener: (type: string, listener: EventListener) => {
+          const entries = listeners.get(type) ?? [];
+          entries.push(listener);
+          listeners.set(type, entries);
+        },
+        removeEventListener: () => {},
       },
-      removeEventListener: () => {},
-    };
+    );
     Reflect.set(created.reader, '_iframeWindow', { document });
     created.session.start();
     return {
@@ -4608,6 +4609,7 @@ describe('Reader native passthrough ownership', () => {
       tagName: localName.toUpperCase(),
       localName,
       ownerDocument: document,
+      isConnected: true,
       closest: (selector: string) => {
         if (selector === '#sidebarContainer') return sidebarContainer;
         if (insideOutline && selector.split(',').some((part) => part.trim() === '#outlineView'))
@@ -4690,10 +4692,25 @@ describe('Reader native passthrough ownership', () => {
         await native.view._pushHistoryPoint?.();
       });
       Reflect.set(native.view, 'navigate', navigate);
-      const bridge = startReaderDocumentKeydown(created);
+      // Give the sidebar a real outline container. Dispatch from the section
+      // it mounted, not a node that merely claims the same ID via closest().
+      const { JSDOM } = require('jsdom') as {
+        JSDOM: new (html: string) => { window: Window };
+      };
+      const { window } = new JSDOM(`<!doctype html><div id="sidebarContainer">
+        <div><div id="outlineView" tabindex="-1"></div></div>
+        <div id="annotationsView" tabindex="-1"></div>
+        <div id="thumbnailsView" tabindex="-1"></div></div>`);
+      const bridge = startReaderDocumentKeydown(created, window.document);
       const target =
-        pane === 'pdf' ? null : nativeSidebarTarget(bridge.document, 'div', false, pane);
-      Reflect.set(bridge.document, 'activeElement', target);
+        pane === 'pdf'
+          ? null
+          : window.document.getElementById(pane === 'marks' ? 'zv-reader-marks' : `${pane}View`);
+      if (pane !== 'pdf') {
+        expect(target?.isConnected).toBe(true);
+        target?.focus();
+        expect(window.document.activeElement).toBe(target);
+      }
       try {
         for (const token of [']', 's']) {
           const key = readerKey(token, { target });
@@ -4733,6 +4750,7 @@ describe('Reader native passthrough ownership', () => {
         expect(created.pdfWindow.focus).not.toHaveBeenCalled();
       } finally {
         created.session.dispose();
+        window.close();
       }
     },
   );
