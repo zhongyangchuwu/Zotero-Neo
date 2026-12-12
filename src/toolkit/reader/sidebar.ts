@@ -1,5 +1,5 @@
 import { CleanupFailure, type Cleanup } from '../../core/cleanup';
-import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
+import { cloneInto, isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
 import { asElement } from '../../platform/dom';
 import type { ReaderNativeOutlineEntry, ReaderRuntime } from './contracts';
 import type { NativeReaderRuntime } from './private-types';
@@ -61,7 +61,7 @@ export function readerSidebarContainsTarget(
     !isDeadObject(element) &&
     !!window &&
     !isDeadObject(window) &&
-    element.ownerDocument === window.document &&
+    sameNativeNode(window.document, element.ownerDocument) &&
     !!element.closest?.('#sidebarContainer')
   );
 }
@@ -77,7 +77,7 @@ export function readerSidebarPaneForTarget(
     !document ||
     !pane ||
     !target.isConnected ||
-    target.ownerDocument !== document ||
+    !sameNativeNode(document, target.ownerDocument) ||
     readerSidebarTargetHidden(target)
   )
     return null;
@@ -102,6 +102,13 @@ export function readerSidebarFocusTarget(
       document.getElementById('annotationsView')
     );
   return document.querySelector<HTMLElement>('#thumbnailsView .thumbnails');
+}
+
+/** Zotero can move PDF.js text-layer focus again to its screen-reader cursor. */
+export function readerTextLayerFocused(document: Document): boolean {
+  return (
+    document.hasFocus() && !!document.activeElement?.matches('.textLayer, .a11y-cursor-target')
+  );
 }
 
 /** Sends native navigation to the exact pane; establishes its active row before Enter. */

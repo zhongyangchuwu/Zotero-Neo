@@ -10,6 +10,7 @@ import {
   readerSidebarTargetHidden,
   readerOutlineContainer,
   readerSidebarFocusTarget,
+  readerTextLayerFocused,
   dispatchReaderSidebarKey,
   observeReaderSidebar,
   type ReaderOutlineDecoration,
@@ -23,7 +24,7 @@ import { compositionOwnsKey } from '../../input/composition';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { keyString } from '../../input/keys';
 import { nativeTokenReservation } from '../../input/shortcut-catalog';
-import { isDeadObject } from '../../platform/cross-compartment';
+import { isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
 import { outlineEntryKind } from './outline-presentation';
@@ -60,6 +61,7 @@ interface Attachment {
   labels?: readonly string[];
   seenPane: NativePane | null;
   focusRequest?: { pane: SidebarPane; waitingFrom: NativePane | null };
+  interrupted?: { target: HTMLElement; pdf: Document };
 }
 
 export const SIDEBAR_FOCUS_PANE = {
@@ -186,6 +188,27 @@ export class ReaderNativeSidebar {
       };
       for (const event of ['focusin', 'pointerdown'])
         attachment.lifetime.addEventListener(document, event, input, true);
+      attachment.lifetime.addEventListener(
+        document,
+        'focusout',
+        (event) => {
+          if (!this.attachmentCurrent(attachment)) return;
+          const context = this.#local.context;
+          if (context !== 'reader-thumbnails' && context !== 'reader-annotations') return;
+          const pane = context === 'reader-thumbnails' ? 'thumbnails' : 'annotations';
+          const target = readerSidebarFocusTarget(document, pane);
+          if (!target || !sameNativeNode(target, asElement(event.target))) return;
+          const pdf = this.#host.activePdfWindow()?.document;
+          if (!pdf) return;
+          // PDF.js focuses a link destination *inside* textlayerrendered, before external
+          // listeners. Only the same dispatch may return input to the interrupted list.
+          const loss = (attachment.interrupted = { target, pdf });
+          void Promise.resolve().then(() => {
+            if (attachment.interrupted === loss) delete attachment.interrupted;
+          });
+        },
+        true,
+      );
       attachment.lifetime.add(
         observeReaderSidebar(window, document, (outlineChanged) => {
           if (!this.attachmentCurrent(attachment)) return;
@@ -204,6 +227,21 @@ export class ReaderNativeSidebar {
       if (this.#attachment === attachment) failure.run(() => this.dispose());
       failure.rethrow();
     }
+  }
+
+  onTextLayerRendered(window: PdfWindow): void {
+    const attachment = this.#attachment;
+    const loss = attachment?.interrupted;
+    if (!loss || !this.attachmentCurrent(attachment) || window.document !== loss.pdf) return;
+    delete attachment.interrupted;
+    const pane = readerSidebarPaneForTarget(this.#host.reader, loss.target);
+    if (
+      pane &&
+      bindingContext(pane) === this.#local.context &&
+      readerTextLayerFocused(loss.pdf) &&
+      this.attachmentCurrent(attachment)
+    )
+      loss.target.focus({ preventScroll: true });
   }
 
   toggle(group: 'outline' | 'marks', _pdfWindow: PdfWindow): void {
@@ -231,7 +269,7 @@ export class ReaderNativeSidebar {
       this.close();
       return;
     }
-    this.#local.deactivate();
+    this.deactivate();
     const request = (attachment.focusRequest = {
       pane: group,
       waitingFrom: state?.sidebarView ?? null,
@@ -249,19 +287,21 @@ export class ReaderNativeSidebar {
     this.refreshFocus(attachment);
   }
 
+  private keyTarget({ document }: Attachment, event: KeyboardEvent): Element | null {
+    const active = asElement(document.activeElement);
+    return active?.isConnected && sameNativeNode(active, asElement(event.target)) ? active : null;
+  }
+
   /** Only configurable Neo aliases are consumed; genuine host keys and editors stay native. */
   handleKey(event: KeyboardEvent): void {
-    const target = asElement(event.target);
-    if (!this.isCurrent() || this.#dispatching || !target) return;
+    if (!this.isCurrent() || this.#dispatching) return;
     if (!this.attachmentCurrent()) this.start();
     const attachment = this.#attachment;
-    if (
-      !this.attachmentCurrent(attachment) ||
-      !target.isConnected ||
-      target.ownerDocument !== attachment.document
-    )
-      return;
+    if (!this.attachmentCurrent(attachment)) return;
+    const target = this.keyTarget(attachment, event);
+    if (!target) return;
     delete attachment.focusRequest;
+    delete attachment.interrupted;
     this.#host.onInput();
     if (!this.attachmentCurrent(attachment)) return;
     if (isEditableElement(target) || compositionOwnsKey(event, false)) {
@@ -285,7 +325,8 @@ export class ReaderNativeSidebar {
   ): SidebarTarget | null {
     const { document, sections } = attachment;
     // Synthetic sections are siblings of the Outline list, inside the same native pane.
-    if (!pane || target.ownerDocument !== document || !target.isConnected) return null;
+    if (!pane || !target.isConnected || !sameNativeNode(document, target.ownerDocument))
+      return null;
     if (pane === 'outline') {
       for (const kind of SECTION_KINDS) {
         const section = sections[kind];
@@ -299,15 +340,10 @@ export class ReaderNativeSidebar {
   }
 
   private executeLocal(action: ActionId, event: KeyboardEvent): boolean {
-    const target = asElement(event.target);
     const attachment = this.#attachment;
-    if (
-      !this.attachmentCurrent(attachment) ||
-      !target ||
-      target !== attachment.document.activeElement ||
-      isEditableElement(target)
-    )
-      return false;
+    if (!this.attachmentCurrent(attachment)) return false;
+    const target = this.keyTarget(attachment, event);
+    if (!target || isEditableElement(target)) return false;
     const pane = this.paneForTarget(attachment, target);
     if (!pane || bindingContext(pane) !== this.#local.context) return false;
     const focusPane = Object.hasOwn(SIDEBAR_FOCUS_PANE, action)
@@ -565,7 +601,10 @@ export class ReaderNativeSidebar {
   }
 
   deactivate(): void {
-    if (this.#attachment) delete this.#attachment.focusRequest;
+    if (this.#attachment) {
+      delete this.#attachment.focusRequest;
+      delete this.#attachment.interrupted;
+    }
     this.#local.deactivate();
   }
 

@@ -515,7 +515,11 @@ export class ReaderSession {
             failure.rethrow();
           };
         },
-        onTextLayerRendered: (pdfWindow) => this.#selection?.refreshLayout(pdfWindow),
+        onTextLayerRendered: (pdfWindow) => {
+          if (isViewCurrent(pdfWindow))
+            this.#navigationModule?.sidebar.onTextLayerRendered(pdfWindow);
+          this.#selection?.refreshLayout(pdfWindow);
+        },
         releaseView: (pdfWindow) => {
           this.#annotations?.cancelCommentFocus(pdfWindow);
           this.#interactionRevision += 1;

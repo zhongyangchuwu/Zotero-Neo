@@ -484,6 +484,36 @@ describe('ReaderNavigation', () => {
     expect(test.showStatus).not.toHaveBeenCalled();
   });
 
+  it('does not report a figure landing when its source retires after native navigation settles', async () => {
+    const test = harness();
+    Reflect.set(test.internal, '_state', { outline: [] });
+    Reflect.set(test.primary, 'PDFViewerApplication', {
+      pdfViewer: { _location: { pageNumber: 1, top: 100 } },
+    });
+    test.localFigures.mockResolvedValue([
+      figureRegion('model', 1, [50, 100, 500, 140], 'Figure 2: Model'),
+    ]);
+    await test.captions.load();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const navigate = vi.fn(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    Reflect.set(test.internal._primaryView, 'navigate', navigate);
+
+    const landing = test.navigation.traverseOutline('figure', 1, test.primary, () => true);
+    await started.promise;
+    // Retire the source between the native owner's completion check and the figure's receipt.
+    const retired = pending.promise.then(() => test.layoutCurrent.mockReturnValue(false));
+    pending.resolve();
+    await retired;
+
+    await expect(landing).resolves.toBe(false);
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(test.showStatus).not.toHaveBeenCalled();
+  });
+
   it('falls back to the PDF viewport when the native target bounds are missing', async () => {
     const test = harness();
     const position = { pageIndex: 1, rects: [[10, 60, 40, 70]] };

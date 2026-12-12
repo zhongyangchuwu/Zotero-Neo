@@ -64,7 +64,6 @@ export function createReaderNavigationModule(
   scope: ModuleScope,
   ports: ReaderNavigationModulePorts,
 ): ReaderNavigationModule {
-  let sidebar: ReaderNativeSidebar | undefined;
   const marks =
     ports.marks &&
     new ReaderMarks({
@@ -95,7 +94,7 @@ export function createReaderNavigationModule(
         readerAnnotationPageRatio(window, annotation.annotationPosition),
       onChange: () => {
         try {
-          sidebar?.refreshMarks();
+          sidebar.refreshMarks();
         } catch (error) {
           ports.debug(`reader bookmark presentation failed: ${String(error)}`);
         }
@@ -104,13 +103,13 @@ export function createReaderNavigationModule(
   if (marks) scope.add(() => marks.dispose());
   const captions = new ReaderCaptionTargets(
     ports.reader.itemID,
-    () => sidebar?.refreshCaptions(),
+    () => sidebar.refreshCaptions(),
     ports.debug,
     () => scope.isCurrent(),
     ports.layout,
   );
   scope.add(() => captions.dispose());
-  sidebar = new ReaderNativeSidebar({
+  const sidebar = new ReaderNativeSidebar({
     ...ports.sidebar,
     scope,
     reader: ports.reader,
@@ -118,15 +117,15 @@ export function createReaderNavigationModule(
     captions,
     onCaptionTarget: (target, window) => {
       if (!scope.isCurrent()) return;
-      const invocationCurrent = ports.beginCaptionJump(window);
-      if (!invocationCurrent || !scope.isCurrent() || !invocationCurrent()) return;
-      void navigation.navigateCaption(target, window, invocationCurrent).catch((error: unknown) => {
-        if (scope.isCurrent() && invocationCurrent())
+      const current = ports.beginCaptionJump(window);
+      if (!current) return;
+      void navigation.navigateCaption(target, window, current).catch((error: unknown) => {
+        if (current() && captions.sourceCurrent(target))
           ports.debug(`reader caption jump failed: ${String(error)}`);
       });
     },
   });
-  scope.add(() => sidebar?.dispose());
+  scope.add(() => sidebar.dispose());
   const smooth = new ReaderSmoothScroller(ports.smooth);
   scope.add(() => smooth.dispose());
   const navigationHost = ports.navigationHost;
@@ -155,8 +154,8 @@ export function createReaderNavigationModule(
   ) => {
     const isCurrent = (): boolean => scope.isCurrent() && invocationCurrent();
     if (!isCurrent()) return;
-    const start = (): boolean =>
-      isCurrent() && smooth.start(window, key, spec, undefined, isCurrent);
+    const start = (onFinished?: (...error: [] | [unknown]) => void): boolean =>
+      isCurrent() && smooth.start(window, key, spec, onFinished, isCurrent);
     ports.actions.executeNavigation(
       window,
       { kind: 'action', action: spec.action, surface: 'reader', isCurrent },
@@ -164,16 +163,10 @@ export function createReaderNavigationModule(
         if (native.policy.kind !== 'record') return start();
         const { promise, resolve, reject } = Promise.withResolvers<boolean>();
         try {
-          const started = smooth.start(
-            window,
-            key,
-            spec,
-            (...error) => {
-              if (error.length) reject(error[0]);
-              else resolve(isCurrent());
-            },
-            isCurrent,
-          );
+          const started = start((...error) => {
+            if (error.length) reject(error[0]);
+            else resolve(isCurrent());
+          });
           if (!started) resolve(false);
         } catch (error) {
           reject(error);

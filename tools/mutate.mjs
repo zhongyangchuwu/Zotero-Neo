@@ -166,6 +166,27 @@ const probes = [
       ],
     ],
   ],
+  [
+    'platform/cross-compartment',
+    ['unit/reader-hints-module', 'unit/reader-native-sidebar', 'unit/flash'],
+    [
+      [
+        'split-wrapper-identity',
+        'nativeObjectIdentity(left) === nativeObjectIdentity(right)',
+        'left === right',
+      ],
+      ['foreign-document-key', 'sameNativeNode(document, source)', 'true'],
+    ],
+  ],
+  [
+    'modules/reader-navigation/native-sidebar',
+    ['unit/reader-native-sidebar'],
+    [
+      ['stale-sidebar-blur', 'attachment.interrupted === loss', 'false'],
+      ['replaced-pdf-focus', 'window.document !== loss.pdf', 'false'],
+      ['editor-focus-theft', 'readerTextLayerFocused(loss.pdf)', 'true'],
+    ],
+  ],
 ];
 
 const requested = new Set(process.argv.slice(2));

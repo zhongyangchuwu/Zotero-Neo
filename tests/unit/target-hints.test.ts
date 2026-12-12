@@ -51,10 +51,17 @@ function host() {
   } as unknown as PdfWindow;
   const choose = vi.fn();
   const view = {} as ReaderViewRuntime;
+  const registered = new Set<HTMLElement>();
+  const themeRoot = vi.fn((root: HTMLElement) => {
+    registered.add(root);
+    return () => {
+      registered.delete(root);
+    };
+  });
   const hints = new ReaderTargetHints<string>({
     isCurrent: () => true,
     viewForWindow: () => view,
-    themeRoot: () => () => {},
+    themeRoot,
     choose: (value, source) => choose(source.window, value),
     text: () => '',
     showStatus: vi.fn(),
@@ -76,6 +83,11 @@ function host() {
       return roots.flatMap((root) => Array.from(root.children) as HTMLElement[]);
     },
     window,
+    view,
+    hints,
+    roots,
+    registered,
+    themeRoot,
     open: (targets: readonly ReaderHintTarget<string>[]) =>
       hints.open('copy', window, () => targets),
     close: () => hints.close(),
@@ -165,4 +177,42 @@ describe('grouped Reader target hints', () => {
     }
     created.close();
   });
+});
+
+it('releases an old destination cue without overwriting the cue acquired during its cleanup', () => {
+  vi.useFakeTimers();
+  const created = host();
+  const { window, view, hints, roots, registered, themeRoot } = created;
+  const source = { window, document: window.document, view };
+  const position = { pageIndex: 0, rects: [[20, 30, 60, 40]] };
+  const show = () => hints.showCue(source, position, () => true);
+  const frames = vi.mocked(window.requestAnimationFrame);
+  frames.mockReturnValueOnce(1).mockReturnValueOnce(2);
+  themeRoot.mockImplementationOnce((root) => {
+    registered.add(root);
+    return () => {
+      registered.delete(root);
+      show();
+    };
+  });
+
+  try {
+    show();
+    const [old] = roots;
+    show();
+    const [successor] = roots;
+    expect(successor).not.toBe(old);
+    expect(successor?.dataset.zoteroNeoDestinationCue).toBe('1');
+    expect(roots).toEqual([successor]);
+    expect(registered).toEqual(new Set([successor]));
+    expect(window.cancelAnimationFrame).toHaveBeenCalledExactlyOnceWith(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(2000);
+    expect(roots).toEqual([]);
+    expect(registered.size).toBe(0);
+    expect(window.cancelAnimationFrame).toHaveBeenLastCalledWith(2);
+  } finally {
+    hints.close();
+    vi.useRealTimers();
+  }
 });

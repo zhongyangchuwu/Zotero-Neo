@@ -79,8 +79,10 @@ export class ReaderCaptionTargets {
    * This lookup performs no I/O and never adds headings to the authored hierarchy.
    */
   headingPosition(entry: ReaderNativeOutlineEntry): ReaderLinkPosition | null {
+    const headings = this.#headings;
     const authored = entry.location?.position;
     if (
+      !headings ||
       !authored ||
       !this.sourceCurrent() ||
       !Number.isSafeInteger(authored.pageIndex) ||
@@ -91,7 +93,7 @@ export class ReaderCaptionTargets {
     if (!title) return null;
     let found: ReaderLinkPosition | null = null;
     for (let offset = 0; offset < 2; offset++) {
-      const candidates = this.#headings?.get(authored.pageIndex + offset);
+      const candidates = headings.get(authored.pageIndex + offset);
       if (!candidates) continue;
       for (const heading of candidates) {
         if (heading.title !== title) {
@@ -111,11 +113,10 @@ export class ReaderCaptionTargets {
     if (this.#load && this.#load !== 'unavailable') return this.#load.promise;
     const promise = Promise.resolve().then(async (): Promise<CaptionEntries> => {
       if (!this.sourceCurrent()) return EMPTY;
-      let entries: CaptionEntries;
       try {
         const regions = await this.#layout.figures();
         if (!this.sourceCurrent()) return EMPTY;
-        entries = this.targets(regions);
+        loading.entries = this.targets(regions);
       } catch (error) {
         if (!this.sourceCurrent()) return EMPTY;
         this.#load = 'unavailable';
@@ -123,8 +124,6 @@ export class ReaderCaptionTargets {
         if (this.#load === 'unavailable' && this.sourceCurrent()) this.#onChange();
         return EMPTY;
       }
-      if (!this.sourceCurrent()) return EMPTY;
-      loading.entries = entries;
       this.#onChange();
       return this.entries;
     });

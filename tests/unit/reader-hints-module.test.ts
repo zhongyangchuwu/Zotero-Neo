@@ -12,7 +12,11 @@ import type { ReaderNativeNavigation } from '../../src/toolkit/reader';
 const originalComponents = Reflect.get(globalThis, 'Components');
 beforeEach(() => {
   Reflect.set(globalThis, 'Components', {
-    utils: { isDeadWrapper: () => false, cloneInto: <T>(value: T) => structuredClone(value) },
+    utils: {
+      isDeadWrapper: () => false,
+      cloneInto: <T>(value: T) => structuredClone(value),
+      waiveXrays: <T>(value: T) => value,
+    },
   });
 });
 afterEach(() => {
@@ -279,6 +283,38 @@ describe('Reader hints module lifetime', () => {
     expect(module.targets.hasHints('copy')).toBe(false);
     host.dispose();
   });
+
+  it.each(['copy', 'links'] as const)(
+    'accepts Escape and confirmation from a second Gecko wrapper of the same %s document',
+    (kind) => {
+      const f = fixture();
+      const { host, module } = f.makeModule();
+      const wrapper = {};
+      Reflect.set(Components.utils, 'waiveXrays', (value: object) =>
+        value === wrapper ? f.window.document : value,
+      );
+      const open = () =>
+        kind === 'copy' ? module.copyTarget(f.window) : module.followLink(f.window);
+      const press = (key: string) => {
+        const event = f.key(key);
+        Reflect.set(event, 'target', { ownerDocument: wrapper });
+        expect(module.targets.handleKey(event, f.window)).toBe(true);
+        expect(event.preventDefault).toHaveBeenCalledOnce();
+      };
+      open();
+      press('Escape');
+      expect(f.roots).toEqual([]);
+      expect(f.registered.size).toBe(0);
+      expect(f.copyText).not.toHaveBeenCalled();
+      expect(f.openLink).not.toHaveBeenCalled();
+      open();
+      press('a');
+      expect(kind === 'copy' ? f.copyText : f.openLink).toHaveBeenCalledExactlyOnceWith(
+        'https://example.com/source',
+      );
+      host.dispose();
+    },
+  );
 
   it.each(['copy', 'links'] as const)(
     'retires %s across document replacement and ignores the old document’s queued key',

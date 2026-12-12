@@ -28,7 +28,7 @@ type Location = NonNullable<ReaderNativeOutlineEntry['location']>;
 interface Target {
   readonly location: Location;
   readonly top: number;
-  readonly label: string;
+  label: string;
   readonly clone: boolean;
 }
 
@@ -95,7 +95,8 @@ function outlineTargets(
         target.top > targets[index].top
       ) {
         // Keep the numbered bookmark's ordering and label, but land at the entire group.
-        targets[index] = { ...target, label: targets[index].label };
+        target.label = targets[index].label;
+        targets[index] = target;
       }
     }
   }
@@ -139,21 +140,21 @@ export class ReaderNavigation {
       return false;
     }
     const caption = category === 'heading' ? null : category;
+    const lookup = caption ? () => isCurrent() : null;
     let outline;
     let local: readonly ReaderCaptionTarget[] | undefined;
-    const current = () => isCurrent();
     try {
-      if (caption) {
-        this.#captionLookup = current;
+      if (lookup) {
+        this.#captionLookup = lookup;
         if (captions.state !== 'ready')
           showStatus(`→ ${t('reader.sidebar.captionsLoading', language())}`, 3000);
       }
-      outline = await host.prepareOutline(pdfWindow, current);
+      outline = await host.prepareOutline(pdfWindow, isCurrent);
       if (!outline?.isCurrent()) return false;
       if (caption) local = await captions.load();
       else await captions.loadHeadings();
     } finally {
-      if (this.#captionLookup === current) this.#captionLookup = null;
+      if (this.#captionLookup === lookup) this.#captionLookup = null;
     }
     if (!outline.isCurrent()) return false;
 
@@ -189,10 +190,10 @@ export class ReaderNavigation {
     const index =
       last?.kind === category && last.document === pdfWindow.document
         ? targets.findIndex(
-            ({ location, label, top, clone }) =>
-              label === last.label &&
-              location.position.pageIndex === last.page &&
-              distance(location.position, top, clone) === 0,
+            (target) =>
+              target.label === last.label &&
+              target.location.position.pageIndex === last.page &&
+              relative(target) === 0,
           )
         : -1;
     const target =
@@ -235,7 +236,12 @@ export class ReaderNavigation {
     caption: CaptionKind | null,
     targetCurrent?: () => boolean,
   ): Promise<boolean> {
-    if (!origin || !(await origin.navigate(target.location, targetCurrent)) || !origin.isCurrent())
+    if (
+      !origin ||
+      !(await origin.navigate(target.location, targetCurrent)) ||
+      !origin.isCurrent() ||
+      targetCurrent?.() === false
+    )
       return false;
     if (!caption || !target.label) return true;
     const { label, location } = target;

@@ -189,15 +189,18 @@ const EDITING_KEYS = [
   '<C-Insert>',
   '<S-Insert>',
 ];
+const TEXT_INPUT_SHORTCUTS = {
+  'picker-input': EDITING_KEYS,
+  'plugins-input': EDITING_KEYS,
+};
 const NATIVE_KEYS: Partial<Record<BindingContext, readonly string[]>> = {
   'reader-outline': [...SIDEBAR_KEYS, '<Enter>', '<Return>'],
   'reader-marks': SIDEBAR_KEYS,
   'reader-annotations': SIDEBAR_KEYS,
   'reader-thumbnails': SIDEBAR_KEYS,
-  'picker-input': EDITING_KEYS,
   'picker-list': TAB_KEYS,
-  'plugins-input': EDITING_KEYS,
   'plugins-list': TAB_KEYS,
+  ...TEXT_INPUT_SHORTCUTS,
 };
 
 /** Native records are disclosures, not editable BindingMap defaults. */
@@ -214,7 +217,7 @@ export function nativeShortcutCatalog(language: ShortcutLanguage): readonly Nati
       ),
       reservation: 'exclusive',
     }));
-    if (owner === 'picker-input' || owner === 'plugins-input') {
+    if (Object.hasOwn(TEXT_INPUT_SHORTCUTS, owner)) {
       entries.push({
         context: owner,
         key: 'Text / IME',
@@ -238,19 +241,6 @@ const NATIVE_TOKENS: Partial<Record<BindingContext, ReadonlySet<string>>> = Obje
     ),
   ]),
 );
-const NATIVE_NAVIGATION_TOKENS = new Set([
-  'tab',
-  'backspace',
-  'delete',
-  'arrowup',
-  'arrowdown',
-  'arrowleft',
-  'arrowright',
-  'home',
-  'end',
-  'enter',
-  'return',
-]);
 
 export function nativeTokenReservation(
   context: BindingContext,
@@ -261,8 +251,10 @@ export function nativeTokenReservation(
   if (nativeTokens.has(token)) return 'exclusive';
 
   const terminal = token.slice(token.lastIndexOf('+') + 1);
-  if (nativeTokens.has(terminal) && NATIVE_NAVIGATION_TOKENS.has(terminal)) return 'exclusive';
-  if (context === 'picker-input' || context === 'plugins-input') {
+  // Bare native navigation keys also own their modified variants. Explicit editing
+  // chords above (e.g. Control+Insert) do not reserve their unmodified key.
+  if (nativeTokens.has(terminal)) return 'exclusive';
+  if (Object.hasOwn(TEXT_INPUT_SHORTCUTS, context)) {
     if (
       isSingleKeyCharacter(token) ||
       (token.startsWith('shift+') && isSingleKeyCharacter(terminal)) ||

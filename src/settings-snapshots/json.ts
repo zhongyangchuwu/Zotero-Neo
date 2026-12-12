@@ -22,7 +22,15 @@ import {
   isMainStartupFocus,
 } from '../core/preferences';
 import { preparePortableBindingOverrides } from '../input/bindings';
-import { OPTIONAL_MODULE_IDS } from '../core/module-catalog';
+import { modulePreferenceKey, OPTIONAL_MODULE_IDS } from '../core/module-catalog';
+import {
+  INTERACTION_COLOR_PRESET_PREFERENCE_KEY,
+  INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY,
+  INTERACTION_MARKER_WEIGHT_PREFERENCE_KEY,
+  INTERACTION_MARKER_WIDTH_PREFERENCE_KEY,
+  INTERACTION_STATUS_STYLE_PREFERENCE_KEY,
+} from '../main/interaction-appearance';
+import { APPEARANCE_PREFERENCE_KEY } from '../ui/theme';
 
 type Primitive = boolean | number | string;
 export interface SettingsJSONPreferences {
@@ -59,6 +67,7 @@ const portableText = (value: unknown): value is string =>
   limitedText(value, 2 * 1024 * 1024) && !CREDENTIAL_TEXT.test(value);
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+const booleanValue = (value: unknown): value is boolean => typeof value === 'boolean';
 
 const BOOLEAN_KEYS = [
   PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
@@ -66,29 +75,29 @@ const BOOLEAN_KEYS = [
   READER_MARKS_PERSIST_PREFERENCE_KEY,
   READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
   KEY_GUIDE_ENABLED_PREFERENCE_KEY,
-  ...OPTIONAL_MODULE_IDS.map((id) => `modules.${id}.enabled`),
+  ...OPTIONAL_MODULE_IDS.map(modulePreferenceKey),
 ];
 const TEXT_KEYS = [
   LANGUAGE_PREFERENCE_KEY,
   TAG_SEPARATOR_PREFERENCE_KEY,
   READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
   READER_SCROLL_MODE_PREFERENCE_KEY,
-  'appearance.theme',
-  'appearance.interaction.colorPreset',
-  'appearance.interaction.markerWeight',
-  'appearance.interaction.statusStyle',
-  'appearance.interaction.customThemes',
+  APPEARANCE_PREFERENCE_KEY,
+  INTERACTION_COLOR_PRESET_PREFERENCE_KEY,
+  INTERACTION_MARKER_WEIGHT_PREFERENCE_KEY,
+  INTERACTION_STATUS_STYLE_PREFERENCE_KEY,
+  INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY,
   APPEARANCE_CUSTOM_CSS_KEY,
 ];
-const fields = new Map<string, (value: unknown) => boolean>([
-  ...BOOLEAN_KEYS.map((key) => [key, (value: unknown) => typeof value === 'boolean'] as const),
+const fields = new Map<string, (value: unknown) => value is Primitive>([
+  ...BOOLEAN_KEYS.map((key) => [key, booleanValue] as const),
   ...TEXT_KEYS.map((key) => [key, portableText] as const),
   [MAIN_STARTUP_FOCUS_PREFERENCE_KEY, isMainStartupFocus],
   [APPEARANCE_PRESET_KEY, isAppearancePreset],
-  ['appearance.interaction.markerWidth', (value) => range(value, -(2 ** 31), 2 ** 31 - 1)],
+  [INTERACTION_MARKER_WIDTH_PREFERENCE_KEY, (value) => range(value, -(2 ** 31), 2 ** 31 - 1)],
   ...[...Object.values(READER_SCROLL_NUMBER_SPECS), ...Object.values(KEY_GUIDE_NUMBER_SPECS)].map(
     ({ key, minimum, maximum }) =>
-      [key, (value: unknown) => range(value, minimum, maximum)] as const,
+      [key, (value: unknown): value is number => range(value, minimum, maximum)] as const,
   ),
 ]);
 
@@ -260,13 +269,15 @@ export function prepareSettingsImport(text: string): {
     if (!validKey(entry.key) || seen.has(entry.key) || !record(entry.state)) invalid();
     const { key, state } = entry;
     seen.add(key);
-    if (state.kind === 'set') {
-      if (Object.keys(state).length !== 2 || !plainValue(state.value)) invalid();
-    } else if (state.kind !== 'reset' || Object.keys(state).length !== 1) invalid();
+    const reset = state.kind === 'reset';
+    if ((!reset && state.kind !== 'set') || Object.keys(state).length !== (reset ? 1 : 2)) {
+      invalid();
+    }
     const valid = fields.get(key);
     if (!valid && key !== BINDINGS) {
+      if (!reset && !plainValue(state.value)) invalid();
       ignored++;
-    } else if (state.kind === 'reset') {
+    } else if (reset) {
       changes.push({ key, value: undefined });
     } else if (key === BINDINGS) {
       const value = state.value;
@@ -274,7 +285,7 @@ export function prepareSettingsImport(text: string): {
       changes.push({ key, value: prepareBindings(value.schemaVersion, value.overrides) });
     } else {
       if (!valid?.(state.value)) invalid();
-      changes.push({ key, value: state.value as Primitive });
+      changes.push({ key, value: state.value });
     }
   }
   return {
