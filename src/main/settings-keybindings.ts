@@ -10,8 +10,7 @@ import {
 } from '../core/preferences';
 import { bindingsFromPreferences, saveBindings } from '../input/binding-preferences';
 import { ACTION_LABELS } from '../input/action-labels';
-import type { ActionId } from '../core/actions';
-import { actionsForBindingMode } from '../input/binding-capabilities';
+import { isContextAction, type ActionId } from '../core/actions';
 import { inspectShortcut, type BindingEditTarget } from '../input/binding-editor';
 import { DEFAULT_BINDING_SNAPSHOT, bindingEntry } from '../input/bindings';
 import {
@@ -147,9 +146,7 @@ export class SettingsKeybindings {
       catalog: shortcutCatalog(bindings, language),
       native: nativeShortcutCatalog(language),
       unavailable: bindings.entries.flatMap(({ mode, sequence, action }) =>
-        actionsForBindingMode(mode).includes(action)
-          ? []
-          : [{ context: mode, previous: sequence, action }],
+        isContextAction(mode, action) ? [] : [{ context: mode, previous: sequence, action }],
       ),
       edit: this.#editModel(bindings),
       notice: this.#notice,
@@ -228,10 +225,7 @@ export class SettingsKeybindings {
     switch (command.type) {
       case 'record': {
         const bindings = bindingsFromPreferences(this.#preferences);
-        if (
-          !actionsForBindingMode(command.context).includes(command.action) ||
-          !currentTarget(bindings, command)
-        )
+        if (!isContextAction(command.context, command.action) || !currentTarget(bindings, command))
           return;
         const { context, action, previous } = command;
         this.#edit = { context, action, previous, tokens: EMPTY_TOKENS };
@@ -272,7 +266,7 @@ export class SettingsKeybindings {
       }
       case 'unbind':
       case 'reset-action':
-        if (!actionsForBindingMode(command.context).includes(command.action)) return;
+        if (!isContextAction(command.context, command.action)) return;
         this.#updateAction(bindingsFromPreferences(this.#preferences), command);
         return;
     }

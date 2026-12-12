@@ -2,7 +2,7 @@ import { CleanupFailure, type Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import { reportDiagnosticError, type Logger } from '../../core/logging';
 import { ACTION_LABELS } from '../../input/action-labels';
-import type { ActionId } from '../../core/actions';
+import { isContextAction, unhandledAction, type ActionId } from '../../core/actions';
 import type { BindingContext, BindingSnapshot } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
@@ -396,6 +396,8 @@ export class PluginManagerPanel {
   private execute(action: ActionId): boolean {
     const state = this.#host.state;
     if (!this.isOpenView(state.overlay) || state.inline) return false;
+    if (!isContextAction('plugins-list', action) && !isContextAction('plugins-input', action))
+      return false;
     switch (action) {
       case 'uiFocusList':
         state.overlay?.focus();
@@ -460,7 +462,7 @@ export class PluginManagerPanel {
         this.openInfo('git-log');
         break;
       default:
-        return false;
+        return unhandledAction(action);
     }
     return true;
   }

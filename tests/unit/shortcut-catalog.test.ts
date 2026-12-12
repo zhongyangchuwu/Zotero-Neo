@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_IDS } from '../../src/core/actions';
+import { ACTION_IDS, isContextAction } from '../../src/core/actions';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
@@ -9,7 +9,6 @@ import {
 } from '../../src/input/bindings';
 import { BINDING_CONTEXTS } from '../../src/core/binding-types';
 import { bindingSequenceTokens } from '../../src/input/key-sequence';
-import { actionsForBindingMode } from '../../src/input/binding-capabilities';
 import {
   shortcutCatalog,
   nativeShortcutCatalog,
@@ -17,21 +16,7 @@ import {
 } from '../../src/input/shortcut-catalog';
 import { guideEntries } from '../../src/input/key-guide';
 import { inspectShortcut } from '../../src/input/binding-editor';
-import {
-  PICKER_INPUT_ACTIONS,
-  PICKER_LIST_ACTIONS,
-} from '../../src/main/picker/action-capabilities';
-import {
-  PLUGINS_INPUT_ACTIONS,
-  PLUGINS_LIST_ACTIONS,
-} from '../../src/modules/extensions/capabilities';
-import {
-  READER_OUTLINE_ACTIONS,
-  READER_MARKS_ACTIONS,
-  READER_ANNOTATIONS_ACTIONS,
-  READER_THUMBNAILS_ACTIONS,
-  isReaderActionForMode,
-} from '../../src/reader/action-capabilities';
+import { BUILTIN_MODULES } from '../../src/modules';
 
 const EMPTY_BINDINGS = compileBindings({});
 
@@ -41,32 +26,28 @@ function token(notation: string) {
 
 describe('unified shortcut catalog consumers', () => {
   it('projects owner capabilities for every context without creating Reader surface modes', () => {
-    const owners = {
-      'reader-outline': READER_OUTLINE_ACTIONS,
-      'reader-marks': READER_MARKS_ACTIONS,
-      'reader-annotations': READER_ANNOTATIONS_ACTIONS,
-      'reader-thumbnails': READER_THUMBNAILS_ACTIONS,
-      'picker-input': PICKER_INPUT_ACTIONS,
-      'picker-list': PICKER_LIST_ACTIONS,
-      'plugins-input': PLUGINS_INPUT_ACTIONS,
-      'plugins-list': PLUGINS_LIST_ACTIONS,
-    } as const;
-    for (const [context, actions] of Object.entries(owners)) {
-      const parsed = parseBindingKey(`${context}:x`);
-      if (!parsed) throw new Error(`Missing binding context ${context}`);
-      expect(actionsForBindingMode(parsed.mode)).toEqual(actions);
-      expect(isReaderActionForMode('normal', 'uiNext')).toBe(false);
-    }
+    expect(isContextAction('reader-normal', 'uiNext')).toBe(false);
     const catalog = shortcutCatalog(DEFAULT_BINDING_SNAPSHOT, 'en');
     for (const context of BINDING_CONTEXTS) {
       const actions = catalog
         .filter((entry) => entry.context === context)
         .map((entry) => entry.action);
-      expect(new Set(actions)).toEqual(new Set(actionsForBindingMode(context)));
-      expect(actions.every((action) => ACTION_IDS.includes(action))).toBe(true);
+      expect(new Set(actions).size).toBe(actions.length);
+      expect(new Set(actions)).toEqual(
+        new Set(ACTION_IDS.filter((id) => isContextAction(context, id))),
+      );
     }
     for (const { mode, action } of DEFAULT_BINDING_SNAPSHOT.entries) {
-      expect(actionsForBindingMode(mode)).toContain(action);
+      expect(isContextAction(mode, action)).toBe(true);
+    }
+    for (const module of Object.values(BUILTIN_MODULES)) {
+      for (const { context, actions } of module.contributions) {
+        const visible = new Set(
+          catalog.filter((row) => row.context === context).map((row) => row.action),
+        );
+        for (const action of actions)
+          expect(visible.has(action), `${context}:${action}`).toBe(true);
+      }
     }
   });
 

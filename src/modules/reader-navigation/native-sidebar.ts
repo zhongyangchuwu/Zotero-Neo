@@ -16,14 +16,9 @@ import {
 import { CleanupFailure } from '../../core/cleanup';
 import { t } from '../../i18n';
 import type { BindingSnapshot, BindingContext } from '../../core/binding-types';
+import type { ModuleScope } from '../../core/module-host';
 import type { ActionId } from '../../core/actions';
 import { compositionOwnsKey } from '../../input/composition';
-import {
-  READER_OUTLINE_ACTIONS,
-  READER_MARKS_ACTIONS,
-  READER_ANNOTATIONS_ACTIONS,
-  READER_THUMBNAILS_ACTIONS,
-} from '../../reader/action-capabilities';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { keyString } from '../../input/keys';
 import { nativeTokenReservation } from '../../input/shortcut-catalog';
@@ -44,17 +39,12 @@ interface NativeSidebarWindow extends Window {
 }
 
 export interface ReaderNativeSidebarHost {
-  readonly isCurrent: () => boolean;
+  readonly scope: Pick<ModuleScope, 'claimContext' | 'isCurrent'>;
   readonly reader: ReaderRuntime;
   readonly marks: ReaderMarks | null;
   readonly captions: ReaderCaptionTargets;
   readonly onCaptionTarget: (target: ReaderCaptionTarget, pdfWindow: PdfWindow) => void;
   readonly onAnnotation: (key: string | null) => void;
-  readonly bindAction: (
-    context: BindingContext,
-    action: ActionId,
-    run: (event: KeyboardEvent | null) => boolean,
-  ) => (event: KeyboardEvent | null) => boolean;
   readonly bindings: () => BindingSnapshot;
   readonly language: () => string;
   readonly activePdfWindow: () => PdfWindow | null;
@@ -100,13 +90,8 @@ export class ReaderNativeSidebar {
   #language = '';
   #focusRequest: SidebarPane | null = null;
   readonly #local: LocalBindingRuntime;
-  readonly #invokers = new Map<
-    BindingContext,
-    Map<ActionId, (event: KeyboardEvent | null) => boolean>
-  >();
   readonly #localTimers = new Map<number, ReaderTimer>();
   #nextTimer = 0;
-  #localContext: BindingContext | null = null;
   #observedOpen: boolean | undefined;
   #observedView: 'outline' | 'annotations' | 'thumbnails' | undefined;
   readonly #focusableFallbacks = new Set<HTMLElement>();
@@ -125,29 +110,13 @@ export class ReaderNativeSidebar {
 
   constructor(host: ReaderNativeSidebarHost) {
     this.#host = host;
-    const capabilities = [
-      ['reader-outline', READER_OUTLINE_ACTIONS],
-      ['reader-marks', READER_MARKS_ACTIONS],
-      ['reader-annotations', READER_ANNOTATIONS_ACTIONS],
-      ['reader-thumbnails', READER_THUMBNAILS_ACTIONS],
-    ] as const;
-    for (const [context, actions] of capabilities) {
-      if (context === 'reader-marks' && !host.marks) continue;
-      const invokers = new Map<ActionId, (event: KeyboardEvent | null) => boolean>();
-      for (const action of actions) {
-        invokers.set(
-          action,
-          host.bindAction(context, action, (event) => this.executeLocal(context, action, event)),
-        );
-      }
-      this.#invokers.set(context, invokers);
-    }
+    host.scope.claimContext('reader-outline');
+    if (host.marks) host.scope.claimContext('reader-marks');
+    host.scope.claimContext('reader-annotations');
+    host.scope.claimContext('reader-thumbnails');
     this.#local = new LocalBindingRuntime({
       bindings: host.bindings,
-      execute: (action, event) =>
-        this.#localContext
-          ? (this.#invokers.get(this.#localContext)?.get(action)?.(event) ?? false)
-          : false,
+      execute: (action) => this.executeLocal(action),
       schedule: (callback, delay) => {
         const id = ++this.#nextTimer;
         this.#localTimers.set(
@@ -168,7 +137,7 @@ export class ReaderNativeSidebar {
   }
 
   private isCurrent(): boolean {
-    return !this.#disposed && this.#host.isCurrent();
+    return !this.#disposed && this.#host.scope.isCurrent();
   }
 
   start(): void {
@@ -258,7 +227,6 @@ export class ReaderNativeSidebar {
       this.#local.deactivate();
       return;
     }
-    this.#localContext = context;
     if (this.#local.handle(event, context, key)) this.consume(event);
   }
 
@@ -266,22 +234,19 @@ export class ReaderNativeSidebar {
     const state = readerSidebarState(this.#host.reader);
     if (!state?.sidebarOpen || readerSidebarTargetHidden(target)) return null;
     if (state.sidebarView === 'outline') {
-      if (target.closest('#zv-reader-marks')) return 'reader-marks';
+      if (target.closest('#zv-reader-marks')) return this.#host.marks ? 'reader-marks' : null;
       if (target.closest('#zv-reader-captions')) return 'reader-outline';
     }
     const pane = readerSidebarPaneForTarget(this.#host.reader, target);
     return pane ? `reader-${pane}` : null;
   }
 
-  private executeLocal(
-    registeredContext: BindingContext,
-    action: ActionId,
-    _event: KeyboardEvent | null,
-  ): boolean {
+  private executeLocal(action: ActionId): boolean {
     if (!this.isCurrent()) return false;
     const target = asElement(this.#document?.activeElement ?? null);
     const context = target && this.contextForTarget(target);
-    if (!target || context !== registeredContext || isEditableElement(target)) return false;
+    if (!target || !context || context !== this.#local.context || isEditableElement(target))
+      return false;
     if (action === 'prevHeading' || action === 'nextHeading') {
       const pdfWindow = this.#host.activePdfWindow();
       if (!pdfWindow) return false;
@@ -672,7 +637,6 @@ export class ReaderNativeSidebar {
   deactivate(): void {
     this.#focusRequest = null;
     this.#local.deactivate();
-    this.#localContext = null;
   }
 
   dispose(): void {
@@ -834,15 +798,14 @@ export class ReaderNativeSidebar {
     const open = state?.sidebarOpen ?? false;
     if (this.#observedOpen && (!open || state?.sidebarView !== this.#observedView)) {
       this.#local.deactivate();
-      this.#localContext = null;
       this.#host.onInput();
     }
     this.#observedOpen = open;
     this.#observedView = state?.sidebarView;
     const active = asElement(document.activeElement);
     if (
-      (!state?.sidebarOpen && (request || this.#localContext)) ||
-      (this.#localContext && (!active || this.contextForTarget(active) !== this.#localContext))
+      (!state?.sidebarOpen && (request || this.#local.context)) ||
+      (this.#local.context && (!active || this.contextForTarget(active) !== this.#local.context))
     ) {
       this.deactivate();
       this.#host.onInput();

@@ -1,6 +1,6 @@
 import { CleanupFailure, CleanupScope, type Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
-import type { ActionId } from './actions';
+import { ACTIONS_BY_CONTEXT, type ActionId } from './actions';
 import type { BindingContext } from './binding-types';
 import type { BuiltinModuleId } from './module-catalog';
 
@@ -8,6 +8,8 @@ import type { BuiltinModuleId } from './module-catalog';
 export interface ModuleScope {
   isCurrent(): boolean;
   add(cleanup: Cleanup): Cleanup;
+  /** A local matcher owns this entire context and checks the scope at dispatch. */
+  claimContext(context: BindingContext): void;
   /** Contributes an existing command/context pair and returns its payload-typed invocation. */
   bind<Request>(
     context: BindingContext,
@@ -72,6 +74,10 @@ class ModuleLifetime implements ModuleScope {
     }
     if (actions.has(action)) throw new Error(`Action already contributed: ${context}:${action}`);
     actions.set(action, this.id);
+  }
+
+  claimContext(context: BindingContext): void {
+    for (const action of ACTIONS_BY_CONTEXT[context]) this.#claim(context, action);
   }
 
   bind<Request>(

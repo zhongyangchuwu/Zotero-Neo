@@ -1,4 +1,4 @@
-import type { ActionId } from './actions';
+import type { ActionFor } from './actions';
 import type { BindingContext } from './binding-types';
 
 export type ModuleHostKind = 'main' | 'reader';
@@ -42,18 +42,21 @@ export interface ModuleActionContribution {
   readonly host: ModuleHostKind;
   readonly viaOpener?: true;
 }
+
+type Contribution = {
+  [C in BindingContext]: {
+    readonly context: C;
+    readonly actions: readonly ActionFor<C>[];
+  };
+}[BindingContext];
+
 export interface BuiltinModuleDescriptor {
   readonly id: BuiltinModuleId;
   readonly names: { readonly en: string; readonly 'zh-CN': string };
   readonly hosts: readonly ModuleHostKind[];
-  readonly contributions: readonly ({
-    readonly actions: readonly ActionId[];
-  } & (
-    | {
-        readonly host: ModuleHostKind;
-        readonly context: BindingContext;
-        readonly viaOpener?: never;
-      }
-    | { readonly host: 'main'; readonly context: 'reader-normal'; readonly viaOpener: true }
-  ))[];
+  readonly contributions: readonly (Contribution &
+    (
+      | { readonly host: ModuleHostKind; readonly viaOpener?: never }
+      | { readonly host: 'main'; readonly context: 'reader-normal'; readonly viaOpener: true }
+    ))[];
 }

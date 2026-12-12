@@ -19,14 +19,13 @@ import { itemRowCells, pickerTitleMatches } from './item-row';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { PickerReactCommand, PickerReactModel, PickerReactRow } from './react-model';
 import { t, type AppLanguage } from '../../i18n';
-import type { ActionId } from '../../core/actions';
+import { isContextAction, unhandledAction, type ActionId } from '../../core/actions';
 
 import { DEFAULT_BINDING_SNAPSHOT } from '../../input/bindings';
 import type { BindingContext, BindingSnapshot } from '../../core/binding-types';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { nativeTokenReservation, shortcutsForAction } from '../../input/shortcut-catalog';
 import { keyString } from '../../input/keys';
-import { PICKER_INPUT_ACTIONS, PICKER_LIST_ACTIONS } from './action-capabilities';
 type HandledKey = KeyboardEvent & { _zvPickerHandled?: boolean };
 const H = 'http://www.w3.org/1999/xhtml';
 
@@ -534,9 +533,8 @@ export class FuzzyPicker {
 
   private execute(action: ActionId, event: KeyboardEvent, session: MainWindowSession): boolean {
     const picker = session.picker;
-    const actions: readonly ActionId[] =
-      picker.focusPane === 'search' ? PICKER_INPUT_ACTIONS : PICKER_LIST_ACTIONS;
-    if (!actions.includes(action)) return false;
+    const context = picker.focusPane === 'search' ? 'picker-input' : 'picker-list';
+    if (!isContextAction(context, action)) return false;
     switch (action) {
       case 'uiNext':
         this.moveSelection(session, 1);
@@ -579,7 +577,7 @@ export class FuzzyPicker {
         break;
       }
       default:
-        return false;
+        return unhandledAction(action);
     }
     return true;
   }

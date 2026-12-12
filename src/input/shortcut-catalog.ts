@@ -1,7 +1,6 @@
 import { t } from '../i18n';
 import { ACTION_LABELS } from './action-labels';
-import type { ActionId } from '../core/actions';
-import { actionsForBindingMode } from './binding-capabilities';
+import { ACTIONS_BY_CONTEXT, type ActionId } from '../core/actions';
 import { DEFAULT_BINDING_SNAPSHOT } from './bindings';
 import {
   BINDING_CONTEXTS,
@@ -141,7 +140,7 @@ export function shortcutCatalog(
   const effective = indexShortcuts(bindings);
   const defaults = indexShortcuts(DEFAULT_BINDING_SNAPSHOT);
   return BINDING_CONTEXTS.flatMap((context) =>
-    actionsForBindingMode(context).map((action) => {
+    ACTIONS_BY_CONTEXT[context].map((action) => {
       const slot = `${context}:${action}`;
       const keys = effective[slot] ?? [];
       const defaultKeys = defaults[slot] ?? [];

@@ -352,17 +352,7 @@ function harness(
     'reader-navigation',
     (scope) =>
       new ReaderNativeSidebar({
-        bindAction: (context, action, run) => {
-          let result = false;
-          const invoke = scope.bind<KeyboardEvent | null>(context, action, (event) => {
-            result = run(event);
-          });
-          return (event) => {
-            result = false;
-            return invoke(event) && result;
-          };
-        },
-        isCurrent: () => current,
+        scope,
         reader,
         marks,
         captions: new ReaderCaptionTargets(

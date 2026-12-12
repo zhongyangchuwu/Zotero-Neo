@@ -1,4 +1,6 @@
 import {
+  ACTIONS_BY_CONTEXT,
+  EXTENSIONS_SURFACE_ACTIONS,
   COLLECTION_MAIN_ACTIONS,
   COLLECTION_MEMBERSHIP_ACTIONS,
   ITEM_FIND_ACTIONS,
@@ -25,13 +27,6 @@ import {
   type ModuleActionContribution,
   type OptionalModuleId,
 } from '../core/module-catalog';
-import {
-  READER_OUTLINE_ACTIONS,
-  READER_MARKS_ACTIONS,
-  READER_ANNOTATIONS_ACTIONS,
-  READER_THUMBNAILS_ACTIONS,
-} from '../reader/action-capabilities';
-import { EXTENSIONS_SURFACE_ACTIONS } from './extensions/capabilities';
 /** Static ownership only: importing this catalog never constructs feature modules. */
 export const BUILTIN_MODULES: {
   readonly [Id in BuiltinModuleId]: BuiltinModuleDescriptor & { readonly id: Id };
@@ -81,10 +76,18 @@ export const BUILTIN_MODULES: {
     hosts: ['reader'],
     contributions: [
       { host: 'reader', context: 'reader-normal', actions: READER_NAVIGATION_ACTIONS },
-      { host: 'reader', context: 'reader-outline', actions: READER_OUTLINE_ACTIONS },
-      { host: 'reader', context: 'reader-marks', actions: READER_MARKS_ACTIONS },
-      { host: 'reader', context: 'reader-annotations', actions: READER_ANNOTATIONS_ACTIONS },
-      { host: 'reader', context: 'reader-thumbnails', actions: READER_THUMBNAILS_ACTIONS },
+      { host: 'reader', context: 'reader-outline', actions: ACTIONS_BY_CONTEXT['reader-outline'] },
+      { host: 'reader', context: 'reader-marks', actions: ACTIONS_BY_CONTEXT['reader-marks'] },
+      {
+        host: 'reader',
+        context: 'reader-annotations',
+        actions: ACTIONS_BY_CONTEXT['reader-annotations'],
+      },
+      {
+        host: 'reader',
+        context: 'reader-thumbnails',
+        actions: ACTIONS_BY_CONTEXT['reader-thumbnails'],
+      },
     ],
   },
   'reader-selection': {

@@ -33,7 +33,7 @@ export interface ReaderNavigationModulePorts {
   readonly markViewCurrent: (window: PdfWindow) => boolean;
   readonly sidebar: Omit<
     ReaderNativeSidebarHost,
-    'isCurrent' | 'reader' | 'marks' | 'captions' | 'onCaptionTarget' | 'bindAction'
+    'scope' | 'reader' | 'marks' | 'captions' | 'onCaptionTarget'
   >;
   readonly beginCaptionJump: (window: PdfWindow) => (() => boolean) | null;
   readonly actions: ReaderNavigationActionPorts;
@@ -113,17 +113,7 @@ export function createReaderNavigationModule(
     scope.add(() => captions.dispose());
     sidebar = new ReaderNativeSidebar({
       ...ports.sidebar,
-      bindAction: (context, action, run) => {
-        let result = false;
-        const invoke = scope.bind<KeyboardEvent | null>(context, action, (event) => {
-          result = run(event);
-        });
-        return (event) => {
-          result = false;
-          return invoke(event) && result;
-        };
-      },
-      isCurrent: () => scope.isCurrent(),
+      scope,
       reader: ports.reader,
       marks,
       captions,
