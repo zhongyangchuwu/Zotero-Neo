@@ -85,6 +85,7 @@ export function settingsAction(
 export class SettingsFormPage<C> {
   readonly #scope = new CleanupScope();
   #status: string | undefined;
+  #applying = false;
 
   constructor(
     private readonly store: PreferenceStore,
@@ -95,7 +96,8 @@ export class SettingsFormPage<C> {
     observeAvailability?: (listener: () => void) => () => void,
   ) {
     const preferenceChanged = () => {
-      if (this.#scope.disposed) return;
+      // The command publishes the saved value and its final status together.
+      if (this.#scope.disposed || this.#applying) return;
       // Module save failures remain visible through unrelated availability changes.
       if (!observeAvailability) this.#status = undefined;
       changed();
@@ -133,15 +135,18 @@ export class SettingsFormPage<C> {
   }
 
   dispatch(command: SettingsFormCommand): void {
-    if (this.#scope.disposed || !command || typeof command !== 'object') return;
+    if (this.#scope.disposed || this.#applying || !command || typeof command !== 'object') return;
     for (const { fields } of this.definition.groups) {
       const field = fields.find(({ id }) => id === command.id);
       if (!field) continue;
       let result: boolean | string;
+      this.#applying = true;
       try {
         result = field.apply(this.store, command);
       } catch {
         result = this.writeError;
+      } finally {
+        this.#applying = false;
       }
       if (result === false || this.#scope.disposed) return;
       this.#status = typeof result === 'string' ? result : undefined;

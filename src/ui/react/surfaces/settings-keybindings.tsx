@@ -1,6 +1,6 @@
 import { React } from '../runtime';
-import type { KeyboardEvent } from 'react';
-import { KEY_GUIDE_NUMBER_SPECS, normalizeKeyGuideNumber } from '../../../core/preferences';
+import type { ChangeEvent, KeyboardEvent } from 'react';
+import { KEY_GUIDE_NUMBER_SPECS } from '../../../core/preferences';
 import { compositionOwnsKey } from '../../../input/composition';
 import { serializeBindingToken } from '../../../input/key-sequence';
 import { recordableKey } from '../../../input/keys';
@@ -52,17 +52,7 @@ function ShortcutRecorder({
     const plain = !ctrlKey && !altKey && !metaKey && !shiftKey;
     const node = target.current!;
 
-    if (event.target === node && node.hasAttribute(RECORD_NEXT)) {
-      const token = recordableKey(raw);
-      if (!token) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (repeat) return;
-      disarm(node);
-      dispatch({ type: 'record-key', token });
-      recordButton.current?.focus();
-      return;
-    }
+    const recording = event.target === node && node.hasAttribute(RECORD_NEXT);
 
     // Leave native activation alone except repeats: a captured Enter or Space
     // can still be held when focus returns to the record button.
@@ -72,19 +62,24 @@ function ShortcutRecorder({
       return;
     }
 
-    let command: KeybindingsPageCommand;
-    if (key === 'Escape' && plain) command = { type: 'cancel-edit' };
-    else if (event.target !== node || (key === 'Tab' && !ctrlKey && !altKey && !metaKey)) return;
-    else if (key === 'Enter' && plain) command = { type: 'save-edit' };
-    else if (key === 'Backspace' && plain) command = { type: 'pop-key' };
-    else {
+    let command: KeybindingsPageCommand | undefined;
+    if (!recording) {
+      if (key === 'Escape' && plain) command = { type: 'cancel-edit' };
+      else if (event.target !== node || (key === 'Tab' && !ctrlKey && !altKey && !metaKey)) return;
+      else if (key === 'Enter' && plain) command = { type: 'save-edit' };
+      else if (key === 'Backspace' && plain) command = { type: 'pop-key' };
+    }
+    if (!command) {
       const token = recordableKey(raw);
       if (!token) return;
       command = { type: 'record-key', token };
     }
     event.preventDefault();
     event.stopPropagation();
-    if (!repeat || command.type === 'pop-key') dispatch(command);
+    if (repeat && command.type !== 'pop-key') return;
+    if (recording) disarm(node);
+    dispatch(command);
+    if (recording) recordButton.current?.focus();
   };
 
   const overwrite = edit.exact;
@@ -189,16 +184,23 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
     model.contexts.find((item) => item.value === value)?.label ?? value;
   const groupName = (value: string) =>
     model.groups.find((item) => item.value === value)?.label ?? value;
+  const onFilterChange =
+    (update: (value: string) => void) =>
+    ({ currentTarget }: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+      if (model.edit) dispatch({ type: 'cancel-edit' });
+      update(currentTarget.value);
+    };
   const needle = query.trim().toLowerCase();
-  const matches = (values: readonly string[]) =>
-    !needle || values.some((value) => value.toLowerCase().includes(needle));
-  const records = model.catalog.filter((entry) => {
-    if (context !== 'all' && entry.context !== context) return false;
-    if (group !== 'all' && entry.group !== group) return false;
-    const bound = entry.keys.length > 0;
-    return (
-      (availability === 'all' || (availability === 'bound') === bound) &&
-      (matches([
+  const contains = (value: string) => value.toLowerCase().includes(needle);
+  const grouped = new Map<ShortcutCatalogEntry['group'], ShortcutCatalogEntry[]>();
+  let resultCount = 0;
+  for (const entry of model.catalog) {
+    if (context !== 'all' && entry.context !== context) continue;
+    if (group !== 'all' && entry.group !== group) continue;
+    if (availability !== 'all' && (availability === 'bound') !== !!entry.keys.length) continue;
+    if (
+      needle &&
+      ![
         entry.label,
         entry.action,
         entry.group,
@@ -207,22 +209,33 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
         contextName(entry.context),
         ...entry.keys,
         ...entry.defaultKeys,
-      ]) ||
-        (entry.searchAliases !== undefined && matches(entry.searchAliases)))
-    );
-  });
-  const native = model.native.filter(
-    (entry) =>
-      group === 'all' &&
-      (context === 'all' || entry.context === context) &&
-      matches([entry.key, entry.label, entry.context, contextName(entry.context)]),
-  );
+      ].some(contains) &&
+      !entry.searchAliases?.some(contains)
+    )
+      continue;
+    const entries = grouped.get(entry.group);
+    if (entries) entries.push(entry);
+    else grouped.set(entry.group, [entry]);
+    resultCount++;
+  }
+  const native =
+    group === 'all'
+      ? model.native.filter(
+          (entry) =>
+            (context === 'all' || entry.context === context) &&
+            (!needle ||
+              [entry.key, entry.label, entry.context, contextName(entry.context)].some(contains)),
+        )
+      : [];
+  resultCount += native.length;
   const renderEntry = (entry: ShortcutCatalogEntry) => {
     const { context, action } = entry;
+    const caption = contextName(context);
     const edit =
       model.edit?.context === context && model.edit.action === action ? model.edit : null;
     const notice =
       model.notice?.context === context && model.notice.action === action ? model.notice : null;
+    const recorder = edit && <ShortcutRecorder edit={edit} text={text} dispatch={dispatch} />;
     const startEdit = (trigger: HTMLElement, previous: string | null) => {
       returnFocus.current = {
         trigger,
@@ -237,11 +250,10 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
         className="kb-action"
       >
         <summary>
-          <strong>{entry.label}</strong> <code>{entry.action}</code>{' '}
-          <span>{contextName(entry.context)}</span>
+          <strong>{entry.label}</strong> <code>{entry.action}</code> <span>{caption}</span>
         </summary>
         <section className="kb-detail">
-          <h5>{contextName(entry.context)}</h5>
+          <h5>{caption}</h5>
           {!entry.keys.length && <p>{text('No shortcut is assigned in this context.')}</p>}
           <p>
             <strong>{text('Default shortcuts')}: </strong>
@@ -274,7 +286,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
               <div className="kb-row">
                 <button
                   type="button"
-                  aria-label={`${text('Record keys')}: ${entry.label} (${contextName(context)}) ${key}`}
+                  aria-label={`${text('Record keys')}: ${entry.label} (${caption}) ${key}`}
                   onClick={(event) => startEdit(event.currentTarget, key)}
                 >
                   <kbd>{key}</kbd>
@@ -286,9 +298,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
                   {text('Delete binding')}
                 </button>
               </div>
-              {edit?.previous === key && (
-                <ShortcutRecorder edit={edit} text={text} dispatch={dispatch} />
-              )}
+              {edit?.previous === key && recorder}
             </div>
           ))}
           <div className="kb-row">
@@ -305,9 +315,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
               {text('Reset this action')}
             </button>
           </div>
-          {edit?.previous === null && (
-            <ShortcutRecorder edit={edit} text={text} dispatch={dispatch} />
-          )}
+          {edit?.previous === null && recorder}
           {notice && (
             <p role="status" className="kb-error">
               {notice.text}
@@ -327,18 +335,12 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
           aria-label={text('Search shortcuts')}
           placeholder={text('Search actions, IDs, keys, and contexts')}
           value={query}
-          onChange={(event) => {
-            if (model.edit) dispatch({ type: 'cancel-edit' });
-            setQuery(event.currentTarget.value);
-          }}
+          onChange={onFilterChange(setQuery)}
         />
         <select
           aria-label={text('All contexts')}
           value={context}
-          onChange={(event) => {
-            if (model.edit) dispatch({ type: 'cancel-edit' });
-            setContext(event.currentTarget.value);
-          }}
+          onChange={onFilterChange(setContext)}
         >
           <option value="all">{text('All contexts')}</option>
           {model.contexts.map((item) => (
@@ -347,14 +349,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
             </option>
           ))}
         </select>
-        <select
-          aria-label={text('All groups')}
-          value={group}
-          onChange={(event) => {
-            if (model.edit) dispatch({ type: 'cancel-edit' });
-            setGroup(event.currentTarget.value);
-          }}
-        >
+        <select aria-label={text('All groups')} value={group} onChange={onFilterChange(setGroup)}>
           <option value="all">{text('All groups')}</option>
           {model.groups.map((item) => (
             <option key={item.value} value={item.value}>
@@ -365,10 +360,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
         <select
           aria-label={text('Show bound and unbound')}
           value={availability}
-          onChange={(event) => {
-            if (model.edit) dispatch({ type: 'cancel-edit' });
-            setAvailability(event.currentTarget.value);
-          }}
+          onChange={onFilterChange(setAvailability)}
         >
           <option value="all">{text('Show bound and unbound')}</option>
           <option value="bound">{text('Bound actions')}</option>
@@ -376,27 +368,26 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
         </select>
       </div>
       <p role="status">
-        {text('Search results')}: {records.length + native.length}
+        {text('Search results')}: {resultCount}
       </p>
       <div className="kb-scroll" tabIndex={0} role="region" aria-label={text('Search results')}>
         {model.groups.map((item) => {
-          const entries = records
-            .filter((entry) => entry.group === item.value)
-            .slice()
-            .sort(
-              (a, b) =>
-                a.label.localeCompare(b.label) ||
-                a.action.localeCompare(b.action) ||
-                contextName(a.context).localeCompare(contextName(b.context)),
-            );
-          return entries.length ? (
+          const entries = grouped.get(item.value);
+          if (!entries) return null;
+          entries.sort(
+            (a, b) =>
+              a.label.localeCompare(b.label) ||
+              a.action.localeCompare(b.action) ||
+              contextName(a.context).localeCompare(contextName(b.context)),
+          );
+          return (
             <section key={item.value}>
               <h4>{item.label}</h4>
               {entries.map(renderEntry)}
             </section>
-          ) : null;
+          );
         })}
-        {!records.length && !native.length && <p>{text('No matching actions.')}</p>}
+        {!resultCount && <p>{text('No matching actions.')}</p>}
         {!!model.unavailable.length && (
           <section className="kb-invalid">
             <h4>{text('Unavailable shortcuts')}</h4>
@@ -456,12 +447,9 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
               step={setting === 'delayMs' ? 25 : 1}
               onBlur={(event) => {
                 const input = event.currentTarget;
-                const value =
-                  input.value !== '' && Number.isFinite(input.valueAsNumber)
-                    ? normalizeKeyGuideNumber(setting, input.valueAsNumber)
-                    : null;
+                const value = input.valueAsNumber;
                 input.value = String(model.guide[setting]);
-                if (value !== null) dispatch({ type: 'guide-number', setting, value });
+                if (Number.isFinite(value)) dispatch({ type: 'guide-number', setting, value });
               }}
             />
           </label>

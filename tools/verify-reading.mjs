@@ -388,6 +388,65 @@ async function exercise(mouse, profile, data, file, exit, replay) {
         !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM itemTags')),
       'Incorrect write target or stray mutation',
     );
+    // Reopen only after the measured route and busy close. A page key target can
+    // have a different Gecko wrapper from the PDF document returned by Zotero.
+    await until(() => row('Quartz study'), 'return to library');
+    click(w, row('Quartz study'));
+    await until(() => selected(paper) && treeFocused(), 'cursor on the annotated paper');
+    await frame();
+    key('o');
+    await until(() => page() && view().document.hasFocus(), 'reopened PDF');
+    const reopened = reader();
+    check(reopened.itemID === attachment.id, 'Reopened the wrong attachment');
+    type('gg');
+    await until(() => onPage(1), 'return to first page for hint keys');
+    const hints = () => view().document.querySelector('[data-zotero-neo-hint-prompt]');
+    for (const [command, kind] of [
+      ['y', 'copy'],
+      ['f', 'link'],
+    ]) {
+      key(command);
+      await until(
+        () => hints() && view().document.querySelector(`[data-zotero-neo-${kind}-hint]`),
+        `${kind} hints`,
+      );
+      key('Escape');
+      await until(() => !hints() && view().document.hasFocus(), `Escape retires ${kind} hints`);
+    }
+    // A link to an already painted page leaves PDF.js waiting for a later render.
+    // Replay only that receipt. Let the real link service and accessibility code move focus.
+    const sidebar = reopened._iframeWindow.document;
+    const thumbnails = () => sidebar.activeElement?.matches('#thumbnailsView .thumbnails');
+    type(' rt');
+    await until(thumbnails, 'thumbnail input');
+    key('j');
+    await until(() => onPage(2), 'next thumbnail');
+    check(thumbnails(), 'First thumbnail movement lost keyboard focus');
+    const window = view();
+    const app = window.PDFViewerApplication;
+    const clone = (value) => Components.utils.waiveXrays(Components.utils.cloneInto(value, window));
+    await app.pdfLinkService.goToDestination(clone([1, { name: 'XYZ' }, 0, null, null]));
+    const receipt = clone({ pageNumber: 2, error: null });
+    receipt.source = app.pdfViewer.getPageView(1);
+    let interrupted = false;
+    const lost = () => {
+      interrupted = true;
+    };
+    sidebar.activeElement.addEventListener('blur', lost, { once: true });
+    app.eventBus.dispatch('textlayerrendered', receipt);
+    check(interrupted && thumbnails(), 'Late link render displaced thumbnail input');
+    key('k');
+    await until(() => onPage(1) && thumbnails(), 'previous thumbnail after link replay');
+    key('Escape');
+    await until(
+      () => !reopened._internalReader._state.sidebarOpen && window.document.hasFocus(),
+      'sidebar dismissal',
+    );
+    timings.thumbnails = '1 → 2 → late render → 1';
+    tabs.close(reopened.tabID);
+    await until(() => !z.Reader.getByTabID(reopened.tabID), 'reopened tab closed');
+    check((await saved()).length === 1, 'Hint dismissal changed the annotation count');
+    timings.hints = 'copy + link dismissed';
     if (typeof tabs.addLibraryTab === 'function') await checkLibraryViews();
     await checkCollectionPicker(other);
     return {

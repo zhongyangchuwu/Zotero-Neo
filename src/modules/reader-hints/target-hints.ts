@@ -1,7 +1,7 @@
 import { CleanupFailure } from '../../core/cleanup';
 import { reportDiagnosticError, type Logger } from '../../core/logging';
 import { compositionOwnsKey } from '../../input/composition';
-import { isDeadObject } from '../../platform/cross-compartment';
+import { acceptsDocumentKey, isDeadObject } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import { hintLabels } from '../../reader/hint-labels';
 import type { PdfWindow, ReaderViewRuntime } from '../../reader/types';
@@ -40,20 +40,21 @@ export interface HintSource {
   readonly view: ReaderViewRuntime;
 }
 
+interface HintLabels<Value> {
+  readonly badges: HintBadge<Value>[];
+  readonly prompt: HTMLElement | undefined;
+  buffer: string;
+}
+
 interface HintEntry<Value> {
-  readonly window: PdfWindow;
-  source?: HintSource;
+  source: Pick<HintSource, 'window'> & Partial<HintSource>;
   overlay?: {
     readonly root: HTMLElement;
     readonly refresh: () => void;
+    labels?: HintLabels<Value>;
     untheme?: () => void;
     frame?: { id?: number };
     timer?: ReaderTimer;
-  };
-  labels?: {
-    readonly badges: HintBadge<Value>[];
-    readonly prompt: HTMLElement | undefined;
-    buffer: string;
   };
 }
 interface HintBox {
@@ -75,25 +76,22 @@ const GAP = 3;
 /** One owner for label interactions and destination cues, each leased to an exact PDF document. */
 export class ReaderTargetHints<Value> {
   readonly #host: TargetHintsHost<Value>;
-  readonly #entries: Record<Layer, HintEntry<Value> | undefined> = {
-    copy: undefined,
-    follow: undefined,
-    cue: undefined,
-  };
+  readonly #entries: Partial<Record<Layer, HintEntry<Value>>> = {};
 
   constructor(host: TargetHintsHost<Value>) {
     this.#host = host;
   }
 
   hasHints(kind: HintKind): boolean {
-    return this.#host.isCurrent() && !!this.#entries[kind]?.labels;
+    return this.#host.isCurrent() && !!this.#entries[kind]?.overlay?.labels;
   }
 
   ownsView(window: PdfWindow): boolean {
     const { copy, follow } = this.#entries;
     return (
       this.#host.isCurrent() &&
-      ((copy?.window === window && !!copy.labels) || (follow?.window === window && !!follow.labels))
+      ((copy?.source.window === window && !!copy.overlay?.labels) ||
+        (follow?.source.window === window && !!follow.overlay?.labels))
     );
   }
 
@@ -103,19 +101,8 @@ export class ReaderTargetHints<Value> {
     discover: (view: ReaderViewRuntime) => readonly ReaderHintTarget<Value>[],
   ): void {
     if (!this.#host.isCurrent()) return;
-    const previous = this.#entries[kind];
-    const entry: HintEntry<Value> = { window };
-    this.#entries[kind] = entry;
-    try {
-      if (previous) this.#detach(previous);
-    } catch (error) {
-      this.#retire(kind, entry);
-      throw error;
-    }
-    if (this.#entries[kind] !== entry || !this.#host.isCurrent()) {
-      this.#retire(kind, entry);
-      return;
-    }
+    const entry = this.#replace(kind, { window });
+    if (!entry) return;
     try {
       if (isDeadObject(window) || window.closed) {
         this.#retire(kind, entry);
@@ -124,7 +111,8 @@ export class ReaderTargetHints<Value> {
       const document = window.document;
       const view = this.#host.viewForWindow(window);
       if (!view) throw new Error('active PDF view not found');
-      entry.source = { window, document, view };
+      const source = { window, document, view };
+      entry.source = source;
       if (!this.#current(kind, entry)) return;
       const targets = discover(view);
       if (!this.#current(kind, entry)) return;
@@ -156,29 +144,26 @@ export class ReaderTargetHints<Value> {
         root.appendChild(prompt);
       }
       const group = { badges, prompt, buffer: '' };
-      const refresh = () => this.#layout(kind, entry, group);
-      if (!this.#mount(kind, entry, root, refresh)) return;
-      this.#layout(kind, entry, group, true);
-      if (this.#current(kind, entry)) entry.labels = group;
+      const refresh = () => this.#layout(kind, entry, source, group);
+      const overlay = this.#mount(kind, entry, root, refresh);
+      if (!overlay) return;
+      this.#layout(kind, entry, source, group, true);
+      if (this.#current(kind, entry) && entry.overlay === overlay) overlay.labels = group;
     } catch (error) {
       this.#recover(kind, entry, error, 'discovery');
     }
   }
 
   handleKey(event: KeyboardEvent, window: PdfWindow): boolean {
-    const kind = this.#entries.follow?.labels ? 'follow' : 'copy';
+    const kind = this.#entries.follow?.overlay?.labels ? 'follow' : 'copy';
     const entry = this.#entries[kind];
-    const labels = entry?.labels;
+    const labels = entry?.overlay?.labels;
     if (!entry || !labels) return false;
-    if (entry.window !== window || !this.#current(kind, entry)) {
+    if (entry.source.window !== window || !this.#current(kind, entry)) {
       this.#retire(kind, entry);
       return false;
     }
-    const target = event.target as Node | null;
-    if (target && isDeadObject(target)) return false;
-    const from = target?.nodeType === 9 ? target : target?.ownerDocument;
-    // Do not let an event queued on the previous document cancel or select the new labels.
-    if (from && from !== entry.source?.document) return false;
+    if (!acceptsDocumentKey(event, entry.source.document)) return false;
     if (isEditableElement(asElement(event.target))) {
       this.#retire(kind, entry);
       return false;
@@ -186,14 +171,9 @@ export class ReaderTargetHints<Value> {
     if (compositionOwnsKey(event, false)) return true;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!this.#current(kind, entry)) return true;
+    if (!this.#current(kind, entry) || entry.overlay?.labels !== labels) return true;
     if (event.key === 'Escape') {
-      try {
-        this.#detach(entry);
-        if (this.#current(kind, entry)) window.focus();
-      } finally {
-        this.#retire(kind, entry);
-      }
+      this.#dismiss(kind, entry);
       return true;
     }
     if (event.key === 'Backspace') {
@@ -210,7 +190,7 @@ export class ReaderTargetHints<Value> {
     )
       return true;
     this.#refresh(kind, entry);
-    if (this.#entries[kind] !== entry) return true;
+    if (entry.overlay?.labels !== labels) return true;
     const next = labels.buffer + event.key.toUpperCase();
     let match: HintBadge<Value> | undefined;
     for (const badge of labels.badges) {
@@ -223,21 +203,26 @@ export class ReaderTargetHints<Value> {
       match = badge;
     }
     if (match) {
-      let dispatched = false;
-      try {
-        this.#detach(entry);
-        if (this.#current(kind, entry)) {
-          this.#host.choose(match.target.value, entry.source!, () => this.#live(kind, entry));
-          dispatched = true;
-        }
-      } finally {
-        if (kind === 'copy' || !dispatched) this.#retire(kind, entry);
-      }
+      this.#dismiss(kind, entry, match);
     } else if (labels.buffer) {
       labels.buffer = '';
       this.#refresh(kind, entry);
     }
     return true;
+  }
+
+  #dismiss(kind: HintKind, entry: HintEntry<Value>, match?: HintBadge<Value>): void {
+    let navigating = false;
+    try {
+      this.#detach(entry);
+      if (!this.#current(kind, entry)) return;
+      if (match) {
+        this.#host.choose(match.target.value, entry.source, () => this.#live(kind, entry));
+        navigating = kind === 'follow';
+      } else entry.source.window.focus();
+    } finally {
+      if (!navigating) this.#retire(kind, entry);
+    }
   }
 
   onViewportChange(window: PdfWindow): void {
@@ -253,7 +238,7 @@ export class ReaderTargetHints<Value> {
     if (!copy && !follow && !cue) return;
     const failure = new CleanupFailure();
     const retire = (layer: Layer, entry?: HintEntry<Value>) => {
-      if (entry && (!window || window === entry.window))
+      if (entry && (!window || window === entry.source.window))
         failure.run(() => this.#retire(layer, entry));
     };
     if (scope !== 'follow') retire('copy', copy);
@@ -269,8 +254,8 @@ export class ReaderTargetHints<Value> {
   showCue(source: HintSource, position: ReaderLinkPosition, admitted: () => boolean): void {
     if (!admitted()) return;
     const { document, window, view } = source;
-    const entry: HintEntry<Value> = { window, source };
-    this.#entries.cue = entry;
+    const entry = this.#replace('cue', source, admitted);
+    if (!entry) return;
     try {
       const cue = document.createElement('div');
       cue.dataset.zoteroNeoDestinationCue = '1';
@@ -283,8 +268,8 @@ export class ReaderTargetHints<Value> {
         const size = viewport(source);
         if (this.#current('cue', entry)) positionCue(cue, rect, size);
       };
-      if (!this.#mount('cue', entry, cue, refresh, admitted)) return;
-      const overlay = entry.overlay!;
+      const overlay = this.#mount('cue', entry, cue, refresh, admitted);
+      if (!overlay) return;
       const timer = setTimeout(() => this.#retire('cue', entry), 2000);
       if (entry.overlay !== overlay) {
         clearTimeout(timer);
@@ -297,22 +282,46 @@ export class ReaderTargetHints<Value> {
     }
   }
 
+  /** Reserve the successor before old host cleanup can reenter the same layer. */
+  #replace(
+    layer: Layer,
+    source: HintEntry<Value>['source'],
+    admitted?: () => boolean,
+  ): HintEntry<Value> | undefined {
+    const previous = this.#entries[layer];
+    const entry: HintEntry<Value> = { source };
+    this.#entries[layer] = entry;
+    try {
+      if (previous) this.#detach(previous);
+      if (
+        this.#entries[layer] === entry &&
+        (admitted ? admitted() : this.#host.isCurrent()) &&
+        this.#entries[layer] === entry
+      )
+        return entry;
+    } catch (error) {
+      this.#retire(layer, entry);
+      throw error;
+    }
+    this.#retire(layer, entry);
+  }
+
   #mount(
     layer: Layer,
     entry: HintEntry<Value>,
     root: HTMLElement,
     refresh: () => void,
     admitted?: () => boolean,
-  ): boolean {
+  ): HintEntry<Value>['overlay'] {
     const current = () => {
       if (admitted && !admitted()) this.#retire(layer, entry);
       return this.#current(layer, entry);
     };
-    if (!current()) return false;
-    const body = entry.source!.document.body;
+    if (!current()) return;
+    const body = entry.source.document?.body;
     if (!body) throw new Error('PDF hint root unavailable');
     root.className = 'neo-appearance neo-hints';
-    if (!current()) return false;
+    if (!current()) return;
     const overlay: NonNullable<HintEntry<Value>['overlay']> = { root, refresh };
     entry.overlay = overlay;
     try {
@@ -321,18 +330,18 @@ export class ReaderTargetHints<Value> {
       // The native append may complete only after synchronous retirement has already removed it.
       if (entry.overlay !== overlay && !isDeadObject(root)) root.remove();
     }
-    if (!current()) return false;
+    if (!current() || entry.overlay !== overlay) return;
     const untheme = this.#host.themeRoot(root);
     if (entry.overlay === overlay) overlay.untheme = untheme;
     else untheme();
-    return current();
+    if (current() && entry.overlay === overlay) return overlay;
   }
 
   #live(layer: Layer, entry: HintEntry<Value>): boolean {
-    const source = entry.source;
-    if (this.#entries[layer] !== entry || !source || !this.#host.isCurrent()) return false;
-    const { window, document, view } = source;
+    if (this.#entries[layer] !== entry || !this.#host.isCurrent()) return false;
+    const { window, document, view } = entry.source;
     return (
+      view !== undefined &&
       !isDeadObject(window) &&
       !window.closed &&
       !isDeadObject(view) &&
@@ -345,7 +354,10 @@ export class ReaderTargetHints<Value> {
     );
   }
 
-  #current(layer: Layer, entry: HintEntry<Value>): boolean {
+  #current(
+    layer: Layer,
+    entry: HintEntry<Value>,
+  ): entry is HintEntry<Value> & { source: HintSource } {
     if (this.#live(layer, entry)) return true;
     this.#retire(layer, entry);
     return false;
@@ -353,21 +365,20 @@ export class ReaderTargetHints<Value> {
 
   #retire(layer: Layer, entry: HintEntry<Value> | undefined): void {
     if (!entry || this.#entries[layer] !== entry) return;
-    this.#entries[layer] = undefined;
+    delete this.#entries[layer];
     this.#detach(entry);
   }
 
   #detach(entry: HintEntry<Value>): void {
-    const { overlay, window } = entry;
-    delete entry.labels;
+    const { overlay, source } = entry;
     delete entry.overlay;
     if (!overlay) return;
     const { root, timer, frame, untheme } = overlay;
     const frameID = frame?.id;
     const failure = new CleanupFailure();
     if (timer !== undefined) failure.run(() => clearTimeout(timer));
-    if (frameID !== undefined && !isDeadObject(window))
-      failure.run(() => window.cancelAnimationFrame(frameID));
+    if (frameID !== undefined && !isDeadObject(source.window))
+      failure.run(() => source.window.cancelAnimationFrame(frameID));
     if (untheme) failure.run(untheme);
     if (!isDeadObject(root)) failure.run(() => root.remove());
     failure.rethrow();
@@ -379,8 +390,10 @@ export class ReaderTargetHints<Value> {
     if (
       !entry ||
       !overlay ||
-      entry.window !== window ||
+      entry.source.window !== window ||
+      overlay.frame ||
       !this.#current(layer, entry) ||
+      entry.overlay !== overlay ||
       overlay.frame
     )
       return;
@@ -405,7 +418,7 @@ export class ReaderTargetHints<Value> {
       const overlay = entry.overlay;
       if (!overlay) return;
       if (isDeadObject(overlay.root)) this.#retire(layer, entry);
-      else if (this.#current(layer, entry)) overlay.refresh();
+      else if (this.#current(layer, entry) && entry.overlay === overlay) overlay.refresh();
     } catch (error) {
       this.#recover(layer, entry, error, 'refresh');
     }
@@ -445,10 +458,11 @@ export class ReaderTargetHints<Value> {
   #layout(
     kind: HintKind,
     entry: HintEntry<Value>,
-    { badges, prompt, buffer }: NonNullable<HintEntry<Value>['labels']>,
+    source: HintSource,
+    { badges, prompt, buffer }: HintLabels<Value>,
     initial = false,
   ): void {
-    const [width, height] = viewport(entry.source!);
+    const [width, height] = viewport(source);
     if (!this.#current(kind, entry)) return;
     const groups = new Map<
       string | HintBadge<Value>,
@@ -459,16 +473,21 @@ export class ReaderTargetHints<Value> {
       : new Map<ReaderHintTarget<Value>['currentRect'], HintRect | null>();
     for (const badge of badges) {
       const { currentRect, group } = badge.target;
-      if (resolved && !resolved.has(currentRect)) {
-        const rect = currentRect();
+      let rect = resolved ? resolved.get(currentRect) : badge.target.rect;
+      if (rect === undefined) {
+        rect = currentRect();
         if (!this.#current(kind, entry)) return;
-        resolved.set(currentRect, rect);
+        resolved?.set(currentRect, rect);
       }
-      const rect = resolved ? resolved.get(currentRect) : badge.target.rect;
       const visible =
-        !!rect && rect[2]! > 0 && rect[3]! > 0 && rect[0]! < width && rect[1]! < height;
-      badge.element.hidden = !visible || !badge.label.startsWith(buffer);
-      if (!rect || badge.element.hidden) continue;
+        !!rect &&
+        rect[2]! > 0 &&
+        rect[3]! > 0 &&
+        rect[0]! < width &&
+        rect[1]! < height &&
+        badge.label.startsWith(buffer);
+      badge.element.hidden = !visible;
+      if (!rect || !visible) continue;
       const key = group ?? badge;
       const row = groups.get(key);
       if (row) row.badges.push(badge);
@@ -476,10 +495,12 @@ export class ReaderTargetHints<Value> {
     }
     const placed: HintBox[] = prompt ? [prompt.getBoundingClientRect()] : [];
     for (const { rect, badges } of groups.values()) {
-      const sizes = badges.map(({ element }) => element.getBoundingClientRect());
-      let rowWidth = GAP * (sizes.length - 1);
+      const widths: number[] = [];
+      let rowWidth = GAP * (badges.length - 1);
       let rowHeight = 0;
-      for (const size of sizes) {
+      for (const { element } of badges) {
+        const size = element.getBoundingClientRect();
+        widths.push(size.width);
         rowWidth += size.width;
         rowHeight = Math.max(rowHeight, size.height);
       }
@@ -498,7 +519,7 @@ export class ReaderTargetHints<Value> {
       for (const [index, { element }] of badges.entries()) {
         element.style.left = `${x}px`;
         element.style.top = `${box.top}px`;
-        x += sizes[index]!.width + GAP;
+        x += widths[index]! + GAP;
       }
       placed.push(box);
     }

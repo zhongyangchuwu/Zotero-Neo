@@ -255,7 +255,7 @@ export class SettingsCenter {
         this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)),
       );
       this.#render(workspace);
-      const model = this.#model(workspace);
+      const model = this.#publish(workspace);
       if (!model) return;
       const zh = model.language === 'zh-CN';
       const view = mountNativeReactView<SettingsReactModel, SettingsReactCommand>({
@@ -374,16 +374,17 @@ export class SettingsCenter {
       slot.controller = controller;
       workspace.panel.setAttribute('aria-label', settingsText(language, 'Zotero Neo Settings'));
     }
-    this.#publish(workspace);
+    if (workspace.view) this.#publish(workspace);
   }
 
-  #model(workspace: Workspace): SettingsReactModel | undefined {
+  #publish(workspace: Workspace): SettingsReactModel | undefined {
     if (!this.#isCurrent(workspace)) return;
     const page = workspace.page;
     if (!page?.controller) return;
     const { language } = page;
-    return {
-      generation: ++workspace.generation,
+    const generation = ++workspace.generation;
+    const model: SettingsReactModel = {
+      generation,
       language,
       title: settingsText(language, 'Zotero Neo Settings'),
       closeLabel: settingsText(language, 'Close Neo Settings'),
@@ -399,14 +400,9 @@ export class SettingsCenter {
       sections: this.#sections.map((id) => ({ id, label: settingsText(language, id) })),
       page: page.controller.present(),
     };
-  }
-
-  #publish(workspace: Workspace): void {
-    const view = workspace.view;
-    if (!view) return;
-    const model = this.#model(workspace);
-    if (model?.generation === workspace.generation && this.#workspace === workspace)
-      view.update(model);
+    if (generation !== workspace.generation || !this.#isCurrent(workspace)) return;
+    workspace.view?.update(model);
+    return model;
   }
 
   async #transferSettings(

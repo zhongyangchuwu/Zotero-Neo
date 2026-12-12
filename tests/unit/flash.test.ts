@@ -756,6 +756,26 @@ describe('Reader Flash lifecycle', () => {
     expect(created.bodyChildren).toHaveLength(0);
   });
 
+  it('rejects a queued Enter from the old document but accepts another wrapper of the current one', () => {
+    const created = createFlashWindow([{ value: 'target', left: 20, top: 20 }]);
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'target');
+    const wrapper = {};
+    Reflect.set(Components.utils, 'waiveXrays', (value: object) =>
+      value === wrapper ? created.pdfWindow.document : value,
+    );
+    const enter = (ownerDocument: object) =>
+      flashKey('Enter', { ownerDocument } as unknown as Node);
+    const late = enter({});
+    expect(flash.handleKey(late, created.pdfWindow)).toBe(false);
+    expect(late.preventDefault).not.toHaveBeenCalled();
+    expect(activations).toEqual([]);
+    expect(flash.handleKey(enter(wrapper), created.pdfWindow)).toBe(true);
+    expect(activations).toHaveLength(1);
+    expect(activations[0]?.target.start.textNode).toBe(created.spans[0]?.node);
+  });
+
   it('cancels and yields an event that arrives from another split view', () => {
     const primary = createFlashWindow([{ value: 'primary', left: 20, top: 20 }]);
     const secondary = createFlashWindow([{ value: 'secondary', left: 20, top: 20 }]);
@@ -969,6 +989,23 @@ describe('Reader Flash lifecycle', () => {
     setFlashQuery(created.bodyChildren, 'missing');
     expect(flashHints(created.bodyChildren)).toHaveLength(1);
     expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Enter to select the match');
+    flash.handleKey(flashKey('Enter'), created.pdfWindow);
+    expect(activations[0]?.target.start.offset).toBe(6);
+  });
+
+  it('does not confirm a newer query when Enter consumption reenters input', () => {
+    const created = createFlashWindow([{ value: 'first target', left: 20, top: 20 }]);
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'first');
+    const enter = flashKey('Enter');
+    vi.mocked(enter.preventDefault).mockImplementation(() => {
+      setFlashQuery(created.bodyChildren, 'target');
+    });
+
+    flash.handleKey(enter, created.pdfWindow);
+    expect(activations).toEqual([]);
+    expect(flashHints(created.bodyChildren)).toHaveLength(1);
     flash.handleKey(flashKey('Enter'), created.pdfWindow);
     expect(activations[0]?.target.start.offset).toBe(6);
   });

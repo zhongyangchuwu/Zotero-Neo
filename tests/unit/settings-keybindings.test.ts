@@ -274,6 +274,29 @@ describe('Settings keybindings controller', () => {
     page.dispose();
   });
 
+  it('retires the edited row when a preference observer replaces it during save', () => {
+    const { page, preferences } = setup();
+    preferences.set('bindings.schemaVersion', BINDING_SCHEMA_VERSION);
+    page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
+    recordKey(page, 'F8');
+    const replacement = encodeBindingOverrides(
+      compileBindings({ ...DEFAULT_BINDINGS, 'reader-normal:j': 'firstPage' }),
+    );
+    const stop = preferences.observe(BINDINGS_PREFERENCE_KEY, () => {
+      stop();
+      preferences.set(BINDINGS_PREFERENCE_KEY, replacement);
+    });
+
+    page.dispatch({ type: 'save-edit' });
+    expect(page.model().edit).toBeNull();
+    expect(preferences.get(BINDINGS_PREFERENCE_KEY, '')).toBe(replacement);
+
+    preferences.clear(BINDINGS_PREFERENCE_KEY);
+    page.dispatch({ type: 'save-edit' });
+    expect(bindingsFromPreferences(preferences).bindings).toEqual(DEFAULT_BINDINGS);
+    page.dispose();
+  });
+
   it('resets and unbinds immediately without taking defaults owned by another action', () => {
     const { page, preferences } = setup({ ...DEFAULT_BINDINGS, 'reader-normal:j': 'scrollUp' });
     page.dispatch({ type: 'reset-action', ...SCROLL });

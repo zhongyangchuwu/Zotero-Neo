@@ -8,7 +8,11 @@ import {
 import { t, type AppLanguage, type TranslationKey } from '../../i18n';
 import { readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
 import { compositionOwnsKey, isCommittedInput } from '../../input/composition';
-import { isDeadObject, nativeObjectIdentity } from '../../platform/cross-compartment';
+import {
+  acceptsDocumentKey,
+  isDeadObject,
+  nativeObjectIdentity,
+} from '../../platform/cross-compartment';
 import { HINT_ALPHABET } from '../../reader/hint-labels';
 import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';
@@ -55,9 +59,11 @@ interface FlashMatch {
 export type FlashSelectionTarget = SourceTextRange;
 type FlashRect = ReaderTextSpan['rect'];
 
-interface FlashCandidate extends FlashMatch {
+interface FlashCandidate {
+  readonly match: FlashMatch;
   readonly rect: FlashRect;
   readonly distance: number;
+  label: string;
 }
 
 interface FlashTarget extends FlashSelectionTarget {
@@ -271,12 +277,10 @@ export class ReaderFlash {
     const captured = this.#host.captureView(pdfWindow);
     const current = (): boolean =>
       this.#liveWindow(pdfWindow) && captured() && pdfWindow.document === document;
-    const opening = (): boolean =>
-      this.#generation === generation && current() && this.#generation === generation;
     try {
-      if (!opening()) return;
+      if (!this.#at(generation, current)) return;
       const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow));
-      if (!opening()) return;
+      if (!this.#at(generation, current)) return;
       if (!index.text) {
         this.#host.showStatus(t('reader.flash.noText', this.#host.language()), 1200);
         return;
@@ -300,7 +304,7 @@ export class ReaderFlash {
       input.style.cssText = PDF_FLASH_INPUT_STYLE;
       root.appendChild(input);
       root.appendChild(prompt);
-      if (!opening()) return;
+      if (!this.#at(generation, current)) return;
       const flash: FlashInvocation = {
         window: pdfWindow,
         document,
@@ -334,47 +338,50 @@ export class ReaderFlash {
       if (this.#active === flash) this.cancel();
       return false;
     }
+    if (!acceptsDocumentKey(event, flash.document)) return false;
     if (compositionOwnsKey(event, flash.composing)) {
       event.stopPropagation();
       return true;
     }
 
-    const consume = (): void => {
+    const { key } = event;
+    const { labelBuffer, targets } = flash;
+    const escape = key === 'Escape';
+    const enter = key === 'Enter' || key === 'Return';
+    let prefix: string | undefined;
+    if (labelBuffer) {
+      if (key === 'Backspace') prefix = labelBuffer.slice(0, -1);
+      else if (/^[a-z]$/i.test(key)) prefix = labelBuffer + key.toUpperCase();
+    } else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const letter = key.toUpperCase();
+      if (/^[A-Z]$/.test(letter)) prefix = letter;
+    }
+    let match: FlashTarget | undefined;
+    if (prefix)
+      for (const target of targets) {
+        if (!target.label.startsWith(prefix)) continue;
+        match = target;
+        break;
+      }
+    if (escape || enter || labelBuffer || match) {
       event.preventDefault();
       event.stopImmediatePropagation();
-    };
-    const key = event.key;
-    if (key === 'Escape') {
-      consume();
-      this.cancel();
-      if (this.#after(flash)) {
-        pdfWindow.focus();
-        if (this.#after(flash)) this.#restoreSelection(flash);
-      }
+      if (this.#active !== flash || flash.targets !== targets) return true;
+      if (escape) {
+        this.cancel();
+        if (this.#after(flash)) {
+          pdfWindow.focus();
+          if (this.#after(flash)) this.#restoreSelection(flash);
+        }
+      } else if (prefix !== undefined) {
+        flash.labelBuffer = match ? prefix : '';
+        for (const target of targets)
+          target.element.hidden = !target.label.startsWith(flash.labelBuffer);
+        if (flash.targets !== targets) return true;
+        this.#refreshPrompt(flash);
+        if (match && match.label === prefix) this.#activate(flash, match);
+      } else if (!labelBuffer && targets[0]) this.#activate(flash, targets[0]);
       return true;
-    }
-    if (flash.labelBuffer) {
-      consume();
-      if (key === 'Backspace') this.#updateLabel(flash, flash.labelBuffer.slice(0, -1));
-      else if (/^[a-z]$/i.test(key))
-        this.#updateLabel(flash, flash.labelBuffer + key.toUpperCase());
-      return true;
-    }
-    if (key === 'Enter' || key === 'Return') {
-      consume();
-      if (flash.targets[0]) this.#activate(flash, flash.targets[0]);
-      return true;
-    }
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && key.length === 1) {
-      const prefix = key.toUpperCase();
-      if (
-        /^[A-Z]$/.test(prefix) &&
-        flash.targets.some((target) => target.label.startsWith(prefix))
-      ) {
-        consume();
-        this.#updateLabel(flash, prefix);
-        return true;
-      }
     }
     // Keep Zotero shortcuts from seeing query edits while retaining the input's default action.
     event.stopPropagation();
@@ -402,7 +409,7 @@ export class ReaderFlash {
     if (!flash) return;
     const { input, root, listen, targets, untheme } = flash;
     const failure = new CleanupFailure();
-    failure.run(() => this.#clearTargets(targets));
+    this.#clearTargets(targets, failure);
     for (const type of INPUT_EVENTS)
       failure.run(() => {
         if (!isDeadObject(input)) input.removeEventListener(type, listen);
@@ -418,11 +425,15 @@ export class ReaderFlash {
   }
 
   #isCurrent(flash: FlashInvocation): boolean {
-    return this.#active === flash && flash.current() && this.#active === flash;
+    return this.#at(flash.generation, flash.current);
   }
 
   #after({ generation, current }: FlashInvocation): boolean {
-    return this.#generation === generation + 1 && current() && this.#generation === generation + 1;
+    return this.#at(generation + 1, current);
+  }
+
+  #at(generation: number, current: () => boolean): boolean {
+    return this.#generation === generation && current() && this.#generation === generation;
   }
 
   #fail(
@@ -436,11 +447,9 @@ export class ReaderFlash {
     if (generation !== this.#generation) return;
     const failure = new CleanupFailure();
     failure.run(() => this.cancel());
-    const after = (): boolean =>
-      this.#generation === generation + 1 && current() && this.#generation === generation + 1;
-    if (wasCurrent && after()) {
+    if (wasCurrent && this.#at(generation + 1, current)) {
       this.#host.debug(`reader Flash ${stage} failed: ${String(error)}`);
-      if (after())
+      if (this.#at(generation + 1, current))
         this.#host.showStatus(t('reader.flash.unavailable', this.#host.language()), 1500);
     }
     failure.rethrow();
@@ -497,29 +506,19 @@ export class ReaderFlash {
     else if (isCommittedInput(event, flash.composing)) this.#refreshTargets(flash);
   }
 
-  #updateLabel(flash: FlashInvocation, prefix: string): void {
-    const exact = flash.targets.find((target) => target.label === prefix);
-    flash.labelBuffer =
-      exact || flash.targets.some((target) => target.label.startsWith(prefix)) ? prefix : '';
-    for (const target of flash.targets)
-      target.element.hidden = !target.label.startsWith(flash.labelBuffer);
-    this.#refreshPrompt(flash);
-    if (exact) this.#activate(flash, exact);
-  }
-
   #refreshTargets(flash: FlashInvocation): void {
     const previous = flash.targets;
     const targets: FlashTarget[] = [];
     flash.targets = targets;
     flash.labelBuffer = '';
     const current = (): boolean => this.#isCurrent(flash) && flash.targets === targets;
+    const failure = new CleanupFailure();
+    this.#clearTargets(previous, failure);
     try {
-      this.#clearTargets(previous);
-    } catch (error) {
-      const failure = new CleanupFailure();
-      failure.record(error);
-      if (this.#active === flash && flash.targets === targets) failure.run(() => this.cancel());
       failure.rethrow();
+    } catch (error) {
+      if (this.#active === flash && flash.targets === targets) failure.run(() => this.cancel());
+      throw error;
     }
     try {
       if (current()) {
@@ -542,22 +541,22 @@ export class ReaderFlash {
     const { matches, excluded } = analysis;
     if (!matches.length) return 'reader.flash.noMatch';
     if (matches.length > FLASH_TARGET_LIMIT) return 'reader.flash.narrow';
-    const firstAlphabet = [...HINT_ALPHABET].filter((letter) => !excluded.has(letter)).join('');
+    let firstAlphabet = '';
+    for (const letter of HINT_ALPHABET) if (!excluded.has(letter)) firstAlphabet += letter;
     if (!firstAlphabet) return 'reader.flash.narrow';
-    const candidates = this.#visibleCandidates(flash.window, matches);
+    const candidates = this.#visibleCandidates(flash, matches);
     if (!candidates.length) return 'reader.flash.noVisibleMatch';
     if (!current()) return;
-    const labels = this.#assignLabels(flash.labels, candidates, firstAlphabet);
-    for (const [index, candidate] of candidates.entries()) {
+    this.#assignLabels(flash.labels, candidates, firstAlphabet);
+    for (const { match, rect, label } of candidates) {
       if (!current()) break;
-      const label = labels[index]!;
       const element = flash.document.createElement('span');
       element.dataset.zoteroNeoFlashHint = '1';
       element.textContent = label;
       element.style.cssText = PDF_FLASH_HINT_STYLE;
-      element.style.left = `${candidate.rect.left}px`;
-      element.style.top = `${candidate.rect.top}px`;
-      targets.push({ start: candidate.pointer, end: candidate.end, label, element });
+      element.style.left = `${rect.left}px`;
+      element.style.top = `${rect.top}px`;
+      targets.push({ start: match.pointer, end: match.end, label, element });
       if (!this.#append(flash.root, element, current)) break;
     }
   }
@@ -566,7 +565,7 @@ export class ReaderFlash {
     cache: Map<Pointer, string>,
     candidates: readonly FlashCandidate[],
     firstAlphabet: string,
-  ): string[] {
+  ): void {
     let width = 1;
     let capacity = 1;
     while (firstAlphabet.length * capacity < candidates.length) {
@@ -574,23 +573,21 @@ export class ReaderFlash {
       capacity *= HINT_ALPHABET.length;
     }
     const used = new Set<string>();
-    const assigned = candidates.map(({ pointer }) => {
-      const label = cache.get(pointer);
+    for (const candidate of candidates) {
+      const label = cache.get(candidate.match.pointer);
       if (!label || label.length !== width || !firstAlphabet.includes(label[0]!) || used.has(label))
-        return undefined;
+        continue;
       used.add(label);
-      return label;
-    });
+      candidate.label = label;
+    }
     let next = 0;
-    return assigned.map((cached, index) => {
-      if (cached) return cached;
-      let label: string;
+    for (const candidate of candidates) {
+      if (candidate.label) continue;
       do {
-        label = flashLabelAt(next++, firstAlphabet, capacity);
-      } while (used.has(label));
-      cache.set(candidates[index]!.pointer, label);
-      return label;
-    });
+        candidate.label = flashLabelAt(next++, firstAlphabet, capacity);
+      } while (used.has(candidate.label));
+      cache.set(candidate.match.pointer, candidate.label);
+    }
   }
 
   #activate(flash: FlashInvocation, target: FlashTarget): void {
@@ -627,10 +624,8 @@ export class ReaderFlash {
     flash.prompt.textContent = `${title} · ${instructions} · ${t('reader.flash.cancel', language)}`;
   }
 
-  #clearTargets(targets: readonly FlashTarget[]): void {
-    const failure = new CleanupFailure();
+  #clearTargets(targets: readonly FlashTarget[], failure: CleanupFailure): void {
     for (const { element } of targets) failure.run(() => this.#remove(element));
-    failure.rethrow();
   }
 
   /** Gecko may clear the PDF's directed selection when its query input receives focus. */
@@ -666,11 +661,13 @@ export class ReaderFlash {
     return segments;
   }
 
-  #visibleCandidates(pdfWindow: PdfWindow, matches: readonly FlashMatch[]): FlashCandidate[] {
-    const measure = textGeometry(pdfWindow.document, 'glyph');
-
-    const viewport = this.#viewport(pdfWindow);
-    const selection = pdfWindow.getSelection();
+  #visibleCandidates(
+    { window, document }: FlashInvocation,
+    matches: readonly FlashMatch[],
+  ): FlashCandidate[] {
+    const measure = textGeometry(document, 'glyph');
+    const viewport = this.#viewport(window);
+    const selection = window.getSelection();
     const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
     const origin = focus && measure(focus.textNode, focus.offset);
     const x = origin?.left ?? viewport.width / 2;
@@ -679,10 +676,10 @@ export class ReaderFlash {
     for (const match of matches) {
       const rect = measure(match.pointer.textNode, match.pointer.offset);
       if (rect && this.#rectVisible(viewport, rect))
-        candidates.push({ ...match, rect, distance: this.#distanceSquared(rect, x, y) });
+        candidates.push({ match, rect, distance: this.#distanceSquared(rect, x, y), label: '' });
     }
     return candidates.sort(
-      (left, right) => left.distance - right.distance || left.index - right.index,
+      (left, right) => left.distance - right.distance || left.match.index - right.match.index,
     );
   }
 

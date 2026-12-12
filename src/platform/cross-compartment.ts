@@ -12,6 +12,20 @@ export function isDeadObject(value: object): boolean {
   return (typeof Components !== 'undefined' && Components.utils?.isDeadWrapper?.(value)) || false;
 }
 
+/** A chrome key target and a Reader getter can wrap the same native DOM node differently. */
+export function sameNativeNode(left: Node, right: Node | null): boolean {
+  return left === right || (!!right && nativeObjectIdentity(left) === nativeObjectIdentity(right));
+}
+
+/** Forwarded keys may lack a DOM source. A known source must belong to this exact document. */
+export function acceptsDocumentKey(event: KeyboardEvent, document: Document): boolean {
+  const target = event.target as Node | null;
+  if (!target) return true;
+  if (isDeadObject(target)) return false;
+  const source = target.nodeType === 9 ? target : target.ownerDocument;
+  return !source || sameNativeNode(document, source);
+}
+
 /** Clones an adapter-owned callback object into the native caller's realm. */
 export function cloneIntoWithFunctions<T extends object>(value: T, targetWindow: Window): T {
   return Components.utils.cloneInto(value, targetWindow, { cloneFunctions: true }) as T;

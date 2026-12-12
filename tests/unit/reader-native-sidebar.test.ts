@@ -332,7 +332,11 @@ function harness(
     },
   } as unknown as ReaderRuntime;
   Reflect.set(globalThis, 'Components', {
-    utils: { cloneInto: <T>(value: T) => value, isDeadWrapper: () => false },
+    utils: {
+      cloneInto: <T>(value: T) => value,
+      isDeadWrapper: () => false,
+      waiveXrays: <T>(value: T) => value,
+    },
   });
   const marks = new ReaderMarks({
     isCurrent: () => current,
@@ -546,6 +550,77 @@ describe('native Reader sidebar consumers', () => {
     }
   });
 
+  it.each([
+    ['thumbnails', 'page a11y-cursor-target'],
+    ['annotations', 'textLayer'],
+  ] as const)(
+    'keeps keyboard navigation in %s across delayed PDF.js link focus',
+    (pane, className) => {
+      const test = harness();
+      try {
+        const list = pane === 'thumbnails' ? test.thumbnailList : test.annotation;
+        const page = test.createNode('div');
+        page.className = className;
+        Reflect.set(test.pdf, 'document', { activeElement: page, hasFocus: () => true });
+        test.sidebar.focus(pane, test.pdf);
+        test.key('j');
+        expect(list.dispatchEvent).toHaveBeenCalledWith(
+          expect.objectContaining({ key: 'ArrowDown' }),
+        );
+        test.document.activeElement = null;
+        for (const listener of test.listeners.focusout)
+          listener({ target: list } as unknown as Event);
+        test.sidebar.onTextLayerRendered(test.pdf);
+        expect(test.document.activeElement).toBe(list);
+        test.key('k');
+        expect(list.dispatchEvent).toHaveBeenLastCalledWith(
+          expect.objectContaining({ key: 'ArrowUp' }),
+        );
+      } finally {
+        test.sidebar.dispose();
+      }
+    },
+  );
+
+  it.each([
+    'later render',
+    'editor',
+    'pointer',
+    'replacement',
+    'detached',
+    'retired',
+    'tab',
+    'PDF input',
+  ])('does not recapture a sidebar after %s wins focus', async (reason) => {
+    const test = harness();
+    try {
+      const page = test.createNode(reason === 'PDF input' ? 'input' : 'div');
+      page.className = reason === 'PDF input' ? 'find' : 'textLayer';
+      const pdf = { activeElement: page, hasFocus: () => reason !== 'tab' };
+      Reflect.set(test.pdf, 'document', pdf);
+      test.sidebar.focus('thumbnails', test.pdf);
+      // A settled sidebar has no pending mount to reconcile focus on the next turn.
+      if (reason === 'later render') await Promise.resolve();
+      test.key('j');
+      test.document.activeElement = null;
+      for (const listener of test.listeners.focusout)
+        listener({ target: test.thumbnailList } as unknown as Event);
+      if (reason === 'later render') await Promise.resolve();
+      if (reason === 'editor') test.createNode('textarea').focus();
+      if (reason === 'pointer')
+        for (const listener of test.listeners.pointerdown)
+          listener({ target: test.outline } as unknown as Event);
+      if (reason === 'replacement') Reflect.set(test.pdf, 'document', { ...pdf });
+      if (reason === 'detached') test.thumbnailList.remove();
+      if (reason === 'retired') test.setCurrent(false);
+      const previous = test.document.activeElement;
+      test.sidebar.onTextLayerRendered(test.pdf);
+      expect(test.document.activeElement).toBe(previous);
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
   it('uses configurable context-local aliases for immediate native Outline navigation while native arrows, Tab, editable text and IME pass through', () => {
     const test = harness(
       resolveBindings(JSON.stringify({ 'reader-outline:j': null, 'reader-outline:q': 'uiNext' })),
@@ -568,6 +643,27 @@ describe('native Reader sidebar consumers', () => {
       expect(test.nativeNavigate).toHaveBeenCalledOnce();
     } finally {
       test.sidebar.dispose();
+    }
+  });
+
+  it('dispatches through the live Outline node when Gecko wraps the focused event target', () => {
+    const test = harness(resolveBindings(JSON.stringify({ 'reader-outline:q': 'uiConfirm' })));
+    try {
+      test.sidebar.focus('outline', test.pdf);
+      const focused = test.document.activeElement!;
+      const owner = { ...test.document };
+      const wrapper = Object.create(focused, { ownerDocument: { value: owner } });
+      Reflect.set(Components.utils, 'waiveXrays', (value: object) =>
+        value === wrapper ? focused : value === owner ? test.document : value,
+      );
+      expect(test.key('q', { target: wrapper }).preventDefault).toHaveBeenCalledOnce();
+      expect(test.outline.dispatchEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'Enter' }),
+      );
+      test.sidebar.focus('annotations', test.pdf);
+      expect(test.key('q', { target: wrapper }).preventDefault).not.toHaveBeenCalled();
+    } finally {
+      test.host.dispose();
     }
   });
 

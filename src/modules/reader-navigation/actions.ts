@@ -55,27 +55,28 @@ export function bindReaderNavigationActions(
   language: () => string,
 ): (action: ReaderNavigationAction, window: PdfWindow, count: number) => boolean {
   const isCurrent = () => scope.isCurrent();
+  const captureInvocation = (window: PdfWindow): (() => boolean) => {
+    const invocationCurrent = ports.invocationCurrent(window);
+    return () => isCurrent() && invocationCurrent();
+  };
   return scope.bindGroup(
     [['reader-normal', READER_NAVIGATION_ACTIONS]],
     (action, window: PdfWindow, count: number) => {
       const number = Math.max(1, count || 1);
       const run = (
-        action: Exclude<ReaderNavigationAction, 'prevAnnotation' | 'nextAnnotation'>,
+        request:
+          | Exclude<
+              ReaderNavigationAction,
+              'prevAnnotation' | 'nextAnnotation' | 'firstPage' | 'lastPage'
+            >
+          | Extract<NavigationIntent, { action: 'firstPage' | 'lastPage' }>,
         perform: (native?: ReaderNativeNavigation) => unknown,
-        admission?: 'replace' | 'motion',
+        admission: 'replace' | 'motion' = 'motion',
       ): void => {
-        let intent: NavigationIntent;
-        if (action === 'firstPage' || action === 'lastPage') {
-          const supported = host.pageNavigationSupported(window);
-          admission = supported ? 'replace' : 'motion';
-          intent = {
-            kind: 'action',
-            action,
-            surface: 'reader',
-            readerPath: supported ? 'explicit-page' : 'fallback-scroll',
-            isCurrent,
-          };
-        } else intent = { kind: 'action', action, surface: 'reader', isCurrent };
+        const intent: NavigationIntent =
+          typeof request === 'string'
+            ? { kind: 'action', action: request, surface: 'reader', isCurrent }
+            : request;
         ports.executeNavigation(window, intent, perform, {
           admission,
           onUnavailable: () => {
@@ -85,10 +86,10 @@ export function bindReaderNavigationActions(
       };
       switch (action) {
         case 'toggleReadingMode': {
-          const current = ports.invocationCurrent(window);
+          const current = captureInvocation(window);
           void host.toggleReadingMode(window, isCurrent).catch((error: unknown) => {
             ports.debug(`Reader reading mode failed: ${String(error)}`);
-            if (scope.isCurrent() && current())
+            if (current())
               ports.showStatus(t('reader.navigation.readingModeFailed', language()), 3000);
           });
           break;
@@ -103,54 +104,51 @@ export function bindReaderNavigationActions(
         case 'fullPageUp': {
           const step = smoothScrollSpec(action);
           const delta = step ? step.direction * ports.scrollStep() * number : 0;
-          run(
-            action,
-            () => {
-              ports.clearAnnotation();
-              if (step) {
-                ports.scrollBy(
-                  window,
-                  step.axis === 'x' ? delta : 0,
-                  step.axis === 'y' ? delta : 0,
-                );
-              } else {
-                const pages =
-                  (action.endsWith('Up') ? -1 : 1) * (action.startsWith('half') ? 0.5 : 1);
-                ports.scrollBy(window, 0, pages * ports.viewport(window) * number, true);
-              }
-              return true;
-            },
-            'motion',
-          );
+          run(action, () => {
+            ports.clearAnnotation();
+            if (step) {
+              ports.scrollBy(window, step.axis === 'x' ? delta : 0, step.axis === 'y' ? delta : 0);
+            } else {
+              const pages =
+                (action.endsWith('Up') ? -1 : 1) * (action.startsWith('half') ? 0.5 : 1);
+              ports.scrollBy(window, 0, pages * ports.viewport(window) * number, true);
+            }
+            return true;
+          });
           break;
         }
         case 'scrollTop':
         case 'scrollCenter':
         case 'scrollBottom':
-          run(
-            action,
-            () =>
-              ports.scrollToPagePosition(
-                window,
-                action === 'scrollTop' ? 'top' : action === 'scrollCenter' ? 'center' : 'bottom',
-              ),
-            'motion',
+          run(action, () =>
+            ports.scrollToPagePosition(
+              window,
+              action === 'scrollTop' ? 'top' : action === 'scrollCenter' ? 'center' : 'bottom',
+            ),
           );
           break;
         case 'prevPage':
         case 'nextPage':
-          run(
-            action,
-            (native) => host.navigatePage(action === 'prevPage' ? -number : number, window, native),
-            'motion',
+          run(action, (native) =>
+            host.navigatePage(action === 'prevPage' ? -number : number, window, native),
           );
           break;
         case 'firstPage':
-        case 'lastPage':
-          run(action, (native) =>
-            host.navigateBoundary(count, action === 'lastPage', window, native),
+        case 'lastPage': {
+          const supported = host.pageNavigationSupported(window);
+          run(
+            {
+              kind: 'action',
+              action,
+              surface: 'reader',
+              readerPath: supported ? 'explicit-page' : 'fallback-scroll',
+              isCurrent,
+            },
+            (native) => host.navigateBoundary(count, action === 'lastPage', window, native),
+            supported ? 'replace' : 'motion',
           );
           break;
+        }
         case 'zoomIn':
         case 'zoomOut':
         case 'zoomReset':
@@ -167,7 +165,7 @@ export function bindReaderNavigationActions(
           break;
         case 'findNext':
         case 'findPrevious':
-          run(action, (native) => host.find(action === 'findNext', window, native));
+          run(action, (native) => host.find(action === 'findNext', window, native), 'replace');
           break;
         case 'toggleReaderSidebarOutline':
         case 'toggleMarksExplorer':
@@ -181,8 +179,7 @@ export function bindReaderNavigationActions(
           break;
         case 'prevAnnotation':
         case 'nextAnnotation': {
-          const invocationCurrent = ports.invocationCurrent(window);
-          const current = () => scope.isCurrent() && invocationCurrent();
+          const current = captureInvocation(window);
           if (!current()) break;
           const color = ports.filterColor();
           const annotations: { key: string; sortIndex: string }[] = [];
@@ -243,21 +240,16 @@ export function bindReaderNavigationActions(
                 : annotations.length - 1
               : (previous + direction + annotations.length) % annotations.length;
           const target = annotations[index];
-          if (!target || !current()) break;
+          if (!current()) break;
           let execution: NavigationExecution | null = null;
+          const canPresent = () => current() && (execution?.isCurrent() ?? true);
           const finish = (outcome: NavigationOutcome): void => {
             if (outcome.kind === 'failed')
               ports.debug(`Reader annotation navigation failed: ${String(outcome.error)}`);
-            if (
-              !current() ||
-              (execution && !execution.isCurrent()) ||
-              outcome.kind === 'stale' ||
-              outcome.kind === 'cancelled'
-            )
-              return;
+            if (!canPresent() || outcome.kind === 'stale' || outcome.kind === 'cancelled') return;
             if (outcome.kind === 'completed') {
               ports.rememberAnnotation(target.key);
-              if (!current() || (execution && !execution.isCurrent())) return;
+              if (!canPresent()) return;
             } else if (outcome.kind !== 'unchanged' || target.key !== key) {
               ports.showStatus(t('reader.annotation.navigationUnavailable', language()), 2000);
               return;
@@ -298,17 +290,11 @@ export function bindReaderNavigationActions(
             : action.endsWith('Figure')
               ? 'figure'
               : 'table';
-          const invocationCurrent = ports.invocationCurrent(window);
+          const current = captureInvocation(window);
           void navigation
-            .traverseOutline(
-              category,
-              action.startsWith('prev') ? -1 : 1,
-              window,
-              () => scope.isCurrent() && invocationCurrent(),
-            )
+            .traverseOutline(category, action.startsWith('prev') ? -1 : 1, window, current)
             .catch((error: unknown) => {
-              if (scope.isCurrent() && invocationCurrent())
-                ports.debug(`reader Outline traversal failed: ${String(error)}`);
+              if (current()) ports.debug(`reader Outline traversal failed: ${String(error)}`);
             });
           break;
         }

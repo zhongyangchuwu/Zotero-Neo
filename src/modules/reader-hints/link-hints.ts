@@ -46,9 +46,9 @@ export function followReaderLink<Value>(
             ? target.overlay.destinationPosition
             : target.overlay.references[0]!.position;
     const location =
-      typeof destination !== 'string'
-        ? prepareReaderLinkLocation(host.reader, destination)
-        : undefined;
+      typeof destination === 'string'
+        ? destination
+        : prepareReaderLinkLocation(host.reader, destination);
     if (!current()) return;
     const execution = host.executeNavigation(
       window,
@@ -56,17 +56,18 @@ export function followReaderLink<Value>(
         kind: 'action',
         action: 'followLink',
         surface: 'reader',
-        readerPath: location ? 'internal-link' : 'external-link',
+        readerPath: typeof location === 'string' ? 'external-link' : 'internal-link',
         isCurrent: current,
       },
       (navigation) => {
         if (!current()) return;
-        if (location) navigation.bindRequest(location);
+        if (typeof location !== 'string') navigation.bindRequest(location);
         if (!current()) return;
         return navigation.runNative(() => {
           if (!current()) return;
-          if (typeof destination === 'string') return openReaderExternalLink(view, destination);
-          return navigateReaderLink(view, location!);
+          return typeof location === 'string'
+            ? openReaderExternalLink(view, location)
+            : navigateReaderLink(view, location);
         });
       },
     );
@@ -76,7 +77,8 @@ export function followReaderLink<Value>(
     };
     // Observe even a stale execution: its rejection belongs to this invocation, not its successor.
     if (execution.pending) void execution.result.then(complete, fail);
-    if (location && current()) hints.showCue(source, location.position, current);
+    if (typeof location !== 'string' && current())
+      hints.showCue(source, location.position, current);
     if (!execution.pending) complete(execution.result);
   } catch (error) {
     fail(error);

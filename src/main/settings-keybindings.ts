@@ -17,6 +17,7 @@ import {
   BINDING_CONTEXTS,
   BindingSnapshot,
   type BindingEntry,
+  type BindingKey,
   type KeyToken,
 } from '../core/binding-types';
 import {
@@ -30,7 +31,10 @@ import { serializeBindingTokens } from '../input/key-sequence';
 import { settingsText, type SettingsLanguage, type SettingsMessage } from './settings-i18n';
 import type { KeybindingsPageCommand, KeybindingsPageModel } from './settings-keybindings-model';
 
-type ShortcutEdit = BindingEditTarget & { readonly tokens: readonly KeyToken[] };
+type ShortcutEdit = BindingEditTarget & {
+  readonly tokens: readonly KeyToken[];
+  error: string;
+};
 
 const EMPTY_TOKENS: readonly KeyToken[] = Object.freeze([]);
 
@@ -98,7 +102,7 @@ export class SettingsKeybindings {
   readonly #cleanups: Array<() => void> = [];
   readonly #labels: Readonly<Record<(typeof MESSAGES)[number], string>>;
   #edit: ShortcutEdit | null = null;
-  #editError = '';
+  #writingBindings = false;
   #notice: KeybindingsPageModel['notice'] = null;
   #guideError = '';
   #disposed = false;
@@ -124,9 +128,9 @@ export class SettingsKeybindings {
     }
     this.#cleanups.push(
       preferences.observe(BINDINGS_PREFERENCE_KEY, () => {
-        if (this.#edit && !currentTarget(bindingsFromPreferences(preferences), this.#edit))
-          this.#edit = null;
         this.#notice = null;
+        if (this.#writingBindings) return;
+        if (this.#edit) this.#currentEdit(bindingsFromPreferences(preferences));
         this.#publish();
       }),
     );
@@ -154,43 +158,50 @@ export class SettingsKeybindings {
     };
   }
 
-  #editModel(bindings: BindingSnapshot): KeybindingsPageModel['edit'] {
+  #currentEdit(bindings: BindingSnapshot): ShortcutEdit | null {
     const edit = this.#edit;
-    if (!edit) return null;
-    const check = inspectShortcut(bindings, edit, edit.tokens);
-    let error = this.#editError;
-    let warning = '';
-    let exact: ActionId | undefined;
-    if ('problem' in check) {
-      if (check.problem === 'native')
-        error = this.#labels['Native key is reserved by Zotero or text editing.'];
-    } else {
-      const owner = check.exact;
-      exact = owner;
-      if (owner) {
-        const conflict = this.#labels['Conflicts with “{action}”.'].replace(
-          '{action}',
-          () => ACTION_LABELS[owner][this.#language],
-        );
-        error = error ? `${conflict} ${error}` : conflict;
-      }
-      if (check.prefixes.length)
-        warning = this.#labels['Shares a shortcut prefix with: {shortcuts}.'].replace(
-          '{shortcuts}',
-          () =>
+    if (!edit || currentTarget(bindings, edit)) return edit;
+    if (!this.#writingBindings) this.#edit = null;
+    return null;
+  }
+
+  #candidate(bindings: BindingSnapshot) {
+    const edit = this.#currentEdit(bindings);
+    return edit && { edit, check: inspectShortcut(bindings, edit, edit.tokens) };
+  }
+
+  #editModel(bindings: BindingSnapshot): KeybindingsPageModel['edit'] {
+    const candidate = this.#candidate(bindings);
+    if (!candidate) return null;
+    const { edit, check } = candidate;
+    const valid = !('problem' in check);
+    const exact = valid ? check.exact : undefined;
+    let error = edit.error;
+    if (!valid && check.problem === 'native')
+      error = this.#labels['Native key is reserved by Zotero or text editing.'];
+    if (exact) {
+      const conflict = this.#labels['Conflicts with “{action}”.'].replace(
+        '{action}',
+        () => ACTION_LABELS[exact][this.#language],
+      );
+      error = error ? `${conflict} ${error}` : conflict;
+    }
+    const warning =
+      valid && check.prefixes.length
+        ? this.#labels['Shares a shortcut prefix with: {shortcuts}.'].replace('{shortcuts}', () =>
             check.prefixes
               .map(
                 ({ action, sequence }) => `${ACTION_LABELS[action][this.#language]} (${sequence})`,
               )
               .join(', '),
-        );
-    }
+          )
+        : '';
     return {
       ...edit,
       error,
       warning,
       exact,
-      canSave: !('problem' in check) && !exact,
+      canSave: valid && !exact,
     };
   }
   dispatch(command: KeybindingsPageCommand): void {
@@ -216,7 +227,7 @@ export class SettingsKeybindings {
         this.#preferences.set(key, value);
         this.#guideError = '';
       } catch {
-        this.#guideError = settingsText(this.#language, 'Could not update Prefix Guide settings.');
+        this.#guideError = this.#labels['Could not update Prefix Guide settings.'];
       }
       this.#publish();
       return;
@@ -228,34 +239,32 @@ export class SettingsKeybindings {
         if (!isContextAction(command.context, command.action) || !currentTarget(bindings, command))
           return;
         const { context, action, previous } = command;
-        this.#edit = { context, action, previous, tokens: EMPTY_TOKENS };
+        this.#edit = { context, action, previous, tokens: EMPTY_TOKENS, error: '' };
         this.#notice = null;
         break;
       }
       case 'record-key':
         if (!edit) return;
-        this.#edit = { ...edit, tokens: Object.freeze([...edit.tokens, command.token]) };
+        this.#edit = { ...edit, tokens: Object.freeze([...edit.tokens, command.token]), error: '' };
         break;
       case 'pop-key':
-        if (!edit?.tokens.length) return;
-        this.#edit = { ...edit, tokens: Object.freeze(edit.tokens.slice(0, -1)) };
-        break;
       case 'clear-keys':
         if (!edit?.tokens.length) return;
-        this.#edit = { ...edit, tokens: EMPTY_TOKENS };
+        this.#edit = {
+          ...edit,
+          tokens:
+            command.type === 'clear-keys' ? EMPTY_TOKENS : Object.freeze(edit.tokens.slice(0, -1)),
+          error: '',
+        };
         break;
       case 'cancel-edit':
         if (!edit) return;
         this.#edit = null;
         break;
-      case 'save-edit': {
+      case 'save-edit':
         if (!edit) return;
-        const bindings = bindingsFromPreferences(this.#preferences);
-        if (!currentTarget(bindings, edit)) return;
-        this.#saveEdit(bindings, edit, command.overwrite);
-        this.#publish();
-        return;
-      }
+        this.#saveEdit(command.overwrite);
+        break;
       case 'delete-row': {
         const bindings = bindingsFromPreferences(this.#preferences);
         if (!currentTarget(bindings, command)) return;
@@ -270,32 +279,33 @@ export class SettingsKeybindings {
         this.#updateAction(bindingsFromPreferences(this.#preferences), command);
         return;
     }
-    this.#editError = '';
     this.#publish();
   }
 
-  #saveEdit(bindings: BindingSnapshot, edit: ShortcutEdit, overwrite: ActionId | undefined): void {
-    const check = inspectShortcut(bindings, edit, edit.tokens);
+  #saveEdit(overwrite: ActionId | undefined): void {
+    const bindings = bindingsFromPreferences(this.#preferences);
+    const candidate = this.#candidate(bindings);
+    if (!candidate) return;
+    const { edit, check } = candidate;
     if ('problem' in check) {
-      if (check.problem === 'empty') this.#editError = this.#labels['Enter a key sequence.'];
+      if (check.problem === 'empty') edit.error = this.#labels['Enter a key sequence.'];
       return;
     }
     if (check.exact !== overwrite) return;
-    this.#edit = null;
-    this.#editError = '';
-    const sequence = serializeBindingTokens(edit.tokens);
-    if (sequence === edit.previous) return;
-    const { context: mode, action } = edit;
-    const key = `${mode}:${sequence}` as const;
-    const previous = edit.previous === null ? null : `${mode}:${edit.previous}`;
-    const next = bindings.entries.filter((entry) => entry.key !== key && entry.key !== previous);
-    next.push(bindingEntry({ key, mode, sequence, tokens: edit.tokens }, action));
-    try {
-      saveBindings(this.#preferences, new BindingSnapshot(next));
-    } catch {
-      this.#edit = edit;
-      this.#editError = this.#labels['Could not save bindings.'];
+    const { context: mode, action, previous, tokens } = edit;
+    const sequence = serializeBindingTokens(tokens);
+    if (sequence === previous) {
+      this.#edit = null;
+      return;
     }
+    const key: BindingKey = `${mode}:${sequence}`;
+    const previousKey = previous === null ? null : `${mode}:${previous}`;
+    const next = bindings.entries.filter((entry) => entry.key !== key && entry.key !== previousKey);
+    next.push(bindingEntry({ key, mode, sequence, tokens }, action));
+    const error = this.#writeBindings(new BindingSnapshot(next));
+    if (this.#edit !== edit) return;
+    if (error) edit.error = error;
+    else this.#edit = null;
   }
 
   #updateAction(
@@ -339,13 +349,23 @@ export class SettingsKeybindings {
     { context, action }: Pick<BindingEditTarget, 'context' | 'action'>,
     text = '',
   ): void {
-    try {
-      saveBindings(this.#preferences, next);
-    } catch {
-      text = this.#labels['Could not save bindings.'];
-    }
+    text = this.#writeBindings(next) || text;
     this.#notice = text ? { context, action, text } : null;
     this.#publish();
+  }
+
+  #writeBindings(next: BindingSnapshot): string {
+    // Preference observers run during the write. Only the final snapshot owns the open row.
+    this.#writingBindings = true;
+    try {
+      saveBindings(this.#preferences, next);
+      return '';
+    } catch {
+      return this.#labels['Could not save bindings.'];
+    } finally {
+      this.#writingBindings = false;
+      if (this.#edit) this.#currentEdit(bindingsFromPreferences(this.#preferences));
+    }
   }
   dispose(): void {
     this.#disposed = true;
