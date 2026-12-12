@@ -517,11 +517,7 @@ export class ReaderSession {
           this.#annotations?.cancelCommentFocus(pdfWindow);
           this.#interactionRevision += 1;
           this.#navigationModule?.smooth.stop(true);
-          if (this.#dependencies.tutor && this.input.keyBuffer.length) {
-            this.input.reset();
-            this.#prefixGuide.clear();
-            this.updateIndicator();
-          }
+          if (this.#dependencies.tutor || event.target === pdfWindow) this.cancelPendingChord();
           this.#selection?.flash.onBlur(pdfWindow, event);
           if (this.#hints?.links.ownsView(pdfWindow)) this.#hints?.links.cancelHints();
           this.#hints?.copy.releaseView(pdfWindow);
@@ -561,6 +557,7 @@ export class ReaderSession {
           if (this.state.nativeSelection?.window === pdfWindow) this.clearNativeSelection();
           const selection = this.#selection;
           const failure = new CleanupFailure();
+          failure.run(() => this.cancelPendingChord());
           failure.run(() => selection?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.links.releaseView(pdfWindow));
           failure.run(() => this.#hints?.copy.releaseView(pdfWindow));
@@ -1091,7 +1088,38 @@ export class ReaderSession {
     }
     if (!key) return;
     const bindings = this.inputBindings();
-    if (this.handleMarkChord(event, key, pdfWindow, bindings)) return;
+    const mark = this.markChord(key, bindings);
+    const navigation = this.#navigationModule;
+    if (mark && navigation) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.#prefixGuide.clear();
+      if (this.#dependencies.tutor) {
+        this.input.reset();
+        this.showTutorUnavailable();
+      } else if (mark === 'prefix') {
+        this.input.replace([...this.input.keyBuffer, key], '');
+        this.input.scheduleReset(1200, () => this.updateIndicator());
+        this.updateIndicator();
+      } else {
+        this.input.reset();
+        switch (mark) {
+          case 'set':
+            void navigation.setMark(pdfWindow, key);
+            break;
+          case 'jump':
+            void navigation.jumpMark(pdfWindow, key);
+            break;
+          case 'delete':
+            void navigation.deleteMark(key);
+            break;
+          case 'clear':
+            void navigation.clearMarks();
+            break;
+        }
+      }
+      return;
+    }
     if (this.#navigationModule?.smooth.isRepeat(event)) {
       this.input.replace(this.input.keyBuffer, this.input.countBuffer);
       event.preventDefault();
@@ -1160,79 +1188,34 @@ export class ReaderSession {
     return this.invocationCurrent(window);
   }
 
-  private handleMarkChord(
-    event: KeyboardEvent,
-    key: KeyToken,
-    pdfWindow: PdfWindow,
-    bindings: BindingSnapshot,
-  ): boolean {
-    const navigation = this.#navigationModule;
-    if (!navigation || this.#surfaceMode !== 'normal') return false;
-    if (bindings.bindings['reader-normal:m'] || bindings.bindings['reader-normal:`']) return false;
-    const { keyBuffer, countBuffer } = this.input;
-    const single = keyBuffer.length === 1 ? keyBuffer[0] : undefined;
-    const consume = (): void => {
-      this.#prefixGuide.clear();
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    if (
-      this.#dependencies.tutor &&
-      ((!keyBuffer.length && (key === 'm' || key === '`')) ||
-        (single === 'd' && (key === 'm' || key === 'M')))
-    ) {
-      this.input.reset();
-      consume();
-      this.showTutorUnavailable();
-      return true;
-    }
-    if (!keyBuffer.length && (key === 'm' || key === '`')) {
-      this.input.replace([key], '');
-      this.armMarkTimer();
-      this.updateIndicator();
-      consume();
-      return true;
-    }
-    if (single === 'm' && /^[a-z0-9]$/.test(key)) {
-      this.input.replace([], countBuffer);
-      void navigation.setMark(pdfWindow, key);
-      consume();
-      return true;
-    }
-    if (single === '`' && /^[a-z0-9]$/.test(key)) {
-      this.input.replace([], countBuffer);
-      void navigation.jumpMark(pdfWindow, key);
-      consume();
-      return true;
-    }
-    if (single === 'd' && key === 'm') {
-      this.input.replace([single, key], countBuffer);
-      this.armMarkTimer();
-      this.updateIndicator();
-      consume();
-      return true;
-    }
-    if (single === 'd' && key === 'M') {
-      this.input.replace([], countBuffer);
-      void navigation.clearMarks();
-      consume();
-      return true;
-    }
-    if (
-      keyBuffer.length === 2 &&
-      keyBuffer[0] === 'd' &&
-      keyBuffer[1] === 'm' &&
-      /^[a-z0-9]$/.test(key)
-    ) {
-      this.input.replace([], countBuffer);
-      void navigation.deleteMark(key);
-      consume();
-      return true;
-    }
-    return false;
+  private cancelPendingChord(): void {
+    if (!this.input.keyBuffer.length && !this.input.countBuffer) return;
+    this.input.reset();
+    this.#prefixGuide.clear();
+    this.updateIndicator();
   }
-  private armMarkTimer(): void {
-    this.input.scheduleReset(1200, () => this.updateIndicator());
+
+  /** Host forwarding and dispatch must agree. A configured continuation wins even over dM. */
+  private markChord(
+    key: KeyToken,
+    bindings: BindingSnapshot,
+  ): 'prefix' | 'set' | 'jump' | 'delete' | 'clear' | undefined {
+    if (!this.#navigationModule || this.#surfaceMode !== 'normal') return;
+    const keys = this.input.keyBuffer;
+    if (!keys.length && key !== 'm' && key !== '`' && key !== 'd') return;
+    const node = bindings.node('reader-normal', keys);
+    if (node?.action || node?.children?.[key]) return;
+    if (!keys.length) return 'prefix';
+    if (keys.length === 1 && keys[0] === 'd') {
+      if (key === 'm') return 'prefix';
+      if (key === 'M') return 'clear';
+      return;
+    }
+    if (!/^[a-z0-9]$/.test(key)) return;
+    if (keys.length === 1 && keys[0] === 'm') return 'set';
+    if (keys.length === 1 && keys[0] === '`') return 'jump';
+    if (keys.length === 2 && keys[0] === 'd' && keys[1] === 'm') return 'delete';
+    return;
   }
 
   private readerConsumesKey(key: KeyToken, pdfWindow: PdfWindow | undefined): boolean {
@@ -1248,17 +1231,14 @@ export class ReaderSession {
       return true;
     const { keyBuffer, countBuffer } = this.input;
     if ((keyBuffer.length || countBuffer) && (key === 'escape' || key === 'backspace')) return true;
-    if (
-      (keyBuffer.length === 1 && (keyBuffer[0] === 'm' || keyBuffer[0] === '`')) ||
-      (keyBuffer.length === 2 && keyBuffer[0] === 'd' && keyBuffer[1] === 'm')
-    )
-      return /^[a-z0-9]$/.test(key);
+    const bindings = this.inputBindings();
+    if (this.markChord(key, bindings)) return true;
     const transition = advanceInput(
       {
         mode: readerBindingMode(this.#surfaceMode),
         keyBuffer,
         countBuffer,
-        bindings: this.inputBindings(),
+        bindings,
         allowCountPrefix: this.#surfaceMode === 'normal',
       },
       key,

@@ -249,6 +249,39 @@ describe('ReaderViewLifecycle', () => {
     expect(onPointerDown).toHaveBeenCalledOnce();
     expect(syncHostBridge).toHaveBeenCalledTimes(3);
   });
+  it('rejects retained key callbacks after failed removal and same-window reattachment', () => {
+    const w = fakePdfWindow();
+    const internal = { _primaryView: { _iframeWindow: w.pdfWindow } };
+    const onKeyDown = vi.fn();
+    const lifecycle = new ReaderViewLifecycle({
+      reader: { _internalReader: internal } as unknown as ReaderRuntime,
+      timerWindow: w.pdfWindow,
+      onKeyDown,
+      onKeyUp: vi.fn(),
+      onPointerDown: vi.fn(),
+      onBlur: vi.fn(),
+      onSelectionChange: vi.fn(),
+      onScroll: vi.fn(),
+      onResize: vi.fn(),
+      releaseView: vi.fn(),
+      syncHostBridge: vi.fn(),
+    });
+    lifecycle.sync();
+    const original = w.pdfWindow.removeEventListener;
+    Reflect.set(w.pdfWindow, 'removeEventListener', (type: string) => {
+      if (type === 'keydown') throw new Error('listener stuck');
+    });
+    internal._primaryView = { _iframeWindow: w.pdfWindow };
+    expect(() => lifecycle.sync()).toThrow('listener stuck');
+    Reflect.set(w.pdfWindow, 'removeEventListener', original);
+    lifecycle.sync();
+    w.emitWindow('keydown', { key: 'd' } as KeyboardEvent);
+    expect(onKeyDown).toHaveBeenCalledOnce();
+    lifecycle.dispose();
+    w.emitWindow('keydown', { key: 'd' } as KeyboardEvent);
+    expect(onKeyDown).toHaveBeenCalledOnce();
+  });
+
   it('retires old registrations before same-window view and document replacements', () => {
     Reflect.set(globalThis, 'Components', { utils: { isDeadWrapper: () => false } });
     const original = fakePdfWindow();

@@ -64,12 +64,14 @@ vi.mock('../../src/platform/native-ui', async (importOriginal) => {
       dispatch: (command: SelectionActionsReactCommand) => void;
     }) => {
       if (options.surface === 'reader-status') {
-        options.root.textContent = options.model.text ?? '';
+        const update = (model: { text?: string; visible?: boolean }) => {
+          options.root.textContent = model.text ?? '';
+          options.root.hidden = model.visible === false;
+        };
+        update(options.model);
         return {
           ready: Promise.resolve(),
-          update: (model: { text?: string }) => {
-            options.root.textContent = model.text ?? '';
-          },
+          update,
           getElement: () => null,
           dispose: () => {},
         };
@@ -4274,6 +4276,9 @@ describe('Reader leader timer guards', () => {
     const blur = listeners.get('blur');
     if (!blur) throw new Error('Expected a PDF blur listener');
     blur({ type: 'blur', target: created.pdfWindow } as unknown as Event);
+    expect(created.session.input.keyBuffer).toEqual([]);
+    created.session.focusAndHandle(readerKey('f').event);
+    expect(openAllItemsPicker).not.toHaveBeenCalled();
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
     expect(openAllItemsPicker).not.toHaveBeenCalled();
     expect(created.session.input.keyBuffer).toEqual([]);
@@ -4310,6 +4315,94 @@ describe('Reader leader timer guards', () => {
     expect(visualDigit.preventDefault).not.toHaveBeenCalled();
     expect(created.session.input.countBuffer).toBe('');
     created.session.dispose();
+  });
+
+  it('claims every mark label exactly once and keeps missing-mark feedback after guide cleanup', () => {
+    vi.useFakeTimers();
+    const h = createUnstartedHistorySession();
+    const view = h.reader._internalReader!._primaryView!;
+    const native = vi.fn();
+    view._onKeyDown = native;
+    h.session.start();
+    const press = (keys: string) => {
+      for (const key of keys) {
+        const input = readerKey(key);
+        view._onKeyDown?.(input.event);
+        h.session.focusAndHandle(input.event);
+        expect(input.preventDefault).toHaveBeenCalledOnce();
+      }
+      expect(h.session.input.keyBuffer).toEqual([]);
+      expect(h.session.input.countBuffer).toBe('');
+    };
+    try {
+      for (const label of '0123456789abcdefghijklmnopqrstuvwxyz') {
+        press(`m${label}`);
+        expect(Object.keys(h.session.marks)).toEqual([label]);
+        press(`3dm${label}`);
+        expect(Object.keys(h.session.marks)).toEqual([]);
+        press('`' + label);
+        vi.advanceTimersByTime(1200);
+        expect(h.session.state.indicator?.hidden).toBe(false);
+        expect(h.session.state.indicator?.textContent).toContain(`mark ${label} not set`);
+      }
+      press('m0m9dM');
+      expect(Object.keys(h.session.marks)).toEqual([]);
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      h.session.dispose();
+    }
+  });
+
+  it.each(['m1', '`1', 'dm1', 'dM', 'dMx', 'dm1x', 'm1x'])(
+    'uses the configured %s path without mutating unrelated marks',
+    (sequence) => {
+      const zoomIn = vi.fn();
+      const h = createHistorySession(
+        { zoomIn },
+        {},
+        {
+          ...DEFAULT_BINDINGS,
+          [`reader-normal:${sequence}`]: 'zoomIn',
+        },
+      );
+      const press = (keys: string) => {
+        for (const key of keys) h.session.focusAndHandle(readerKey(key).event);
+      };
+      try {
+        press('m2');
+        const saved = h.session.marks['2'];
+        expect(saved).toBeDefined();
+        press(sequence);
+        expect(zoomIn).toHaveBeenCalledOnce();
+        expect(h.session.marks).toEqual({ '2': saved });
+        press('dm2');
+        expect(Object.keys(h.session.marks)).toEqual([]);
+      } finally {
+        h.session.dispose();
+      }
+    },
+  );
+
+  it('renders each count and the non-leader guides of both Reader modes', () => {
+    vi.useFakeTimers();
+    const h = createHistorySession();
+    const press = (key: string) => h.session.focusAndHandle(readerKey(key).event);
+    try {
+      for (const value of ['1', '12', '120']) {
+        press(value.at(-1)!);
+        expect(h.indicator.textContent?.endsWith(value)).toBe(true);
+      }
+      for (const prefix of [']', 'z']) {
+        if (prefix === 'z') h.session.acceptSelectionParams({ annotation: {} });
+        press(prefix);
+        vi.advanceTimersByTime(KEY_GUIDE_CONFIG.defaultDelayMs);
+        expect(h.bodyChildren.some((el) => el.id === 'zotero-neo-key-guide')).toBe(true);
+        press('Escape');
+        expect(h.bodyChildren.some((el) => el.id === 'zotero-neo-key-guide')).toBe(false);
+      }
+    } finally {
+      h.session.dispose();
+    }
   });
 
   it('expires pending Reader mark keys without leaving input or timers behind', () => {
