@@ -72,6 +72,11 @@ export function createPickerHarness(width = 1200): {
           (listeners.get(type) ?? []).filter((candidate) => candidate !== listener),
         );
       },
+      contains: (node: Node | null) => {
+        for (; node; node = node.parentElement)
+          if (node === (element as unknown as Node)) return true;
+        return false;
+      },
       closest: (selector: string) => {
         if (selector === '[data-zv-picker-row="1"]' && element.dataset.zvPickerRow === '1')
           return element as unknown as HTMLElement;

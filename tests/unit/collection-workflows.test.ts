@@ -783,6 +783,26 @@ describe('collection workflows', () => {
     expect(h.first.getCollections()).toEqual([10]);
   });
 
+  it('never treats retained membership and parent rows as choices for each other', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.add(h.request));
+    const { confirm } = h.session.picker.options!;
+    const destination = h.session.picker.filtered.find((row) => row.id === 20)!;
+    await h.confirm('create');
+    const parent = h.session.picker.filtered.find((row) => row.id === 20)!;
+
+    await confirm!(destination, false);
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.collections.size).toBe(3);
+
+    h.prompt.mockReturnValueOnce(false);
+    await h.confirm(20);
+    await confirm!(parent, false);
+    expect(h.first.getCollections()).toEqual([10]);
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(h.session.picker.open).toBe(true);
+  });
+
   it.each(['create', 'create-and-add'] as const)(
     'does not open a confirmation after %s retires inside the name prompt',
     async (workflow) => {
@@ -1078,6 +1098,24 @@ describe('collection workflows', () => {
 
     expect(h.transaction).not.toHaveBeenCalled();
     expect(h.collections.size).toBe(3);
+  });
+
+  it('does not create at an accepted root after the library changes before the queued write', async () => {
+    const h = workflowHarness();
+    h.libraries.set(2, { ...h.library, libraryID: 2, name: 'Another library' });
+    const transaction = h.transaction.getMockImplementation()!;
+    h.transaction.mockImplementationOnce((callback, options) => {
+      h.scopeRows[1]!.ref.libraryID = 2;
+      h.scopeSelection.selected = new Set([1]);
+      h.scopeSelection.focused = 1;
+      return transaction(callback, options);
+    });
+
+    await h.start(() => h.actions.create());
+    await h.confirm('root');
+
+    expect(h.collections.size).toBe(3);
+    expect(pickerModel(h.session).status).toContain('The source collection changed');
   });
 
   it('does not admit a competing collection mutation from inside a native prompt', async () => {

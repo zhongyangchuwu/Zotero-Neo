@@ -6,7 +6,7 @@ import type {
 } from '../../vendor/react/index.js';
 import type { flushSync as flushReactSync } from 'react-dom';
 
-type NativeReactSurface =
+export type NativeReactSurface =
   | 'settings'
   | 'picker'
   | 'selection-panel'

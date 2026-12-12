@@ -44,15 +44,25 @@ function fixture() {
     querySelector: () => null,
     createElementNS: () => {
       const element = {
+        ownerDocument: document,
+        isConnected: true,
+        contains: (node: unknown) => node === element,
         id: '',
         className: '',
         textContent: '',
         style: {},
         append: vi.fn(),
         replaceChildren: vi.fn(),
-        remove: vi.fn(),
-        focus: vi.fn(),
+        remove: vi.fn(() => {
+          element.isConnected = false;
+          if (element.contains(document.activeElement))
+            Reflect.set(document, 'activeElement', null);
+        }),
+        focus: vi.fn(() => {
+          Reflect.set(document, 'activeElement', element);
+        }),
         addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
         children: [],
         dataset: {},
       };
@@ -285,7 +295,11 @@ describe('worksets module lifecycle', () => {
     'does not restore stale focus when cleanup opens a replacement (closed again: %s)',
     (closeReplacement) => {
       const f = fixture();
-      const previous = { isConnected: true, focus: vi.fn() };
+      const previous = {
+        ownerDocument: f.ports.window.document,
+        isConnected: true,
+        focus: vi.fn(),
+      };
       Object.defineProperty(f.ports.window.document, 'activeElement', {
         value: previous,
         configurable: true,
@@ -299,6 +313,8 @@ describe('worksets module lifecycle', () => {
             roots.push(root);
             if (roots.length !== 1) return () => {};
             return () => {
+              // The host returns focus before B captures its own origin.
+              Reflect.set(f.ports.window.document, 'activeElement', previous);
               module.manageSelection();
               if (closeReplacement) module.closePanel();
             };

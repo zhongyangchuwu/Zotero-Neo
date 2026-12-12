@@ -15,7 +15,6 @@ import type {
   NativeReaderRuntime,
   NativeReaderViewRuntime as ReaderViewRuntime,
   ReaderFindControllerRuntime,
-  ReaderPdfHistoryRuntime,
 } from './private-types';
 import { readerTabIsActive } from './host';
 
@@ -42,12 +41,14 @@ const IGNORE = Object.freeze({ kind: 'ignore' } as const);
 interface Save {
   readonly patch: ViewPatch;
   readonly location: unknown;
-  ambiguous: boolean;
+  readonly fresh: boolean;
+  readonly boundary: number;
 }
 
 interface Producer {
-  save?: Save;
-  shared?: true;
+  readonly patch: ViewPatch;
+  readonly order: number;
+  save?: Save | null;
 }
 
 interface ViewIdentity {
@@ -56,12 +57,11 @@ interface ViewIdentity {
   readonly primary: boolean;
   readonly document: Document | undefined;
   readonly owner: NativeReaderRuntime['_window'];
+  readonly execution: ViewExecution;
 }
 
 interface Scope {
-  readonly target: ViewIdentity;
-  readonly patch: ViewPatch | undefined;
-  readonly execution: ViewExecution;
+  readonly target: ViewIdentity | ViewPatch;
   readonly policy: HistoryDecision;
   readonly current: () => boolean;
   readonly interruption?: PromiseWithResolvers<never>;
@@ -81,7 +81,7 @@ interface Scope {
 type Owner =
   | Scope
   | {
-      readonly patch: ViewPatch;
+      readonly target: ViewPatch;
       readonly source: ReaderJumpLocation | null;
     };
 
@@ -90,7 +90,6 @@ interface ViewExecution {
   command?: Scope;
   label?: Owner;
   pending: number;
-  emission?: Save;
 }
 
 interface MethodPatch {
@@ -100,11 +99,9 @@ interface MethodPatch {
 }
 
 interface ViewPatch extends ViewIdentity {
-  readonly execution: ViewExecution;
+  readonly history: object | null;
   readonly methods: MethodPatch[];
   baseline?: unknown;
-  saving?: Producer;
-  search?: Search;
   match?: Search;
 }
 
@@ -185,7 +182,11 @@ function withFrame<O, K extends keyof O, T>(owner: O, key: K, frame: O[K], perfo
 }
 
 function ownedScope(owner: Owner | undefined): Scope | undefined {
-  return owner && 'target' in owner ? owner : undefined;
+  return owner && 'policy' in owner ? owner : undefined;
+}
+
+function ownedPatch(scope: Scope): ViewPatch | undefined {
+  return 'methods' in scope.target ? scope.target : undefined;
 }
 
 /** Only a successful, uniquely associated producer can promote a native save to a receipt. */
@@ -197,12 +198,17 @@ export class ReaderJumpHistoryBridge {
   readonly #executions = new WeakMap<ReaderViewRuntime, ViewExecution>();
   readonly #requests = new WeakMap<object, Scope | null>();
   readonly #searches = new WeakMap<object, WeakMap<object, Search>>();
-  readonly #producers = new WeakMap<object, Producer>();
+  readonly #producers = new WeakMap<object, number | null>();
   readonly #sharedHistories = new WeakSet<object>();
   readonly #labelPromises = new WeakMap<object, object>();
+  readonly #seenSaves = new WeakSet<object>();
+  readonly #terminalSaves = new Set<Save>();
   readonly #scopes = new Set<Scope>();
+  // Sync blocks re-entry; retirement also denies work on the views being cleaned up.
+  #retiring?: (target: ViewIdentity) => boolean;
+  #producer?: Producer;
+  #producerOrder = 0;
   #disposed = false;
-  #syncing = false;
 
   constructor(dependencies: ReaderJumpHistoryBridgeDependencies) {
     this.#dependencies = dependencies;
@@ -210,12 +216,13 @@ export class ReaderJumpHistoryBridge {
   }
 
   sync(): void {
-    if (this.#disposed || this.#syncing) return;
-    this.#syncing = true;
+    if (this.#disposed || this.#retiring) return;
+    this.#retiring = () => false;
     try {
       const views = readerPresentationViews(this.#reader);
       for (const patch of this.#patches.values()) {
-        if (!views.includes(patch.view) || !this.#ownsPatch(patch)) this.#restore(patch);
+        if (!views.includes(patch.view) || !this.#ownsPatch(patch))
+          this.#retire((target) => target.view === patch.view);
       }
       for (const view of views) {
         if (!this.#disposed && !this.#patches.has(view)) this.#patch(view);
@@ -223,7 +230,7 @@ export class ReaderJumpHistoryBridge {
     } catch {
       this.#debug('reader history sync failed');
     } finally {
-      this.#syncing = false;
+      this.#retiring = undefined;
     }
   }
 
@@ -233,10 +240,13 @@ export class ReaderJumpHistoryBridge {
     perform: (navigation: ReaderOwnedNavigation) => T,
     finish: Finish<T>,
   ): Promise<NavigationOutcome> {
-    const scope = this.#scope(view, attempt.policy, attempt.isCurrent);
-    return scope
-      ? this.#run(scope, this.#navigation(scope, attempt), perform, finish)
-      : Promise.resolve(STALE);
+    return this.#run(
+      view,
+      attempt.policy,
+      attempt.isCurrent,
+      (scope) => perform(this.#navigation(scope, attempt)),
+      finish,
+    );
   }
 
   runDetached<T>(
@@ -245,10 +255,7 @@ export class ReaderJumpHistoryBridge {
     perform: (navigation: ReaderNativeNavigation) => T,
     finish: Finish<T>,
   ): Promise<NavigationOutcome> {
-    const scope = this.#scope(view, IGNORE, isCurrent);
-    return scope
-      ? this.#run(scope, this.#navigation(scope), perform, finish)
-      : Promise.resolve(STALE);
+    return this.#run(view, IGNORE, isCurrent, (scope) => perform(this.#navigation(scope)), finish);
   }
 
   /** No geometry snapshots or completion promises on the ordinary ignored motion path. */
@@ -279,25 +286,13 @@ export class ReaderJumpHistoryBridge {
   }
 
   releaseWindow(window: Window): void {
-    const syncing = this.#syncing;
-    this.#syncing = true;
-    try {
-      for (const patch of this.#patches.values()) {
-        if (patch.window === window) this.#restore(patch);
-      }
-      for (const scope of this.#scopes) {
-        if (scope.target.window === window) this.#close(scope);
-      }
-    } finally {
-      this.#syncing = syncing;
-    }
+    this.#retire((target) => target.window === window);
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    for (const scope of this.#scopes) this.#close(scope);
-    for (const patch of this.#patches.values()) this.#restore(patch);
+    this.#retire(() => true);
   }
 
   #execution(view: ReaderViewRuntime): ViewExecution {
@@ -315,14 +310,12 @@ export class ReaderJumpHistoryBridge {
     current: () => boolean,
     wait = true,
   ): Scope | null {
+    if (this.#disposed) return null;
     const view = viewHandle as ReaderViewRuntime;
-    const patch = this.#patches.get(view);
-    const target = patch ?? this.#viewIdentity(view);
-    if (!target || this.#disposed) return null;
+    const target = this.#patches.get(view) ?? this.#viewIdentity(view);
+    if (!target || this.#disposed || this.#retiring?.(target)) return null;
     const scope: Scope = {
       target,
-      patch,
-      execution: this.#execution(view),
       policy,
       current,
       interruption: wait ? Promise.withResolvers() : undefined,
@@ -340,13 +333,21 @@ export class ReaderJumpHistoryBridge {
     try {
       const window = view._iframeWindow as PdfWindow | undefined;
       const primary = readerPresentationView(this.#reader, true) === view;
-      return { view, primary, window, document: window?.document, owner: this.#reader._window };
+      return {
+        view,
+        primary,
+        window,
+        document: window?.document,
+        owner: this.#reader._window,
+        execution: this.#execution(view),
+      };
     } catch {
       return null;
     }
   }
 
-  #ownsView({ view, primary, window, document, owner }: ViewIdentity): boolean {
+  #ownsView(target: ViewIdentity): boolean {
+    const { view, primary, window, document, owner } = target;
     return (
       this.#reader._isTabClosed !== true &&
       readerPresentationView(this.#reader, primary) === view &&
@@ -354,7 +355,9 @@ export class ReaderJumpHistoryBridge {
       window?.document === document &&
       this.#reader._window === owner &&
       owner?.closed !== true &&
-      window?.closed !== true
+      window?.closed !== true &&
+      !this.#disposed &&
+      !this.#retiring?.(target)
     );
   }
 
@@ -365,14 +368,14 @@ export class ReaderJumpHistoryBridge {
         () =>
           scope.current() &&
           this.#ownsView(scope.target) &&
-          this.#patches.get(scope.target.view) === scope.patch &&
+          this.#patches.get(scope.target.view) === ownedPatch(scope) &&
           typeof scope.state === 'string',
       )
     );
   }
 
   #owned<T>(scope: Scope, perform: () => T, command = false): T {
-    const execution = scope.execution;
+    const { execution } = scope.target;
     return withFrame(execution, 'owner', scope, () =>
       command ? withFrame(execution, 'command', scope, perform) : perform(),
     );
@@ -428,12 +431,15 @@ export class ReaderJumpHistoryBridge {
     });
   }
 
-  async #run<T, N extends ReaderNativeNavigation>(
-    scope: Scope,
-    navigation: N,
-    perform: (navigation: N) => T,
+  async #run<T>(
+    viewHandle: ReaderViewHandle,
+    policy: HistoryDecision,
+    current: () => boolean,
+    perform: (scope: Scope) => T,
     finish: Finish<T>,
   ): Promise<NavigationOutcome> {
+    const scope = this.#scope(viewHandle, policy, current);
+    if (!scope) return STALE;
     const interruption = scope.interruption!.promise;
     // Retirement can happen during synchronous dispatch, before its first await.
     void interruption.catch(() => undefined);
@@ -448,7 +454,7 @@ export class ReaderJumpHistoryBridge {
       if (scope.policy.kind === 'record' && this.#current(scope))
         scope.source = this.#capture(view, scope.origin);
       if (!this.#current(scope)) return this.#close(scope);
-      const started = this.#owned(scope, () => perform(navigation), true);
+      const started = this.#owned(scope, () => perform(scope), true);
       const value = await (isObject(started) ? Promise.race([started, interruption]) : started);
       while (this.#current(scope)) {
         let pending: Promise<unknown> | undefined =
@@ -464,8 +470,6 @@ export class ReaderJumpHistoryBridge {
       if (!this.#current(scope)) return this.#close(scope);
       if (scope.failure) return this.#close(scope, { kind: 'failed', error: scope.failure.error });
       scope.state = 'finishing';
-      const { patch, search } = scope;
-      if (search && patch && search === patch.search) patch.search = undefined;
       scope.frame?.cancel();
       if (!this.#current(scope)) return this.#close(scope);
       const outcome = await Promise.race([
@@ -494,11 +498,7 @@ export class ReaderJumpHistoryBridge {
     this.#scopes.delete(scope);
     scope.interruption?.reject(outcome);
     scope.children = undefined;
-    const { search, patch } = scope;
-    if (search && patch?.search === search) {
-      patch.search = undefined;
-      this.#finishSearch(search, STALE);
-    }
+    if (scope.search) this.#finishSearch(scope.search, STALE);
     scope.frame?.cancel();
     return outcome;
   }
@@ -506,7 +506,7 @@ export class ReaderJumpHistoryBridge {
   /** Direct native reactions are required: Promise adoption can miss the save's microtask. */
   #observe(
     result: unknown,
-    scope: Scope | null,
+    scope: Scope | undefined,
     complete?: Settlement,
     execution?: ViewExecution,
   ): void {
@@ -568,8 +568,12 @@ export class ReaderJumpHistoryBridge {
     }
   }
 
-  #save(patch: ViewPatch, history: ReaderPdfHistoryRuntime, call: () => unknown, args: unknown[]) {
-    const baseline = patch.baseline;
+  #save(patch: ViewPatch, history: object, call: () => unknown, args: unknown[]): unknown {
+    const { baseline } = patch;
+    const producer = this.#producer;
+    // A native command can flush an older save synchronously before dispatching its own producer.
+    const outsideDispatch = !patch.execution.owner;
+    const boundary = this.#producerOrder;
     const result = call();
     try {
       if (
@@ -581,18 +585,16 @@ export class ReaderJumpHistoryBridge {
       const [location, transient] = args;
       if (patch.baseline === baseline) patch.baseline = location;
       if (transient) return result;
-      const save = { patch, location, ambiguous: false };
-      if (patch.saving) {
-        save.ambiguous = patch.saving.save !== undefined;
-        patch.saving.save = save;
-      } else {
-        // The native producer saves immediately before settling its promise. Keep the
-        // one-turn slot across remounts, so retired producers also consume their signal.
-        this.#publish(patch.window, patch.execution, 'emission', (previous) => {
-          save.ambiguous = previous !== undefined;
-          return save;
+      const identity = nativeIdentity(location);
+      const fresh = !identity || !this.#seenSaves.has(identity);
+      if (identity) this.#seenSaves.add(identity);
+      const save = { patch, location, boundary, fresh };
+      if (producer?.patch === patch) producer.save = producer.save === undefined ? save : null;
+      else if (!producer && outsideDispatch && boundary !== 0)
+        this.#publish(patch.window, () => {
+          this.#terminalSaves.add(save);
+          return () => this.#terminalSaves.delete(save);
         });
-      }
     } catch {
       this.#debug('reader history observation failed');
     }
@@ -600,21 +602,14 @@ export class ReaderJumpHistoryBridge {
   }
 
   // Save publication and page-label ownership both live for one native continuation.
-  #publish<T extends object, K extends keyof T>(
-    window: PdfWindow | undefined,
-    target: T,
-    key: K,
-    value: (previous: T[K]) => T[K],
-  ): void {
+  #publish(window: PdfWindow | undefined, enter: () => () => void): void {
     try {
       window?.queueMicrotask?.(() => {
-        const current = (target[key] = value(target[key]));
+        const leave = enter();
         try {
-          window.queueMicrotask(() => {
-            if (target[key] === current) Reflect.deleteProperty(target, key);
-          });
+          window.queueMicrotask(leave);
         } catch {
-          Reflect.deleteProperty(target, key);
+          leave();
           this.#debug('reader continuation cleanup failed');
         }
       });
@@ -623,11 +618,15 @@ export class ReaderJumpHistoryBridge {
     }
   }
 
-  #produce(patch: ViewPatch, call: () => unknown, owner: Owner | undefined): unknown {
+  #produce(
+    patch: ViewPatch,
+    call: () => unknown,
+    owner: Owner | typeof BYPASS | undefined,
+  ): unknown {
     const { execution, view } = patch;
-    const scope = ownedScope(owner);
+    const scope = owner === BYPASS ? undefined : ownedScope(owner);
     const source =
-      !scope && safelyCurrent(() => readerTabIsActive(this.#reader))
+      owner !== BYPASS && !scope && safelyCurrent(() => readerTabIsActive(this.#reader))
         ? owner
           ? owner.source
           : execution.pending
@@ -635,84 +634,103 @@ export class ReaderJumpHistoryBridge {
             : this.#baseline(view, patch)
         : null;
     if (scope) scope.producerCount += 1;
-    const frame: Producer = {};
-    const result = withFrame(execution, 'owner', owner ?? { patch, source }, () =>
-      withFrame(patch, 'saving', frame, call),
-    );
-    this.#settleProducer(execution, result, frame, patch, scope, source);
-    return result;
-  }
-
-  #settleProducer(
-    execution: ViewExecution,
-    result: unknown,
-    frame: Producer,
-    patch?: ViewPatch,
-    scope?: Scope,
-    source?: ReaderJumpLocation | null,
-  ): void {
-    const promise = nativeIdentity(result);
-    if (promise) {
-      const previous = this.#producers.get(promise);
-      if (previous) previous.shared = frame.shared = true;
-      else this.#producers.set(promise, frame);
+    const previous = this.#producer;
+    const producer: Producer = { patch, order: ++this.#producerOrder };
+    let result: unknown;
+    this.#producer = producer;
+    try {
+      result = withFrame(execution, 'owner', owner ?? { target: patch, source }, call);
+    } finally {
+      this.#producer = previous;
     }
+    const promise = nativeIdentity(result);
+    if (promise) this.#producers.set(promise, this.#producers.has(promise) ? null : producer.order);
     this.#observe(
       result,
-      scope ?? null,
+      scope,
       (fulfilled, _value, asynchronous) => {
-        const terminal = asynchronous && !frame.save;
-        const evidence = terminal ? execution.emission : frame.save;
-        if (terminal) execution.emission = undefined;
-        frame.save = undefined;
+        const terminal = asynchronous && producer.save === undefined;
+        const save = terminal ? this.#takeSave(producer) : producer.save;
         if (
           !fulfilled ||
-          (terminal && frame.shared) ||
-          !patch ||
-          evidence?.patch !== patch ||
-          evidence.ambiguous ||
+          owner === BYPASS ||
+          (terminal && promise && this.#producers.get(promise) !== producer.order) ||
+          save?.patch !== patch ||
+          !save.fresh ||
           !this.#ownsPatch(patch)
         )
           return;
-        if (scope) {
-          scope.hardPointCount += 1;
-          if (scope.policy.kind !== 'record' || scope.policy.evidence !== 'native-hard') return;
-          if (scope.state !== 'open' || !this.#current(scope)) return;
-        } else if (!source) return;
-        const { view } = patch;
-        const destination = this.#dependencies.host.captureHardLocation(
-          this.#reader,
-          view,
-          evidence.location,
-        );
-        if (scope) {
-          if (scope.state === 'open' && this.#current(scope) && this.#ownsPatch(patch))
-            scope.hardDestination = destination;
-          return;
-        }
-        if (
-          !source ||
-          !destination ||
-          source.libraryID !== destination.libraryID ||
-          source.itemID !== destination.itemID ||
-          source.tabID !== destination.tabID ||
-          source.position?.primary !== destination.position?.primary
-        )
-          return;
-        const isCurrent = () =>
-          safelyCurrent(
-            () =>
-              this.#reader.tabID === destination.tabID &&
-              this.#reader.itemID === destination.itemID &&
-              readerTabIsActive(this.#reader) &&
-              this.#ownsPatch(patch),
-          );
-        const navigation = isCurrent() ? this.#dependencies.navigation() : null;
-        if (navigation && isCurrent())
-          navigation.observeNativeHard({ source, destination, isCurrent });
+        this.#receipt(patch, save.location, scope, source);
       },
-      patch ? undefined : execution,
+      owner === BYPASS ? execution : undefined,
     );
+    return result;
+  }
+
+  #takeSave(producer: Producer): Save | undefined {
+    const { patch, order } = producer;
+    const { view, history } = patch;
+    let candidate: Save | null | undefined;
+    for (const save of this.#terminalSaves) {
+      // A retired producer can save through a successor wrapper on the same view or history.
+      if (
+        save.boundary < order ||
+        (save.patch.view !== view && (!history || save.patch.history !== history))
+      )
+        continue;
+      this.#terminalSaves.delete(save);
+      if (save.patch !== patch && save.patch.baseline === save.location)
+        save.patch.baseline = undefined;
+      candidate = candidate === undefined ? save : null;
+    }
+    return candidate ?? undefined;
+  }
+
+  #receipt(
+    patch: ViewPatch,
+    location: unknown,
+    scope: Scope | undefined,
+    source: ReaderJumpLocation | null,
+  ): void {
+    if (scope) {
+      scope.hardPointCount += 1;
+      if (
+        scope.policy.kind !== 'record' ||
+        scope.policy.evidence !== 'native-hard' ||
+        scope.state !== 'open' ||
+        !this.#current(scope)
+      )
+        return;
+    } else if (!source) return;
+    const destination = this.#dependencies.host.captureHardLocation(
+      this.#reader,
+      patch.view,
+      location,
+    );
+    if (scope) {
+      if (scope.state === 'open' && this.#current(scope) && this.#ownsPatch(patch))
+        scope.hardDestination = destination;
+      return;
+    }
+    if (
+      !source ||
+      !destination ||
+      source.libraryID !== destination.libraryID ||
+      source.itemID !== destination.itemID ||
+      source.tabID !== destination.tabID ||
+      source.position?.primary !== destination.position?.primary
+    )
+      return;
+    const isCurrent = () =>
+      safelyCurrent(
+        () =>
+          this.#reader.tabID === destination.tabID &&
+          this.#reader.itemID === destination.itemID &&
+          readerTabIsActive(this.#reader) &&
+          this.#ownsPatch(patch),
+      );
+    const navigation = isCurrent() ? this.#dependencies.navigation() : null;
+    if (navigation && isCurrent()) navigation.observeNativeHard({ source, destination, isCurrent });
   }
 
   /** The SDK awaits one writable page-label field before issuing its producer. */
@@ -738,7 +756,12 @@ export class ReaderJumpHistoryBridge {
           then: (fulfilled: (value: unknown) => unknown, rejected: (error: unknown) => unknown) =>
             Reflect.apply(then, promise, [
               (value: unknown) => {
-                this.#publish(window, execution, 'label', () => invocation);
+                this.#publish(window, () => {
+                  execution.label = invocation;
+                  return () => {
+                    if (execution.label === invocation) execution.label = undefined;
+                  };
+                });
                 return fulfilled(value);
               },
               rejected,
@@ -765,15 +788,15 @@ export class ReaderJumpHistoryBridge {
     try {
       const identity = this.#viewIdentity(view);
       if (!identity || this.#disposed) return;
-      const patch: ViewPatch = { ...identity, execution: this.#execution(view), methods: [] };
       const history = historyOf(view);
-      const links = linksOf(view);
-      const find = findOf(view);
+      const patch: ViewPatch = { ...identity, history: nativeIdentity(history), methods: [] };
       if (this.#disposed) return;
       this.#patches.set(view, patch);
+      const links = linksOf(view);
+      const find = findOf(view);
       if (history) {
         try {
-          if (!this.#sharedHistories.has(nativeIdentity(history) ?? history))
+          if (patch.history && !this.#sharedHistories.has(patch.history))
             patch.baseline = history._currentLocation;
         } catch {
           // An unreadable snapshot is not history evidence.
@@ -827,7 +850,7 @@ export class ReaderJumpHistoryBridge {
     const bound = request ? this.#requests.get(request) : undefined;
     const invocation: Owner = bound ??
       (bound === undefined ? caller : undefined) ?? {
-        patch,
+        target: patch,
         source:
           bound !== null && safelyCurrent(() => readerTabIsActive(this.#reader))
             ? this.#capture(view)
@@ -841,7 +864,7 @@ export class ReaderJumpHistoryBridge {
         restore?.();
       }
     });
-    this.#observe(result, ownedScope(invocation) ?? null, undefined, execution);
+    this.#observe(result, ownedScope(invocation), undefined, execution);
     return result;
   }
 
@@ -858,15 +881,19 @@ export class ReaderJumpHistoryBridge {
         find: (call, args) => {
           const scope = execution.command;
           const state = nativeIdentity(args[0]);
+          const active = this.#activeSearch(patch);
+          if (active && (active.scope !== scope || !state || requests.get(state) !== active))
+            this.#close(active.scope);
           if (
-            patch.search &&
-            (!state || requests.get(state) !== patch.search || patch.search.scope !== scope)
-          )
-            this.#close(patch.search.scope);
-          if (ready && scope?.state === 'open' && scope.patch === patch && state && !scope.search) {
+            ready &&
+            scope?.state === 'open' &&
+            scope.target === patch &&
+            state &&
+            !scope.search
+          ) {
             const search: Search = { scope, completion: Promise.withResolvers() };
             requests.set(state, search);
-            scope.search = patch.search = search;
+            scope.search = search;
             void this.#watchSearch(search);
           }
           return call();
@@ -876,7 +903,8 @@ export class ReaderJumpHistoryBridge {
           try {
             state = nativeIdentity((receiver as ReaderFindControllerRuntime)._state);
           } catch {
-            if (patch.search) this.#finishSearch(patch.search, UNAVAILABLE);
+            const search = this.#activeSearch(patch);
+            if (search) this.#finishSearch(search, UNAVAILABLE);
           }
           const search = state ? requests.get(state) : undefined;
           const enclosing = patch.match;
@@ -899,7 +927,7 @@ export class ReaderJumpHistoryBridge {
           search.navigation = navigation;
           try {
             const result = invoke();
-            this.#observe(result, null, (fulfilled, error) => {
+            this.#observe(result, undefined, (fulfilled, error) => {
               if (search.navigation !== navigation || search.done) return;
               if (fulfilled) navigation.settled = true;
               else this.#finishSearch(search, { kind: 'failed', error }, navigation);
@@ -915,9 +943,16 @@ export class ReaderJumpHistoryBridge {
     );
   }
 
+  #activeSearch(patch: ViewPatch): Search | undefined {
+    for (const scope of this.#scopes) {
+      if (scope.target === patch && scope.state === 'open' && scope.search) return scope.search;
+    }
+    return undefined;
+  }
+
   #finishSearch(search: Search, proposed: NavigationOutcome, navigation = search.navigation): void {
     if (search.done || search.navigation !== navigation) return;
-    const patch = search.scope.patch;
+    const patch = ownedPatch(search.scope);
     const current = this.#current(search.scope) && patch && this.#ownsPatch(patch);
     // Authorization can retire the scope or deliver a newer callback.
     if (search.done || search.navigation !== navigation) return;
@@ -928,13 +963,14 @@ export class ReaderJumpHistoryBridge {
   async #watchSearch(search: Search): Promise<void> {
     const { scope } = search;
     const { view } = scope.target;
+    const patch = ownedPatch(scope);
     try {
       while (!search.done) {
         const navigation = search.navigation;
         const settled = navigation?.settled === true;
         const ready = await this.#frame(scope);
         if (search.done) return;
-        if (!scope.patch || !this.#ownsPatch(scope.patch)) {
+        if (!patch || !this.#ownsPatch(patch)) {
           this.#close(scope);
           return;
         }
@@ -1043,12 +1079,11 @@ export class ReaderJumpHistoryBridge {
       });
       if (!admitted) return false;
     }
-    let ready = true;
-    if (target) {
+    let ready = !!target;
+    if (target)
       for (const [key, intercept] of Object.entries(interceptors)) {
         if (!this.#intercept(patch, target, key, intercept, exclusive)) ready = false;
       }
-    }
     return ready;
   }
 
@@ -1068,7 +1103,7 @@ export class ReaderJumpHistoryBridge {
         method.current = () => typeof Reflect.get(target, key) !== 'function';
         return false;
       }
-      const hadOwn = Object.hasOwn(target, key);
+      const originalSlot = Reflect.getOwnPropertyDescriptor(target, key);
       const bridge = this;
       const { execution } = patch;
       const ownsSlot = () => Reflect.get(target, key) === wrapper;
@@ -1078,7 +1113,7 @@ export class ReaderJumpHistoryBridge {
         const owner = execution.owner ?? execution.label;
         if (
           owner !== BYPASS &&
-          (!owner || owner.patch === patch) &&
+          (!owner || owner.target === patch) &&
           safelyCurrent(
             () =>
               (this === target || nativeIdentity(this) === nativeIdentity(target)) &&
@@ -1089,19 +1124,23 @@ export class ReaderJumpHistoryBridge {
           )
         )
           return intercept(call, args, this, owner);
+        if (key === '_pushHistoryPoint') return bridge.#produce(patch, call, BYPASS);
         const result = withFrame(execution, 'owner', BYPASS, call);
-        if (key === '_pushHistoryPoint') bridge.#settleProducer(execution, result, {});
-        else bridge.#observe(result, null, undefined, execution);
+        bridge.#observe(result, undefined, undefined, execution);
         return result;
       };
       const restore = () => {
         if (!ownsSlot()) return;
-        if (hadOwn) Reflect.set(target, key, original);
-        else Reflect.deleteProperty(target, key);
+        const slot = Reflect.getOwnPropertyDescriptor(target, key);
+        if (slot?.set && slot.set === originalSlot?.set) Reflect.set(target, key, original);
+        else if (originalSlot) Reflect.defineProperty(target, key, originalSlot);
+        else if (slot) Reflect.deleteProperty(target, key);
+        else Reflect.set(target, key, original);
       };
       method.restore = restore;
       try {
         if (
+          this.#patches.get(patch.view) === patch &&
           Reflect.set(target, key, wrapper) &&
           ownsSlot() &&
           this.#patches.get(patch.view) === patch
@@ -1131,18 +1170,24 @@ export class ReaderJumpHistoryBridge {
     );
   }
 
-  #restore(patch: ViewPatch): void {
-    if (this.#patches.get(patch.view) !== patch) return;
-    this.#patches.delete(patch.view);
-    for (const scope of this.#scopes) {
-      if (scope.patch === patch) this.#close(scope);
-    }
-    for (const { key, restore } of patch.methods) {
-      try {
-        restore?.();
-      } catch {
-        this.#debug(`reader ${key} cleanup failed`);
+  #retire(matches: (target: ViewIdentity) => boolean): void {
+    const previous = this.#retiring;
+    this.#retiring = previous ? (target) => previous(target) || matches(target) : matches;
+    try {
+      for (const scope of this.#scopes) if (matches(scope.target)) this.#close(scope);
+      for (const [view, patch] of this.#patches) {
+        if (!matches(patch)) continue;
+        this.#patches.delete(view);
+        for (const { key, restore } of patch.methods) {
+          try {
+            restore?.();
+          } catch {
+            this.#debug(`reader ${key} cleanup failed`);
+          }
+        }
       }
+    } finally {
+      this.#retiring = previous;
     }
   }
 

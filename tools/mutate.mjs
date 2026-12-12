@@ -64,7 +64,34 @@ const probes = [
     'toolkit/reader/history-bridge',
     ['unit/reader-jump-history-bridge'],
     [
-      ['shared-producer', '(terminal && frame.shared) ||', ''],
+      [
+        'shared-producer',
+        '(terminal && promise && this.#producers.get(promise) !== producer.order) ||',
+        '',
+      ],
+      ['pre-dispatch-save', 'save.boundary < order ||', ''],
+      ['replayed-save', '!save.fresh ||', ''],
+      [
+        'orphaned-history',
+        '(save.patch.view !== view && (!history || save.patch.history !== history))',
+        'save.patch.view !== view',
+      ],
+      [
+        'foreign-baseline',
+        '      if (save.patch !== patch && save.patch.baseline === save.location)\n        save.patch.baseline = undefined;\n',
+        '',
+      ],
+      [
+        'in-dispatch-flush',
+        '!producer && outsideDispatch && boundary !== 0',
+        '!producer && boundary !== 0',
+      ],
+      [
+        'cleanup-reentry',
+        'this.#retiring = previous ? (target) => previous(target) || matches(target) : matches;',
+        'this.#retiring = previous;',
+      ],
+      ['inherited-setter', 'else Reflect.set(target, key, original);', ''],
       ['shared-history', 'this.#sharedHistories.add(identity);', ''],
       ['reused-request', 'previous === undefined || previous === scope ? scope : null', 'scope'],
     ],
@@ -83,6 +110,16 @@ const probes = [
       ['wrong-save-text', 'saved.text !== part.text ||', ''],
       ['wrong-save-order', 'saved.sortIndex !== part.sortIndex', 'false'],
       ['wrong-save-kind', 'saved.type !== type ||', ''],
+      [
+        'wrong-popup-owner',
+        'const popupOwner = nativeObjectIdentity(internal);',
+        'const popupOwner = {};',
+      ],
+      [
+        'displaced-native-popup',
+        'while (write.next?.canPublish() && nativePopup() === write.active.shown)',
+        'while (write.next?.canPublish())',
+      ],
     ],
   ],
   [
@@ -185,6 +222,66 @@ const probes = [
       ['stale-sidebar-blur', 'attachment.interrupted === loss', 'false'],
       ['replaced-pdf-focus', 'window.document !== loss.pdf', 'false'],
       ['editor-focus-theft', 'readerTextLayerFocused(loss.pdf)', 'true'],
+    ],
+  ],
+  [
+    'toolkit/main/plugins',
+    ['unit/plugin-install'],
+    [
+      ['malformed-update-stall', '!isNativeUpdateOffer(available)', 'false'],
+      ['wrong-offer-owner', '!isExpectedUpdateOwner(offeredBy, options.id)', 'false'],
+      ['wrong-check-owner', '!isExpectedUpdateOwner(reportedBy, options.id)', 'false'],
+      ['substituted-update', '} else if (update === null) {', '} else {'],
+    ],
+  ],
+  [
+    'ui/react/shells/main',
+    ['unit/local-find'],
+    [
+      ['replaced-panel-document', 'window.document === doc &&', ''],
+      [
+        'reentrant-find-commit',
+        'return restore ? inDocument() : this.#revision === revision;',
+        'return this.#opening === undefined;',
+      ],
+      [
+        'close-focus-theft',
+        'previous.ownerDocument === doc &&',
+        'previous.ownerDocument === doc ||',
+      ],
+    ],
+  ],
+  [
+    'platform/native-ui',
+    ['unit/picker-react-view'],
+    [
+      ['orphan-renderer-command', 'current() && view !== null', 'current()'],
+      ['late-script-globals', 'if (!loaded) resources.dispose();', ''],
+    ],
+  ],
+  [
+    'modules/collections/actions',
+    ['unit/collection-workflows'],
+    [
+      ['retained-collection-row', 'nativeCandidates.get(row)?.source !== step.source', 'false'],
+      [
+        'wrong-creation-library',
+        'return plan.commit({ name, parentID: accepted?.id ?? false, path }, currentScope);',
+        'return plan.commit({ name, parentID: accepted?.id ?? false, path }, current);',
+      ],
+    ],
+  ],
+  [
+    'operations/collections',
+    ['unit/collection-operations'],
+    [['changed-trash-subtree', "if (stage === 'before') {", 'if (false) {']],
+  ],
+  [
+    'modules/extensions/operations',
+    ['unit/extensions-operations'],
+    [
+      ['retired-source-deletion', 'if (removals.has(clearSource))', 'if (true)'],
+      ['skip-new-uninstall', 'if (--older === 0) break;', ''],
     ],
   ],
 ];

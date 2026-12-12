@@ -289,8 +289,8 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: Nati
     Object.defineProperty(view, '_onSetSelectionPopup', { configurable: false });
   }
   const debug = vi.fn();
-  const mount = () => {
-    const release = leaseNativeBodySelection(reader, window, () => current, debug);
+  const mount = (live = () => current) => {
+    const release = leaseNativeBodySelection(reader, window, live, debug);
     cleanups.push(release);
     return release;
   };
@@ -797,6 +797,23 @@ describe('native PDF Body-Only selection', () => {
     expect(t.originalSave).not.toHaveBeenCalled();
   });
 
+  it('withdraws an obsolete popup without retiring the newer selection rendered by its setter', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    const annotation = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges)!;
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.select([t.range(0, 0, 3)]);
+    };
+    t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation });
+    expect(t.state.primaryViewSelectionPopup).toBeUndefined();
+    expect(t.copy()['text/plain']).toBe('A B');
+    t.finish();
+    expect(t.state.primaryViewSelectionPopup?.annotation.text).toBe('A B');
+  });
+
   it('replaces a just-published projection when the native setter revokes its layout', () => {
     const faults: NativeFaults = {};
     const t = harness(undefined, faults);
@@ -1043,6 +1060,95 @@ describe('native PDF Body-Only selection', () => {
     expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0]);
   });
 
+  it('retains the first receipt without saving the tail when validation reenters document replacement', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    let replace = false;
+    t.mount(() => {
+      if (replace) {
+        replace = false;
+        t.replaceDocument();
+      }
+      return true;
+    });
+    t.view._tool.type = 'highlight';
+    t.pointer('pointerdown');
+    t.select([t.range(0), t.range(1), t.range(4)]);
+    t.pointer('pointerup');
+    const payload = t.view._getAnnotationFromSelectionRanges(
+      t.view._selectionRanges,
+      'highlight',
+      '#ff0',
+    )!;
+    faults.save = (part) => {
+      replace = true;
+      return { ...part, id: 'accepted-before-replacement' };
+    };
+    expect(t.view._onAddAnnotation(payload)?.id).toBe('accepted-before-replacement');
+    expect(t.view._onAddAnnotation(payload)).toBeNull();
+    expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0]);
+  });
+
+  it.each(['close', 'replace'])(
+    'returns the accepted receipt when a native save reenters to %s the Reader',
+    async (transition) => {
+      const faults: NativeFaults = {};
+      const t = harness(undefined, faults);
+      t.pointer('pointerdown');
+      t.select([t.range(0), t.range(1), t.range(4)]);
+      t.finish();
+      await Promise.resolve();
+      const commit = t.manager.addAnnotation;
+      const payload = {
+        ...t.state.primaryViewSelectionPopup!.annotation,
+        type: 'highlight',
+        color: '#ff0',
+      };
+      let first: Annotation | undefined;
+      faults.save = (part) => {
+        faults.save = undefined;
+        first = { ...part, id: 'first-save' };
+        if (transition === 'close') t.release();
+        else {
+          t.replaceDocument();
+          t.mount();
+          t.pointer('pointerdown');
+          t.select([t.range(0, 0, 3)]);
+          t.finish();
+          const next = t.state.primaryViewSelectionPopup!.annotation;
+          expect(t.manager.addAnnotation({ ...next, type: 'underline' })?.text).toBe('A B');
+        }
+        expect(commit(payload)).toBeNull();
+        return first;
+      };
+      const result = commit(payload);
+      expect(result).toBe(first);
+      expect(result?.id).toBe('first-save');
+      expect(t.originalSave.mock.calls.map(([part]) => part.text)).toEqual(
+        transition === 'close' ? ['A B C D E'] : ['A B C D E', 'A B'],
+      );
+    },
+  );
+
+  it('does not discard an accepted receipt or continue past a missing later receipt', async () => {
+    const faults: NativeFaults = {};
+    const t = harness(['AxB', 'DuE', 'z', 'Unused', 'FG', 'Unused', 'HI'], faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0), t.range(1), t.range(4), t.range(6)]);
+    t.finish();
+    await Promise.resolve();
+    const payload = {
+      ...t.state.primaryViewSelectionPopup!.annotation,
+      type: 'highlight',
+      color: '#ff0',
+    };
+    faults.save = (part) => (part.position.pageIndex === 0 ? { ...part, id: 'first-save' } : null);
+    const saved = t.manager.addAnnotation(payload);
+    expect(saved?.id).toBe('first-save');
+    expect(t.manager.addAnnotation(payload)).toBe(saved);
+    expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0, 4]);
+  });
+
   it('does not replay either old native commit path on a reused window with a new document', async () => {
     const t = harness();
     t.pointer('pointerdown');
@@ -1081,6 +1187,67 @@ describe('native PDF Body-Only selection', () => {
     expect(t.originalSave).not.toHaveBeenCalled();
     t.manager.addAnnotation({ ...current.annotation, type: 'highlight', color: '#ff0' });
     expect(t.originalSave.mock.calls[0]?.[0].text).toBe('A B C');
+  });
+
+  it.each(['the same document', 'a new document'])(
+    'keeps the replacement popup when the retiring native setter finishes after remount on %s',
+    async (document) => {
+      const faults: NativeFaults = {};
+      const t = harness(undefined, faults);
+      t.pointer('pointerdown');
+      t.select([t.range(0)]);
+      const old = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges, 'highlight')!;
+      faults.beforeSetPopup = () => {
+        faults.beforeSetPopup = undefined;
+        if (document === 'a new document') t.replaceDocument();
+        t.mount();
+        t.pointer('pointerdown');
+        t.select([t.range(0, 0, 3)]);
+        t.finish();
+      };
+      t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation: old });
+      t.release();
+      await Promise.resolve();
+
+      const shown = t.state.primaryViewSelectionPopup!;
+      expect(shown.annotation.text).toBe('A B');
+      expect(t.manager.addAnnotation({ ...old, type: 'highlight' })).toBeNull();
+      expect(t.manager.addAnnotation({ ...shown.annotation, type: 'underline' })?.text).toBe('A B');
+      expect(t.originalSave.mock.calls.map(([part]) => part.text)).toEqual(['A B']);
+    },
+  );
+
+  it('does not drain a queued popup over an independent native write during remount', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    const old = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges)!;
+    const unrelated = {
+      rect: [1, 2, 3, 4],
+      annotation: { ...structuredClone(old), text: 'Independent native selection' },
+    };
+    const failure = new Error('Native setter interrupted');
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.replaceDocument();
+      t.mount();
+      t.pointer('pointerdown');
+      t.select([t.range(0, 0, 3)]);
+      t.finish();
+      t.state.primaryViewSelectionPopup = unrelated;
+      throw failure;
+    };
+    expect(() => t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation: old })).toThrow(
+      failure,
+    );
+    t.release();
+    expect(t.state.primaryViewSelectionPopup).toBe(unrelated);
+    expect(t.manager.addAnnotation({ ...old, type: 'highlight' })).toBeNull();
+    expect(t.manager.addAnnotation(unrelated.annotation)?.text).toBe(
+      'Independent native selection',
+    );
+    expect(t.originalSave).toHaveBeenCalledExactlyOnceWith(unrelated.annotation);
   });
 
   it('does not write an old native fallback when the fallback callback installs another popup', async () => {

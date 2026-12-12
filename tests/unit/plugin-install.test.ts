@@ -55,6 +55,9 @@ function nativeInstall(addonID = id, compatible = true, cached = false) {
       if (listener.onDownloadEnded?.(native as never) === false) return;
       native.startExecution();
     },
+    reportInstallEnd() {
+      listener.onInstallEnded?.(native as never, addon as never);
+    },
     startExecution() {
       if (native.postponed) {
         native.beforeStart?.();
@@ -70,7 +73,7 @@ function nativeInstall(addonID = id, compatible = true, cached = false) {
       }
       native.executed = true;
       native.beforeEnd?.();
-      listener.onInstallEnded?.(native as never, addon as never);
+      native.reportInstallEnd();
     },
     install: vi.fn(() => {
       if (native.state === 0) native.resumeDownload();
@@ -242,10 +245,121 @@ describe('native plugin installation', () => {
     expect(native.cancel).toHaveBeenCalledTimes(2);
   });
 
+  it('honors reentrant retirement during confirmation without cancelling the same download twice', async () => {
+    const native = nativeInstall();
+    native.cancel.mockImplementation(() => native.resumeDownload());
+    const remove = vi.spyOn(native, 'removeListener');
+    host(native);
+    let cancel: (() => void) | null = null;
+    const confirm = vi.fn(() => {
+      cancel?.();
+      return true;
+    });
+    const registerCancel = vi.fn((callback: (() => void) | null) => {
+      cancel = callback;
+    });
+
+    await expect(
+      installMainPlugin(url, { ...options(confirm), registerCancel }),
+    ).resolves.toBeNull();
+    expect(native.executed).toBe(false);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(native.cancel).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(registerCancel.mock.calls).toEqual([[expect.any(Function)], [null]]);
+  });
+
+  it('does not start an owned native download if the liveness check reenters cancellation', async () => {
+    const native = nativeInstall();
+    host(native);
+    let cancel: (() => void) | null = null;
+
+    await expect(
+      installMainPlugin(url, {
+        ...options(),
+        registerCancel: (callback) => {
+          cancel = callback;
+        },
+        isCurrent: () => {
+          cancel?.();
+          return true;
+        },
+      }),
+    ).resolves.toBeNull();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(native.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('cannot cancel a package that retires its transport while releasing the cancel callback', async () => {
+    const native = nativeInstall();
+    host(native);
+    let cancel: (() => void) | null = null;
+    let current = true;
+    const request = options();
+
+    await expect(
+      installMainPlugin(url, {
+        ...request,
+        isCurrent: () => current,
+        registerCancel: (callback) => {
+          if (callback) {
+            cancel = callback;
+          } else {
+            current = false;
+            cancel?.();
+          }
+        },
+      }),
+    ).resolves.toEqual({ id, version: native.addon.version, pendingRestart: false });
+    expect(native.executed).toBe(true);
+    expect(native.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'releases an owned install when start fails without an event (async: %s)',
+    async (asyncStart) => {
+      const native = nativeInstall();
+      const error = new Error('Native start failed');
+      native.install.mockImplementation(() => {
+        if (asyncStart) return Promise.reject(error);
+        throw error;
+      });
+      const remove = vi.spyOn(native, 'removeListener');
+      host(native);
+      const request = options();
+
+      await expect(installMainPlugin(url, request)).rejects.toMatchObject({
+        code: 'unavailable',
+        message: String(error),
+      });
+      expect(native.executed).toBe(false);
+      expect(native.cancel).toHaveBeenCalledOnce();
+      expect(remove).toHaveBeenCalledOnce();
+      expect(request.registerCancel.mock.calls).toEqual([[expect.any(Function)], [null]]);
+    },
+  );
+
+  it('cannot publish an out-of-order install receipt before package approval', async () => {
+    const native = nativeInstall();
+    native.install.mockImplementation(() => {
+      native.reportInstallEnd();
+      native.resumeDownload();
+      native.reportInstallEnd();
+    });
+    const remove = vi.spyOn(native, 'removeListener');
+    host(native);
+    const request = options();
+
+    await expect(installMainPlugin(url, request)).rejects.toMatchObject({ code: 'identity' });
+    expect(request.confirm).not.toHaveBeenCalled();
+    expect(native.executed).toBe(false);
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   it('checks only the selected addon and reports no update', async () => {
     const findUpdates = vi.fn(
       (listener: { onUpdateFinished: (addon: unknown, status: number) => void }) =>
-        listener.onUpdateFinished({}, 0),
+        listener.onUpdateFinished({ id }, 0),
     );
     const manager = host(nativeInstall(), { id, type: 'extension', findUpdates });
     await expect(updateMainPlugin(options())).resolves.toBe('no-update');
@@ -666,6 +780,98 @@ describe('native-first update source discovery', () => {
     expect(manager.getInstallForURL).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['missing install', 'invalid-package'],
+    ['incomplete install', 'invalid-package'],
+    ['throwing install', 'invalid-package'],
+    ['foreign offer', 'identity'],
+    ['foreign completion', 'identity'],
+    ['malformed status', 'invalid-package'],
+  ] as const)('refuses %s without installing or falling back', async (fault, code) => {
+    const native = nativeInstall();
+    const unrelated = { id: 'unrelated@example.com' };
+    const addon = {
+      id,
+      type: 'extension',
+      findUpdates(listener: {
+        onUpdateAvailable(addon: unknown, install: unknown): void;
+        onUpdateFinished(addon: unknown, status: unknown): void;
+      }) {
+        let available: unknown = native;
+        if (fault === 'missing install') available = undefined;
+        if (fault === 'incomplete install') available = {};
+        if (fault === 'throwing install') {
+          available = {
+            get state() {
+              throw new Error('native wrapper unavailable');
+            },
+          };
+        }
+        listener.onUpdateAvailable(fault === 'foreign offer' ? unrelated : addon, available);
+        listener.onUpdateAvailable(addon, native);
+        listener.onUpdateFinished(
+          fault === 'foreign completion' ? unrelated : addon,
+          fault === 'malformed status' ? '0' : 0,
+        );
+        // A later plausible receipt must not revive the refused check.
+        listener.onUpdateFinished(addon, 0);
+      },
+    };
+    host(native, addon);
+
+    vi.useFakeTimers();
+    try {
+      const { promise: nextTurn, resolve: markHung } = Promise.withResolvers<string>();
+      setTimeout(markHung, 0, 'native update did not settle');
+      const updating = updateMainPlugin({
+        ...options(),
+        requireHTTPS: true,
+        reportMissingSource: true,
+      }).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      const settled = Promise.race([updating, nextTurn]);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(settled).resolves.toEqual({ error: expect.objectContaining({ code }) });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(native.install).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'does not substitute a second native offer after the first (first offer before completion: %s)',
+    async (beforeCompletion) => {
+      const selected = nativeInstall();
+      const other = nativeInstall();
+      other.addon.version = '3.0.0';
+      const addon = {
+        id,
+        type: 'extension',
+        findUpdates(listener: {
+          onUpdateAvailable(addon: unknown, install: unknown): void;
+          onUpdateFinished(addon: unknown, status: number): void;
+        }) {
+          if (beforeCompletion) listener.onUpdateAvailable(addon, selected);
+          if (beforeCompletion) listener.onUpdateAvailable(addon, other);
+          listener.onUpdateFinished(addon, 0);
+          if (!beforeCompletion) listener.onUpdateAvailable(addon, other);
+          listener.onUpdateFinished(addon, -2);
+          throw new Error('Native check threw after completion');
+        },
+      };
+      host(selected, addon);
+
+      await expect(updateMainPlugin(options())).resolves.toEqual(
+        beforeCompletion ? { id, version: '2.4.8', pendingRestart: false } : 'no-update',
+      );
+      expect(selected.executed).toBe(beforeCompletion);
+      expect(other.executed).toBe(false);
+    },
+  );
+
   it('does not start an update discovered for an add-on replaced during the native check', async () => {
     const native = nativeInstall();
     const registered = Promise.withResolvers<{
@@ -690,8 +896,8 @@ describe('native-first update source discovery', () => {
         onUpdateAvailable: (addon: unknown, install: unknown) => void;
         onUpdateFinished: (addon: unknown, status: number) => void;
       }) => {
-        listener.onUpdateAvailable({}, native);
-        listener.onUpdateFinished({}, 0);
+        listener.onUpdateAvailable({ id }, native);
+        listener.onUpdateFinished({ id }, 0);
       },
     );
     const addon = { id, type: 'extension', updateURL: 'http://example.com/update', findUpdates };

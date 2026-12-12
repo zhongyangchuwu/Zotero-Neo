@@ -1,13 +1,11 @@
 import type { MainWindow } from '../../core/contracts';
-import { CleanupFailure, type Cleanup } from '../../core/cleanup';
 import type { ItemRef } from '../../core/item-ref';
 import { keyString } from '../../input/keys';
 import { t } from '../../i18n';
 import { zoteroItem } from '../../platform/zotero-items';
 import { itemTargetTitle } from '../../main/picker/item-target';
-import { CENTERED_MONOSPACE_OVERLAY_STYLE } from '../../ui/react/shells/main';
+import { MainPanelSlot, mountPanel, type PanelOpening } from '../../ui/react/shells/main';
 import { mainItemRowForRef } from '../../toolkit/main';
-import { mountNativeReactView } from '../../platform/native-ui';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { SelectionPanelReactCommand, SelectionPanelReactModel } from './react-model';
 import type { SelectionStore } from './selection-store';
@@ -22,11 +20,7 @@ export function selectionPanelEntries(window: MainWindow, refs: readonly ItemRef
   });
 }
 
-interface Opening {
-  readonly overlay: HTMLElement;
-  readonly previous: Element | null;
-  readonly current: () => boolean;
-  release?: Cleanup;
+interface Opening extends PanelOpening {
   view?: NativeReactView<SelectionPanelReactModel>;
   refs: readonly ItemRef[];
   model: SelectionPanelReactModel;
@@ -46,23 +40,10 @@ export function createSelectionPanel(
   store: SelectionStore,
   isCurrent: () => boolean,
 ) {
-  let active: Opening | undefined;
-  let generation = 0;
-
-  function close(restoreFocus = true) {
-    const old = active;
-    if (!old) return;
-    active = undefined;
-    const before = generation;
-    const failure = new CleanupFailure();
-    failure.run(() => window.clearTimeout(old.pendingG));
-    failure.run(() => old.view?.dispose());
-    failure.run(() => old.release?.());
-    failure.run(() => old.overlay.remove());
-    if (restoreFocus && isCurrent() && generation === before && old.previous?.isConnected)
-      failure.run(() => (old.previous as HTMLElement).focus());
-    failure.rethrow();
-  }
+  const slot = new MainPanelSlot<Opening>({ window, themeRoot, isCurrent }, 'selection-panel');
+  const close = (restoreFocus = true) => {
+    slot.close(restoreFocus);
+  };
 
   function model(refs: readonly ItemRef[], selected: number): SelectionPanelReactModel {
     const locale = language();
@@ -114,62 +95,35 @@ export function createSelectionPanel(
   }
 
   function open() {
-    if (active) return active.overlay.focus();
-    const doc = window.document;
-    const create = () => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-    const overlay = create();
-    overlay.id = 'zv-selection-panel';
-    overlay.tabIndex = -1;
-    overlay.style.cssText = CENTERED_MONOSPACE_OVERLAY_STYLE;
-    const root = create();
-    overlay.append(root);
-    const refs = store.values();
-    const current = () =>
-      active === panel && isCurrent() && window.document === doc && !window.closed;
-    const panel: Opening = {
-      overlay,
-      current,
-      previous: doc.activeElement,
-      refs,
-      model: model(refs, 0),
-    };
-    active = panel;
-    generation++;
-    try {
-      (doc.body ?? doc.documentElement).append(overlay);
-      if (!current()) return overlay.remove();
-      const release = themeRoot(overlay);
-      if (!current()) return release();
-      panel.release = release;
-      const view = mountNativeReactView<SelectionPanelReactModel, SelectionPanelReactCommand>({
-        surface: 'selection-panel',
-        root,
-        model: panel.model,
-        dispatch: (command) => dispatch(panel, command),
-        isCurrent: current,
-        loadingText: t('picker.loading', panel.model.language),
-        errorText: t('workset.unavailable', panel.model.language),
-        onError: (error) => logger.debug(`Selection panel failed: ${String(error)}`),
-      });
-      if (!current()) return view.dispose();
-      panel.view = view;
-      void view.ready
-        .then(() => {
-          if (current()) view.getElement('selected')?.scrollIntoView?.({ block: 'nearest' });
-        })
-        .catch(() => {});
-      overlay.addEventListener('mousedown', (event) => {
-        if (event.target === overlay) dispatch(panel, 'close');
-      });
-      overlay.focus();
-    } catch (error) {
-      if (active === panel) {
-        try {
-          close(false);
-        } catch {}
-      }
-      throw error;
-    }
+    const existing = slot.active;
+    if (existing) return existing.overlay.focus();
+    slot.open(
+      (frame) => {
+        const refs = store.values();
+        return { ...frame, refs, model: model(refs, 0) };
+      },
+      (panel, root) => {
+        const view = mountPanel<SelectionPanelReactModel, SelectionPanelReactCommand>(panel, {
+          surface: 'selection-panel',
+          root,
+          model: panel.model,
+          dispatch: (command) => dispatch(panel, command),
+          loadingText: t('picker.loading', panel.model.language),
+          errorText: t('workset.unavailable', panel.model.language),
+          onError: (error) => logger.debug(`Selection panel failed: ${String(error)}`),
+        });
+        if (!panel.current()) return;
+        panel.view = view;
+        panel.cleanup.add(() => window.clearTimeout(panel.pendingG));
+        void view.ready
+          .then(() => {
+            if (panel.current())
+              view.getElement('selected')?.scrollIntoView?.({ block: 'nearest' });
+          })
+          .catch(() => {});
+        panel.overlay.focus();
+      },
+    );
   }
 
   async function reveal(panel: Opening) {
@@ -193,8 +147,8 @@ export function createSelectionPanel(
   }
 
   function handleKey(event: KeyboardEvent) {
-    const panel = active;
-    if (!panel?.current()) return;
+    const panel = slot.active;
+    if (!panel) return;
     const key = keyString(event);
     const { selected } = panel.model;
     event.stopPropagation();
@@ -260,7 +214,7 @@ export function createSelectionPanel(
 
   return {
     get isOpen() {
-      return !!active;
+      return !!slot.active;
     },
     open,
     close,
