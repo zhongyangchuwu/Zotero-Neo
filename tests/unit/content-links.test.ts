@@ -188,6 +188,42 @@ describe('Reader annotation comment links', () => {
     expect(fire('click', replacement).canceled).toBe(false);
   });
 
+  it('does not open the old link when native text is replaced between press and click', () => {
+    document.body.innerHTML = `<div id="annotations"><div class="annotation">${comment('https://old.test/')}</div></div>`;
+    const content = document.querySelector('.content')!;
+    const text = content.firstChild as Text;
+    layout()(text);
+    vi.stubGlobal('CSS', { highlights: new Map() });
+    vi.stubGlobal('Highlight', Set);
+    const fire = trustedGestures();
+    const open = vi.fn(() => true);
+    const reader = { itemID: 1, _iframeWindow: window };
+    releases.push(mountReaderCommentLinks(reader, open));
+    fire('pointerdown', content);
+    text.replaceData(8, 3, 'new');
+    expect(fire('click', content).canceled).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+    fire('pointerdown', content);
+    expect(fire('click', content).canceled).toBe(true);
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: 'external', href: 'https://new.test/' });
+  });
+
+  it('releases partial installation without removing a previous highlight owner', () => {
+    const name = 'zotero-neo-comment-link';
+    const previous = new Set();
+    const registry = new Map([[name, previous]]);
+    vi.stubGlobal('CSS', { highlights: registry });
+    vi.stubGlobal('Highlight', Set);
+    vi.spyOn(window.MutationObserver.prototype, 'observe').mockImplementationOnce(() => {
+      throw new Error('observer failed');
+    });
+    const reader = { itemID: 1, _iframeWindow: window };
+    expect(() => mountReaderCommentLinks(reader, () => true)).toThrow('observer failed');
+    expect(registry.get(name)).toBe(previous);
+    expect(document.querySelector('[data-zv-comment-link-underlines]')).toBeNull();
+    expect(document.head.querySelector('style')).toBeNull();
+  });
+
   it('limits the underline to visible URL glyphs inside the scrollport', () => {
     const url = 'https://example.test/a';
     document.body.innerHTML = `<div id="annotations" style="overflow-x:hidden;overflow-y:auto">

@@ -1,4 +1,5 @@
 import type { MainWindow } from '../core/contracts';
+import { isDeadObject } from '../platform/cross-compartment';
 import { parseAbsoluteURL } from '../platform/url';
 import { mainItemOpening } from './main/host';
 import { launchMainURL } from './main/plugins';
@@ -41,16 +42,15 @@ const URL_BREAK = /[\s<>"`“”‘’。、「」『』；，！？]/u;
 const TRAILING_PUNCTUATION = /[.,;:!?…'’]+$/u;
 
 function linkEnd(text: string, start: number): number {
-  const closers: string[] = [];
+  let closers: string[] | undefined;
   let end = start;
   for (; end < text.length; end += 1) {
     const char = text[end]!;
     if (URL_BREAK.test(char)) break;
-    if (char === '(') closers.push(')');
-    else if (char === '[') closers.push(']');
-    else if (char === '（') closers.push('）');
+    if (char === '(' || char === '[' || char === '（')
+      (closers ??= []).push(char === '(' ? ')' : char === '[' ? ']' : '）');
     else if (char === ')' || char === ']' || char === '）') {
-      if (closers.at(-1) !== char) break;
+      if (closers?.at(-1) !== char) break;
       closers.pop();
     }
   }
@@ -73,13 +73,14 @@ export function extractLinks(text: string): readonly TextLink[] {
   return links;
 }
 
-/** Never sends an internal Zotero URI to the system protocol launcher. */
-export function openSafeURI(uri: SafeURI, owner?: MainWindow): boolean {
+/** Never sends an internal URI to the system launcher. Null forbids using another Main window. */
+export function openSafeURI(uri: SafeURI, owner?: MainWindow | null): boolean {
+  if (owner && (isDeadObject(owner) || owner.closed)) return false;
   const safe = parseSafeURI(uri.href);
   if (!safe || safe.kind !== uri.kind) return false;
   if (safe.kind === 'external') return launchMainURL(safe.href);
-  const window = owner ?? Zotero.getMainWindow();
-  if (!window) return false;
+  const window = owner === undefined ? Zotero.getMainWindow() : owner;
+  if (!window || isDeadObject(window) || window.closed) return false;
   const { loadURI } = mainItemOpening(window);
   if (!loadURI) return false;
   loadURI(safe.href);

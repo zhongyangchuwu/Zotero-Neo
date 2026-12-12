@@ -5,15 +5,28 @@ import { record } from '../document-analysis/contracts';
 type Matrix = readonly [number, number, number, number, number, number];
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 const EMPTY_CLIP: DocumentRect = [0, 0, 0, 0];
+const UNIT_SQUARE: DocumentRect = [0, 0, 1, 1];
+const PATH_PAINT = [
+  'stroke',
+  'closeStroke',
+  'fill',
+  'eoFill',
+  'fillStroke',
+  'eoFillStroke',
+  'closeFillStroke',
+  'closeEOFillStroke',
+];
 
-function numbers(value: unknown): readonly number[] | null {
+function numbers(value: unknown): ArrayLike<number> | null {
   if (!value || typeof value !== 'object' || !('length' in value)) return null;
-  const result = Array.from(value as ArrayLike<unknown>);
-  return result.every((n) => typeof n === 'number' && Number.isFinite(n))
-    ? (result as number[])
-    : null;
+  const array = value as ArrayLike<unknown>;
+  if (!Number.isSafeInteger(array.length) || array.length < 0) return null;
+  for (let index = 0; index < array.length; index++)
+    if (!Number.isFinite(array[index])) return null;
+  return array as ArrayLike<number>;
 }
-function multiply(a: Matrix, b: readonly number[]): Matrix {
+
+function multiply(a: Matrix, b: ArrayLike<number>): Matrix {
   return [
     a[0] * b[0]! + a[2] * b[1]!,
     a[1] * b[0]! + a[3] * b[1]!,
@@ -23,19 +36,28 @@ function multiply(a: Matrix, b: readonly number[]): Matrix {
     a[1] * b[4]! + a[3] * b[5]! + a[5],
   ];
 }
-function transformed(rect: readonly number[], matrix: Matrix, padding = 0): DocumentRect {
-  const xs: number[] = [],
-    ys: number[] = [];
-  for (const x of [rect[0]!, rect[2]!])
-    for (const y of [rect[1]!, rect[3]!]) {
-      xs.push(matrix[0] * x + matrix[2] * y + matrix[4]);
-      ys.push(matrix[1] * x + matrix[3] * y + matrix[5]);
-    }
+function transformed(
+  rect: ArrayLike<number>,
+  [a, b, c, d, e, f]: Matrix,
+  padding = 0,
+): DocumentRect {
+  const x0 = rect[0]!;
+  const y0 = rect[1]!;
+  const x1 = rect[2]!;
+  const y1 = rect[3]!;
+  const xa = a * x0 + c * y0 + e;
+  const xb = a * x0 + c * y1 + e;
+  const xc = a * x1 + c * y0 + e;
+  const xd = a * x1 + c * y1 + e;
+  const ya = b * x0 + d * y0 + f;
+  const yb = b * x0 + d * y1 + f;
+  const yc = b * x1 + d * y0 + f;
+  const yd = b * x1 + d * y1 + f;
   return [
-    Math.min(...xs) - padding,
-    Math.min(...ys) - padding,
-    Math.max(...xs) + padding,
-    Math.max(...ys) + padding,
+    Math.min(xa, xb, xc, xd) - padding,
+    Math.min(ya, yb, yc, yd) - padding,
+    Math.max(xa, xb, xc, xd) + padding,
+    Math.max(ya, yb, yc, yd) + padding,
   ];
 }
 
@@ -78,7 +100,8 @@ function projectText(value: unknown, fontClips: FontClips): readonly LocalFigure
     const fontSize = Math.hypot(matrix[2]!, matrix[3]!);
     const horizontal = Math.hypot(matrix[0]!, matrix[1]!);
     if (fontSize <= 0 || horizontal <= 0 || width <= 0) continue;
-    const style = record(styles?.[String(item.fontName)]);
+    const font = String(item.fontName);
+    const style = record(styles?.[font]);
     const ascent = typeof style?.ascent === 'number' ? style.ascent : 0.8;
     const descent = typeof style?.descent === 'number' ? style.descent : -0.2;
     const basis: Matrix = [
@@ -94,7 +117,7 @@ function projectText(value: unknown, fontClips: FontClips): readonly LocalFigure
       rect.every(Number.isFinite) &&
       rect[2] > rect[0] &&
       rect[3] > rect[1] &&
-      textMayBeVisible(rect, fontClips.get(String(item.fontName)))
+      textMayBeVisible(rect, fontClips.get(font))
     )
       result.push({ text: item.str, rect, fontSize, hasEOL: item.hasEOL === true });
   }
@@ -120,7 +143,7 @@ export function pdfFigureGeometry(
   let clip: DocumentRect | null = null;
   let fontName: string | null = null;
   const fontClips = new Map<string, Set<DocumentRect> | null>();
-  let pending: readonly number[] | null = null;
+  let pending: ArrayLike<number> | null = null;
   let pendingClip = false;
   const stack: {
     matrix: Matrix;
@@ -129,19 +152,8 @@ export function pdfFigureGeometry(
     fontName: string | null;
   }[] = [];
   const result: DocumentRect[] = [];
-  const painted = new Set(
-    [
-      'stroke',
-      'closeStroke',
-      'fill',
-      'eoFill',
-      'fillStroke',
-      'eoFillStroke',
-      'closeFillStroke',
-      'closeEOFillStroke',
-    ].map((name) => ops[name]),
-  );
-  const clipTo = (bounds: readonly number[], transform = matrix): void => {
+  const painted = new Set(PATH_PAINT.map((name) => ops[name]));
+  const clipTo = (bounds: ArrayLike<number>, transform = matrix): void => {
     if (bounds.length !== 4) return;
     const rect =
       bounds[0] === bounds[2] || bounds[1] === bounds[3]
@@ -149,7 +161,23 @@ export function pdfFigureGeometry(
         : transformed(bounds, transform);
     clip = clip ? intersect(clip, rect) : rect;
   };
-  const consumePath = (bounds: readonly number[] | null, empty = false): void => {
+  const add = (bounds: ArrayLike<number>, stroke = false, transform = matrix): void => {
+    if (bounds.length !== 4 || (clip && (clip[2] <= clip[0] || clip[3] <= clip[1]))) return;
+    const scale = stroke
+      ? Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+      : 0;
+    const rect = transformed(
+      bounds,
+      transform,
+      stroke ? Math.max(0.1, (lineWidth * scale) / 2) : 0.05,
+    );
+    const visible = clip ? intersect(rect, clip) : rect;
+    if (visible.every(Number.isFinite) && visible[2] > visible[0] && visible[3] > visible[1])
+      result.push(visible);
+  };
+  const finishPath = (op: number, bounds: ArrayLike<number> | null, empty = false): void => {
+    // The terminating operator paints against the old clip, then commits any requested clip.
+    if (bounds && painted.has(op)) add(bounds, op !== ops.fill && op !== ops.eoFill);
     if (pendingClip) {
       if (bounds) clipTo(bounds);
       else if (empty) clip = EMPTY_CLIP;
@@ -157,25 +185,8 @@ export function pdfFigureGeometry(
     pending = null;
     pendingClip = false;
   };
-  const add = (bounds: readonly number[], stroke: boolean): void => {
-    if (bounds.length !== 4 || !bounds.every(Number.isFinite)) return;
-    if (clip && (clip[2] <= clip[0] || clip[3] <= clip[1])) return;
-    const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]));
-    const rect = transformed(
-      bounds,
-      matrix,
-      stroke ? Math.max(0.1, (lineWidth * scale) / 2) : 0.05,
-    );
-    const visible = clip ? intersect(rect, clip) : rect;
-    if (visible.every(Number.isFinite) && visible[2] > visible[0] && visible[3] > visible[1])
-      result.push(visible);
-  };
-  const addImage = (next: readonly number[]): void => {
-    if (next.length !== 6) return;
-    const original = matrix;
-    matrix = multiply(matrix, next);
-    add([0, 0, 1, 1], false);
-    matrix = original;
+  const addImage = (next: ArrayLike<number>): void => {
+    if (next.length === 6) add(UNIT_SQUARE, false, multiply(matrix, next));
   };
   const observeText = (): void => {
     if (fontName === null || fontClips.get(fontName) === null) return;
@@ -185,39 +196,33 @@ export function pdfFigureGeometry(
     }
     let clips = fontClips.get(fontName);
     if (!clips) fontClips.set(fontName, (clips = new Set()));
-    clips.add(clip);
+    if (clip[2] > clip[0] && clip[3] > clip[1]) clips.add(clip);
   };
   for (let index = 0; index < list.fnArray.length; index++) {
     const op = list.fnArray[index];
+    if (typeof op !== 'number') continue;
     const args: readonly unknown[] = Array.isArray(list.argsArray[index])
       ? list.argsArray[index]
       : [];
-    if (op === ops.save || op === ops.beginGroup) {
+    if (op === ops.save || op === ops.beginGroup || op === ops.paintFormXObjectBegin) {
       stack.push({ matrix, lineWidth, clip, fontName });
-      if (op === ops.beginGroup) {
-        const group = record(args[0]);
-        const bounds = numbers(group?.bbox);
-        const next = numbers(group?.matrix);
-        // PDF.js transforms the group's clip, not its content CTM; Form operators own that.
-        if (bounds) clipTo(bounds, next?.length === 6 ? multiply(matrix, next) : matrix);
+      if (op !== ops.save) {
+        const group = op === ops.beginGroup ? record(args[0]) : null;
+        const next = numbers(op === ops.beginGroup ? group?.matrix : args[0]);
+        const bounds = numbers(op === ops.beginGroup ? group?.bbox : args[1]);
+        const transform = next?.length === 6 ? multiply(matrix, next) : matrix;
+        // Group matrices place the clip only; Form matrices own the enclosed content CTM.
+        if (op === ops.paintFormXObjectBegin) matrix = transform;
+        if (bounds) clipTo(bounds, transform);
       }
-    } else if (op === ops.restore || op === ops.endGroup) {
+    } else if (op === ops.restore || op === ops.endGroup || op === ops.paintFormXObjectEnd) {
       const state = stack.pop();
       if (state) ({ matrix, lineWidth, clip, fontName } = state);
     } else if (op === ops.transform) {
       const next = numbers(args);
       if (next?.length === 6) matrix = multiply(matrix, next);
-    } else if (op === ops.setLineWidth && typeof args[0] === 'number')
+    } else if (op === ops.setLineWidth && typeof args[0] === 'number') {
       lineWidth = Math.abs(args[0]);
-    else if (op === ops.paintFormXObjectBegin) {
-      stack.push({ matrix, lineWidth, clip, fontName });
-      const next = numbers(args[0]);
-      if (next?.length === 6) matrix = multiply(matrix, next);
-      const bounds = numbers(args[1]);
-      if (bounds) clipTo(bounds);
-    } else if (op === ops.paintFormXObjectEnd) {
-      const state = stack.pop();
-      if (state) ({ matrix, lineWidth, clip, fontName } = state);
     } else if (op === ops.setFont) {
       fontName = typeof args[0] === 'string' ? args[0] : null;
     } else if (op === ops.setGState && Array.isArray(args[0])) {
@@ -236,19 +241,15 @@ export function pdfFigureGeometry(
       // Zotero's installed PDF.js uses either a separate paint op (older builds),
       // or [paintOp, pathBuffers, bounds]. Both expose the untransformed path bounds.
       const bounds = numbers(args[2]);
-      if (typeof args[0] === 'number') {
-        if (bounds && painted.has(args[0]))
-          add(bounds, args[0] !== ops.fill && args[0] !== ops.eoFill);
-        consumePath(
+      if (typeof args[0] === 'number')
+        finishPath(
+          args[0],
           bounds,
           args[2] === null && Array.isArray(args[1]) && args[1].length === 1 && args[1][0] === null,
         );
-      } else pending = bounds;
+      else pending = bounds;
     } else if (op === ops.clip || op === ops.eoClip) pendingClip = true;
-    else if (painted.has(op as number)) {
-      if (pending) add(pending, op !== ops.fill && op !== ops.eoFill);
-      consumePath(pending);
-    } else if (op === ops.endPath) consumePath(pending);
+    else if (op === ops.endPath || painted.has(op)) finishPath(op, pending);
     else if (
       op === ops.paintImageXObject ||
       op === ops.paintInlineImageXObject ||
@@ -256,7 +257,7 @@ export function pdfFigureGeometry(
       op === ops.paintSolidColorImageMask
     ) {
       // PDF images occupy the unit square under the current transform, not their pixel dimensions.
-      add([0, 0, 1, 1], false);
+      add(UNIT_SQUARE);
     } else if (op === ops.paintImageXObjectRepeat || op === ops.paintImageMaskXObjectRepeat) {
       const mask = op === ops.paintImageMaskXObjectRepeat;
       const positions = numbers(args[mask ? 5 : 3]);

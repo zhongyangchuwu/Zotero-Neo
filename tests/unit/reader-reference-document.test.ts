@@ -173,6 +173,25 @@ describe('native reference document', () => {
     expect(result.entries[2].location.nextPageRects).toEqual([[10, 30, 80, 40]]);
     expect(result.occurrences[0].referenceIDs).not.toContain(result.entries[2].id);
   });
+  it('keeps the native reference when structured bibliography claims its exact location under a different label', async () => {
+    const { reader, window } = fixture();
+    sdt.blocks = [
+      { type: 'heading', content: [{ text: 'References' }] },
+      {
+        type: 'paragraph',
+        content: [{ text: '[9] Conflicting evidence' }],
+        anchor: { pageRects: [[4, 10, 21, 90, 31]] },
+      },
+    ];
+    const { document } = await readReaderReferenceDocument(reader, () => true, window);
+    expect(document.bibliographyCoverage).toBe('partial');
+    expect(document.entries.map((entry) => entry.label)).toEqual(['1', '2']);
+    const cited = document.entries.find(
+      (entry) => entry.id === document.occurrences[0].referenceIDs[0],
+    );
+    expect(cited?.doi).toBe('10.1038/s41586-021-03819-2');
+  });
+
   it('uses only uniquely anchored native paragraph text for citation context', async () => {
     const { reader, window } = fixture();
     sdt.blocks = [
