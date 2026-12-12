@@ -628,6 +628,99 @@ describe('ReaderJumpHistoryBridge', () => {
     h.bridge.dispose();
   });
 
+  it('does not promote a save once a second pane shares its native history', async () => {
+    const h = harness();
+    h.setDeferredProducerSaves(true);
+    const running = h.view.navigate?.(request({ pageIndex: 7, top: 77, left: 87 }));
+    const secondary = { _history: h.history, _iframeWindow: h.pdfWindow };
+    Reflect.set(h.reader._internalReader!, '_secondaryView', secondary);
+    h.resolveProducerSave(0);
+    await running;
+    expect(h.nativeSave).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+
+    Reflect.set(h.reader._internalReader!, '_secondaryView', undefined);
+    h.bridge.sync();
+    h.setDeferredProducerSaves(false);
+    const ownBaseline = { pageIndex: 8, top: 88, left: 98 };
+    h.setPosition(ownBaseline);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toEqual([]);
+
+    const destination = { pageIndex: 9, top: 99, left: 109 };
+    h.setPosition(destination);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      { source: expectedLocation(ownBaseline), destination: expectedLocation(destination) },
+    ]);
+    h.bridge.dispose();
+  });
+
+  it('cannot assign one terminal save to two producers sharing a native promise', async () => {
+    const h = harness();
+    const completion = Promise.withResolvers<void>();
+    h.view._pushHistoryPoint = () => completion.promise;
+    h.bridge.sync();
+
+    expect(h.view._pushHistoryPoint?.()).toBe(completion.promise);
+    expect(h.view._pushHistoryPoint?.()).toBe(completion.promise);
+    h.history.save?.(historyLocation(7, 77, 87));
+    completion.resolve();
+    await completion.promise;
+
+    expect(h.nativeSave).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it('does not assign a delayed request to a newer command that reused its identity', async () => {
+    const h = harness();
+    const payload = request({ pageIndex: 7, top: 77, left: 87 });
+    const begin = (id: number, dispatch: boolean) =>
+      h.bridge.runOwned(
+        h.view,
+        makeAttempt({ kind: 'record', evidence: 'native-hard' }, () => true, id),
+        (navigation) => {
+          navigation.bindRequest(payload);
+          return dispatch ? h.view.navigate?.(payload) : undefined;
+        },
+        (_value, completion) => hardOutcome(completion),
+      );
+    expect(await Promise.all([begin(1, false), begin(2, true)])).toEqual([
+      { kind: 'unavailable' },
+      { kind: 'unavailable' },
+    ]);
+    expect(h.nativeSave).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it('expires a lost producer and refuses its late save without invoking finish', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.setDeferredProducerSaves(true);
+    const finish = vi.fn((_value: unknown, completion: ReaderOwnedCompletion) =>
+      hardOutcome(completion),
+    );
+    const running = h.bridge.runOwned(
+      h.view,
+      makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+      (navigation) =>
+        navigation.runNative(() => h.view.navigate?.(request({ pageIndex: 7, top: 77, left: 87 }))),
+      finish,
+    );
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await running).toEqual({ kind: 'unavailable' });
+    expect(finish).not.toHaveBeenCalled();
+
+    h.resolveProducerSave(0);
+    await Promise.resolve();
+    expect(h.nativeSave).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
   it('keeps a background producer baseline-only even when the tab activates before its save', async () => {
     const h = harness();
     const tabs = { selectedID: 'library-tab', _tabs: [{ id: 'reader-tab', type: 'reader' }] };

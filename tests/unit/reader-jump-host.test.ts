@@ -512,7 +512,7 @@ describe('ReaderJumpHostAdapter restore', () => {
     expect(reader.focus).not.toHaveBeenCalled();
   });
 
-  it.each(['registered Reader', 'native tab', 'PDF document'] as const)(
+  it.each(['registered Reader', 'native tab', 'PDF document', 'closed PDF window'] as const)(
     'does not dispatch into a replaced %s from beforeNavigate',
     async (replaced) => {
       const fixture = createFixture();
@@ -526,8 +526,10 @@ describe('ReaderJumpHostAdapter restore', () => {
         } else if (replaced === 'native tab') {
           const index = fixture.tabs.findIndex((tab) => tab.id === 'exact-reader');
           fixture.tabs[index] = { id: 'exact-reader', type: 'reader', data: { itemID: 42 } };
-        } else {
+        } else if (replaced === 'PDF document') {
           Reflect.set(primary.pdfWindow, 'document', {});
+        } else {
+          Reflect.set(primary.pdfWindow, 'closed', true);
         }
       };
 
