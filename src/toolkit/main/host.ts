@@ -171,6 +171,7 @@ type ItemCursorView = {
   readonly _loadingDeferredResolved?: boolean;
   readonly selection?: {
     readonly focused?: number;
+    readonly selected?: ReadonlySet<number>;
     select?(index: number, shouldDebounce?: boolean): boolean | void;
   };
   getRow?(index: number): ItemTreeRow | undefined;
@@ -639,7 +640,7 @@ export function currentMainItemCursorRef(window: MainWindow): ItemRef | undefine
 export function mainItemRowForRef(window: MainWindow, ref: ItemRef): number | undefined {
   const view = mainPane(window)?.itemsView as unknown as ItemCursorView | undefined;
   const index = view?.getRowIndexByID?.(ref.itemID);
-  if (index === undefined || index === false || index < 0) return undefined;
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return undefined;
   const visible = mainItemRefAtRow(window, index);
   if (!visible || visible.itemID !== ref.itemID || visible.libraryID !== ref.libraryID)
     return undefined;
@@ -769,7 +770,14 @@ export function selectMainItemCursorAnchor(
   if (!select || rowCount <= 0) return false;
 
   const next = Math.max(0, Math.min(rowCount - 1, index));
-  select.call(view.selection, next, shouldDebounce);
+  const result = select.call(view.selection, next, shouldDebounce);
+  if (mainPane(window)?.itemsView !== view || (result !== undefined && typeof result !== 'boolean'))
+    return false;
+  // Zotero returns false for an unchanged singleton and void for an
+  // unselectable row. Where available the tree, not that flag, is authoritative.
+  const { selected, focused } = view.selection!;
+  if (selected ? selected.size !== 1 || !selected.has(next) || focused !== next : result === false)
+    return false;
   view.ensureRowIsVisible?.(next);
   return true;
 }
@@ -799,11 +807,6 @@ export function restoreMainItemCursorAnchor(
 ): boolean {
   const row = mainItemRowForRef(window, ref);
   return row === undefined ? false : moveMainItemCursor(window, row, shouldDebounce);
-}
-
-export function mainItem(id: number): Zotero.Item | undefined {
-  const item = Zotero.Items.get(id);
-  return item === false ? undefined : item;
 }
 
 /** The host supplies the icon used in its own item tree for this item type. */

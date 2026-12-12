@@ -1,5 +1,6 @@
 import type { MainWindow } from '../core/contracts';
-import { currentMainItemCursorRef, mainItem, mainSelectedItemRefs } from '../toolkit/main';
+import { currentMainItemCursorRef, mainSelectedItemRefs } from '../toolkit/main';
+import { zoteroItem } from '../platform/zotero-items';
 import type { ItemRef } from '../core/item-ref';
 
 export interface MainSelectionSource {
@@ -34,14 +35,9 @@ export function nextMainRow(
   return Math.max(0, Math.min(last, current + direction * Math.max(1, count)));
 }
 
-function itemForRef(ref: ItemRef): Zotero.Item | undefined {
-  const item = mainItem(ref.itemID);
-  return item && item.libraryID === ref.libraryID ? item : undefined;
-}
-
 export function mainCursorItem(window: MainWindow): Zotero.Item | undefined {
   const ref = currentMainItemCursorRef(window);
-  return ref ? itemForRef(ref) : undefined;
+  return ref ? zoteroItem(ref.itemID, ref.libraryID) : undefined;
 }
 
 export function resolveMainCurrentTarget(
@@ -68,7 +64,7 @@ export function resolveMainEffectiveTargets(
   const refs = explicit.length ? explicit : (transient?.refs ?? []);
   const items: Zotero.Item[] = [];
   for (const ref of refs) {
-    const item = itemForRef(ref);
+    const item = zoteroItem(ref.itemID, ref.libraryID);
     if (item) items.push(item);
   }
   return {

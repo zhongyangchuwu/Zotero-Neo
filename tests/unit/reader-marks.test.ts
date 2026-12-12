@@ -151,6 +151,7 @@ describe('shared persistent reader marks', () => {
     let saved = '';
     let saves = 0;
     const parent = {
+      id: 900,
       extra: 'unrelated\nzv-marks-pdf1: {"v":1,"marks":{"z":{"pageIndex":0,"ratio":0,"key":null}}}',
       saveTx: async () => {
         const snapshot = parent.extra;
@@ -220,6 +221,29 @@ describe('shared persistent reader marks', () => {
     await Promise.all([saving, clearing, adding]);
     const payload = JSON.parse(attachment.extra.split('zv-marks-attachment: ')[1]);
     expect(Object.keys(payload.marks)).toEqual(['b']);
+  });
+
+  it('keeps each admitted snapshot on its attachment when a change callback retargets the Reader', async () => {
+    const test = harness();
+    const first = { id: 10, key: 'first', extra: '', saveTx: async () => {} };
+    const second = { id: 11, key: 'second', extra: '', saveTx: async () => {} };
+    let attachment = first;
+    vi.spyOn(test.host, 'itemForReader').mockImplementation(() => attachment);
+    test.host.preferences.set('marks.persist', true);
+    test.marks.load(test.reader);
+    let successor: Promise<void> | undefined;
+    vi.spyOn(test.host, 'onChange').mockImplementation(() => {
+      if (attachment !== first) return;
+      attachment = second;
+      successor = test.marks.set(test.reader, test.pdfWindow, 'b', null);
+    });
+
+    await test.marks.set(test.reader, test.pdfWindow, 'a', null);
+    await successor;
+    expect(Object.keys(JSON.parse(first.extra.split('zv-marks-first: ')[1]).marks)).toEqual(['a']);
+    expect(Object.keys(JSON.parse(second.extra.split('zv-marks-second: ')[1]).marks)).toEqual([
+      'b',
+    ]);
   });
 
   it('propagates clear to another live subscriber before a later add', async () => {

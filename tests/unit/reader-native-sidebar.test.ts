@@ -67,6 +67,7 @@ function harness(
       action: 'prevHeading' | 'nextHeading',
       pdfWindow: PdfWindow,
     ) => boolean;
+    readonly themeRoot?: () => () => void;
   } = {},
 ) {
   const listeners: Record<string, EventListener[]> = {};
@@ -74,6 +75,7 @@ function harness(
   const nodes: Node[] = [];
   const styles: Node[] = [];
   const document = {
+    body: {},
     activeElement: null as Node | null,
     createElement: (name: string) => new Node(name),
     getElementById: (id: string) =>
@@ -309,14 +311,20 @@ function harness(
   const pdf = { focus: vi.fn() } as unknown as PdfWindow;
   let currentPdfWindow: PdfWindow | null = pdf;
   let current = true;
+  let pendingView: typeof state.sidebarView | undefined;
+  let deferView = false;
+  const showPane = (view: typeof state.sidebarView) => {
+    state.sidebarView = view;
+    wrapper.className = view === 'outline' ? 'viewWrapper' : 'viewWrapper hidden';
+    annotations.className = view === 'annotations' ? 'viewWrapper' : 'viewWrapper hidden';
+  };
   const reader = {
     _iframeWindow: window,
     _internalReader: {
       _state: state,
       setSidebarView: (view: typeof state.sidebarView) => {
-        state.sidebarView = view;
-        wrapper.className = view === 'outline' ? 'viewWrapper' : 'viewWrapper hidden';
-        annotations.className = view === 'annotations' ? 'viewWrapper' : 'viewWrapper hidden';
+        if (deferView) pendingView = view;
+        else showPane(view);
       },
       toggleSidebar: (open: boolean) => {
         state.sidebarOpen = open;
@@ -365,7 +373,7 @@ function harness(
         onCaptionTarget: () => {},
         bindings: () => currentBindings,
         language: () => 'en-US',
-        themeRoot: () => () => {},
+        themeRoot: options.themeRoot ?? (() => () => {}),
         activePdfWindow: () => currentPdfWindow,
         onDocumentAction: options.onDocumentAction ?? (() => false),
         onAnnotation: () => {},
@@ -404,6 +412,14 @@ function harness(
     figures,
     key,
     mutate: () => mutation(),
+    deferPaneChange: () => {
+      deferView = true;
+    },
+    completePaneChange: () => {
+      if (pendingView) showPane(pendingView);
+      pendingView = undefined;
+      mutation();
+    },
     createNode: (tag: string) => new Node(tag),
     styleCount: () => styles.length,
     renderOutlineRows,
@@ -452,6 +468,34 @@ describe('native Reader sidebar consumers', () => {
     expect(test.listeners.focusin).toEqual([]);
     expect(test.styleCount()).toBe(0);
     test.sidebar.dispose();
+  });
+
+  it('disposes a theme acquired while its own section is retiring', () => {
+    const cleanup = vi.fn();
+    const test = harness(undefined, {
+      themeRoot: () => {
+        test.sidebar.dispose();
+        return cleanup;
+      },
+    });
+    test.sidebar.start();
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(test.document.querySelector('#zv-reader-captions details')).toBeNull();
+    expect(test.listeners.focusin).toEqual([]);
+  });
+
+  it('focuses the requested native pane when its change arrives after the command returns', () => {
+    const test = harness();
+    try {
+      test.sidebar.focus('outline', test.pdf);
+      test.deferPaneChange();
+      test.sidebar.focus('annotations', test.pdf);
+      expect(test.document.activeElement).toBe(test.outline);
+      test.completePaneChange();
+      expect(test.document.activeElement).toBe(test.annotation);
+    } finally {
+      test.sidebar.dispose();
+    }
   });
 
   it('focuses exact native panes, repeats without closing and switches directly from focused sidebar contexts', () => {

@@ -369,7 +369,7 @@ describe('bibliographic picker previews', () => {
       [note.id, note],
       ...[4, 5, 6, 7, 8, 9].map((id): [number, Zotero.Item] => [
         id,
-        { getDisplayTitle: () => `Note ${id}`, getField: () => '' } as unknown as Zotero.Item,
+        { id, getDisplayTitle: () => `Note ${id}`, getField: () => '' } as unknown as Zotero.Item,
       ]),
     ]);
     const excludedItem = { isRegularItem: () => false } as unknown as Zotero.Item;
@@ -425,6 +425,7 @@ describe('bibliographic picker previews', () => {
       };
     });
     const get = vi.fn((id: number) => ({
+      id,
       attachmentFilename: `Attachment ${id}`,
       getDisplayTitle: () => `Child ${id}`,
       getField: () => '',

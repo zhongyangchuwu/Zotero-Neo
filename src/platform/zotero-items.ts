@@ -1,6 +1,10 @@
-export function zoteroItem(itemID: number): Zotero.Item | undefined {
+/** An ID lookup is not a receipt for the requested identity. */
+export function zoteroItem(itemID: number, libraryID?: number): Zotero.Item | undefined {
+  if (!Number.isSafeInteger(itemID) || itemID <= 0) return;
   const item = Zotero.Items.get(itemID);
-  return item === false ? undefined : item;
+  return item && item.id === itemID && (libraryID === undefined || item.libraryID === libraryID)
+    ? item
+    : undefined;
 }
 
 export function zoteroItems(itemIDs: number[]): Zotero.Item[] {
@@ -30,37 +34,20 @@ export function noteOwnerKey(note: Zotero.Item): string {
     : `library:${note.libraryID}:note:${note.id}`;
 }
 
-function fallbackTopLevel(item: Zotero.Item): Zotero.Item {
-  if ((item.isAttachment?.() || item.isNote?.()) && item.parentItemID) {
-    return zoteroItem(item.parentItemID) ?? item;
-  }
-  return item;
-}
-
-/**
- * Shared domain normalization for item operations.
- *
- * Surface target resolvers stay local; only top-level normalization and
- * identity deduplication are shared here.
- */
-export function normalizeTopLevelItemTargets(items: readonly Zotero.Item[]): Zotero.Item[] {
-  let normalized: Zotero.Item[];
-  const keepTopLevel = (
-    Zotero.Items as unknown as {
-      keepTopLevel?(items: Zotero.Item[]): Zotero.Item[];
+/** Resolve only the parent declared by the admitted child. An untrusted bulk
+ * projection must not be able to substitute a different target for a write. */
+export function normalizeTopLevelItemTargets(items: readonly Zotero.Item[], missing: number) {
+  const byRef = new Map<number, Zotero.Item>();
+  for (const item of items) {
+    const parent = (item.isAttachment?.() || item.isNote?.()) && item.parentItemID;
+    const topLevel = parent ? zoteroItem(parent, item.libraryID) : item;
+    if (!topLevel) {
+      missing++;
+      continue;
     }
-  ).keepTopLevel;
-
-  try {
-    normalized = keepTopLevel ? keepTopLevel([...items]) : items.map(fallbackTopLevel);
-  } catch {
-    normalized = items.map(fallbackTopLevel);
+    // An explicitly selected parent keeps its own position, not a child's.
+    if (!parent) byRef.delete(item.id);
+    byRef.set(topLevel.id, topLevel);
   }
-
-  const byRef = new Map<string, Zotero.Item>();
-  for (const item of normalized) {
-    const topLevel = fallbackTopLevel(item);
-    byRef.set(`${topLevel.libraryID}:${topLevel.id}`, topLevel);
-  }
-  return [...byRef.values()];
+  return { items: [...byRef.values()], missing };
 }

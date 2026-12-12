@@ -471,15 +471,17 @@ describe('Main action target contracts', () => {
     );
   });
 
-  it('uses Zotero keepTopLevel normalization and deduplicates normalized citekey targets', () => {
+  it('deduplicates declared parents and rejects a replaced bulk Zotero projection', () => {
     const childA = attachment(10, '');
     const childB = attachment(11, '');
     const parent = attachment(20, 'parent');
+    Reflect.set(childA, 'parentItemID', parent.id);
+    Reflect.set(childB, 'parentItemID', parent.id);
     const h = harness([childA, childB], 0);
     h.install(parent);
     h.selection.add({ libraryID: 1, itemID: childA.id });
     h.selection.add({ libraryID: 1, itemID: childB.id });
-    const keepTopLevel = vi.fn(() => [parent, parent]);
+    const keepTopLevel = vi.fn(() => [attachment(30, 'other-record')]);
     (Zotero.Items as unknown as { keepTopLevel: typeof keepTopLevel }).keepTopLevel = keepTopLevel;
 
     copyCitekeys(MAIN_ITEM_TARGET.resolve(h.window, h.selection), logger);

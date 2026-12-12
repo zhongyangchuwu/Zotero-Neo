@@ -11,7 +11,7 @@ import { readerIsClosed, readerOwnerWindow, readerWindow } from './host';
 import { outlineReadingPosition } from './outline-follow-position';
 import { readerPresentationView } from './presentation';
 import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
-import { readerOutlineMutation } from './sidebar';
+import { readerOutlineMutation, readerSidebarState } from './sidebar';
 import { visibleElement, visibleWindow } from './visibility';
 
 const FOLLOW = 'data-zv-outline-follow';
@@ -24,66 +24,84 @@ const STYLE = `
 }
 `;
 
-interface OutlineEntry {
-  readonly depth: number;
-  readonly parent: number | null;
-  readonly item: ReaderNativeOutlineEntry;
-  readonly rowID: number | null;
-}
-
 type SelectOutlineEntry = (
   entries: readonly { readonly depth: number }[],
   compare: (candidate: number, other: number | null) => number | null,
 ) => number | null;
 
+type Cleanup = () => void;
+
+function release(cleanups: readonly Cleanup[]): void {
+  const failure = new CleanupFailure();
+  for (const cleanup of cleanups) failure.run(cleanup);
+  failure.rethrow();
+}
+
+function listen(
+  cleanups: Cleanup[],
+  target: EventTarget,
+  event: string,
+  listener: EventListener,
+  options: boolean | AddEventListenerOptions = false,
+): void {
+  const capture = typeof options === 'boolean' ? options : options.capture;
+  cleanups.push(() => {
+    if (!isDeadObject(target)) target.removeEventListener(event, listener, capture);
+  });
+  target.addEventListener(event, listener, options);
+}
+
 interface Presentation {
-  readonly primary: boolean;
   readonly view: NativeReaderViewRuntime;
   readonly window: Window;
   readonly document: Document;
-}
-
-interface OutlineNativeView extends NativeReaderViewRuntime {
-  readonly _iframe?: HTMLIFrameElement;
+  dispose?: Cleanup;
 }
 
 function activePresentation(reader: ReaderRuntime): Presentation | null {
   const internal = (reader as NativeReaderRuntime)._internalReader;
-  if (!internal) return null;
+  if (!internal || isDeadObject(internal)) return null;
   const primary =
     internal._lastViewPrimary ??
     internal._state?.primary ??
     (!internal._lastView ||
       (internal._lastView !== internal._secondaryView &&
         internal._lastView !== internal._secondarySDTView));
-  const view = readerPresentationView(reader, primary) as OutlineNativeView | undefined;
-  if (!view || isDeadObject(view)) return null;
-  const window = view._iframeWindow;
-  if (!window || isDeadObject(window) || !visibleWindow(window)) return null;
+  const view = readerPresentationView(reader, primary) as
+    | (NativeReaderViewRuntime & { readonly _iframe?: HTMLIFrameElement })
+    | undefined;
+  const window = view?._iframeWindow;
+  if (!view || !window || isDeadObject(window) || !visibleWindow(window)) return null;
+  const { document } = window;
   const frame = view._iframe;
-  if (frame && !frame.isConnected) return null;
-  const document = window.document;
-  if (!document?.body || (frame && frame.contentDocument !== document)) return null;
-  return { primary, view, window, document };
+  return document?.body && (!frame || (frame.isConnected && frame.contentDocument === document))
+    ? { view, window, document }
+    : null;
+}
+
+interface OutlineEntry {
+  readonly depth: number;
+  readonly parent: number | null;
+  readonly item: ReaderNativeOutlineEntry;
+  readonly row: number | null;
 }
 
 function outlineEntries(outline: readonly ReaderNativeOutlineEntry[]): OutlineEntry[] {
   const entries: OutlineEntry[] = [];
-  let row = -1;
+  let row = 0;
   const visit = (
     items: readonly ReaderNativeOutlineEntry[],
     parent: number | null,
     depth: number,
-    renderedList: boolean,
+    displayed: boolean,
   ): void => {
     for (const item of items) {
-      // OutlineView.renderItems advances before deciding whether to include a search result.
-      // It only visits child rows when it also renders their parent and that parent is open.
-      if (renderedList) row += 1;
-      const rendered = renderedList && (item.matched !== false || item.childMatched !== false);
+      // Native renderItems advances even for filtered siblings, but never visits hidden descendants.
+      const id = displayed ? row++ : null;
+      const visible = id !== null && (item.matched !== false || item.childMatched !== false);
       const index = entries.length;
-      entries.push({ item, parent, depth, rowID: rendered ? row : null });
-      if (item.items?.length) visit(item.items, index, depth + 1, rendered && !!item.expanded);
+      entries.push({ item, parent, depth, row: visible ? id : null });
+      if (item.items?.length) visit(item.items, index, depth + 1, visible && !!item.expanded);
     }
   };
   visit(outline, null, 0, true);
@@ -91,36 +109,35 @@ function outlineEntries(outline: readonly ReaderNativeOutlineEntry[]): OutlineEn
 }
 
 function renderedRow(
-  outline: HTMLElement,
+  root: HTMLElement,
   entries: readonly OutlineEntry[],
   selected: number | null,
 ): HTMLElement | null {
-  const document = outline.ownerDocument;
-  let first: HTMLElement | null = null;
-  let descendantList: HTMLElement | null = null;
+  let row: HTMLElement | null = null;
+  let list: HTMLElement | null = null;
   for (let index = selected; index !== null; ) {
     const entry: OutlineEntry | undefined = entries[index];
     if (!entry) return null;
-    const id = entry.rowID;
-    const li = id === null ? null : document.getElementById(`outline-${id}`);
-    const row = li?.firstElementChild as HTMLElement | null | undefined;
+    const id = entry.row;
+    const li = id === null ? null : root.ownerDocument.getElementById(`outline-${id}`);
+    const item = asElement(li?.firstElementChild ?? null) as HTMLElement | null;
     if (
-      !li ||
-      !outline.contains(li) ||
-      li.getAttribute('aria-label') !== entry.item.title ||
-      !row?.classList.contains('item') ||
-      row.getAttribute('data-id') !== String(id) ||
-      (descendantList && descendantList.parentElement?.parentElement !== li)
+      li &&
+      root.contains(li) &&
+      item?.classList.contains('item') &&
+      item.getAttribute('data-id') === String(id) &&
+      li.getAttribute('aria-label') === entry.item.title &&
+      (!list || list.parentElement?.parentElement === li)
     ) {
-      first = null;
-      descendantList = null;
+      row ??= item;
+      list = li.parentElement;
     } else {
-      first ??= row;
-      descendantList = li.parentElement;
+      row = null;
+      list = null;
     }
     index = entry.parent;
   }
-  return descendantList?.parentElement === outline ? first : null;
+  return list?.parentElement === root ? row : null;
 }
 
 function revealNearest(window: Window, outline: HTMLElement, row: HTMLElement): void {
@@ -144,22 +161,125 @@ function revealNearest(window: Window, outline: HTMLElement, row: HTMLElement): 
   }
 }
 
-/** A visual lease in the outer Reader document, independent of native selection and input. */
+/** One displayed view's motion signals; JSX and native selection remain owned by Zotero. */
+function watchView(presentation: Presentation, request: () => void): Cleanup {
+  const { document } = presentation;
+  const window = presentation.window as Window & typeof globalThis;
+  const cleanups: Cleanup[] = [];
+  const sections = document.querySelector('body > .sections');
+  let trailing: number | undefined;
+  let generation = 0;
+  let retired = false;
+  const motion = (): void => {
+    if (retired || isDeadObject(window) || window.document !== document) return;
+    request();
+    if (!sections || retired) return;
+    const pending = ++generation;
+    if (trailing !== undefined) window.clearTimeout(trailing);
+    // Scrolled EPUB publishes its native start range after the scroll event.
+    trailing = window.setTimeout(() => {
+      if (pending === generation) {
+        trailing = undefined;
+        request();
+      }
+    }, 240);
+  };
+  const dispose = (): void => {
+    if (retired) return;
+    retired = true;
+    generation += 1;
+    release(cleanups.splice(0));
+  };
+  try {
+    cleanups.push(() => {
+      if (trailing !== undefined && !isDeadObject(window)) window.clearTimeout(trailing);
+    });
+    listen(cleanups, window, 'scroll', motion, cloneInto({ capture: true, passive: true }, window));
+    listen(cleanups, window, 'resize', motion);
+    if (window.ResizeObserver) {
+      const size = new window.ResizeObserver(motion);
+      cleanups.push(() => size.disconnect());
+      size.observe(document.getElementById('viewer') ?? document.body);
+      const container = document.getElementById('viewerContainer');
+      if (container) size.observe(container);
+    }
+    if (sections) {
+      // Paginated EPUB moves by CSS offsets without firing scroll.
+      const pagination = new window.MutationObserver(motion);
+      cleanups.push(() => pagination.disconnect());
+      pagination.observe(
+        sections,
+        cloneInto({ childList: true, attributes: true, attributeFilter: ['style'] }, window),
+      );
+    }
+    return dispose;
+  } catch (error) {
+    const failure = new CleanupFailure();
+    failure.record(error);
+    failure.run(dispose);
+    failure.rethrow();
+    throw error;
+  }
+}
+
+/** Seize only the active row's delayed native reveal, never a prototype or native selection. */
+function fenceNativeReveal(row: HTMLElement, window: Window, suppress: () => boolean): Cleanup {
+  const native = nativeObjectIdentity(row);
+  const original = native.scrollIntoView;
+  const descriptor = Object.getOwnPropertyDescriptor(native, 'scrollIntoView');
+  let owned = true;
+  const { scrollIntoView } = cloneIntoWithFunctions(
+    {
+      scrollIntoView(options?: ScrollIntoViewOptions | boolean): void {
+        if (
+          owned &&
+          typeof options === 'object' &&
+          options?.block === 'nearest' &&
+          options.inline === 'nearest' &&
+          suppress()
+        )
+          return;
+        original.call(native, options);
+      },
+    },
+    window,
+  );
+  const wrapper = nativeObjectIdentity(scrollIntoView);
+  Object.defineProperty(native, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: wrapper,
+  });
+  return () => {
+    owned = false;
+    if (
+      isDeadObject(native) ||
+      Object.getOwnPropertyDescriptor(native, 'scrollIntoView')?.value !== wrapper
+    )
+      return;
+    if (descriptor) Object.defineProperty(native, 'scrollIntoView', descriptor);
+    else Reflect.deleteProperty(native, 'scrollIntoView');
+  };
+}
+
+interface Highlight {
+  readonly root: HTMLElement;
+  row: HTMLElement;
+  reveal?: { readonly row: HTMLElement; readonly dispose: Cleanup };
+}
+
 class OutlineSurface {
-  readonly #cleanups: (() => void)[] = [];
-  #presentation: (Presentation & { readonly dispose: () => void }) | null = null;
-  #outline: readonly ReaderNativeOutlineEntry[] | null = null;
-  #entries: readonly OutlineEntry[] = [];
-  #row: HTMLElement | null = null;
-  #root: HTMLElement | null = null;
-  #nativeReveal: { readonly row: HTMLElement; readonly dispose: () => void } | null = null;
-  #outlineArrow: KeyboardEvent | null = null;
+  readonly #cleanups: Cleanup[] = [];
+  #view: Presentation | null = null;
+  #index: { data: readonly ReaderNativeOutlineEntry[]; entries: OutlineEntry[] } | null = null;
+  #highlight: Highlight | null = null;
   #style: HTMLStyleElement | null = null;
+  #arrow: KeyboardEvent | null = null;
   #frame: number | null = null;
   #disposed = false;
 
   constructor(
-    readonly window: Window,
+    readonly window: Window & typeof globalThis,
     readonly document: Document,
     readonly reader: ReaderRuntime,
     readonly select: SelectOutlineEntry,
@@ -169,9 +289,9 @@ class OutlineSurface {
   #current(): boolean {
     return (
       !this.#disposed &&
+      !isDeadObject(this.window) &&
       !readerIsClosed(this.reader) &&
       readerWindow(this.reader) === this.window &&
-      !isDeadObject(this.window) &&
       this.window.document === this.document
     );
   }
@@ -180,48 +300,35 @@ class OutlineSurface {
     if (!this.#current() || this.#frame !== null) return;
     this.#frame = this.window.requestAnimationFrame(() => {
       this.#frame = null;
-      if (!this.#current()) return;
       try {
         this.sync(true);
       } catch (error) {
-        const failure = new CleanupFailure();
-        failure.run(() => this.#clear());
-        failure.run(() => this.reportError(error));
-        failure.rethrow();
+        release([() => this.#clear(), () => this.reportError(error)]);
       }
     });
   };
 
-  readonly #captureNativeArrow = (event: Event): void => {
-    const key = asKeyboardEvent(event);
-    this.#outlineArrow =
-      key &&
-      (key.key === 'ArrowUp' || key.key === 'ArrowDown') &&
-      this.#root?.contains(asElement(event.target))
-        ? key
-        : null;
-  };
-
   start(): void {
-    const window = this.window as Window & typeof globalThis;
-    const { document } = this;
+    const { window, document } = this;
     const observer = new window.MutationObserver((records) => {
+      if (!this.#current()) return;
+      const changed = records.some(readerOutlineMutation);
+      if (changed) this.#index = null;
       if (
-        records.some(
+        !changed &&
+        !records.some(
           (record) =>
-            readerOutlineMutation(record) ||
-            (record.type === 'attributes' && !!asElement(record.target)?.closest('#outlineView')),
+            record.type === 'attributes' && !!asElement(record.target)?.closest('#outlineView'),
         )
-      ) {
-        if (this.#current() && this.#root) {
-          try {
-            this.#syncNativeReveal(this.#root);
-          } catch (error) {
-            this.reportError(error);
-          }
-        }
-        this.#request();
+      )
+        return;
+      // Patch the new native active row in this observer turn, before its delayed effect runs.
+      try {
+        if (this.#highlight) this.#patchReveal(this.#highlight);
+      } catch (error) {
+        this.reportError(error);
       }
+      this.#request();
     });
     this.#cleanups.push(() => observer.disconnect());
     observer.observe(
@@ -237,18 +344,23 @@ class OutlineSurface {
         window,
       ),
     );
-    for (const type of ['focusin', 'visibilitychange']) {
-      this.#cleanups.push(() => document.removeEventListener(type, this.#request, true));
-      document.addEventListener(type, this.#request, true);
-    }
-    this.#cleanups.push(() => window.removeEventListener('resize', this.#request));
-    window.addEventListener('resize', this.#request);
-    this.#cleanups.push(() =>
-      document.removeEventListener('keydown', this.#captureNativeArrow, true),
-    );
-    document.addEventListener(
+    for (const event of ['focusin', 'visibilitychange'])
+      listen(this.#cleanups, document, event, this.#request, true);
+    listen(this.#cleanups, window, 'resize', this.#request);
+    listen(
+      this.#cleanups,
+      document,
       'keydown',
-      this.#captureNativeArrow,
+      (event) => {
+        if (!this.#current()) return;
+        const key = asKeyboardEvent(event);
+        this.#arrow =
+          key &&
+          (key.key === 'ArrowUp' || key.key === 'ArrowDown') &&
+          this.#highlight?.root.contains(asElement(event.target))
+            ? key
+            : null;
+      },
       cloneInto({ capture: true, passive: true }, window),
     );
     this.sync(false);
@@ -256,49 +368,61 @@ class OutlineSurface {
 
   sync(render: boolean): void {
     if (!this.#current()) return;
-    const outline = this.document.getElementById('outlineView');
-    const state = (this.reader as NativeReaderRuntime)._internalReader?._state;
-    const data =
-      !this.document.hidden &&
+    const state = readerSidebarState(this.reader);
+    const root = this.document.getElementById('outlineView');
+    const data = state?.outline;
+    const next =
       state?.sidebarOpen &&
       state.sidebarView === 'outline' &&
-      outline &&
-      !outline.closest('.viewWrapper.hidden')
-        ? (state.outline ?? null)
-        : null;
-    const next =
-      outline && data?.length && visibleElement(this.window, outline)
+      !this.document.hidden &&
+      data?.length &&
+      root &&
+      !root.closest('.viewWrapper.hidden') &&
+      visibleElement(this.window, root)
         ? activePresentation(this.reader)
         : null;
-    const previous = this.#presentation;
+    const previous = this.#view;
     const changed =
       previous?.view !== next?.view ||
       previous?.window !== next?.window ||
-      previous?.document !== next?.document ||
-      previous?.primary !== next?.primary;
+      previous?.document !== next?.document;
     if (changed) {
-      this.#presentation = null;
-      const failure = new CleanupFailure();
-      failure.run(() => this.#clear());
-      failure.run(() => previous?.dispose());
-      failure.rethrow();
-      if (next) this.#watch(next);
+      this.#view = null;
+      release([() => this.#clear(), () => previous?.dispose?.()]);
+      if (next && this.#current()) {
+        this.#view = next;
+        try {
+          const stop = watchView(next, () => {
+            if (this.#view === next) this.#request();
+          });
+          if (this.#view === next) next.dispose = stop;
+          else stop();
+        } catch (error) {
+          if (this.#view === next) this.#view = null;
+          throw error;
+        }
+      }
     }
-    const outlineChanged = this.#outline !== data;
-    if (outlineChanged) {
-      this.#outline = data;
-      this.#entries = data ? outlineEntries(data) : [];
-    }
-    if (!next || !outline) {
-      this.#clear();
+    if (!this.#current()) return;
+    if (!next || !root || !data) {
+      this.#index = null;
       return;
     }
     if (!render) {
-      if (changed || outlineChanged) this.#request();
+      if (
+        changed ||
+        this.#index?.data !== data ||
+        (this.#highlight && this.#highlight.root !== root)
+      )
+        this.#request();
+      else if (this.#highlight) this.#patchReveal(this.#highlight);
       return;
     }
+    const { entries } =
+      this.#index?.data === data
+        ? this.#index
+        : (this.#index = { data, entries: outlineEntries(data) });
     const compare = outlineReadingPosition(next.view, next.window, next.document);
-    const entries = this.#entries;
     const selected = compare
       ? this.select(entries, (candidate, other) => {
           const location = entries[candidate]?.item.location;
@@ -308,195 +432,93 @@ class OutlineSurface {
             : null;
         })
       : null;
-    const row = renderedRow(outline, entries, selected);
-    if (this.#row === row && this.#root === outline) return;
-    if (this.#root !== outline || !row) this.#clear();
-    else this.#row?.removeAttribute(CURRENT);
-    if (!row) return;
+    const row = renderedRow(root, entries, selected);
+    if (!this.#current()) return;
+    if (!row || this.#highlight?.root !== root) this.#clear();
+    if (!row || this.#highlight?.row === row) return;
+    if (this.#highlight) {
+      if (!isDeadObject(this.#highlight.row)) this.#highlight.row.removeAttribute(CURRENT);
+      this.#highlight.row = row;
+    } else {
+      this.#highlight = { root, row };
+      root.setAttribute(FOLLOW, '');
+    }
     if (!this.#style) {
       const style = this.document.createElement('style');
       style.textContent = STYLE;
-      this.document.head.append(style);
       this.#style = style;
-    }
-    this.#row = row;
-    this.#root = outline;
-    row.setAttribute(CURRENT, '');
-    outline.setAttribute(FOLLOW, '');
-    this.#syncNativeReveal(outline);
-    revealNearest(this.window, outline, row);
-  }
-
-  /**
-   * Fence the pinned OutlineView effect's delayed `.active.scrollIntoView()` at its actual row.
-   * Arrow-key reveals use the same options but execute synchronously within key dispatch.
-   * Do not patch a DOM prototype or native Outline state; the expando belongs to one row only.
-   */
-  #syncNativeReveal(root: HTMLElement): void {
-    const row = root.isConnected ? root.querySelector<HTMLElement>('.item.active') : null;
-    const previous = this.#nativeReveal;
-    if (row === previous?.row) return;
-    this.#nativeReveal = null;
-    previous?.dispose();
-    if (!row || typeof row.scrollIntoView !== 'function') return;
-
-    const nativeRow = nativeObjectIdentity(row);
-    const original = nativeRow.scrollIntoView;
-    const descriptor = Object.getOwnPropertyDescriptor(nativeRow, 'scrollIntoView');
-    let active = true;
-    const { scrollIntoView } = cloneIntoWithFunctions(
-      {
-        scrollIntoView: (options?: ScrollIntoViewOptions | boolean): void => {
-          if (
-            active &&
-            typeof options === 'object' &&
-            options?.block === 'nearest' &&
-            options.inline === 'nearest' &&
-            !this.#outlineArrow?.eventPhase &&
-            this.#current() &&
-            this.#root === root &&
-            root.isConnected &&
-            row.classList.contains('active')
-          )
-            return;
-          original.call(nativeRow, options);
-        },
-      },
-      this.window,
-    );
-    const wrapper = nativeObjectIdentity(scrollIntoView);
-    Object.defineProperty(nativeRow, 'scrollIntoView', {
-      configurable: true,
-      writable: true,
-      value: wrapper,
-    });
-    this.#nativeReveal = {
-      row,
-      dispose: () => {
-        active = false;
-        if (isDeadObject(nativeRow)) return;
-        const current = nativeRow.scrollIntoView;
-        if (typeof current !== 'function' || nativeObjectIdentity(current) !== wrapper) return;
-        if (descriptor) Object.defineProperty(nativeRow, 'scrollIntoView', descriptor);
-        else Reflect.deleteProperty(nativeRow, 'scrollIntoView');
-      },
-    };
-  }
-
-  #watch(presentation: Presentation): void {
-    const { window, document, view, primary } = presentation;
-    const sections = document.querySelector('body > .sections');
-    let refresh: number | undefined;
-    const listener = (): void => {
-      if (
-        this.#presentation !== owned ||
-        !this.#current() ||
-        isDeadObject(window) ||
-        window.document !== document ||
-        readerPresentationView(this.reader, primary) !== view
-      )
-        return;
-      this.#request();
-      if (sections) {
-        // Scrolled EPUB publishes a debounced native start range after the DOM scroll.
-        if (refresh !== undefined) window.clearTimeout(refresh);
-        refresh = window.setTimeout(() => {
-          refresh = undefined;
-          if (this.#presentation === owned) this.#request();
-        }, 240);
-      }
-    };
-    const observerWindow = window as Window & typeof globalThis;
-    let resize: ResizeObserver | undefined;
-    let pagination: MutationObserver | undefined;
-    const owned = {
-      ...presentation,
-      dispose: (): void => {
-        const failure = new CleanupFailure();
-        failure.run(() => resize?.disconnect());
-        failure.run(() => pagination?.disconnect());
-        failure.run(() => {
-          if (refresh !== undefined && !isDeadObject(window)) window.clearTimeout(refresh);
-        });
-        failure.run(() => {
-          if (!isDeadObject(window)) window.removeEventListener('scroll', listener, true);
-        });
-        failure.run(() => {
-          if (!isDeadObject(window)) window.removeEventListener('resize', listener);
-        });
-        failure.rethrow();
-      },
-    };
-    try {
-      window.addEventListener(
-        'scroll',
-        listener,
-        cloneInto({ capture: true, passive: true }, window),
-      );
-      window.addEventListener('resize', listener);
-      if (observerWindow.ResizeObserver) {
-        resize = new observerWindow.ResizeObserver(listener);
-        resize.observe(document.getElementById('viewer') ?? document.body);
-        const container = document.getElementById('viewerContainer');
-        if (container) resize.observe(container);
-      }
-      if (sections) {
-        // Paginated EPUB moves its sections with CSS offsets, without a DOM scroll event.
-        pagination = new observerWindow.MutationObserver(listener);
-        pagination.observe(
-          sections,
-          cloneInto({ childList: true, attributes: true, attributeFilter: ['style'] }, window),
-        );
-      }
-      this.#presentation = owned;
-    } catch (error) {
-      const failure = new CleanupFailure();
-      failure.run(() => {
-        throw error;
+      this.#cleanups.push(() => {
+        if (!isDeadObject(style)) style.remove();
       });
-      failure.run(owned.dispose);
-      failure.rethrow();
+      this.document.head.append(style);
     }
+    row.setAttribute(CURRENT, '');
+    this.#patchReveal(this.#highlight);
+    revealNearest(this.window, root, row);
+  }
+
+  #patchReveal(highlight: Highlight): void {
+    const { root, reveal } = highlight;
+    const row = root.isConnected ? root.querySelector<HTMLElement>('.item.active') : null;
+    if (row === reveal?.row) return;
+    highlight.reveal = undefined;
+    reveal?.dispose();
+    if (this.#highlight !== highlight || !row || typeof row.scrollIntoView !== 'function') return;
+    const dispose = fenceNativeReveal(row, this.window, () => {
+      if (
+        this.#highlight !== highlight ||
+        this.#arrow?.eventPhase ||
+        !this.#current() ||
+        !root.isConnected ||
+        !root.contains(row) ||
+        !row.classList.contains('active')
+      )
+        return false;
+      const state = readerSidebarState(this.reader);
+      return (
+        !!state?.sidebarOpen &&
+        state.sidebarView === 'outline' &&
+        !root.closest('.viewWrapper.hidden')
+      );
+    });
+    if (this.#highlight === highlight) highlight.reveal = { row, dispose };
+    else dispose();
   }
 
   #clear(): void {
-    const row = this.#row;
-    const root = this.#root;
-    const nativeReveal = this.#nativeReveal;
-    this.#row = null;
-    this.#root = null;
-    this.#nativeReveal = null;
-    this.#outlineArrow = null;
-    const failure = new CleanupFailure();
-    failure.run(() => nativeReveal?.dispose());
-    failure.run(() => {
-      if (root && !isDeadObject(root)) root.removeAttribute(FOLLOW);
-    });
-    failure.run(() => {
-      if (row && !isDeadObject(row)) row.removeAttribute(CURRENT);
-    });
-    failure.rethrow();
+    const highlight = this.#highlight;
+    this.#highlight = null;
+    this.#arrow = null;
+    if (!highlight) return;
+    const { root, row, reveal } = highlight;
+    release([
+      () => reveal?.dispose(),
+      () => {
+        if (!isDeadObject(root)) root.removeAttribute(FOLLOW);
+      },
+      () => {
+        if (!isDeadObject(row)) row.removeAttribute(CURRENT);
+      },
+    ]);
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    const presentation = this.#presentation;
+    const view = this.#view;
     const frame = this.#frame;
-    const style = this.#style;
-    this.#presentation = null;
+    this.#view = null;
     this.#frame = null;
+    this.#index = null;
     this.#style = null;
-    const failure = new CleanupFailure();
-    if (frame !== null && !isDeadObject(this.window))
-      failure.run(() => this.window.cancelAnimationFrame(frame));
-    failure.run(() => this.#clear());
-    failure.run(() => presentation?.dispose());
-    for (const cleanup of this.#cleanups.splice(0)) failure.run(cleanup);
-    failure.run(() => {
-      if (style && !isDeadObject(style)) style.remove();
-    });
-    failure.rethrow();
+    release([
+      () => {
+        if (frame !== null && !isDeadObject(this.window)) this.window.cancelAnimationFrame(frame);
+      },
+      () => this.#clear(),
+      () => view?.dispose?.(),
+      ...this.#cleanups.splice(0),
+    ]);
   }
 }
 
@@ -505,54 +527,54 @@ export function observeReaderOutline(
   reader: ReaderRuntime,
   select: SelectOutlineEntry,
   reportError: (error: unknown) => void,
-): () => void {
+): Cleanup {
   const timerWindow = readerOwnerWindow(reader) ?? readerWindow(reader);
   if (!timerWindow || isDeadObject(timerWindow) || timerWindow.closed) return () => {};
   let surface: OutlineSurface | null = null;
   let disposed = false;
+  const retire = (): void => {
+    const previous = surface;
+    surface = null;
+    previous?.dispose();
+  };
   const poll = (): void => {
     if (disposed) return;
     try {
-      const window = readerWindow(reader);
+      const window = readerWindow(reader) as (Window & typeof globalThis) | undefined;
       const document =
         window && !isDeadObject(window) && !window.closed && !readerIsClosed(reader)
           ? window.document
           : null;
-      if (surface && (surface.window !== window || surface.document !== document)) {
-        const retired = surface;
-        surface = null;
-        retired.dispose();
-      }
-      if (!surface && window && document?.head && document.body) {
+      if (surface && (surface.window !== window || surface.document !== document)) retire();
+      if (disposed) return;
+      if (surface) surface.sync(false);
+      else if (window && document?.head && document.body) {
         const next = new OutlineSurface(window, document, reader, select, reportError);
+        surface = next;
         try {
           next.start();
         } catch (error) {
           const failure = new CleanupFailure();
-          failure.run(() => {
-            throw error;
-          });
-          failure.run(() => next.dispose());
+          failure.record(error);
+          if (surface === next) failure.run(retire);
           failure.rethrow();
         }
-        surface = next;
-      } else surface?.sync(false);
+      }
     } catch (error) {
       reportError(error);
     }
   };
+  // The owner survives replaced Reader documents and dropped native notifications.
   const timer = timerWindow.setInterval(poll, 250);
   poll();
   return () => {
     if (disposed) return;
     disposed = true;
-    const retired = surface;
-    surface = null;
-    const failure = new CleanupFailure();
-    failure.run(() => {
-      if (!isDeadObject(timerWindow)) timerWindow.clearInterval(timer);
-    });
-    failure.run(() => retired?.dispose());
-    failure.rethrow();
+    release([
+      retire,
+      () => {
+        if (!isDeadObject(timerWindow)) timerWindow.clearInterval(timer);
+      },
+    ]);
   };
 }

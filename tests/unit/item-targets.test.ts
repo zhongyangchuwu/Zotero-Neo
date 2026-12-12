@@ -132,6 +132,40 @@ describe('Surface-owned item target resolution', () => {
     });
   });
 
+  it('counts missing and cross-library parents without falling back to a child or another row', () => {
+    const foreign = item(3, { libraryID: 2 });
+    const child = item(1, { kind: 'note', parentItemID: 3 });
+    const orphan = item(2, { kind: 'attachment', parentItemID: 4 });
+    install([child, orphan, foreign]);
+    const selection = new SelectionStore();
+    for (const itemID of [1, 2]) {
+      selection.add({ libraryID: 1, itemID });
+      expect(READER_ITEM_TARGET.resolve({ itemID })).toMatchObject({ items: [], missing: 1 });
+    }
+    expect(MAIN_ITEM_TARGET.resolve({} as MainWindow, selection)).toMatchObject({
+      items: [],
+      total: 2,
+      missing: 2,
+    });
+  });
+
+  it('keeps an explicit parent in selection order and rejects substituted IDs even within a library', () => {
+    const parent = item(1);
+    const child = item(2, { kind: 'attachment', parentItemID: 1 });
+    const other = item(3);
+    install([parent, child, other]);
+    const selection = new SelectionStore();
+    for (const itemID of [2, 3, 1]) selection.add({ libraryID: 1, itemID });
+    expect(MAIN_ITEM_TARGET.resolve({} as MainWindow, selection).items).toEqual([other, parent]);
+    Reflect.set(Zotero.Items, 'get', () => other);
+    expect(READER_ITEM_TARGET.resolve({ itemID: 2 })).toMatchObject({ items: [], missing: 1 });
+    expect(MAIN_ITEM_TARGET.resolve({} as MainWindow, selection)).toMatchObject({
+      items: [other],
+      total: 3,
+      missing: 2,
+    });
+  });
+
   it('reports a missing contextual Reader item without falling back to Main', () => {
     const main = item(1);
     install([main]);

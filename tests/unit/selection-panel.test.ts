@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MainWindow } from '../../src/core/contracts';
-import { SelectionPanel, selectionPanelEntries } from '../../src/modules/worksets/selection-panel';
+import {
+  createSelectionPanel,
+  selectionPanelEntries,
+} from '../../src/modules/worksets/selection-panel';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
-import { SelectionPanelRuntime } from '../../src/modules/worksets/selection-panel-runtime';
 import type { NavigationExecution } from '../../src/core/navigation';
 import type { SelectionPanelReactModel } from '../../src/modules/worksets/react-model';
 
@@ -23,16 +25,7 @@ vi.mock('../../src/platform/native-ui', () => ({
   },
 }));
 
-function openPanel(h: {
-  window: MainWindow;
-  session: {
-    window: MainWindow;
-    selection: SelectionStore;
-    selectionPanel: SelectionPanelRuntime;
-    theme: { add: () => () => void };
-  };
-  panel: SelectionPanel;
-}): void {
+function installDOM(window: MainWindow) {
   const createElement = () => ({
     id: '',
     tabIndex: 0,
@@ -42,12 +35,10 @@ function openPanel(h: {
     focus: vi.fn(),
     addEventListener: vi.fn(),
   });
-  Object.assign(h.window.document, {
+  Object.assign(window.document, {
     createElementNS: createElement,
     body: { append: vi.fn() },
   });
-  h.session.selectionPanel.open = false;
-  h.panel.open(h.window, h.session);
 }
 
 const originalZotero = Reflect.get(globalThis, 'Zotero');
@@ -134,12 +125,11 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
 
   const selection = new SelectionStore();
   for (const value of items) selection.add({ libraryID: value.libraryID, itemID: value.id });
-  const selectionPanel = new SelectionPanelRuntime();
-  selectionPanel.open = true;
-  selectionPanel.refs = [...selection.values()];
-  const session = { window, selection, selectionPanel, theme: { add: () => () => {} } };
+  installDOM(window);
+  const session = { window, selection };
 
   const selectionChanged = vi.fn();
+  selection.observe(selectionChanged);
   const debug = vi.fn();
   const navigation = vi.fn(
     (itemID: number, isCurrent: () => boolean): NavigationExecution => ({
@@ -156,7 +146,18 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
       ),
     }),
   );
-  const panel = new SelectionPanel({ debug }, navigation, selectionChanged, () => true);
+  const panel = createSelectionPanel(
+    {
+      window,
+      logger: { debug, diagnostic: vi.fn() },
+      revealItem: navigation,
+      language: () => 'en',
+      themeRoot: () => () => {},
+    },
+    selection,
+    () => true,
+  );
+  panel.open();
   const key = (value: string): KeyboardEvent =>
     ({
       key: value,
@@ -214,22 +215,24 @@ describe('Selection Panel', () => {
     const h = harness([first, second], [1, 2]);
 
     const remove = h.key('x');
-    h.panel.handleKey(remove, h.window, h.session);
+    h.panel.handleKey(remove);
     expect(remove.preventDefault).toHaveBeenCalledOnce();
     expect(remove.stopImmediatePropagation).toHaveBeenCalledOnce();
     expect(remove.stopPropagation).toHaveBeenCalledOnce();
     expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 2 }]);
     expect(h.selectionChanged).toHaveBeenCalledOnce();
-    expect(h.selectionChanged).toHaveBeenLastCalledWith(h.window, h.session);
+    expect(
+      (bridge.models.at(-1) as SelectionPanelReactModel).entries.map((entry) => entry.itemID),
+    ).toEqual([2]);
 
     const clear = h.key('c');
-    h.panel.handleKey(clear, h.window, h.session);
+    h.panel.handleKey(clear);
     expect(clear.preventDefault).toHaveBeenCalledOnce();
     expect(clear.stopImmediatePropagation).toHaveBeenCalledOnce();
     expect(clear.stopPropagation).toHaveBeenCalledOnce();
     expect(h.session.selection.empty).toBe(true);
     expect(h.selectionChanged).toHaveBeenCalledTimes(2);
-    expect(h.selectionChanged).toHaveBeenLastCalledWith(h.window, h.session);
+    expect((bridge.models.at(-1) as SelectionPanelReactModel).entries).toEqual([]);
     expect(h.select).not.toHaveBeenCalled();
     expect(h.clearSelection).not.toHaveBeenCalled();
     expect(h.toggleSelect).not.toHaveBeenCalled();
@@ -243,7 +246,7 @@ describe('Selection Panel', () => {
     const before = h.session.selection.values();
 
     for (const value of ['j', 'k', 'G', 'Home']) {
-      h.panel.handleKey(h.key(value), h.window, h.session);
+      h.panel.handleKey(h.key(value));
     }
 
     expect(h.session.selection.values()).toEqual(before);
@@ -259,11 +262,11 @@ describe('Selection Panel', () => {
       () => new Promise<boolean>((resolve) => (finishSelection = resolve)),
     );
 
-    h.panel.handleKey(h.key('Enter'), h.window, h.session);
+    h.panel.handleKey(h.key('Enter'));
     await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith(selected.id));
-    expect(h.session.selectionPanel.open).toBe(true);
+    expect(h.panel.isOpen).toBe(true);
     finishSelection(true);
-    await vi.waitFor(() => expect(h.session.selectionPanel.open).toBe(false));
+    await vi.waitFor(() => expect(h.panel.isOpen).toBe(false));
 
     expect(h.session.selection.values()).toEqual(selectionBefore);
     expect(h.navigation).toHaveBeenCalledOnce();
@@ -273,16 +276,15 @@ describe('Selection Panel', () => {
     const selected = item(8);
     const h = harness([selected], []);
     const selectionBefore = h.session.selection.values();
-    openPanel(h);
     h.selectItem.mockResolvedValueOnce(false);
 
-    h.panel.handleKey(h.key('Enter'), h.window, h.session);
+    h.panel.handleKey(h.key('Enter'));
     await vi.waitFor(() =>
       expect((bridge.models.at(-1) as SelectionPanelReactModel).footer).toContain('Reveal failed'),
     );
 
     expect(h.selectItem).toHaveBeenCalledWith(selected.id);
-    expect(h.session.selectionPanel.open).toBe(true);
+    expect(h.panel.isOpen).toBe(true);
     expect(h.session.selection.values()).toEqual(selectionBefore);
   });
 
@@ -293,40 +295,49 @@ describe('Selection Panel', () => {
     h.selectItem.mockImplementationOnce(
       () => new Promise<boolean>((resolve) => (finishSelection = resolve)),
     );
-    h.session.selectionPanel.overlay = { remove: vi.fn() } as unknown as HTMLElement;
 
-    h.panel.handleKey(h.key('Enter'), h.window, h.session);
+    h.panel.handleKey(h.key('Enter'));
     await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith(selected.id));
-    h.panel.close(h.session, false);
-    openPanel(h);
+    h.panel.close(false);
+    h.panel.open();
     const footer = (bridge.models.at(-1) as SelectionPanelReactModel).footer;
 
     const execution = h.navigation.mock.results[0]?.value;
     if (!execution || !execution.pending) throw new Error('Expected a pending reveal');
     finishSelection(false);
     await execution.result;
-    expect(h.session.selectionPanel.open).toBe(true);
+    expect(h.panel.isOpen).toBe(true);
     expect((bridge.models.at(-1) as SelectionPanelReactModel).footer).toBe(footer);
+  });
+  it('removes only the memberships actually displayed, even after a same-ID re-add', () => {
+    const h = harness([item(1), item(2)], [1, 2]);
+    const first = { libraryID: 1, itemID: 1 };
+    h.session.selection.remove(first);
+    h.session.selection.add(first);
+    h.panel.handleKey(h.key('x'));
+    expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 2 }, first]);
+    h.session.selection.add({ libraryID: 1, itemID: 3 });
+    h.panel.handleKey(h.key('c'));
+    expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 3 }]);
   });
 });
 
 describe('Selection Panel React bridge', () => {
   it('projects plain data, updates selection and retires the mounted view on close', () => {
     const h = harness([item(1, 1, 'First'), item(2, 1, 'Second')], [1]);
-    openPanel(h);
     expect((bridge.models.at(-1) as SelectionPanelReactModel).entries).toEqual([
       { title: 'First', state: 'visible', libraryID: 1, itemID: 1 },
       { title: 'Second', state: 'hidden', libraryID: 1, itemID: 2 },
     ]);
-    h.panel.handleKey(h.key('ArrowDown'), h.window, h.session);
+    h.panel.handleKey(h.key('ArrowDown'));
     expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(1);
-    h.panel.handleKey(h.key('ArrowUp'), h.window, h.session);
+    h.panel.handleKey(h.key('ArrowUp'));
     expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(0);
-    h.panel.handleKey(h.key('j'), h.window, h.session);
+    h.panel.handleKey(h.key('j'));
     expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(1);
-    h.panel.handleKey(h.key('x'), h.window, h.session);
+    h.panel.handleKey(h.key('x'));
     expect((bridge.models.at(-1) as SelectionPanelReactModel).entries).toHaveLength(1);
-    h.panel.close(h.session, false);
+    h.panel.close(false);
     expect(bridge.dispose).toHaveBeenCalledOnce();
   });
 });

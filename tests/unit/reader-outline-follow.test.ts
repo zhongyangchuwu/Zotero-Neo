@@ -268,7 +268,6 @@ describe('reader outline following', () => {
     expect(highlighted()).toEqual(['outline-1']);
 
     parent.expanded = true;
-    host.state.outline = [...items];
     printRows(row(1, 'Parent', { children: row(2, 'Child') }) + row(3, 'Target', { active: true }));
     await flush();
     expect(highlighted()).toEqual(['outline-2']);
@@ -287,6 +286,26 @@ describe('reader outline following', () => {
     printRows(row(1, 'Parent') + row(2, 'Target', { active: true }));
     await flush();
     expect(highlighted()).toEqual(['outline-1']);
+  });
+
+  it('forwards a delayed native reveal once the sidebar closes, before the next poll', async () => {
+    const pdf = pdfView();
+    const items = [pdfItem('Page', 0), pdfItem('One', 0, 700)];
+    printRows(row(0, 'Page', { active: true }) + row(1, 'One'));
+    const active = document.querySelector<HTMLElement>('.item.active')!;
+    const reveal = vi.fn();
+    Object.defineProperty(active, 'scrollIntoView', { configurable: true, value: reveal });
+    const { state } = reader(pdf.view, items);
+    await flush();
+    expect(highlighted()).toEqual(['outline-0']);
+
+    state.sidebarOpen = false;
+    const options = { block: 'nearest', inline: 'nearest' } as const;
+    active.scrollIntoView(options);
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(options);
+    vi.advanceTimersByTime(250);
+    await flush();
+    expect(highlighted()).toEqual([]);
   });
 
   it('follows Snapshot positions in the active split and retires queued work from a hidden view', async () => {

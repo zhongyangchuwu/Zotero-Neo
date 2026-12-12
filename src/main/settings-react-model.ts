@@ -1,6 +1,5 @@
 import type { AppearancePageCommand, AppearancePageModel } from './settings-appearance-model';
 import type { KeybindingsPageCommand, KeybindingsPageModel } from './settings-keybindings-model';
-import type { ReaderPageCommand, ReaderPageModel } from './settings-reader-model';
 import type { SettingsLanguage } from './settings-i18n';
 import type { SettingsFormCommand, SettingsFormModel } from './settings-form-model';
 
@@ -11,11 +10,18 @@ export type SettingsSection =
   | 'Keybindings'
   | 'Modules'
   | 'Advanced';
-export type SettingsPagePresentation =
-  | { readonly kind: 'appearance'; readonly model: AppearancePageModel }
-  | { readonly kind: 'keybindings'; readonly model: KeybindingsPageModel }
-  | { readonly kind: 'reader'; readonly model: ReaderPageModel }
-  | { readonly kind: 'form'; readonly model: SettingsFormModel };
+interface SettingsPages {
+  appearance: { model: AppearancePageModel; command: AppearancePageCommand };
+  keybindings: { model: KeybindingsPageModel; command: KeybindingsPageCommand };
+  form: { model: SettingsFormModel; command: SettingsFormCommand };
+}
+export type SettingsPageKind = keyof SettingsPages;
+export type SettingsPagePresentation<K extends SettingsPageKind = SettingsPageKind> = {
+  [P in K]: { readonly kind: P; readonly model: SettingsPages[P]['model'] };
+}[K];
+export type SettingsPageCommand<K extends SettingsPageKind = SettingsPageKind> = {
+  [P in K]: { readonly type: P; readonly command: SettingsPages[P]['command'] };
+}[K];
 export interface SettingsReactModel {
   readonly generation: number;
   readonly language: SettingsLanguage;
@@ -38,8 +44,5 @@ export type SettingsReactCommand = { readonly generation: number } & (
   | { readonly type: 'help' }
   | { readonly type: 'export-json' | 'import-json' }
   | { readonly type: 'section'; readonly section: SettingsSection }
-  | { readonly type: 'appearance'; readonly command: AppearancePageCommand }
-  | { readonly type: 'keybindings'; readonly command: KeybindingsPageCommand }
-  | { readonly type: 'reader'; readonly command: ReaderPageCommand }
-  | { readonly type: 'form'; readonly command: SettingsFormCommand }
+  | SettingsPageCommand
 );
