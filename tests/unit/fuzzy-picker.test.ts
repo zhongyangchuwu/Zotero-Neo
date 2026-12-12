@@ -1671,6 +1671,55 @@ describe('picker async lifecycle', () => {
 });
 
 describe('Picker owner lifetime', () => {
+  it('does not overwrite a successor opened from synchronous theme registration', async () => {
+    const { window, session, bodyChildren } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const first = candidateSource([]);
+    const load = vi.spyOn(first, 'load');
+    const second = candidateSource([{ id: 2, title: 'New owner', search: 'new' }]);
+    const release = vi.fn();
+    const onClose = vi.fn();
+    let reopened: Promise<void> | undefined;
+    vi.spyOn(session.theme, 'add').mockImplementationOnce(() => {
+      picker.close(session);
+      reopened = picker.open(window, session, 'all', { source: second });
+      return release;
+    });
+    await picker.open(window, session, 'all', { source: first, onClose });
+    await reopened;
+    expect(load).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('retire');
+    expect(bodyChildren.filter((node) => node.isConnected)).toEqual([session.picker.overlay]);
+    expect(pickerModel(session).previewTitle).toBe('New owner');
+    picker.close(session);
+  });
+
+  it('never swaps in a lookalike returned by a projection between Enter and commit', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const original = { id: 7, title: 'Original', search: 'old' };
+    const substitute = { id: 7, title: 'Replacement', search: 'new' };
+    const confirm = vi.fn();
+    await picker.open(window, session, 'notes', {
+      source: {
+        ...candidateSource([original]),
+        filterItems: (_, q) => [q ? substitute : original],
+      },
+      confirm,
+    });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    input.value = 'new';
+    input.emit('input');
+    await session.picker.queue;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(pickerModel(session).previewTitle).toBe('Replacement');
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    await session.picker.queue;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(substitute, false);
+  });
+
   it('blocks late focus and source results after the owning session retires', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();
@@ -1773,19 +1822,25 @@ describe('Picker owner lifetime', () => {
     expect(session.picker.previousElement).toBe(previousElement);
     expect(session.picker.previousWindow).toBe(previousWindow);
     const overlay = session.picker.overlay!;
-    const inputCleanup = session.picker.inputCleanup!;
-    const cleanupInput = vi.fn(() => {
-      inputCleanup();
-      throw inputFailure;
-    });
-    session.picker.inputCleanup = cleanupInput;
+    const original = session.picker;
+    const cleanupInput = vi
+      .spyOn(original.input!, 'removeEventListener')
+      .mockImplementationOnce(() => {
+        throw inputFailure;
+      });
 
     picker.close(session, 'cancel');
     await replacementOpening;
 
     expect(onClose).toHaveBeenCalledWith('cancel');
     expect(onClose).toHaveBeenCalledOnce();
-    expect(cleanupInput).toHaveBeenCalledOnce();
+    expect(cleanupInput.mock.calls.map(([type]) => type).sort()).toEqual([
+      'click',
+      'compositionend',
+      'compositionstart',
+      'focus',
+      'input',
+    ]);
     expect(themeLeases.size).toBe(4); // Both the first and the reentrant Picker own a backdrop and panel.
     for (const release of themeLeases.values()) expect(release).toHaveBeenCalledOnce();
     expect(overlay.isConnected).toBe(false);
@@ -1797,11 +1852,11 @@ describe('Picker owner lifetime', () => {
     expect(session.picker.previousElement).toBeNull();
     expect(session.picker.previousWindow).toBeNull();
     expect(session.picker.localBindings).toBeNull();
-    expect(session.picker.inputCleanup).toBeNull();
-    expect(session.picker.themeCleanup).toBeNull();
+    expect(original.cleanup.disposed).toBe(true);
+    expect(original.open).toBe(false);
     expect(session.picker.provider).toBeNull();
-    expect(session.picker.confirm).toBeNull();
-    expect(session.picker.onClose).toBeNull();
+    expect(session.picker.options).toBeNull();
+    expect(original.options).toBeNull();
     expect(session.picker.items).toEqual([]);
     expect(session.picker.filtered).toEqual([]);
     expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining(inputFailure.message));

@@ -186,8 +186,9 @@ function workflowHarness(language: AppLanguage = 'en') {
   const navigate = vi.fn(async () => undefined);
   const host = new ModuleHost(logger, () => session.window === window);
   const captureCurrent = () => {
-    const generation = session.picker.generation;
-    return () => session.window === window && session.picker.generation === generation;
+    const owner = session.picker;
+    const { open } = owner;
+    return () => session.window === window && session.picker === owner && owner.open === open;
   };
   const actions = createCollectionsModule(host, {
     window,
@@ -208,17 +209,17 @@ function workflowHarness(language: AppLanguage = 'en') {
           : undefined,
         confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
       });
-      const generation = session.picker.generation;
+      const owner = session.picker;
       const isCurrent = () =>
         session.window === window &&
         session.picker.open &&
-        session.picker.generation === generation &&
+        session.picker === owner &&
         session.picker.scope === 'collections';
       void opening;
       return () => {
         if (
           session.picker.open &&
-          session.picker.generation === generation &&
+          session.picker === owner &&
           session.picker.scope === 'collections'
         )
           picker.close(session);
@@ -561,7 +562,7 @@ describe('collection workflows', () => {
   it('rejects a coerced collection ID and never accepts create in the removal workflow', async () => {
     const h = workflowHarness();
     await h.start(() => h.actions.remove(h.request));
-    const confirm = h.session.picker.confirm!;
+    const confirm = h.session.picker.options!.confirm!;
 
     await confirm({ id: '0xa', title: 'Source', search: 'Source' }, false);
     await confirm({ id: 'create', title: 'New', search: '', collectionCandidate: 'create' }, false);
@@ -924,7 +925,8 @@ describe('collection workflows', () => {
     async (mode) => {
       const h = workflowHarness();
       await h.start(() => h.actions.add(h.request));
-      const { confirm, confirmMany, filtered } = h.session.picker;
+      const { options, filtered } = h.session.picker;
+      const { confirm, confirmMany } = options!;
       const candidate = filtered.find((item) => item.id === 20)!;
       const other = filtered.find((item) => item.id === 11)!;
       h.host.dispose();
@@ -981,10 +983,10 @@ describe('collection workflows', () => {
     const source = h.session.picker.provider!;
     h.picker.close(h.session);
     await h.picker.open(h.window, h.session, 'all', { source });
-    const generation = h.session.picker.generation;
+    const owner = h.session.picker;
     h.host.dispose();
     expect(h.session.picker.open).toBe(true);
-    expect(h.session.picker.generation).toBe(generation);
+    expect(h.session.picker).toBe(owner);
     expect(h.session.picker.provider).toBe(source);
   });
 

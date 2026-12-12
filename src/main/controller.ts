@@ -109,7 +109,10 @@ class MainWindowController implements MainWindowControllerApi {
       this.#navigation,
       () => pickerMouseEnabled(dependencies.preferences),
       () => this.bindings(),
-      (session) => this.#sessions.get(session.window) === session && !session.cleanup.disposed,
+      (session) =>
+        this.#sessions.get(session.window) === session &&
+        !session.cleanup.disposed &&
+        !session.window.closed,
       () => this.keyGuideLanguage(),
       (session) => session.modules?.worksets?.manageSelection(),
     );
@@ -127,15 +130,11 @@ class MainWindowController implements MainWindowControllerApi {
     const choose = (kind: PickerScope, options: PickerOpenOptions): Cleanup | null => {
       const picker = session.picker;
       if (picker.open || !scope.isCurrent()) return null;
-      const generation = picker.generation + 1;
       void this.#picker.open(window, session, kind, options);
-      const current = () =>
-        picker.open && picker.generation === generation && picker.scope === kind;
-      return current()
-        ? () => {
-            if (current()) this.#picker.close(session);
-          }
-        : null;
+      if (session.picker !== picker || !picker.open) return null;
+      return () => {
+        if (session.picker === picker) this.#picker.close(session);
+      };
     };
     const select = (
       itemID: number,
@@ -178,26 +177,25 @@ class MainWindowController implements MainWindowControllerApi {
         language: () => this.keyGuideLanguage(),
         status: (message) => this.#navigation.status(session, message),
         captureCurrent: () => {
-          const generation = session.picker.generation;
+          const { picker } = session;
+          const { open } = picker;
           const current = captureMainLibrary(window);
-          return () => scope.isCurrent() && current() && session.picker.generation === generation;
+          return () =>
+            scope.isCurrent() && current() && session.picker === picker && picker.open === open;
         },
         choose: (source, confirm, options) => {
-          const generation = session.picker.generation + 1;
+          const { picker } = session;
           const isCurrent = () =>
-            scope.isCurrent() &&
-            session.picker.open &&
-            session.picker.generation === generation &&
-            session.picker.ownsView?.() === true;
+            scope.isCurrent() && picker.ownsView?.() === true && session.picker === picker;
           const confirmMany = options?.confirmMany;
           return choose('collections', {
             source,
             layout: options?.layout,
             multiSelect: options?.multiSelect,
             confirmMany: confirmMany
-              ? (candidates) => confirmMany(candidates, isCurrent, session.picker.committedQuery)
+              ? (candidates) => confirmMany(candidates, isCurrent, picker.committedQuery)
               : undefined,
-            confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
+            confirm: (candidate) => confirm(candidate, isCurrent, picker.committedQuery),
           });
         },
         navigate: async (collectionID) => {

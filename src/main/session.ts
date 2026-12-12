@@ -52,7 +52,7 @@ export class MainWindowSession {
   readonly prefixGuide: PrefixGuideRuntime;
   readonly jumpHistory = new NavigationHistoryState();
   navigationCoordinator: NavigationCoordinator | null = null;
-  readonly picker = new PickerRuntime();
+  picker = new PickerRuntime();
   itemDecoration: MainItemDecorationRegistration | null = null;
   constructor(
     window: MainWindow,
