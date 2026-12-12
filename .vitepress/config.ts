@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
+import { brokenSiteLinks } from './check-links';
 
 /** VitePress serializes this function into the browser, so its patterns must be local. */
 function tokenizeSearchText(text: string): string[] {
@@ -55,6 +56,10 @@ export default defineConfig({
   title: 'Zotero Neo',
   description: 'Zotero 的模块化增强工具链：键盘优先的文献查找与 PDF 阅读，以及扩展管理与配置同步。',
   base: '/Zotero-Neo/',
+  buildEnd({ outDir, site }) {
+    const broken = brokenSiteLinks(outDir, site.base);
+    if (broken.length) throw new Error(`Broken deployed links:\n${broken.join('\n')}`);
+  },
   srcExclude: [
     'README.md',
     '**/AGENTS.md',
@@ -67,6 +72,7 @@ export default defineConfig({
     'build/**',
     'coverage/**',
     'dist/**',
+    'evidence/**',
     'node_modules/**',
     'prototypes/**',
     'src/**',

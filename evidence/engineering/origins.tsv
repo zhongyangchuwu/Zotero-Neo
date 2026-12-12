@@ -1,4 +1,4 @@
-A01	a22844809c	上游首次提交把个人 Claude 工具许可配置纳入源码树。	项目源码不跟踪本地代理配置；安装包也不得捎带开发配置。	gap	-
+A01	e52446de7c,a22844809c	上游首次提交把个人 Claude 工具许可配置纳入源码树。	项目源码不跟踪本地代理许可配置；安装包也不得捎带开发配置。	tree	-
 A02	97b5f77ecb	新建批注和复制选区沿用了 PDF 文本中的换行、多余空格与兼容字符，结果文本不规整。	从 PDF 文本层合成内容时应消除布局造成的断行和空白，不改变 Zotero 提供的原生选区文本语义。	partial	tests/unit/reader-controller.test.ts::preserves the exact native text,tests/unit/flash.test.ts::normalizes NFKC and collapses whitespace
 A03	97b5f77ecb	创建批注后，Neo 的当前批注键和 Zotero 侧栏选择未随新批注更新。	新建成功后只在目标仍有效时同步该批注的原生选择；不能借用旧批注或另一个分屏。	partial	tests/unit/reader-controller.test.ts::creates through Select %s and focuses only that native comment
 A04	97b5f77ecb	旧 manifest 的 `update_url` 仍指向 example.com 占位地址，且仓库没有实际更新 feed。	发布的更新地址、插件 ID、版本和真实 XPI 下载资产必须一致，发布验证拒绝无有效更新项的元数据。	test	tests/contract/release.test.ts::rejects %s
@@ -67,7 +67,7 @@ A66	95df675c89	旧 manifest 的兼容上限停在 Zotero 9，拒绝 Zotero 10 �
 A67	463a2e28ae,#3	GitHub Actions 旧 artifact 操作发出 Node 20 弃用警告。	构建和发布使用平台支持的 artifact action 运行时，保留上传和下载相同产物的契约。	gap	-
 A68	b10e994985	同一 PR 变更触发重复 XPI 构建。	普通 PR 验证和受保护发布有明确触发边界，同一变更不重复执行同一 gate。	gap	-
 A69	5ed410e14a,#14	按 Escape 移除旧 Marks Explorer DOM 却留下侧栏协调 owner，第一次重新打开失败且未走已约定的焦点恢复。	关闭面板要同时退休 DOM 和协调所有权；一次取消之后，下一次显式打开应成功。	retired	-
-A70	cd7ea66886,133f3b963a	vendor 准备提交误纳入一个占位文件，随后专门移除。	vendored 目录只收实际、带来源记录的依赖内容，不带准备过程的占位文件。	gap	-
+A70	133f3b963a,cd7ea66886	vendor 准备提交误纳入一个占位文件，随后专门移除。	vendor 目录不得带入 .keep 或 .gitkeep 占位文件；依赖来源另查打包契约。	tree	-
 A71	dbc008aa45,#23,#27	Flash 从可打印 ASCII keydown 手工构造查询，不能输入中文等 Unicode，也会以 UTF-16 片段自己处理退格。	查询来自浏览器实际提交的输入值，Unicode 字符和退格由原生输入处理；候选标签与查询分开。	test	tests/unit/flash.test.ts::commits CJK IME text through the real input,tests/unit/flash.test.ts::leaves Backspace to the browser input
 A72	dbc008aa45,#23,#27	Picker／旧 Tag Workspace 在组合输入中仍可把 Enter 当确认、Escape 当关闭，或用候选箭头误移动 Neo 列表。	IME 拥有组合键全程；只在提交后更新匹配，候选控制不触发添加、删除、确认或关闭。	test	tests/unit/fuzzy-picker.test.ts::defers filtering and command keys until composition commits
 A73	5243d79921,549473ee17,#30	预发行绑定迁移仍让 Reader runtime 枚举直接充当持久 scope；Reader 输入、平滑滚动和 Note 的 Main 悬浮命令还读旧 mode 名。	运行态显式映射到规范绑定 scope；模式重命名时同步迁移读取方、写入方和默认键。	partial	tests/unit/keymap-freeze.test.ts::keeps non-Normal mode keymaps exact,tests/unit/reader-controller.test.ts::derives direct j/k and custom H/L scroll holds
