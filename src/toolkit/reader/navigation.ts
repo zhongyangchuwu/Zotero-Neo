@@ -1,5 +1,5 @@
-import { readerPresentationView, readerPresentationViews } from './presentation';
-import { readerTabIsActive } from './host';
+import { readerHasPresentation, readerPresentationView } from './presentation';
+import { readerTabIsActive, readerViewForWindow } from './host';
 import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
 import type { FocusDirection } from '../../core/actions';
 import type {
@@ -56,23 +56,23 @@ export class ReaderNavigationHost {
     this.#reader = dependencies.reader as NativeReaderRuntime;
   }
 
-  #view(window: PdfWindow): NativeReaderViewRuntime | null {
-    return (
-      readerPresentationViews(this.#reader).find((view) => view._iframeWindow === window) ?? null
-    );
-  }
-
   /** Loads native Outline without opening the Sidebar, then fences both view identities. */
   async prepareOutline(
     window: PdfWindow,
     isCurrent: () => boolean,
   ): Promise<ReaderOutlineAccess | null> {
     const internal = this.#reader._internalReader;
-    const view = this.#view(window);
-    if (!view?.navigate) return null;
-    if (view.initializedPromise) await view.initializedPromise;
-    if (!isCurrent() || this.activePdfWindow() !== window) return null;
+    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
     const primary = readerPresentationView(this.#reader, true);
+    if (!view?.navigate) return null;
+    const current = (): boolean =>
+      isCurrent() &&
+      this.activePdfWindow() === window &&
+      this.#reader._internalReader === internal &&
+      readerPresentationView(this.#reader, true) === primary &&
+      readerHasPresentation(this.#reader, view);
+    if (view.initializedPromise) await view.initializedPromise;
+    if (!current()) return null;
     if (internal?._state?.outline == null && typeof primary?.setSidebarView === 'function') {
       let loading = this.#outlineLoading;
       if (!loading || loading.view !== primary) {
@@ -85,14 +85,14 @@ export class ReaderNavigationHost {
         if (this.#outlineLoading === loading) this.#outlineLoading = null;
       }
     }
-    const current = (): boolean =>
-      isCurrent() &&
-      this.activePdfWindow() === window &&
-      this.#reader._internalReader === internal &&
-      readerPresentationView(this.#reader, true) === primary &&
-      readerPresentationViews(this.#reader).includes(view);
     return current()
-      ? { view, outline: internal?._state?.outline ?? [], isCurrent: current }
+      ? {
+          view,
+          get outline() {
+            return internal?._state?.outline ?? [];
+          },
+          isCurrent: current,
+        }
       : null;
   }
 
@@ -166,14 +166,15 @@ export class ReaderNavigationHost {
   }
 
   canNavigate(window: PdfWindow): boolean {
-    return typeof this.#view(window)?.navigate === 'function';
+    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
+    return typeof view?.navigate === 'function';
   }
 
   navigateToRegion(
     window: PdfWindow,
     location: { readonly position: ReaderLinkPosition },
   ): void | Promise<void> {
-    const view = this.#view(window);
+    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
     if (!view || this.activePdfWindow() !== window) return;
     return this.navigatePosition(view, location);
   }
@@ -182,7 +183,11 @@ export class ReaderNavigationHost {
   async toggleReadingMode(window: PdfWindow): Promise<void> {
     const internal = this.#reader._internalReader;
     const primary = readerPresentationView(this.#reader, true)?._iframeWindow === window;
-    if (!this.#view(window) || !internal?._setReadingMode) return;
+    if (
+      !internal?._setReadingMode ||
+      (!primary && readerPresentationView(this.#reader, false)?._iframeWindow !== window)
+    )
+      return;
     const previous =
       this.#readingModeRequests.get(primary)?.enabled ??
       !!(primary ? internal._primarySDTView : internal._secondarySDTView);
@@ -354,14 +359,19 @@ export class ReaderNavigationHost {
     const internal = this.#reader._internalReader;
     const primary = readerPresentationView(this.#reader, true);
     const secondary = readerPresentationView(this.#reader, false);
-    const view = window ? this.#view(window) : null;
+    const view = window
+      ? primary?._iframeWindow === window
+        ? primary
+        : secondary?._iframeWindow === window
+          ? secondary
+          : null
+      : null;
     const active = window
-      ? view
-        ? (view._findState?.active ??
+      ? view &&
+        (view._findState?.active ??
           (view === primary
             ? internal?._state?.primaryViewFindState?.active
             : internal?._state?.secondaryViewFindState?.active))
-        : false
       : primary?._findState?.active ||
         secondary?._findState?.active ||
         internal?._state?.primaryViewFindState?.active ||
@@ -480,11 +490,11 @@ export function readerFindInputFocused(document: Document): boolean {
   return active?.tagName === 'INPUT' && !!active.closest('.find-popup');
 }
 
-/** Opens Find for the captured pane and returns a one-shot write for that native interaction. */
+/** Opens Find for the captured pane and returns a cancellable one-shot native write. */
 export function prepareReaderSelectionSearch(
   reader: ReaderRuntime,
   window: PdfWindow,
-): ((text: string) => boolean) | null {
+): { write(text: string): boolean; dispose(): void } | null {
   const native = reader as NativeReaderRuntime;
   const internal = native._internalReader;
   const outer = native._iframeWindow;
@@ -494,31 +504,50 @@ export function prepareReaderSelectionSearch(
   const document = outer.document;
   const pdfDocument = window.document;
   const field = primary ? 'primaryViewFindState' : 'secondaryViewFindState';
+  const selector = `${primary ? '.primary-view' : '.secondary-view'} .find-popup input`;
   internal.toggleFindPopup(cloneInto({ primary, open: true }, outer));
   const expected = internal._state?.[field];
   if (!expected?.popupOpen) return null;
   let pending = true;
-  return (text) => {
-    if (!pending) return false;
+  const dispose = (): void => {
+    if (!pending) return;
     pending = false;
-    if (
-      isDeadObject(outer) ||
-      isDeadObject(window) ||
-      isDeadObject(view) ||
-      native._internalReader !== internal ||
-      native._iframeWindow !== outer ||
-      outer.document !== document ||
-      window.document !== pdfDocument ||
-      readerPresentationView(reader, primary) !== view ||
-      internal._state?.[field] !== expected
-    )
-      return false;
-    const input = document.querySelector<HTMLInputElement>(
-      `${primary ? '.primary-view' : '.secondary-view'} .find-popup input`,
-    );
-    if (!input || input.value !== (expected.query ?? '')) return false;
-    input.value = text;
-    input.dispatchEvent(new outer.Event('input', cloneInto({ bubbles: true }, outer)));
-    return true;
+    try {
+      if (!isDeadObject(document)) document.removeEventListener('input', onInput, true);
+    } finally {
+      if (!isDeadObject(pdfDocument)) pdfDocument.removeEventListener('input', onInput, true);
+    }
+  };
+  const onInput = (): void => dispose();
+  document.addEventListener('input', onInput, true);
+  try {
+    pdfDocument.addEventListener('input', onInput, true);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    dispose,
+    write(text) {
+      if (!pending) return false;
+      dispose();
+      if (
+        isDeadObject(outer) ||
+        isDeadObject(window) ||
+        isDeadObject(view) ||
+        native._internalReader !== internal ||
+        native._iframeWindow !== outer ||
+        outer.document !== document ||
+        window.document !== pdfDocument ||
+        readerPresentationView(reader, primary) !== view ||
+        internal._state?.[field] !== expected
+      )
+        return false;
+      const input = document.querySelector<HTMLInputElement>(selector);
+      if (!input || input.value !== (expected.query ?? '')) return false;
+      input.value = text;
+      input.dispatchEvent(new outer.Event('input', cloneInto({ bubbles: true }, outer)));
+      return true;
+    },
   };
 }

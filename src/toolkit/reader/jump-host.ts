@@ -161,12 +161,18 @@ function validLocation(location: ReaderJumpLocation): boolean {
 
 export class ReaderJumpHostAdapter {
   captureJumpLocation(tabID: string, itemID?: number): ReaderJumpLocation | null {
-    const reader = hostRuntime().Reader.getByTabID?.(tabID) ?? null;
-    if (reader?.itemID !== undefined) {
-      if (itemID !== undefined && itemID !== reader.itemID) return null;
-      return this.captureReader(reader, tabID);
+    if (!tabID) return null;
+    try {
+      const reader = hostRuntime().Reader.getByTabID?.(tabID) ?? null;
+      const readerItemID = reader?.itemID;
+      if (reader && readerItemID !== undefined) {
+        if (itemID !== undefined && itemID !== readerItemID) return null;
+        return this.#captureReader(reader, tabID, readerItemID);
+      }
+      return itemID === undefined ? null : this.#identityLocation(tabID, itemID);
+    } catch {
+      return null;
     }
-    return itemID === undefined ? null : this.#identityLocation(tabID, itemID);
   }
 
   captureReader(
@@ -179,39 +185,52 @@ export class ReaderJumpHostAdapter {
       const reader = readerHandle as ReaderRuntime;
       const id = tabID ?? reader.tabID;
       const itemID = reader.itemID;
-      if (!id || itemID === undefined) return null;
-      const identity = this.#identityLocation(id, itemID);
-      if (!identity) return null;
-      const view = requestedView ?? this.#activeView(reader);
-      if (!view) return identity;
-      const position =
-        capturedPosition === undefined ? this.captureViewPosition(reader, view) : capturedPosition;
-      return position ? { ...identity, position } : identity;
+      return id && itemID !== undefined
+        ? this.#captureReader(reader, id, itemID, requestedView, capturedPosition)
+        : null;
     } catch {
       // A retired Gecko Reader wrapper can throw even when reading its identity.
       return null;
     }
   }
 
+  #captureReader(
+    reader: ReaderRuntime,
+    tabID: string,
+    itemID: number,
+    requestedView?: ReaderViewHandle,
+    capturedPosition?: ReaderJumpPosition | null,
+  ): ReaderJumpLocation | null {
+    const identity = this.#identityLocation(tabID, itemID);
+    if (!identity) return null;
+    const view = (requestedView as ReaderViewRuntime | undefined) ?? this.#activeView(reader);
+    if (!view) return identity;
+    const position =
+      capturedPosition === undefined ? this.#readViewPosition(reader, view) : capturedPosition;
+    return position ? { ...identity, position } : identity;
+  }
+
   captureViewPosition(
     readerHandle: ReaderHandle,
     viewHandle: ReaderViewHandle,
   ): ReaderJumpPosition | null {
-    const reader = readerHandle as ReaderRuntime;
-    const view = viewHandle as ReaderViewRuntime;
     try {
-      const primary = this.#viewPrimary(reader, view);
-      if (primary === null) return null;
-      const pdfWindow = view._iframeWindow as PdfWindow | undefined;
-      const viewer = pdfWindow?.PDFViewerApplication?.pdfViewer;
-      viewer?.update?.();
-      const position =
-        parseViewerPosition(viewer?._location) ??
-        parseNativePosition(view._history?._currentLocation);
-      return position ? { ...position, primary } : null;
+      return this.#readViewPosition(readerHandle as ReaderRuntime, viewHandle as ReaderViewRuntime);
     } catch {
       return null;
     }
+  }
+
+  #readViewPosition(reader: ReaderRuntime, view: ReaderViewRuntime): ReaderJumpPosition | null {
+    const primary = this.#viewPrimary(reader, view);
+    if (primary === null) return null;
+    const pdfWindow = view._iframeWindow as PdfWindow | undefined;
+    const viewer = pdfWindow?.PDFViewerApplication?.pdfViewer;
+    viewer?.update?.();
+    const position =
+      parseViewerPosition(viewer?._location) ??
+      parseNativePosition(view._history?._currentLocation);
+    return position ? { ...position, primary } : null;
   }
 
   hasViewMoved(
@@ -229,16 +248,21 @@ export class ReaderJumpHostAdapter {
     viewHandle: ReaderViewHandle,
     location: unknown,
   ): ReaderJumpLocation | null {
-    const reader = readerHandle as ReaderRuntime;
-    const view = viewHandle as ReaderViewRuntime;
-    const tabID = reader.tabID;
-    if (!tabID || reader.itemID === undefined) return null;
-    const identity = this.#identityLocation(tabID, reader.itemID);
-    const primary = this.#viewPrimary(reader, view);
-    const position = parseNativePosition(location);
-    return identity && primary !== null && position
-      ? { ...identity, position: { ...position, primary } }
-      : null;
+    try {
+      const reader = readerHandle as ReaderRuntime;
+      const tabID = reader.tabID;
+      const itemID = reader.itemID;
+      if (!tabID || itemID === undefined) return null;
+      const position = parseNativePosition(location);
+      if (!position) return null;
+      const identity = this.#identityLocation(tabID, itemID);
+      const primary = this.#viewPrimary(reader, viewHandle as ReaderViewRuntime);
+      return identity && primary !== null
+        ? { ...identity, position: { ...position, primary } }
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   async restoreJumpLocation(

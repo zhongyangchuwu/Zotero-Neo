@@ -554,6 +554,7 @@
   "reader.annotation.selectFirst": "Select an annotation first",
   "reader.annotation.filterSet": "✓ Annotation filter applied",
   "reader.annotation.filterCleared": "✓ Annotation filter cleared",
+  "reader.annotation.filterUnavailable": "Annotation filter unavailable",
   "reader.annotation.navigationEmpty": "No annotations to jump to",
   "reader.annotation.navigationUnavailable": "Could not jump to the annotation",
   "reader.annotation.navigationPosition": "→ Annotation {index}/{total}",

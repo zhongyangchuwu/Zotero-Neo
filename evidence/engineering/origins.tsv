@@ -30,10 +30,10 @@ A29	7d7f231174,91e1b3ccb3	标签页循环后焦点和 Reader/Main 监听未及�
 A30	62314e8659	旧 Note Normal 的 `o/O` 在某些 contenteditable 结构拆开光标后的原文，而不是在上／下另开空行（ZV-002）。	打开新逻辑行不得拆分或移动已有文本，大小写的插入方向应不同。	retired	-
 A31	cfd21f46d4	旧偏好用 JSON 字串比较判断是否默认，键相同但顺序不同也被当成自定义。	按键覆盖应按映射语义比较；同一组默认键顺序变化不产生持久自定义。	test	tests/unit/input.test.ts::encodes compact deterministic deltas from the defaults
 A32	cfd21f46d4,0d0463d792	Reader 注入重试耗尽或 Reader 关闭后，旧 `_injectedReaders` 仍持有实例 ID，既泄漏又妨碍后续重试。	关闭或失败的进程释放该实例注册；旧定时器不能重新注入或干扰后来复用同一 ID 的实例。	test	tests/unit/reader-controller.test.ts::disposes sessions that disappear from Zotero Reader inventory,tests/unit/reader-controller.test.ts::ignores a retired retry when a replacement Reader
-A33	cfd21f46d4	Reader 转发闭包使用创建时的 `reader` 对象；宿主替换 Reader 状态后可能把动作送给旧对象。	命令转发必须使用仍存活的准确 Reader／PDF 所有者，不得向已替换视图交付旧事件。	partial	tests/unit/reader-view-lifecycle.test.ts::retires old registrations before same-window view and document replacements
+A33	cfd21f46d4	Reader 转发闭包使用创建时的 `reader` 对象；宿主替换 Reader 状态后可能把动作送给旧对象。	命令转发必须使用仍存活的准确 Reader／PDF 所有者，不得向已替换视图交付旧事件。	test	tests/unit/reader-controller.test.ts::replaces only the exact retired Reader,tests/unit/reader-view-lifecycle.test.ts::retires old registrations before same-window view and document replacements
 A34	cfd21f46d4	计数页跳在宿主 `_internalReader.navigate` 尚不可用时仍直接调用，可能抛出异常。	宿主导航能力缺失或已释放时应安全失败，不能写入虚假的导航位置或历史。	partial	tests/unit/reader-navigation.test.ts::fails closed for unavailable navigation
 A35	cfd21f46d4	旧批注路径未等待异步 `navigate`，拒绝可能逃出当前操作的错误处理。	涉及异步宿主导航的批注操作须等待实际结果；失败不得当成成功命中。	partial	tests/unit/reader-navigation-module.test.ts::does not retry or remember a target when native selection does not settle
-A36	cfd21f46d4	Reader 尚未就绪时，旧颜色筛选直接对缺失的 `_internalReader.setFilter` 发调用。	筛选动作只在当前原生能力存在时写入宿主，不得令暂不可用的 Reader 抛出无关异常。	gap	-
+A36	cfd21f46d4	Reader 尚未就绪时，旧颜色筛选直接对缺失的 `_internalReader.setFilter` 发调用。	筛选动作只在当前原生能力存在时写入宿主，不得令暂不可用的 Reader 抛出无关异常。	test	tests/unit/reader-annotations.test.ts::commits a color filter only through a live host capability
 A37	cfd21f46d4	旧批注跳转／选择在缺少 `_iframeWindow` 时仍试图用它作 `cloneInto` 目标。	仅在同一存活视图有有效目标 realm 时发送宿主对象，不对过期或缺失 iframe 写入。	partial	tests/unit/reader-controller.test.ts::clears Reader selection through the cloned host seam
 A38	cfd21f46d4,559defa802	旧打开逻辑盲读首个 PDF 候选；没有 PDF 时快照、EPUB 和链接也被报告为无附件，笔记打开分支同样不工作。	打开动作按明确条目的原生能力选择附件、Note 或 URL/DOI，没有候选时安全结束。	host	-
 A39	91e1b3ccb3	Neo 已消费的 `l/r`、`h/s` 或 Ctrl+F 仍被 PdfView 转给 Zotero，触发朗读、工具切换或原生查找。	每次命令只能由实际 owner 消费；绑定命令不得再转发，未占用键或原生编辑不能被 Neo 吞掉。	test	tests/unit/reader-host-key-bridge.test.ts::keeps consumed commands out of host handling without overriding native annotation focus
@@ -41,7 +41,7 @@ A40	67f52501ea	历史 README 错称只有三种模式、引用旧克隆地址，
 A41	223ac50a9c,#8,beaf935503	Zotero Preferences 面板仍显示旧插件名称和旧 SVG；Neo 更换打包图标后又留有过期 SVG 路径。	首选项 pane 使用当前插件的显示名及实际打包的可加载图标。	host	-
 A42	0d0463d792,549fcff67f	旧偏好动作表漏掉 32 个标签和 38 个默认绑定，点 Apply 静默丢键；后来仍缺 Cursor 模式行。	编辑器的动作／场景来自权威绑定目录；未编辑的有效键不能在保存时消失。	partial	tests/unit/shortcut-catalog.test.ts::projects default,tests/unit/settings-keybindings.test.ts::replaces one shortcut on confirmation without touching the same key
 A43	0d0463d792	旧滚动／翻页丢掉计数前缀，带数字的 `gg` 不能跳到该页。	计数只影响下一条匹配动作；分页按实际页码，离散滚动按指定倍数执行。	test	tests/unit/reader-navigation.test.ts::preserves counted page targets,tests/unit/reader-controller.test.ts::keeps counted chords and step mode as immediate discrete pan
-A44	66c9c44a70	Reader 清除搜索向 PDF 重新派发 Escape，被自己的捕获监听再次收到，导致无限递归。	关闭搜索调用原生关闭能力，不得再生成会被自身重解释的按键事件。	gap	-
+A44	66c9c44a70	Reader 清除搜索向 PDF 重新派发 Escape，被自己的捕获监听再次收到，导致无限递归。	关闭搜索调用原生关闭能力，不得再生成会被自身重解释的按键事件。	test	tests/unit/reader-navigation.test.ts::clears Find with only current host closers
 A45	66c9c44a70	Find 输入确认后焦点仍困在输入框，无法用 `n/N` 接着遍历匹配。	已提交且仍属当前视图的 Find 查询正常还焦点；后续真实焦点转移不得被延迟回调覆盖。	partial	tests/unit/reader-controller.test.ts::does not blur Find or refocus a PDF when committed Enter is followed by
 A46	4d19c5871a	条目选择器的裸 `o` 会在用户键入含 o 的搜索词时意外打开 PDF。	普通查询字符不做领域写入或导航；只有明确确认或独立绑定可执行所选操作。	test	tests/unit/fuzzy-picker.test.ts::navigates and confirms the highlighted target while leaving domain keys unclaimed
 A47	c738b019e2	关闭 Reader 上方选择器后焦点落到 body，Main 在 Reader 标签不接管而 PDF 也未聚焦，快捷键要再按一次 Escape 才恢复。	选择器确认或取消恢复仍存活的原焦点（包括嵌套 PDF）；目标已另行取得焦点时不抢回来。	partial	tests/unit/fuzzy-picker.test.ts::closes on Escape and restores the prior focus target,tests/unit/fuzzy-picker.test.ts::leaves a newly focused destination window active
@@ -160,7 +160,7 @@ A159	f4d0b61a7c,#118	旧 Reader 原生透传按 Escape 退出时误报评论已�
 A160	5918229aab,#113	导航 PR 的 GitHub GraphQL 和 REST 合并端点失败，必须改用保留经审查确切 head 的正常合并。	替代合并路径须保留已验证的准确 ancestry、目标分支和提交内容；不能为绕过服务故障而换未经检验的 head。	gap	-
 A161	9f402574af,6baaf7fdb8,#111,#113	仓库文档仍保证已停用的 Windows CI gate，并以旧 roadmap 混写已发布 XPI 与尚未发布的 source 能力。	交付与验收文档准确列出现行平台 gate，清楚区分仓库源代码、候选产物与已发布版本。	gap	-
 A162	b320f5013b	在旧评论浮层里按 Enter 仍会被 Zotero PDF 当成打开批注弹窗，不能正常换行。	编辑中的 Enter 由真正的文本编辑器拥有，不得再触发 Reader 弹窗或其他绑定。	retired	-
-A163	66906fffb9,46ce5c0357,#1	Reader 空闲时周期性重扫仍持续追加启动日志；旧重复包装故障期间曾记录 45.7 万行。	静止 Reader 库存的重扫不重复记日志；只对实际转变、有用故障和恢复写诊断。	gap	-
+A163	66906fffb9,46ce5c0357,#1	Reader 空闲时周期性重扫仍持续追加启动日志；旧重复包装故障期间曾记录 45.7 万行。	静止 Reader 库存的重扫不重复记日志；只对实际转变、有用故障和恢复写诊断。	test	tests/unit/reader-controller.test.ts::keeps stable inventory scans silent
 A164	a12537bc3a,549fcff67f,8a74379aaf,#17,#114	旧评论浮层在解析批注或保存时退出，迟到的结果仍可能挂载、聚焦或提示旧输入。	写入始终使用接纳时捕获的目标；异步完成只有在原 UI lease 仍当前时才能触及焦点或界面。	retired	-
 A165	c9bb288367,#87	旧 Capture-to-Note 成功后还留有 Selection Actions，找不到调用 owner 时的结果也未正确返回失败。	捕获成功退休发起面板；owner 已不可用时返回拒绝，不得报告完成或写入另一上下文。	retired	-
 A166	83c00da329,b6a4120c12,#122	排队触发的 Flash 输入回调仍会读取已销毁文本框的值。	读取 DOM 前确认输入 view 和节点仍属于有效 invocation；死输入释放后能直接打开新查询。	test	tests/unit/flash.test.ts::retires dead Flash input and badges without blocking a new view selection

@@ -81,13 +81,21 @@ export function createReaderSelectionModule(
     const showStatus = (message: string, duration?: number): void => {
       if (scope.isCurrent()) ports.showStatus(message, duration);
     };
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    scope.add(() => {
-      const failure = new CleanupFailure();
-      for (const timer of timers) failure.run(() => clearTimeout(timer));
-      timers.clear();
-      failure.rethrow();
-    });
+    // A Reader owns only its latest Find request, including across split changes.
+    type FindRequest = {
+      window: PdfWindow;
+      timer?: ReturnType<typeof setTimeout>;
+      dispose(): void;
+    };
+    let pendingFind: FindRequest | null = null;
+    const cancelFind = (): void => {
+      const search = pendingFind;
+      if (!search) return;
+      pendingFind = null;
+      clearTimeout(search.timer);
+      search.dispose();
+    };
+    scope.add(cancelFind);
     scope.add(ports.clearOwner);
     const body = new ReaderBodySelection({
       layout: ports.layout,
@@ -265,17 +273,30 @@ export function createReaderSelectionModule(
           if (!selection || selection.isCollapsed) return;
           const text = selectionText(readerSelectionText(window, selection));
           if (!text) return;
+          cancelFind();
           const viewCurrent = ports.captureView(window);
           const search = prepareReaderSelectionSearch(ports.reader, window);
           if (!search) return;
-          ports.setMode('normal');
-          selection.removeAllRanges();
-          if (!isCurrent(window) || !viewCurrent()) return;
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            if (isCurrent(window) && viewCurrent()) search(text);
-          }, 200);
-          timers.add(timer);
+          const request: FindRequest = { window, dispose: search.dispose };
+          pendingFind = request;
+          try {
+            ports.setMode('normal');
+            selection.removeAllRanges();
+            if (pendingFind !== request) return;
+            if (!isCurrent(window) || !viewCurrent()) return cancelFind();
+            request.timer = setTimeout(() => {
+              if (pendingFind !== request) return;
+              pendingFind = null;
+              try {
+                if (isCurrent(window) && viewCurrent()) search.write(text);
+              } finally {
+                search.dispose();
+              }
+            }, 200);
+          } catch (error) {
+            if (pendingFind === request) cancelFind();
+            throw error;
+          }
           return;
         }
         default:
@@ -318,6 +339,7 @@ export function createReaderSelectionModule(
       },
       releaseView: (window) => {
         const failure = new CleanupFailure();
+        if (pendingFind?.window === window) failure.run(cancelFind);
         failure.run(() => range.releaseView(window));
         failure.run(() => body.releaseView(window));
         failure.rethrow();

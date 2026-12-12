@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeFlashQuery,
   buildFlashTextIndex,
-  flashContinuationLabels,
   flashMatches,
-  flashTokenMatches,
 } from '../../src/modules/reader-selection/flash';
 
 function text(value: string): Text {
@@ -13,7 +12,8 @@ function text(value: string): Text {
 function matches(value: string, query: string) {
   const node = text(value);
   const index = buildFlashTextIndex([{ textNode: node, text: node.data }]);
-  return { node, index, raw: flashMatches(index, query), targets: flashTokenMatches(index, query) };
+  const { matches: targets, excluded } = analyzeFlashQuery(index, query)!;
+  return { node, index, raw: flashMatches(index, query), targets, excluded };
 }
 
 describe('Flash complete-token targeting', () => {
@@ -67,11 +67,29 @@ describe('Flash complete-token targeting', () => {
 
   it('still excludes letters that would extend the raw query, even after token expansion', () => {
     const example = matches('matching match', 'match');
-    const excluded = flashContinuationLabels(example.index, 'match', example.raw);
-    expect(excluded).toContain('I');
+    expect(example.excluded).toContain('I');
     expect(example.targets).toHaveLength(2);
     expect(example.targets[0]?.end.offset).toBe(8);
     expect(example.targets[1]?.end.offset).toBe(14);
+  });
+
+  it('keeps continuations from overlapping literals even when they share one target', () => {
+    const example = matches('ababay', 'aba');
+    expect(example.raw.map((match) => match.index)).toEqual([0, 2]);
+    expect(example.targets.map((match) => match.end.offset)).toEqual([6]);
+    expect([...example.excluded]).toEqual(['B', 'Y']);
+  });
+
+  it.each(['İ ', 'A '])('maps a literal UTF-16 hit inside a code point after %s', (prefix) => {
+    const example = matches(`${prefix}🧪x`, '\uddea');
+    expect(example.raw).toEqual([
+      {
+        index: 2,
+        pointer: { textNode: example.node, offset: 2 },
+        end: { textNode: example.node, offset: 4 },
+      },
+    ]);
+    expect([...example.excluded]).toEqual(['X']);
   });
 
   it('does not mistake Unicode case fold lengths for original source offsets', () => {
@@ -135,7 +153,7 @@ describe('Flash complete-token targeting', () => {
     ]);
     expect(index.text).toBe('targettarget');
     expect(index.tokenBreaks).toEqual([6]);
-    expect(flashTokenMatches(index, 'target')).toEqual([
+    expect(analyzeFlashQuery(index, 'target')?.matches).toEqual([
       {
         index: 0,
         pointer: { textNode: first, offset: 0 },
@@ -166,7 +184,7 @@ describe('Flash complete-token targeting', () => {
     ]);
     expect(index.text).toBe('hello');
     expect(index.tokenBreaks).toBeUndefined();
-    expect(flashTokenMatches(index, 'llo')).toEqual([
+    expect(analyzeFlashQuery(index, 'llo')?.matches).toEqual([
       {
         index: 0,
         pointer: { textNode: first, offset: 0 },

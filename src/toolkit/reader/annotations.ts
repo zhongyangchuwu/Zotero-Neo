@@ -143,10 +143,16 @@ export function clearAnnotationSelection(reader: ReaderRuntime): void {
   setSelectedAnnotationIDs(reader, []);
 }
 
-export function setAnnotationColorFilter(reader: ReaderRuntime, colors: readonly string[]): void {
+export function setAnnotationColorFilter(
+  reader: ReaderRuntime,
+  colors: readonly string[],
+): boolean {
   const window = readerWindow(reader);
+  if (!window || isDeadObject(window)) return false;
   const internal = (reader as NativeReaderRuntime)._internalReader;
-  if (window && internal?.setFilter) internal.setFilter(cloneInto({ colors }, window));
+  if (!internal || isDeadObject(internal) || typeof internal.setFilter !== 'function') return false;
+  internal.setFilter(cloneInto({ colors }, window));
+  return true;
 }
 
 /** Reports native selection settlement, or routes its navigation through the admitted owner. */

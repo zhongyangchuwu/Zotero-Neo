@@ -34,16 +34,17 @@ import {
 } from '../toolkit/reader';
 
 interface PendingInjection {
+  readonly reader: ReaderRuntime;
   timer: ReaderTimer | undefined;
 }
 
 export class ReaderController implements ReaderControllerApi {
   readonly #dependencies: ReaderControllerDependencies;
   readonly #jumpHost = new ReaderJumpHostAdapter();
-  readonly #sessions = new Map<string, ReaderSession>();
+  // An instance ID names one slot, not an object lifetime. Only its exact owner can use it.
+  readonly #readers = new Map<string, PendingInjection | ReaderSession>();
   readonly #tutorReaders = new WeakSet<ReaderRuntime>();
   readonly #tutors = new Map<ReaderRuntime, { session?: ReaderSession }>();
-  readonly #pending = new Map<string, PendingInjection>();
   readonly #failedReaders = new WeakSet<ReaderRuntime>();
   #toolbarListener: ReaderEventListener | null = null;
   #selectionPopupListener: ReaderEventListener | null = null;
@@ -136,8 +137,8 @@ export class ReaderController implements ReaderControllerApi {
     this.#toolbarListener = null;
     this.#selectionPopupListener = null;
     this.#pluginID = null;
-    const pending = [...this.#pending.values()];
-    this.#pending.clear();
+    const readers = [...this.#readers.values()];
+    this.#readers.clear();
     const tutors = [...this.#tutors.values()];
     this.#tutors.clear();
     const failure = new CleanupFailure();
@@ -155,10 +156,11 @@ export class ReaderController implements ReaderControllerApi {
         // Host shutdown may already have discarded the reader registry.
       }
     }
-    for (const { timer } of pending) clearTimeout(timer);
+    for (const entry of readers) {
+      if (entry instanceof ReaderSession) failure.run(() => entry.dispose());
+      else clearTimeout(entry.timer);
+    }
     for (const { session } of tutors) failure.run(() => session?.dispose());
-    for (const session of this.#sessions.values()) failure.run(() => session.dispose());
-    this.#sessions.clear();
     this.#selectionOwner = null;
     this.#selectionActions.clear();
     failure.rethrow();
@@ -176,7 +178,7 @@ export class ReaderController implements ReaderControllerApi {
       for (const reader of readers) this.#ensure(reader);
     } catch (error) {
       throw new Error(
-        `Reader rescan stage=${stage} sessions=[${[...this.#sessions.keys()].join(',')}] pending=[${[...this.#pending.keys()].join(',')}]`,
+        `Reader rescan stage=${stage} readers=[${[...this.#readers.keys()].join(',')}]`,
         { cause: error },
       );
     }
@@ -184,7 +186,8 @@ export class ReaderController implements ReaderControllerApi {
 
   deactivateInactive(window: MainWindow, activeTabID: string | null): void {
     const activeReader = activeTabID ? readerByTabID(activeTabID) : null;
-    for (const session of this.#sessions.values()) {
+    for (const session of this.#readers.values()) {
+      if (!(session instanceof ReaderSession)) continue;
       const ownerWindow = session.ownerWindow;
       if (
         ownerWindow ? ownerWindow !== window : activeReader ? session.reader !== activeReader : true
@@ -203,9 +206,7 @@ export class ReaderController implements ReaderControllerApi {
     if (!tabID) return;
     const reader = readerByTabID(tabID);
     if (!reader) return;
-    this.#ensure(reader);
-    const instanceID = readerInstanceID(reader);
-    const session = instanceID ? this.#sessions.get(instanceID) : null;
+    const session = this.#ensure(reader);
     if (!session || session.nativeEditableFocused()) return;
     session.focusAndHandle(event);
   }
@@ -232,67 +233,47 @@ export class ReaderController implements ReaderControllerApi {
     return this.#selectionActions.register(action);
   }
 
-  registeredSelectionActions(
-    context: ReaderSelectionContext,
-    isCurrent: () => boolean,
-  ): readonly ReaderSelectionActionDefinition[] {
-    return this.#selectionActions.available(context, isCurrent);
-  }
-
-  noteSelectionOwner(session: ReaderSession): void {
-    this.#selectionOwner = session;
-  }
-
-  clearSelectionOwner(session: ReaderSession): void {
-    if (this.#selectionOwner === session) this.#selectionOwner = null;
-  }
-
   #onSelectionPopup(event: ReaderEventRuntime): void {
     if (!this.#pluginID) return;
     const params = event.params;
     const reader = event.reader;
     const instanceID = reader ? readerInstanceID(reader) : undefined;
     if (!params?.annotation || !reader || !instanceID) return;
-    const session = this.#sessions.get(instanceID);
-    if (session?.reader !== reader) return;
+    const session = this.#readers.get(instanceID);
+    if (!(session instanceof ReaderSession) || session.reader !== reader) return;
     if (params.onAddAnnotation) session.acceptSelectionParams(params);
   }
 
-  #ensure(reader: ReaderRuntime): void {
+  #ensure(reader: ReaderRuntime): ReaderSession | undefined {
     if (!this.#pluginID || this.#tutorReaders.has(reader)) return;
     const instanceID = readerInstanceID(reader);
-    if (
-      !instanceID ||
-      this.#failedReaders.has(reader) ||
-      this.#pending.has(instanceID) ||
-      this.#sessions.has(instanceID)
-    )
-      return;
-    const pending: PendingInjection = { timer: undefined };
-    this.#pending.set(instanceID, pending);
-    this.#waitAndInject(reader, instanceID, pending, 0);
+    if (!instanceID || this.#failedReaders.has(reader)) return;
+    let entry = this.#readers.get(instanceID);
+    if (!entry) {
+      const pending = { reader, timer: undefined };
+      this.#readers.set(instanceID, pending);
+      this.#waitAndInject(instanceID, pending, 0);
+      entry = this.#readers.get(instanceID);
+    }
+    if (entry instanceof ReaderSession && entry.reader === reader) return entry;
   }
 
-  #waitAndInject(
-    reader: ReaderRuntime,
-    instanceID: string,
-    pending: PendingInjection,
-    attempt: number,
-  ): void {
-    if (this.#pending.get(instanceID) !== pending) return;
+  #waitAndInject(instanceID: string, pending: PendingInjection, attempt: number): void {
+    if (this.#readers.get(instanceID) !== pending) return;
+    const { reader } = pending;
     pending.timer = undefined;
     let provisional: ReaderSession | null = null;
     try {
       // Native close can outpace inventory reconciliation and destroy the pending PDF view.
       if (readerIsClosed(reader)) {
-        this.#retirePending(instanceID, pending);
+        if (this.#readers.get(instanceID) === pending) this.#readers.delete(instanceID);
         return;
       }
       const pdfWindow = readerPrimaryWindow(reader);
       const uiWindow = readerWindow(reader);
       const ready =
         pdfWindow && uiWindow && !isDeadObject(uiWindow) && uiWindow.document?.documentElement;
-      if (this.#pending.get(instanceID) !== pending) return;
+      if (this.#readers.get(instanceID) !== pending) return;
       if (ready) {
         // Keep the reservation while Session construction can reenter the controller.
         const session = (provisional = new ReaderSession({
@@ -301,42 +282,45 @@ export class ReaderController implements ReaderControllerApi {
           firstPdfWindow: pdfWindow,
           bindings: () => resolveBindings(this.#dependencies.preferences.get('bindings', '')),
           release: () => {
-            if (provisional) this.#release(instanceID, provisional);
+            if (this.#selectionOwner === provisional) this.#selectionOwner = null;
+            if (this.#readers.get(instanceID) === provisional) this.#readers.delete(instanceID);
           },
           jumpHost: this.#jumpHost,
           selection: {
-            registered: (context, isCurrent) => this.registeredSelectionActions(context, isCurrent),
-            noteOwner: (owner) => this.noteSelectionOwner(owner),
-            clearOwner: (owner) => this.clearSelectionOwner(owner),
+            registered: (context, isCurrent) =>
+              this.#selectionActions.available(context, isCurrent),
+            noteOwner: (owner) => {
+              if (this.#readers.get(instanceID) === owner) this.#selectionOwner = owner;
+            },
+            clearOwner: (owner) => {
+              if (this.#selectionOwner === owner) this.#selectionOwner = null;
+            },
           },
         }));
-        if (this.#pending.get(instanceID) !== pending) {
+        if (this.#readers.get(instanceID) !== pending) {
           provisional = null;
           session.dispose();
           return;
         }
-        this.#pending.delete(instanceID);
-        this.#sessions.set(instanceID, session);
+        this.#readers.set(instanceID, session);
         session.start();
+        if (this.#readers.get(instanceID) !== session) return;
         this.#dependencies.logger.diagnostic(
           `inject reader ${instanceID} itemID=${reader.itemID ?? '?'}`,
         );
         return;
       }
       if (attempt >= 300) {
-        this.#retirePending(instanceID, pending);
+        this.#readers.delete(instanceID);
         this.#dependencies.logger.diagnostic(
           `reader injection timed out ${instanceID} itemID=${reader.itemID ?? '?'}`,
         );
         return;
       }
-      pending.timer = setTimeout(
-        () => this.#waitAndInject(reader, instanceID, pending, attempt + 1),
-        100,
-      );
+      pending.timer = setTimeout(() => this.#waitAndInject(instanceID, pending, attempt + 1), 100);
     } catch (error) {
       this.#failedReaders.add(reader);
-      this.#retirePending(instanceID, pending);
+      if (this.#readers.get(instanceID) === pending) this.#readers.delete(instanceID);
       if (provisional) {
         try {
           provisional.dispose();
@@ -358,34 +342,20 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   #reconcileReaders(readers: readonly ReaderRuntime[]): void {
-    const live = new Set(
-      readers
-        .map((reader) => readerInstanceID(reader))
-        .filter((instanceID): instanceID is string => !!instanceID),
-    );
-    for (const [instanceID, session] of [...this.#sessions]) {
-      if (!live.has(instanceID)) {
-        try {
-          session.dispose();
-        } catch (error) {
-          throw new Error(`Reader disposal instanceID=${instanceID}`, { cause: error });
-        }
+    if (!this.#readers.size) return;
+    const live = new Set(readers);
+    for (const [instanceID, entry] of this.#readers) {
+      if (live.has(entry.reader)) continue;
+      this.#readers.delete(instanceID);
+      if (!(entry instanceof ReaderSession)) {
+        clearTimeout(entry.timer);
+        continue;
+      }
+      try {
+        entry.dispose();
+      } catch (error) {
+        throw new Error(`Reader disposal instanceID=${instanceID}`, { cause: error });
       }
     }
-    for (const [instanceID, pending] of [...this.#pending]) {
-      if (!live.has(instanceID)) this.#retirePending(instanceID, pending);
-    }
-  }
-
-  #retirePending(instanceID: string, pending: PendingInjection): void {
-    if (this.#pending.get(instanceID) !== pending) return;
-    this.#pending.delete(instanceID);
-    clearTimeout(pending.timer);
-  }
-
-  #release(instanceID: string, session: ReaderSession): void {
-    if (this.#sessions.get(instanceID) !== session) return;
-    if (this.#selectionOwner === session) this.#selectionOwner = null;
-    this.#sessions.delete(instanceID);
   }
 }

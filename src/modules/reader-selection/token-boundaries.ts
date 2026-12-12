@@ -34,7 +34,7 @@ export interface TokenTextIndex extends MappedTextIndex {
   readonly tokenBreaks?: readonly number[];
 }
 
-interface TokenBoundary {
+export interface TokenBoundary {
   readonly start: number;
   readonly end: number;
   readonly kind: 'word' | 'symbol';
@@ -64,14 +64,18 @@ function* graphemes(value: string): Iterable<Grapheme> {
  * across nodes before storing the exact source start/end for each resulting UTF-16 unit.
  */
 export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): MappedTextIndex {
-  const sourcePositions: Pointer[] = [];
-  const parts: string[] = [];
-  for (const { textNode, text } of segments) {
-    parts.push(text);
-    for (let offset = 0; offset < text.length; offset += 1)
-      sourcePositions.push({ textNode, offset });
-  }
-
+  const source = segments.map(({ text }) => text).join('');
+  let segmentIndex = 0;
+  let segmentStart = 0;
+  // Both endpoints advance through the source; do not allocate one Pointer per input unit.
+  const sourcePointer = (offset: number, after: number): Pointer => {
+    let segment = segments[segmentIndex]!;
+    while (offset >= segmentStart + segment.text.length) {
+      segmentStart += segment.text.length;
+      segment = segments[++segmentIndex]!;
+    }
+    return { textNode: segment.textNode, offset: offset - segmentStart + after };
+  };
   const output: string[] = [];
   const pointers: Pointer[] = [];
   const ends: Pointer[] = [];
@@ -84,11 +88,9 @@ export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): Ma
   };
   let pendingWhitespace: { start: Pointer; end: Pointer } | null = null;
 
-  for (const grapheme of graphemes(parts.join(''))) {
-    const start = sourcePositions[grapheme.index];
-    const last = sourcePositions[grapheme.index + grapheme.segment.length - 1];
-    if (!start || !last) continue;
-    const end = { textNode: last.textNode, offset: last.offset + 1 };
+  for (const grapheme of graphemes(source)) {
+    const start = sourcePointer(grapheme.index, 0);
+    const end = sourcePointer(grapheme.index + grapheme.segment.length - 1, 1);
     for (const character of grapheme.segment.normalize('NFKC')) {
       if (/^\s$/u.test(character)) {
         if (output.length) {
@@ -136,12 +138,15 @@ export function tokenBoundaries(text: string): TokenBoundary[] {
   }
 
   const words = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text);
+  let characters: Intl.Segmenter | undefined;
   for (const part of words) {
     if (part.isWordLike) {
       boundaries.push({ start: part.index, end: part.index + part.segment.length, kind: 'word' });
       continue;
     }
-    for (const piece of graphemes(part.segment)) {
+    if (/^\s+$/u.test(part.segment)) continue;
+    characters ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    for (const piece of characters.segment(part.segment)) {
       if (/^\s+$/u.test(piece.segment)) continue;
       const start = part.index + piece.index;
       boundaries.push({ start, end: start + piece.segment.length, kind: 'symbol' });
@@ -165,35 +170,40 @@ function separatePdfSpans(previous: TokenTextRect, next: TokenTextRect): boolean
 /** Builds an ephemeral source map shared by Flash and local token motions. */
 export function buildTokenTextIndex(segments: readonly TokenTextSegment[]): TokenTextIndex {
   const index = buildMappedTextIndex(segments);
-  const firstOffsets = new Map<Text, number>();
-  index.pointers.forEach((pointer, offset) => {
-    if (!firstOffsets.has(pointer.textNode)) firstOffsets.set(pointer.textNode, offset);
-  });
-  const tokenBreaks: number[] = [];
+  const breaksBefore = new Set<Text>();
   for (let position = 1; position < segments.length; position += 1) {
-    const previous = segments[position - 1]!;
+    const previous = segments[position - 1]!.rect;
     const current = segments[position]!;
-    if (!previous.rect || !current.rect || !separatePdfSpans(previous.rect, current.rect)) continue;
-    const boundary = firstOffsets.get(current.textNode);
-    if (boundary !== undefined && boundary > 0 && boundary < index.text.length)
-      tokenBreaks.push(boundary);
+    if (previous && current.rect && separatePdfSpans(previous, current.rect))
+      breaksBefore.add(current.textNode);
+  }
+  const tokenBreaks: number[] = [];
+  for (let offset = 0; offset < index.pointers.length && breaksBefore.size; offset += 1) {
+    if (breaksBefore.delete(index.pointers[offset]!.textNode) && offset > 0)
+      tokenBreaks.push(offset);
   }
   return tokenBreaks.length ? { ...index, tokenBreaks } : index;
 }
 
 /** Splits linguistic tokens at genuine visual PDF span boundaries. */
 export function indexedTokenBoundaries(index: TokenTextIndex): TokenBoundary[] {
-  return tokenBoundaries(index.text).flatMap((token) => {
-    const parts: TokenBoundary[] = [];
+  const tokens = tokenBoundaries(index.text);
+  const breaks = index.tokenBreaks;
+  if (!breaks?.length) return tokens;
+
+  const parts: TokenBoundary[] = [];
+  let nextBreak = 0;
+  for (const token of tokens) {
     let start = token.start;
-    for (const boundary of index.tokenBreaks ?? []) {
-      if (boundary <= start || boundary >= token.end) continue;
-      parts.push({ ...token, start, end: boundary });
+    while (nextBreak < breaks.length && breaks[nextBreak]! < token.end) {
+      const boundary = breaks[nextBreak++]!;
+      if (boundary <= start) continue;
+      parts.push({ start, end: boundary, kind: token.kind });
       start = boundary;
     }
-    parts.push({ ...token, start, end: token.end });
-    return parts;
-  });
+    parts.push(start === token.start ? token : { start, end: token.end, kind: token.kind });
+  }
+  return parts;
 }
 
 /** Expands a partial literal match or phrase to every intersecting complete token. */
@@ -202,13 +212,22 @@ export function tokenRangeCovering(
   start: number,
   end: number,
 ): { readonly start: number; readonly end: number } | null {
-  if (end <= start) return null;
-  const first = tokens.find((token) => token.end > start && token.start < end);
-  if (!first) return null;
-  let last = first;
-  for (const token of tokens) {
-    if (token.start >= end) break;
-    if (token.end > start && token.start < end) last = token;
+  if (!(end > start)) return null;
+  // Token boundaries are ordered and disjoint, so both intersection limits are monotone.
+  let low = 0;
+  let high = tokens.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (tokens[mid]!.end <= start) low = mid + 1;
+    else high = mid;
   }
-  return { start: first.start, end: last.end };
+  const first = tokens[low];
+  if (!first || first.start >= end) return null;
+  high = tokens.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (tokens[mid]!.start < end) low = mid + 1;
+    else high = mid;
+  }
+  return { start: first.start, end: tokens[low - 1]!.end };
 }

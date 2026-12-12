@@ -18,12 +18,6 @@ import type {
 } from './private-types';
 import { readerTabIsActive, readerViewIsLive } from './host';
 
-interface ReaderLinkServiceRuntime {
-  goToDestination?: (...args: unknown[]) => unknown;
-  navigateTo?: (...args: unknown[]) => unknown;
-  setHash?: (...args: unknown[]) => unknown;
-}
-
 type NativeMethod = (...args: unknown[]) => unknown;
 
 interface MethodPatch {
@@ -34,35 +28,26 @@ interface MethodPatch {
   readonly hadOwnProperty: boolean;
 }
 
-interface ReaderHistoryPatch {
-  readonly history: ReaderPdfHistoryRuntime;
-  readonly original: NonNullable<ReaderPdfHistoryRuntime['save']>;
-  readonly wrapper: NonNullable<ReaderPdfHistoryRuntime['save']>;
-  readonly hadOwnProperty: boolean;
-}
+const ABORTED = Symbol('retired Reader scope');
+
+type ScopePhase = 'open' | 'finishing' | 'closed' | 'disposed';
+type SearchCompletion =
+  | { readonly kind: 'pending'; waiter?: PromiseWithResolvers<NavigationOutcome> }
+  | { readonly kind: 'settled'; readonly outcome: NavigationOutcome };
 
 interface OwnedScope {
-  readonly attempt: NavigationAttempt | null;
+  readonly execution: ViewExecution;
   readonly policy: HistoryDecision;
   readonly isCurrent: () => boolean;
   readonly view: ReaderViewRuntime;
   readonly window: Window | undefined;
   readonly source: ReaderJumpLocation | null;
   readonly origin: ReaderJumpPosition | null;
-  readonly hardDestinations: ReaderJumpLocation[] | null;
+  hardDestination: ReaderJumpLocation | null;
   readonly pending: Set<Promise<void>>;
-  abort?: Promise<void>;
-  resolveAbort?: () => void;
-  searchCompletion?: Promise<NavigationOutcome>;
-  resolveSearch?(outcome: NavigationOutcome): void;
-  searchOutcome?: NavigationOutcome;
-  searchNavigationStarted?: boolean;
-  searchResolved?: boolean;
-  searchRequestSeen?: boolean;
-  finishing: boolean;
-  running: boolean;
-  closed: boolean;
-  disposed: boolean;
+  readonly abort: PromiseWithResolvers<void> | null;
+  phase: ScopePhase;
+  search?: SearchCompletion;
   ambiguous: boolean;
   cleanups?: Set<() => void>;
   error: unknown;
@@ -71,41 +56,45 @@ interface OwnedScope {
 }
 
 interface NavigationInvocation {
+  readonly patch: ReaderViewPatch;
   readonly scope: OwnedScope | null;
   readonly source: ReaderJumpLocation | null;
 }
 
 interface ProducerTicket {
   readonly scope: OwnedScope | null;
-  readonly view: ReaderViewRuntime;
-  readonly window: Window | undefined;
-  readonly history: ReaderPdfHistoryRuntime | undefined;
-  readonly patch: ReaderViewPatch | undefined;
   readonly source: ReaderJumpLocation | null;
-  awaitingHardPoint: boolean;
-  ambiguous: boolean;
+  readonly patch: ReaderViewPatch;
   destination: ReaderJumpLocation | null;
-  settled: boolean;
+  state: 'waiting' | 'saved' | 'settled';
 }
 
-interface HardEmission {
-  readonly window: Window;
-  readonly history: ReaderPdfHistoryRuntime;
-  readonly patch: ReaderViewPatch;
-  readonly location: unknown;
-  consumed: boolean;
+interface ViewExecution {
+  owners?: { readonly native: OwnedScope; readonly command: OwnedScope | undefined };
+  invocation?: NavigationInvocation;
+  labelContinuation?: NavigationInvocation;
+  unobserved?: true;
+  pendingInvocations: number;
 }
 
 interface ReaderViewPatch {
+  readonly view: ReaderViewRuntime;
+  readonly execution: ViewExecution;
   readonly window: Window | undefined;
   readonly methods: MethodPatch[];
-  readonly histories: ReaderHistoryPatch[];
-  history?: ReaderPdfHistoryRuntime;
-  findController?: ReaderFindControllerRuntime;
-  linkService?: object;
+  readonly history: ReaderPdfHistoryRuntime | undefined;
+  readonly findController: ReaderFindControllerRuntime | undefined;
+  readonly linkService: object | undefined;
+  baseline?: unknown;
+  producer?: ProducerTicket;
+  emission?: { readonly location: unknown };
+  link?: ChildFrame;
+  match?: ChildFrame;
+  search?: { readonly state: object; readonly scope: OwnedScope };
+  findReady: boolean;
 }
 
-interface ReaderLinkInvocation {
+interface ChildFrame {
   readonly scope: OwnedScope | null;
   navigationStarted: boolean;
 }
@@ -173,6 +162,17 @@ function nativeIdentity(value: unknown): object | null {
   }
 }
 
+/** A native synchronous callback may reenter or replace a patch before it unwinds. */
+function withFrame<O, K extends keyof O, T>(owner: O, key: K, frame: O[K], perform: () => T): T {
+  const previous = owner[key];
+  owner[key] = frame;
+  try {
+    return perform();
+  } finally {
+    owner[key] = previous;
+  }
+}
+
 /**
  * Carries immutable Reader execution ownership to the native hard-point producer. Raw save
  * observation updates only the adapter baseline; commit eligibility comes from a completed,
@@ -183,25 +183,12 @@ export class ReaderJumpHistoryBridge {
   readonly #reader: NativeReaderRuntime;
   readonly #patches = new Map<ReaderViewRuntime, ReaderViewPatch>();
   readonly #ownedRequests = new WeakMap<object, OwnedScope>();
-  readonly #currentOwners = new WeakMap<ReaderViewRuntime, OwnedScope>();
-  readonly #currentInvocations = new WeakMap<ReaderViewRuntime, NavigationInvocation>();
-  readonly #labelContinuations = new WeakMap<ReaderViewRuntime, NavigationInvocation>();
+  // Unidentified continuations remain ambiguous until their invocation settles, even across
+  // a patch replacement. All actual evidence belongs to the patch that installed its wrapper.
+  readonly #executions = new WeakMap<ReaderViewRuntime, ViewExecution>();
   readonly #labelPromises = new WeakMap<object, PromiseLike<unknown>>();
-  readonly #invocations = new WeakMap<ReaderViewRuntime, Set<NavigationInvocation>>();
-  readonly #currentProducers = new WeakMap<ReaderViewRuntime, ProducerTicket>();
-  readonly #hardEmissions = new WeakMap<ReaderViewRuntime, HardEmission>();
   readonly #scopes = new Set<OwnedScope>();
-  readonly #commandOwners = new WeakMap<ReaderViewRuntime, OwnedScope>();
-  readonly #searchFrames = new WeakMap<ReaderViewRuntime, OwnedScope | null>();
-  readonly #searchFrameViews = new WeakSet<ReaderViewRuntime>();
   readonly #findRequests = new WeakMap<object, OwnedScope>();
-  readonly #searchByView = new WeakMap<
-    ReaderViewRuntime,
-    { readonly state: object; readonly scope: OwnedScope }
-  >();
-  readonly #linkFrames = new WeakMap<ReaderViewRuntime, ReaderLinkInvocation>();
-  readonly #searchSeams = new WeakSet<ReaderFindControllerRuntime>();
-  readonly #baselines = new WeakMap<ReaderViewRuntime, unknown>();
   #disposed = false;
 
   constructor(dependencies: ReaderJumpHistoryBridgeDependencies) {
@@ -229,14 +216,7 @@ export class ReaderJumpHistoryBridge {
       completion: ReaderOwnedCompletion,
     ) => NavigationOutcome | Promise<NavigationOutcome>,
   ): Promise<NavigationOutcome> {
-    const scope = this.#createScope(
-      view,
-      attempt,
-      attempt.policy,
-      () => safelyCurrent(attempt.isCurrent),
-      attempt.policy.kind === 'record',
-      true,
-    );
+    const scope = this.#createScope(view, attempt.policy, attempt.isCurrent);
     return this.#runScoped(scope, this.#createNavigation(scope, attempt), perform, finish);
   }
 
@@ -250,7 +230,7 @@ export class ReaderJumpHistoryBridge {
       completion: ReaderOwnedCompletion,
     ) => NavigationOutcome | Promise<NavigationOutcome>,
   ): Promise<NavigationOutcome> {
-    const scope = this.#createScope(view, null, { kind: 'ignore' }, isCurrent, false, true);
+    const scope = this.#createScope(view, { kind: 'ignore' }, isCurrent);
     return this.#runScoped(scope, this.#createNavigation(scope), perform, finish);
   }
 
@@ -263,11 +243,8 @@ export class ReaderJumpHistoryBridge {
     const attempt = typeof ownership === 'function' ? null : ownership;
     const scope = this.#createScope(
       view,
-      attempt,
       attempt?.policy ?? { kind: 'ignore' },
-      typeof ownership === 'function' ? ownership : () => safelyCurrent(ownership.isCurrent),
-      false,
-      false,
+      typeof ownership === 'function' ? ownership : ownership.isCurrent,
       false,
     );
     const navigation = attempt
@@ -275,22 +252,19 @@ export class ReaderJumpHistoryBridge {
       : this.#createNavigation(scope);
     try {
       if (!this.#scopeIsCurrent(scope)) return { kind: 'stale' };
-      this.#withCommandOwner(scope, () => this.#withOwner(scope, () => perform(navigation)));
+      this.#withOwner(scope, () => perform(navigation), true);
       return this.#scopeIsCurrent(scope) ? { kind: 'unchanged' } : { kind: 'stale' };
     } catch (error) {
       return { kind: 'failed', error };
     } finally {
-      scope.closed = true;
-      if (!scope.searchResolved) this.#resolveSearch(scope, { kind: 'stale' });
-      this.#cleanupScope(scope);
-      this.#pruneScope(scope);
+      this.#endWork(scope, 'closed');
     }
   }
 
   /** Releases captured window ownership without dereferencing a possibly destroyed native view. */
   releaseWindow(window: Window): void {
-    for (const scope of [...this.#scopes]) {
-      if (scope.window === window) this.#disposeScope(scope);
+    for (const scope of this.#scopes) {
+      if (scope.window === window) this.#endWork(scope, 'disposed');
     }
     for (const [view, patch] of this.#patches) {
       if (patch.window === window) this.#restore(view);
@@ -300,54 +274,59 @@ export class ReaderJumpHistoryBridge {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    for (const scope of [...this.#scopes]) this.#disposeScope(scope);
+    for (const scope of this.#scopes) this.#endWork(scope, 'disposed');
     for (const view of this.#patches.keys()) this.#restore(view);
+  }
+
+  #execution(view: ReaderViewRuntime): ViewExecution {
+    let execution = this.#executions.get(view);
+    if (!execution) {
+      execution = { pendingInvocations: 0 };
+      this.#executions.set(view, execution);
+    }
+    return execution;
   }
 
   #createScope(
     viewHandle: ReaderViewHandle,
-    attempt: NavigationAttempt | null,
     policy: HistoryDecision,
     isCurrent: () => boolean,
-    captureSource: boolean,
-    captureViewOrigin: boolean,
-    cancellable = true,
+    waitForChildren = true,
   ): OwnedScope {
     // Resolve the opaque handle only at this native ownership boundary.
     const view = viewHandle as ReaderViewRuntime;
-    const abort = cancellable ? Promise.withResolvers<void>() : null;
-    let origin: ReaderJumpPosition | null = null;
-    if (captureViewOrigin) {
-      try {
-        origin = this.#dependencies.host.captureViewPosition(this.#reader, view);
-      } catch {
-        origin = null;
-      }
+    let window: Window | undefined;
+    let phase: 'open' | 'disposed' = 'open';
+    try {
+      window = view._iframeWindow;
+    } catch {
+      phase = 'disposed';
     }
+    const origin =
+      phase === 'open' && waitForChildren
+        ? this.#dependencies.host.captureViewPosition(this.#reader, view)
+        : null;
     const scope: OwnedScope = {
-      attempt,
+      execution: this.#execution(view),
       policy,
       isCurrent,
       view,
-      window: view._iframeWindow,
-      source: captureSource && policy.kind === 'record' ? this.#capture(view, origin) : null,
+      window,
+      source:
+        phase === 'open' && waitForChildren && policy.kind === 'record'
+          ? this.#capture(view, origin ?? undefined)
+          : null,
       origin,
-      hardDestinations: policy.kind === 'record' && policy.evidence === 'native-hard' ? [] : null,
+      hardDestination: null,
       pending: new Set(),
-      ...(abort ? { abort: abort.promise, resolveAbort: () => abort.resolve(undefined) } : {}),
+      abort: waitForChildren ? Promise.withResolvers<void>() : null,
+      phase,
       producerCount: 0,
       hardPointCount: 0,
-      searchNavigationStarted: false,
-      searchResolved: false,
-      searchRequestSeen: false,
-      finishing: false,
-      running: false,
-      closed: false,
-      disposed: false,
       ambiguous: false,
       error: undefined,
     };
-    this.#scopes.add(scope);
+    if (phase === 'open') this.#scopes.add(scope);
     return scope;
   }
 
@@ -359,18 +338,18 @@ export class ReaderJumpHistoryBridge {
   ): ReaderNativeNavigation | ReaderOwnedNavigation {
     const navigation = Object.freeze<ReaderNativeNavigation>({
       policy: scope.policy,
-      isCurrent: () => (!scope.closed || scope.finishing) && this.#scopeIsCurrent(scope),
+      isCurrent: () => this.#scopeCanWait(scope) && this.#scopeIsCurrent(scope),
       capture: () => this.#capture(scope.view),
       bindRequest: (location) => this.#bindRequest(scope, location),
       navigate: (location, options) => {
-        if (scope.closed) {
+        if (scope.phase !== 'open') {
           this.#bindRequest(scope, location);
           return undefined;
         }
         return this.#navigate(scope, location, options);
       },
       runNative: (perform) => {
-        if (scope.closed) throw new Error('Reader navigation scope is closed');
+        if (scope.phase !== 'open') throw new Error('Reader navigation scope is closed');
         return this.#withOwner(scope, perform);
       },
       waitForSearch: () => this.#waitForSearch(scope),
@@ -395,161 +374,90 @@ export class ReaderJumpHistoryBridge {
       completion: ReaderOwnedCompletion,
     ) => NavigationOutcome | Promise<NavigationOutcome>,
   ): Promise<NavigationOutcome> {
-    scope.running = true;
     try {
-      const outcome = await this.#runScopedBody(scope, navigation, perform, finish);
-      return outcome;
+      if (!this.#scopeIsCurrent(scope)) return { kind: 'stale' };
+      const returned = this.#withOwner(scope, () => perform(navigation), true);
+      const value = isPromiseLike(returned)
+        ? await this.#abortable(scope, Promise.resolve(returned) as Promise<Awaited<T>>)
+        : (returned as Awaited<T>);
+      if (value === ABORTED || !(await this.#drain(scope))) return { kind: 'stale' };
+
+      this.#endWork(scope, 'finishing');
+      if (!this.#scopeIsCurrent(scope) || scope.ambiguous) return { kind: 'stale' };
+      if (scope.error !== undefined) return { kind: 'failed', error: scope.error };
+      const outcome = await this.#abortable(
+        scope,
+        Promise.resolve(
+          finish(value as Awaited<T>, {
+            source: scope.source,
+            hardDestination: scope.hardDestination,
+            producerCount: scope.producerCount,
+            hardPointCount: scope.hardPointCount,
+            current: true,
+            ambiguous: false,
+            error: scope.error,
+          }),
+        ),
+      );
+      return outcome !== ABORTED && this.#scopeIsCurrent(scope) ? outcome : { kind: 'stale' };
+    } catch (error) {
+      if (scope.phase === 'open') this.#resolveSearch(scope, { kind: 'failed', error });
+      return { kind: 'failed', error };
     } finally {
-      scope.finishing = false;
-      this.#cleanupScope(scope);
-      scope.running = false;
-      this.#pruneScope(scope);
+      this.#endWork(scope, 'closed');
     }
   }
 
-  async #runScopedBody<T, N extends ReaderNativeNavigation>(
-    scope: OwnedScope,
-    navigation: N,
-    perform: (navigation: N) => T,
-    finish: (
-      value: Awaited<T>,
-      completion: ReaderOwnedCompletion,
-    ) => NavigationOutcome | Promise<NavigationOutcome>,
-  ): Promise<NavigationOutcome> {
-    if (!this.#scopeIsCurrent(scope)) {
-      this.#closeScope(scope);
-      return { kind: 'stale' };
-    }
-
-    let value: Awaited<T>;
-    try {
-      const returned = this.#withCommandOwner(scope, () =>
-        this.#withOwner(scope, () => perform(navigation)),
-      );
-      if (isPromiseLike(returned)) {
-        const pending = Promise.resolve(returned) as Promise<Awaited<T>>;
-        if (scope.abort) {
-          const aborted = {};
-          const result = await Promise.race([pending, scope.abort.then(() => aborted)]);
-          if (result === aborted) {
-            this.#closeScope(scope);
-            return { kind: 'stale' };
-          }
-          value = result as Awaited<T>;
-        } else {
-          value = await pending;
-        }
-      } else {
-        value = returned as Awaited<T>;
-      }
-    } catch (error) {
-      scope.error = error;
-      this.#resolveSearch(scope, { kind: 'failed', error });
-      this.#closeScope(scope);
-      return { kind: 'failed', error };
-    }
-
-    if (!(await this.#drain(scope))) {
-      this.#closeScope(scope);
-      return { kind: 'stale' };
-    }
-    this.#closeScope(scope);
-    const current = this.#scopeIsCurrent(scope);
-    const hardDestination = scope.hardDestinations?.length
-      ? scope.hardDestinations[scope.hardDestinations.length - 1]!
-      : null;
-    const completion: ReaderOwnedCompletion = {
-      source: scope.source,
-      hardDestination,
-      producerCount: scope.producerCount,
-      hardPointCount: scope.hardPointCount,
-      current,
-      ambiguous: scope.ambiguous,
-      error: scope.error,
-    };
-    if (!current) return { kind: 'stale' };
-    if (scope.ambiguous) return { kind: 'stale' };
-    if (scope.error !== undefined) return { kind: 'failed', error: scope.error };
-
-    scope.finishing = true;
-    try {
-      const finished = Promise.resolve(finish(value, completion));
-      let outcome: NavigationOutcome;
-      if (scope.abort) {
-        const aborted = {};
-        const result = await Promise.race([finished, scope.abort.then(() => aborted)]);
-        if (result === aborted) return { kind: 'stale' };
-        outcome = result as NavigationOutcome;
-      } else {
-        outcome = await finished;
-      }
-      return this.#scopeIsCurrent(scope) ? outcome : { kind: 'stale' };
-    } catch (error) {
-      return { kind: 'failed', error };
-    } finally {
-      scope.finishing = false;
-      this.#cleanupScope(scope);
-    }
+  #abortable<T>(scope: OwnedScope, promise: Promise<T>): Promise<T | typeof ABORTED> {
+    return scope.abort
+      ? Promise.race([promise, scope.abort.promise.then((): typeof ABORTED => ABORTED)])
+      : promise;
   }
 
   #scopeIsCurrent(scope: OwnedScope): boolean {
-    return !this.#disposed && !scope.disposed && safelyCurrent(scope.isCurrent);
+    return !this.#disposed && scope.phase !== 'disposed' && safelyCurrent(scope.isCurrent);
   }
 
-  #requiresNativeHard(policy: HistoryDecision): boolean {
-    return policy.kind === 'record' && policy.evidence === 'native-hard';
+  #scopeCanWait(scope: OwnedScope): boolean {
+    return scope.phase === 'open' || scope.phase === 'finishing';
   }
 
-  #closeScope(scope: OwnedScope): void {
-    scope.closed = true;
-    if (!scope.searchResolved) this.#resolveSearch(scope, { kind: 'stale' });
+  #endWork(scope: OwnedScope, phase: Exclude<ScopePhase, 'open'>): void {
+    if (scope.phase === 'disposed') return;
+    scope.phase = phase;
+    if (scope.search?.kind === 'pending') this.#resolveSearch(scope, { kind: 'stale' });
     this.#cleanupScope(scope);
-    const search = this.#searchByView.get(scope.view);
-    if (search?.scope === scope) this.#searchByView.delete(scope.view);
-    this.#pruneScope(scope);
-  }
-
-  #disposeScope(scope: OwnedScope): void {
-    scope.disposed = true;
-    scope.closed = true;
-    this.#resolveSearch(scope, { kind: 'stale' });
-    this.#cleanupScope(scope);
-    scope.resolveAbort?.();
-    this.#pruneScope(scope);
-  }
-
-  #pruneScope(scope: OwnedScope): void {
-    if (scope.closed && !scope.running && !scope.pending.size && !scope.cleanups?.size)
-      this.#scopes.delete(scope);
+    const patch = this.#patches.get(scope.view);
+    if (patch?.search?.scope === scope) patch.search = undefined;
+    if (phase === 'finishing') return;
+    this.#scopes.delete(scope);
+    if (phase === 'disposed') scope.abort?.resolve(undefined);
   }
 
   #waitForSearch(scope: OwnedScope): Promise<NavigationOutcome> {
-    if (scope.closed && !scope.searchResolved) return Promise.resolve({ kind: 'stale' });
-    if (scope.searchResolved)
-      return Promise.resolve(scope.searchOutcome ?? { kind: 'unavailable' });
-    const controller = scope.view._findController;
-    const window = scope.view._iframeWindow;
+    const search = scope.search;
+    if (!search) return Promise.resolve({ kind: scope.phase === 'open' ? 'unavailable' : 'stale' });
+    if (search.kind === 'settled') return Promise.resolve(search.outcome);
+    const patch = this.#patches.get(scope.view);
     if (
-      !scope.searchRequestSeen ||
-      !controller ||
-      !this.#searchSeams.has(controller) ||
-      !window ||
-      typeof window.requestAnimationFrame !== 'function'
+      !patch?.findReady ||
+      !safelyCurrent(
+        () =>
+          scope.view._findController === patch.findController &&
+          typeof scope.window?.requestAnimationFrame === 'function',
+      )
     )
       return Promise.resolve({ kind: 'unavailable' });
-    if (scope.searchCompletion) return scope.searchCompletion;
-    const search = Promise.withResolvers<NavigationOutcome>();
-    scope.searchCompletion = search.promise;
-    scope.resolveSearch = search.resolve;
-    this.#watchSearchCurrent(scope);
-    return search.promise;
+    if (!search.waiter) {
+      search.waiter = Promise.withResolvers<NavigationOutcome>();
+      this.#watchSearchCurrent(scope);
+    }
+    return search.waiter.promise;
   }
 
   #watchSearchCurrent(scope: OwnedScope): void {
-    const window = scope.view._iframeWindow;
-    if (!window || typeof window.requestAnimationFrame !== 'function') return;
     void this.#nextFrame(scope).then((current) => {
-      if (scope.searchResolved) return;
+      if (scope.search?.kind === 'settled') return;
       if (!current) {
         this.#resolveSearch(
           scope,
@@ -562,32 +470,28 @@ export class ReaderJumpHistoryBridge {
   }
 
   #capture(view: ReaderViewRuntime, origin?: ReaderJumpPosition | null): ReaderJumpLocation | null {
-    const reader = this.#reader;
-    const tabID = reader.tabID;
-    if (!tabID) return null;
     try {
-      const location = this.#dependencies.host.captureReader(reader, tabID, view, origin);
-      if (location?.position) return location;
-      const baseline = this.#baselines.get(view) ?? view._history?._currentLocation;
-      const observed = this.#dependencies.host.captureHardLocation(reader, view, baseline);
-      return observed?.position ? observed : null;
+      const location = this.#dependencies.host.captureReader(this.#reader, undefined, view, origin);
+      if (!location || location.position) return location;
+      return this.#captureBaseline(view, this.#patches.get(view));
     } catch {
       return null;
     }
   }
 
-  #captureBaseline(view: ReaderViewRuntime): ReaderJumpLocation | null {
-    const baseline = this.#baselines.get(view) ?? view._history?._currentLocation;
-    if (!baseline) return null;
+  #captureBaseline(view: ReaderViewRuntime, patch?: ReaderViewPatch): ReaderJumpLocation | null {
     try {
-      return this.#dependencies.host.captureHardLocation(this.#reader, view, baseline);
+      const baseline = patch?.baseline ?? view._history?._currentLocation;
+      return baseline == null
+        ? null
+        : this.#dependencies.host.captureHardLocation(this.#reader, view, baseline);
     } catch {
       return null;
     }
   }
 
   #bindRequest(scope: OwnedScope, location: object): void {
-    if (!this.#disposed && !scope.disposed)
+    if (!this.#disposed && scope.phase !== 'disposed')
       this.#ownedRequests.set(nativeIdentity(location) ?? location, scope);
   }
 
@@ -605,35 +509,21 @@ export class ReaderJumpHistoryBridge {
     return result;
   }
 
-  #withOwner<T>(scope: OwnedScope, perform: () => T): T {
-    const previous = this.#currentOwners.get(scope.view);
-    this.#currentOwners.set(scope.view, scope);
-    try {
-      return perform();
-    } finally {
-      if (previous) this.#currentOwners.set(scope.view, previous);
-      else this.#currentOwners.delete(scope.view);
-    }
-  }
-
-  #withCommandOwner<T>(scope: OwnedScope, perform: () => T): T {
-    const previous = this.#commandOwners.get(scope.view);
-    this.#commandOwners.set(scope.view, scope);
-    try {
-      return perform();
-    } finally {
-      if (previous) this.#commandOwners.set(scope.view, previous);
-      else this.#commandOwners.delete(scope.view);
-    }
+  #withOwner<T>(scope: OwnedScope, perform: () => T, command = false): T {
+    const execution = scope.execution;
+    return withFrame(
+      execution,
+      'owners',
+      { native: scope, command: command ? scope : execution.owners?.command },
+      perform,
+    );
   }
 
   #resolveSearch(scope: OwnedScope, outcome: NavigationOutcome): void {
-    if (scope.searchResolved) return;
-    scope.searchResolved = true;
-    scope.searchOutcome = outcome;
-    scope.resolveSearch?.(outcome);
-    scope.resolveSearch = undefined;
-    this.#pruneScope(scope);
+    const search = scope.search;
+    if (search?.kind === 'settled') return;
+    scope.search = { kind: 'settled', outcome };
+    search?.waiter?.resolve(outcome);
   }
 
   #cleanupScope(scope: OwnedScope): void {
@@ -655,43 +545,43 @@ export class ReaderJumpHistoryBridge {
     onFulfilled?: (value: unknown) => void,
     onRejected?: (error: unknown) => void,
   ): void {
-    let observer: Promise<void>;
-    observer = Promise.resolve(promise)
-      .then(
-        (value) => {
-          try {
-            onFulfilled?.(value);
-          } catch (error) {
-            if (scope) scope.error ??= error;
-          }
-        },
-        (error: unknown) => {
+    const observed = Promise.resolve(promise).then(
+      (value) => {
+        try {
+          onFulfilled?.(value);
+        } catch (error) {
           if (scope) scope.error ??= error;
-          try {
-            onRejected?.(error);
-          } catch (callbackError) {
-            if (scope) scope.error ??= callbackError;
-          }
-        },
-      )
-      .then(() => {
-        if (!scope) return;
-        scope.pending.delete(observer);
-        this.#pruneScope(scope);
+        }
+      },
+      (error: unknown) => {
+        if (scope) scope.error ??= error;
+        try {
+          onRejected?.(error);
+        } catch (callbackError) {
+          if (scope) scope.error ??= callbackError;
+        }
+      },
+    );
+    if (scope) {
+      const pending = observed.then(() => {
+        scope.pending.delete(pending);
       });
-    scope?.pending.add(observer);
+      scope.pending.add(pending);
+    }
+  }
+
+  #trackInvocation(execution: ViewExecution, scope: OwnedScope | null, result: unknown): void {
+    if (!isPromiseLike(result)) return;
+    execution.pendingInvocations += 1;
+    const settle = () => {
+      execution.pendingInvocations -= 1;
+    };
+    this.#track(scope, result, settle, settle);
   }
 
   async #drain(scope: OwnedScope): Promise<boolean> {
     while (scope.pending.size) {
-      const pending = Promise.all([...scope.pending]);
-      if (scope.abort) {
-        const aborted = {};
-        const result = await Promise.race([pending, scope.abort.then(() => aborted)]);
-        if (result === aborted) return false;
-      } else {
-        await pending;
-      }
+      if ((await this.#abortable(scope, Promise.all(scope.pending))) === ABORTED) return false;
       if (!this.#scopeIsCurrent(scope)) return false;
     }
     return this.#scopeIsCurrent(scope);
@@ -702,12 +592,13 @@ export class ReaderJumpHistoryBridge {
    * Restores the native promise immediately; preserves receiver, arguments, and returned promise.
    */
   #withLabelContinuation(
-    view: ReaderViewRuntime,
+    patch: ReaderViewPatch,
     invocation: NavigationInvocation,
     originalMethod: NativeMethod,
-    receiver: ReaderViewRuntime,
+    receiver: object,
     args: unknown[],
   ): unknown {
+    const { view, window, execution } = patch;
     const request = args[0];
     if (
       !isObject(request) ||
@@ -718,10 +609,7 @@ export class ReaderJumpHistoryBridge {
     const descriptor = Object.getOwnPropertyDescriptor(view, '_pageLabelsPromise');
     const original = view._pageLabelsPromise;
     const target = this.#reader._iframeWindow;
-    const window = view._iframeWindow;
-    const patch = this.#patches.get(view);
-    const history = view._history;
-    if (!descriptor?.writable || !isPromiseLike(original) || !target || !window || !patch)
+    if (!descriptor?.writable || !isPromiseLike(original) || !target || !window)
       return Reflect.apply(originalMethod, receiver, args);
     const origin = nativeIdentity(original);
     const promise = (origin && this.#labelPromises.get(origin)) ?? original;
@@ -733,17 +621,12 @@ export class ReaderJumpHistoryBridge {
             promise.then((value) => {
               try {
                 window.queueMicrotask(() => {
-                  if (
-                    this.#disposed ||
-                    this.#patches.get(view) !== patch ||
-                    view._iframeWindow !== window ||
-                    view._history !== history
-                  )
-                    return;
-                  this.#labelContinuations.set(view, invocation);
+                  // Retired label continuations must still identify themselves as retired, so
+                  // their native callbacks cannot enter a replacement patch as fresh work.
+                  execution.labelContinuation = invocation;
                   window.queueMicrotask(() => {
-                    if (this.#labelContinuations.get(view) === invocation)
-                      this.#labelContinuations.delete(view);
+                    if (execution.labelContinuation === invocation)
+                      execution.labelContinuation = undefined;
                   });
                 });
               } catch (error) {
@@ -769,50 +652,29 @@ export class ReaderJumpHistoryBridge {
     }
   }
 
-  #producerOwner(view: ReaderViewRuntime): {
-    readonly scope: OwnedScope | null;
-    readonly source: ReaderJumpLocation | null;
-    readonly ambiguous: boolean;
-  } {
-    const active = this.#currentInvocations.get(view);
-    if (active) return { scope: active.scope, source: active.source, ambiguous: false };
-    const owner = this.#currentOwners.get(view);
-    if (owner) return { scope: owner, source: owner.source, ambiguous: false };
-    const continuation = this.#labelContinuations.get(view);
-    if (continuation)
-      return { scope: continuation.scope, source: continuation.source, ambiguous: false };
-    if (this.#invocations.get(view)?.size) return { scope: null, source: null, ambiguous: true };
-    return { scope: null, source: this.#captureBaseline(view), ambiguous: false };
-  }
-
-  #startProducer(view: ReaderViewRuntime): ProducerTicket {
-    const owner = this.#producerOwner(view);
-    const scope = owner.scope;
+  #startProducer(patch: ReaderViewPatch): ProducerTicket {
+    const { execution } = patch;
+    const owner = execution.invocation ?? execution.owners?.native ?? execution.labelContinuation;
+    const scope = !owner ? null : 'scope' in owner ? owner.scope : owner;
+    const source = owner
+      ? owner.source
+      : execution.pendingInvocations
+        ? null
+        : this.#captureBaseline(patch.view, patch);
     if (scope) scope.producerCount += 1;
-    const ticket: ProducerTicket = {
-      scope,
-      view,
-      window: view._iframeWindow,
-      history: view._history,
-      patch: this.#patches.get(view),
-      source: owner.source,
-      awaitingHardPoint: true,
-      ambiguous: owner.ambiguous,
-      destination: null,
-      settled: false,
-    };
-    return ticket;
+    return { scope, patch, source, destination: null, state: 'waiting' };
   }
 
-  #producerIsCurrent(ticket: ProducerTicket): boolean {
-    const { view, patch } = ticket;
+  #nativeOwner(execution: ViewExecution): OwnedScope | null {
+    if (execution.owners) return execution.owners.native;
+    return execution.invocation
+      ? execution.invocation.scope
+      : (execution.labelContinuation?.scope ?? null);
+  }
+
+  #producerIsCurrent(patch: ReaderViewPatch): boolean {
     return (
-      !this.#disposed &&
-      !!patch &&
-      this.#patches.get(view) === patch &&
-      view._iframeWindow === ticket.window &&
-      view._history === ticket.history &&
-      this.#isPatchCurrent(view, patch)
+      !this.#disposed && this.#patches.get(patch.view) === patch && this.#isPatchCurrent(patch)
     );
   }
 
@@ -825,18 +687,11 @@ export class ReaderJumpHistoryBridge {
     // emission's publish/clear microtasks; Promise.resolve adoption loses that boundary.
     const observer = result.then(
       () => {
-        const emission = this.#hardEmissions.get(ticket.view);
-        if (
-          ticket.awaitingHardPoint &&
-          emission &&
-          !emission.consumed &&
-          emission.window === ticket.window &&
-          emission.history === ticket.history &&
-          emission.patch === ticket.patch &&
-          this.#producerIsCurrent(ticket)
-        ) {
-          emission.consumed = true;
-          this.#recordHardPoint(ticket, emission.location);
+        const { patch } = ticket;
+        if (ticket.state === 'waiting' && patch.emission) {
+          const { location } = patch.emission;
+          patch.emission = undefined;
+          this.#recordHardPoint(ticket, location);
         }
         this.#finishProducer(ticket);
       },
@@ -849,26 +704,24 @@ export class ReaderJumpHistoryBridge {
   }
 
   #finishProducer(ticket: ProducerTicket): void {
-    if (ticket.settled) return;
-    ticket.settled = true;
-    ticket.awaitingHardPoint = false;
+    if (ticket.state === 'settled') return;
+    ticket.state = 'settled';
 
     // Owned roots, including closed ones, never degrade into native receipts.
     if (ticket.scope) return;
     try {
+      const { patch, source, destination } = ticket;
       if (
-        ticket.ambiguous ||
-        !ticket.source ||
-        !ticket.destination ||
-        !this.#producerIsCurrent(ticket) ||
-        !this.#nativeEligible(ticket.view)
+        !source ||
+        !destination ||
+        !this.#producerIsCurrent(patch) ||
+        !this.#nativeEligible(patch.view)
       )
         return;
       this.#dependencies.navigation()?.observeNativeHard({
-        source: ticket.source,
-        destination: ticket.destination,
-        isCurrent: () =>
-          this.#producerIsCurrent(ticket) && !ticket.ambiguous && this.#nativeEligible(ticket.view),
+        source,
+        destination,
+        isCurrent: () => this.#producerIsCurrent(patch) && this.#nativeEligible(patch.view),
       });
     } catch (error) {
       this.#debugSafely(`reader native observation failed: ${String(error)}`);
@@ -876,71 +729,65 @@ export class ReaderJumpHistoryBridge {
   }
 
   #save(
-    view: ReaderViewRuntime,
+    patch: ReaderViewPatch,
     history: ReaderPdfHistoryRuntime,
     location: unknown,
     transient: boolean,
   ): void {
-    const currentHistory = view._history;
-    if (!currentHistory || nativeIdentity(history) !== nativeIdentity(currentHistory)) return;
-    this.#baselines.set(view, location);
+    if (
+      this.#patches.get(patch.view) !== patch ||
+      nativeIdentity(history) !== nativeIdentity(patch.view._history)
+    )
+      return;
+    patch.baseline = location;
     if (transient) return;
-    const active = this.#currentProducers.get(view);
+    const active = patch.producer;
     if (active) {
       this.#recordHardPoint(active, location);
       return;
     }
-    const patch = this.#patches.get(view);
-    if (!patch) return;
-    const window = view._iframeWindow;
+    const { window } = patch;
     if (!window || typeof window.queueMicrotask !== 'function') return;
-    const emission: HardEmission = {
-      window,
-      history: currentHistory,
-      patch,
-      location,
-      consumed: false,
-    };
+    const emission = { location };
     window.queueMicrotask(() => {
-      if (
-        this.#disposed ||
-        view._iframeWindow !== window ||
-        view._history !== currentHistory ||
-        this.#patches.get(view) !== patch
-      )
-        return;
-      this.#hardEmissions.set(view, emission);
-      window.queueMicrotask(() => {
-        if (this.#hardEmissions.get(view) === emission) this.#hardEmissions.delete(view);
-      });
+      try {
+        if (
+          this.#patches.get(patch.view) !== patch ||
+          patch.view._iframeWindow !== window ||
+          patch.view._history !== patch.history
+        )
+          return;
+        patch.emission = emission;
+        window.queueMicrotask(() => {
+          if (patch.emission === emission) patch.emission = undefined;
+        });
+      } catch (error) {
+        patch.emission = undefined;
+        this.#debugSafely(`reader history emission failed: ${String(error)}`);
+      }
     });
   }
 
   #recordHardPoint(ticket: ProducerTicket, location: unknown): void {
-    if (
-      !ticket.awaitingHardPoint ||
-      ticket.settled ||
-      ticket.ambiguous ||
-      !this.#producerIsCurrent(ticket)
-    )
-      return;
-    const view = ticket.view;
-    ticket.awaitingHardPoint = false;
-    const scope = ticket.scope;
+    const { patch, scope } = ticket;
+    if (ticket.state !== 'waiting' || !this.#producerIsCurrent(patch)) return;
+    ticket.state = 'saved';
     if (scope) {
       scope.hardPointCount += 1;
-      if (!this.#requiresNativeHard(scope.policy)) return;
-      if (scope.hardDestinations) scope.hardDestinations.length = 0;
+      if (scope.policy.kind !== 'record' || scope.policy.evidence !== 'native-hard') return;
+      scope.hardDestination = null;
       scope.ambiguous = false;
-      if (scope.closed || scope.disposed || !this.#scopeIsCurrent(scope)) return;
+      if (scope.phase !== 'open' || !this.#scopeIsCurrent(scope)) return;
     }
+    if (!scope && !ticket.source) return;
     try {
-      ticket.destination = this.#dependencies.host.captureHardLocation(
+      const destination = this.#dependencies.host.captureHardLocation(
         this.#reader,
-        view,
+        patch.view,
         location,
       );
-      if (scope && ticket.destination) scope.hardDestinations?.push(ticket.destination);
+      if (scope) scope.hardDestination = destination;
+      else ticket.destination = destination;
     } catch (error) {
       if (scope) scope.error ??= error;
       this.#debugSafely(`reader hard-point capture failed: ${String(error)}`);
@@ -948,199 +795,123 @@ export class ReaderJumpHistoryBridge {
   }
 
   #nativeEligible(view: ReaderViewRuntime): boolean {
-    return readerTabIsActive(this.#reader) && readerViewIsLive(this.#reader, view);
+    try {
+      return readerTabIsActive(this.#reader) && readerViewIsLive(this.#reader, view);
+    } catch {
+      return false;
+    }
   }
 
   #patch(view: ReaderViewRuntime): void {
     const existing = this.#patches.get(view);
-    if (existing && this.#isPatchCurrent(view, existing)) return;
+    if (existing && this.#isPatchCurrent(existing)) return;
     if (existing) this.#restore(view);
 
+    const window = view._iframeWindow;
     const patch: ReaderViewPatch = {
-      window: view._iframeWindow,
+      view,
+      execution: this.#execution(view),
+      window,
+      history: view._history,
+      findController: view._findController,
+      linkService: (window as PdfWindow | undefined)?.PDFViewerApplication?.pdfLinkService,
       methods: [],
-      histories: [],
+      findReady: false,
     };
-    const history = view._history;
-    const findController = view._findController;
-    const linkService = (view._iframeWindow as PdfWindow | undefined)?.PDFViewerApplication
-      ?.pdfLinkService;
-    patch.history = history;
-    patch.findController = findController;
-    patch.linkService = linkService;
-    const save = history?.save;
-    if (history && typeof save === 'function') {
-      this.#baselines.set(view, history._currentLocation);
-      const bridge = this;
-      const wrapper: NonNullable<ReaderPdfHistoryRuntime['save']> = function (
-        this: ReaderPdfHistoryRuntime,
-        ...args
-      ): unknown {
-        const result = Reflect.apply(save, this, args);
+    const { history, findController, execution } = patch;
+    if (history) {
+      try {
+        patch.baseline = history._currentLocation;
+      } catch {
+        // An unreadable snapshot is not history evidence.
+      }
+      this.#patchMethod(history, 'save', patch, (original, receiver, args) => {
+        const result = Reflect.apply(original, receiver, args);
         try {
-          bridge.#save(view, this, args[0], args[1] === true);
+          this.#save(patch, receiver as ReaderPdfHistoryRuntime, args[0], args[1] === true);
         } catch (error) {
-          bridge.#debugSafely(`reader history observation failed: ${String(error)}`);
+          this.#debugSafely(`reader history observation failed: ${String(error)}`);
         }
         return result;
-      };
-      const hadOwnProperty = Object.prototype.hasOwnProperty.call(history, 'save');
-      try {
-        history.save = wrapper;
-        patch.histories.push({ history, original: save, wrapper, hadOwnProperty });
-      } catch (error) {
-        this.#debugSafely(`reader history observer patch failed: ${String(error)}`);
-      }
+      });
     }
-
-    const bridge = this;
-    this.#patchMethod(
-      view,
-      '_pushHistoryPoint',
-      patch,
-      (original) =>
-        function (this: ReaderViewRuntime, ...args: unknown[]): unknown {
-          const ticket = bridge.#startProducer(view);
-          const previous = bridge.#currentProducers.get(view);
-          bridge.#currentProducers.set(view, ticket);
-          let result: unknown;
-          try {
-            result = Reflect.apply(original, this, args);
-          } catch (error) {
-            bridge.#finishProducer(ticket);
-            throw error;
-          } finally {
-            if (previous) bridge.#currentProducers.set(view, previous);
-            else bridge.#currentProducers.delete(view);
-          }
-          bridge.#observeProducer(ticket, result);
-          return result;
-        },
-    );
-    this.#patchMethod(
-      view,
-      'navigate',
-      patch,
-      (original) =>
-        function (this: ReaderViewRuntime, ...args: unknown[]): unknown {
-          const request = nativeIdentity(args[0]);
-          const scope =
-            (request && bridge.#ownedRequests.get(request)) ??
-            bridge.#currentOwners.get(view) ??
-            null;
-          const invocation: NavigationInvocation = {
-            scope,
-            source: scope ? scope.source : bridge.#capture(view),
-          };
-          const active = bridge.#invocations.get(view) ?? new Set<NavigationInvocation>();
-          bridge.#invocations.set(view, active);
-          active.add(invocation);
-          const previous = bridge.#currentInvocations.get(view);
-          bridge.#currentInvocations.set(view, invocation);
-          let result: unknown;
-          try {
-            result = scope
-              ? bridge.#withOwner(scope, () =>
-                  bridge.#withLabelContinuation(view, invocation, original, this, args),
-                )
-              : bridge.#withLabelContinuation(view, invocation, original, this, args);
-          } catch (error) {
-            active.delete(invocation);
-            if (!active.size) bridge.#invocations.delete(view);
-            if (previous) bridge.#currentInvocations.set(view, previous);
-            else bridge.#currentInvocations.delete(view);
-            throw error;
-          }
-          if (previous) bridge.#currentInvocations.set(view, previous);
-          else bridge.#currentInvocations.delete(view);
-          const finish = (): void => {
-            active.delete(invocation);
-            if (!active.size) bridge.#invocations.delete(view);
-          };
-          if (isPromiseLike(result)) bridge.#track(scope, result, finish, finish);
-          else finish();
-          return result;
-        },
-    );
-    this.#patchLinkService(view, patch);
-
-    if (findController) this.#patchFindController(view, findController, patch);
+    this.#patchMethod(view, '_pushHistoryPoint', patch, (original, receiver, args) => {
+      const ticket = this.#startProducer(patch);
+      let result: unknown;
+      try {
+        result = withFrame(patch, 'producer', ticket, () =>
+          Reflect.apply(original, receiver, args),
+        );
+      } catch (error) {
+        this.#finishProducer(ticket);
+        throw error;
+      }
+      this.#observeProducer(ticket, result);
+      return result;
+    });
+    this.#patchMethod(view, 'navigate', patch, (original, receiver, args) => {
+      const request = nativeIdentity(args[0]);
+      const scope =
+        (request && this.#ownedRequests.get(request)) ?? execution.owners?.native ?? null;
+      const invocation: NavigationInvocation = {
+        patch,
+        scope,
+        source: scope ? scope.source : this.#capture(view),
+      };
+      const result = withFrame(execution, 'invocation', invocation, () => {
+        const navigate = () =>
+          this.#withLabelContinuation(patch, invocation, original, receiver, args);
+        return scope ? this.#withOwner(scope, navigate) : navigate();
+      });
+      this.#trackInvocation(execution, scope, result);
+      return result;
+    });
+    this.#patchLinkService(patch);
+    if (findController) this.#patchFindController(findController, patch);
     this.#patches.set(view, patch);
   }
 
-  #patchLinkService(view: ReaderViewRuntime, patch: ReaderViewPatch): void {
-    const pdfWindow = view._iframeWindow as PdfWindow | undefined;
-    const service = pdfWindow?.PDFViewerApplication?.pdfLinkService as
-      | ReaderLinkServiceRuntime
-      | undefined;
+  #patchLinkService(patch: ReaderViewPatch): void {
+    const { linkService: service, execution } = patch;
     if (!service) return;
-    const bridge = this;
     for (const method of ['goToDestination', 'navigateTo'] as const) {
-      this.#patchMethod(
-        service,
-        method,
-        patch,
-        (original) =>
-          function (this: ReaderLinkServiceRuntime, ...args: unknown[]): unknown {
-            const scope = bridge.#currentOwners.get(view) ?? bridge.#producerOwner(view).scope;
-            const linkFrame = bridge.#linkFrames.get(view);
-            if (linkFrame && linkFrame.scope === scope) linkFrame.navigationStarted = true;
-            const result = Reflect.apply(original, this, args);
-            if (scope && isPromiseLike(result)) {
-              bridge.#track(scope, result, () => {
-                bridge.#track(scope, bridge.#waitForNativeScroll(scope));
-              });
-            } else if (scope) {
-              bridge.#track(scope, bridge.#waitForNativeScroll(scope));
-            }
-            return result;
-          },
-      );
+      this.#patchMethod(service, method, patch, (original, receiver, args) => {
+        const scope = this.#nativeOwner(execution);
+        if (patch.link && patch.link.scope === scope) patch.link.navigationStarted = true;
+        const result = Reflect.apply(original, receiver, args);
+        if (scope) this.#trackLinkScroll(scope, result);
+        return result;
+      });
     }
     // Completion comes from the nested destination promise or exact view frame.
-    this.#patchMethod(
-      service,
-      'setHash',
-      patch,
-      (original) =>
-        function (this: ReaderLinkServiceRuntime, ...args: unknown[]): unknown {
-          const scope = bridge.#currentOwners.get(view) ?? bridge.#producerOwner(view).scope;
-          const previous = bridge.#linkFrames.get(view);
-          const frame: ReaderLinkInvocation = { scope, navigationStarted: false };
-          if (scope) bridge.#linkFrames.set(view, frame);
-          let result: unknown;
-          try {
-            result = Reflect.apply(original, this, args);
-          } catch (error) {
-            if (previous) bridge.#linkFrames.set(view, previous);
-            else bridge.#linkFrames.delete(view);
-            throw error;
-          }
-          if (previous) bridge.#linkFrames.set(view, previous);
-          else bridge.#linkFrames.delete(view);
-          if (scope && isPromiseLike(result)) {
-            bridge.#track(scope, result, () => {
-              if (!frame.navigationStarted)
-                bridge.#track(scope, bridge.#waitForNativeScroll(scope));
-            });
-          } else if (scope && !frame.navigationStarted) {
-            bridge.#track(scope, bridge.#waitForNativeScroll(scope));
-          }
-          return result;
-        },
-    );
+    this.#patchMethod(service, 'setHash', patch, (original, receiver, args) => {
+      const scope = this.#nativeOwner(execution);
+      if (!scope) return Reflect.apply(original, receiver, args);
+      const frame: ChildFrame = { scope, navigationStarted: false };
+      const result = withFrame(patch, 'link', frame, () => Reflect.apply(original, receiver, args));
+      this.#trackLinkScroll(scope, result, frame);
+      return result;
+    });
   }
 
-  #retireSearch(view: ReaderViewRuntime, nextState: object | null): void {
-    const previous = this.#searchByView.get(view);
+  #trackLinkScroll(scope: OwnedScope, result: unknown, frame?: ChildFrame): void {
+    const settle = (): void => {
+      if (!frame?.navigationStarted) this.#track(scope, this.#waitForNativeScroll(scope));
+    };
+    if (isPromiseLike(result)) this.#track(scope, result, settle);
+    else settle();
+  }
+
+  #retireSearch(patch: ReaderViewPatch, nextState: object | null): void {
+    const previous = patch.search;
     if (!previous || previous.state === nextState) return;
+    patch.search = undefined;
     previous.scope.ambiguous = true;
     this.#resolveSearch(previous.scope, { kind: 'stale' });
-    this.#searchByView.delete(view);
   }
 
   async #settleSearch(scope: OwnedScope): Promise<void> {
-    if (scope.searchResolved) return;
+    if (scope.search?.kind === 'settled') return;
     if (!this.#scopeIsCurrent(scope)) {
       this.#resolveSearch(scope, { kind: 'stale' });
       return;
@@ -1177,22 +948,28 @@ export class ReaderJumpHistoryBridge {
   }
 
   #nextFrame(scope: OwnedScope): Promise<boolean> {
-    const window = scope.view._iframeWindow;
-    if (!window || typeof window.requestAnimationFrame !== 'function')
-      return Promise.resolve(false);
+    const { view, window } = scope;
+    if (!window || !this.#scopeCanWait(scope)) return Promise.resolve(false);
     const frame = Promise.withResolvers<boolean>();
-    let completed = false;
+    const cleanups = (scope.cleanups ??= new Set());
     const finish = (ready: boolean): void => {
-      if (completed) return;
-      completed = true;
-      scope.cleanups?.delete(cancel);
-      frame.resolve(ready && (!scope.closed || scope.finishing) && this.#scopeIsCurrent(scope));
-      this.#pruneScope(scope);
+      if (!cleanups.delete(cancel)) return;
+      try {
+        frame.resolve(
+          ready &&
+            this.#scopeCanWait(scope) &&
+            view._iframeWindow === window &&
+            this.#scopeIsCurrent(scope),
+        );
+      } catch {
+        frame.resolve(false);
+      }
     };
     const cancel = (): void => finish(false);
-    (scope.cleanups ??= new Set()).add(cancel);
+    cleanups.add(cancel);
     try {
-      window.requestAnimationFrame(() => finish(true));
+      if (view._iframeWindow !== window) finish(false);
+      else window.requestAnimationFrame(() => finish(true));
     } catch {
       finish(false);
     }
@@ -1200,7 +977,7 @@ export class ReaderJumpHistoryBridge {
   }
 
   async #waitForNativeScroll(scope: OwnedScope): Promise<boolean> {
-    if ((scope.closed && !scope.finishing) || !scope.view._iframeWindow) return false;
+    if (!this.#scopeCanWait(scope) || !scope.window) return false;
     try {
       if (!(await this.#nextFrame(scope))) return false;
       while (scope.view._scrolling === true) {
@@ -1212,190 +989,160 @@ export class ReaderJumpHistoryBridge {
     }
   }
 
-  #patchFindController(
-    view: ReaderViewRuntime,
-    controller: ReaderFindControllerRuntime,
-    patch: ReaderViewPatch,
-  ): void {
-    const bridge = this;
-    this.#patchMethod(
-      controller,
-      'find',
-      patch,
-      (original) =>
-        function (this: ReaderFindControllerRuntime, ...args: unknown[]): unknown {
-          const scope = bridge.#commandOwners.get(view) ?? null;
-          const state = nativeIdentity(args[0]);
-          if (scope) scope.searchRequestSeen = true;
-          bridge.#retireSearch(view, state);
-          if (scope && state) {
-            bridge.#findRequests.set(state, scope);
-            bridge.#searchByView.set(view, { state, scope });
-          } else if (scope) {
-            bridge.#resolveSearch(scope, { kind: 'unavailable' });
-          }
-          return Reflect.apply(original, this, args);
-        },
-    );
-    this.#patchMethod(
+  #patchFindController(controller: ReaderFindControllerRuntime, patch: ReaderViewPatch): void {
+    const { execution } = patch;
+    const find = this.#patchMethod(controller, 'find', patch, (original, receiver, args) => {
+      const scope = execution.owners?.command;
+      const state = nativeIdentity(args[0]);
+      this.#retireSearch(patch, state);
+      if (scope && state) {
+        scope.search ??= { kind: 'pending' };
+        this.#findRequests.set(state, scope);
+        patch.search = { state, scope };
+      } else if (scope) {
+        this.#resolveSearch(scope, { kind: 'unavailable' });
+      }
+      return Reflect.apply(original, receiver, args);
+    });
+    const match = this.#patchMethod(
       controller,
       '_updateMatch',
       patch,
-      (original) =>
-        function (this: ReaderFindControllerRuntime, ...args: unknown[]): unknown {
-          const state = nativeIdentity(this._state);
-          const scope = state ? (bridge.#findRequests.get(state) ?? null) : null;
-          const hadFrame = bridge.#searchFrameViews.has(view);
-          const previous = bridge.#searchFrames.get(view) ?? null;
-          bridge.#searchFrameViews.add(view);
-          bridge.#searchFrames.set(view, scope);
-          if (scope) scope.searchNavigationStarted = false;
-          try {
-            const result = Reflect.apply(original, this, args);
-            if (scope && !scope.searchNavigationStarted)
-              bridge.#resolveSearch(scope, { kind: 'unchanged' });
-            return result;
-          } catch (error) {
-            if (scope) bridge.#resolveSearch(scope, { kind: 'failed', error });
-            throw error;
-          } finally {
-            if (hadFrame) bridge.#searchFrames.set(view, previous);
-            else {
-              bridge.#searchFrames.delete(view);
-              bridge.#searchFrameViews.delete(view);
-            }
-          }
-        },
+      (original, receiver, args) => {
+        const state = nativeIdentity((receiver as ReaderFindControllerRuntime)._state);
+        const scope = (state && this.#findRequests.get(state)) ?? null;
+        const previous = patch.match;
+        const frame: ChildFrame = {
+          scope,
+          navigationStarted: previous?.scope === scope && previous.navigationStarted,
+        };
+        try {
+          const result = withFrame(patch, 'match', frame, () =>
+            Reflect.apply(original, receiver, args),
+          );
+          if (scope && !frame.navigationStarted) this.#resolveSearch(scope, { kind: 'unchanged' });
+          return result;
+        } catch (error) {
+          if (scope) this.#resolveSearch(scope, { kind: 'failed', error });
+          throw error;
+        } finally {
+          if (previous?.scope === scope && frame.navigationStarted)
+            previous.navigationStarted = true;
+        }
+      },
     );
-    this.#patchMethod(
+    const navigate = this.#patchMethod(
       controller,
       '_onNavigate',
       patch,
-      (original) =>
-        function (this: ReaderFindControllerRuntime, ...args: unknown[]): unknown {
-          const scope = bridge.#searchFrameViews.has(view)
-            ? (bridge.#searchFrames.get(view) ?? null)
-            : null;
-          if (scope) scope.searchNavigationStarted = true;
-          let result: unknown;
-          try {
-            result = scope
-              ? bridge.#withOwner(scope, () => Reflect.apply(original, this, args))
-              : Reflect.apply(original, this, args);
-          } catch (error) {
-            if (scope) bridge.#resolveSearch(scope, { kind: 'failed', error });
-            throw error;
-          }
-          if (scope && isPromiseLike(result)) {
-            bridge.#track(
-              scope,
-              result,
-              () => void bridge.#settleSearch(scope),
-              (error) => bridge.#resolveSearch(scope, { kind: 'failed', error }),
-            );
-          } else if (scope) {
-            void bridge.#settleSearch(scope);
-          }
-          return result;
-        },
+      (original, receiver, args) => {
+        const frame = patch.match;
+        if (!frame?.scope) return Reflect.apply(original, receiver, args);
+        const scope = frame.scope;
+        frame.navigationStarted = true;
+        let result: unknown;
+        try {
+          result = this.#withOwner(scope, () => Reflect.apply(original, receiver, args));
+        } catch (error) {
+          this.#resolveSearch(scope, { kind: 'failed', error });
+          throw error;
+        }
+        if (isPromiseLike(result)) {
+          this.#track(
+            scope,
+            result,
+            () => void this.#settleSearch(scope),
+            (error) => this.#resolveSearch(scope, { kind: 'failed', error }),
+          );
+        } else {
+          void this.#settleSearch(scope);
+        }
+        return result;
+      },
     );
-
-    let findPatched = false;
-    let matchPatched = false;
-    let navigationPatched = false;
-    for (const method of patch.methods) {
-      if (method.target !== controller) continue;
-      if (method.key === 'find') findPatched = true;
-      else if (method.key === '_updateMatch') matchPatched = true;
-      else if (method.key === '_onNavigate') navigationPatched = true;
-    }
-    if (findPatched && matchPatched && navigationPatched) this.#searchSeams.add(controller);
+    patch.findReady = find && match && navigate;
   }
+
   #patchMethod(
     target: object,
     key: string,
     patch: ReaderViewPatch,
-    wrap: (original: NativeMethod) => NativeMethod,
-  ): void {
+    observe: (original: NativeMethod, receiver: object, args: unknown[]) => unknown,
+  ): boolean {
     const current = Reflect.get(target, key);
-    if (typeof current !== 'function') return;
+    if (typeof current !== 'function') return false;
     const original = current as NativeMethod;
     const hadOwnProperty = Object.prototype.hasOwnProperty.call(target, key);
-    const wrapper = wrap(original);
+    const bridge = this;
+    const { view, execution } = patch;
+    const wrapper = function (this: object, ...args: unknown[]): unknown {
+      if (bridge.#disposed) return Reflect.apply(original, this, args);
+      const invocation =
+        execution.invocation ?? (!execution.owners ? execution.labelContinuation : undefined);
+      if (
+        bridge.#patches.get(view) === patch &&
+        !execution.unobserved &&
+        (!invocation || invocation.patch === patch)
+      )
+        return observe(original, this, args);
+
+      // A retained native callback still delegates, but neither it nor the replacement
+      // wrappers it calls can produce evidence in the replacement patch.
+      const result = withFrame(execution, 'unobserved', true, () =>
+        Reflect.apply(original, this, args),
+      );
+      bridge.#trackInvocation(execution, null, result);
+      return result;
+    };
     try {
-      Reflect.set(target, key, wrapper);
-      if (Reflect.get(target, key) === wrapper)
+      if (Reflect.set(target, key, wrapper) && Reflect.get(target, key) === wrapper) {
         patch.methods.push({ target, key, original, wrapper, hadOwnProperty });
+        return true;
+      }
     } catch (error) {
       this.#debugSafely(`reader ${key} patch failed: ${String(error)}`);
     }
-  }
-
-  #isPatchCurrent(view: ReaderViewRuntime, patch: ReaderViewPatch): boolean {
-    const service = (view._iframeWindow as PdfWindow | undefined)?.PDFViewerApplication
-      ?.pdfLinkService;
-    if (
-      patch.window !== view._iframeWindow ||
-      patch.history !== view._history ||
-      patch.findController !== view._findController ||
-      patch.linkService !== service ||
-      (!patch.histories.length && !patch.methods.length)
-    )
-      return false;
-    if (
-      !patch.histories.every(({ history, wrapper }) => history.save === wrapper) ||
-      !patch.methods.every(({ target, key, wrapper }) => Reflect.get(target, key) === wrapper)
-    )
-      return false;
-    if (typeof view._history?.save === 'function' && !patch.histories.length) return false;
-    if (
-      typeof view._pushHistoryPoint === 'function' &&
-      !this.#methodIsPatched(patch, view, '_pushHistoryPoint')
-    )
-      return false;
-    if (typeof view.navigate === 'function' && !this.#methodIsPatched(patch, view, 'navigate'))
-      return false;
-    if (service) {
-      for (const key of ['goToDestination', 'navigateTo', 'setHash'] as const) {
-        if (
-          typeof Reflect.get(service, key) === 'function' &&
-          !this.#methodIsPatched(patch, service, key)
-        )
-          return false;
-      }
-    }
-    return !view._findController || this.#searchSeams.has(view._findController);
-  }
-
-  #methodIsPatched(patch: ReaderViewPatch, target: object, key: string): boolean {
-    for (const method of patch.methods) {
-      if (method.target === target && method.key === key) return true;
-    }
     return false;
+  }
+
+  #isPatchCurrent(patch: ReaderViewPatch): boolean {
+    const { view, window, history, findController, linkService, methods } = patch;
+    try {
+      if (
+        window !== view._iframeWindow ||
+        history !== view._history ||
+        findController !== view._findController ||
+        linkService !== (window as PdfWindow | undefined)?.PDFViewerApplication?.pdfLinkService ||
+        !methods.length ||
+        (findController && !patch.findReady) ||
+        !methods.every(({ target, key, wrapper }) => Reflect.get(target, key) === wrapper)
+      )
+        return false;
+
+      const missing = (target: object, key: string): boolean =>
+        typeof Reflect.get(target, key) === 'function' &&
+        !methods.some((method) => method.target === target && method.key === key);
+      return (
+        (!history || !missing(history, 'save')) &&
+        !missing(view, '_pushHistoryPoint') &&
+        !missing(view, 'navigate') &&
+        (!linkService ||
+          (!missing(linkService, 'goToDestination') &&
+            !missing(linkService, 'navigateTo') &&
+            !missing(linkService, 'setHash')))
+      );
+    } catch {
+      return false;
+    }
   }
 
   #restore(view: ReaderViewRuntime): void {
     const patch = this.#patches.get(view);
     if (!patch) return;
-    this.#retireSearch(view, null);
-    for (const scope of [...this.#scopes]) {
-      if (scope.view === view) this.#disposeScope(scope);
-    }
-    this.#searchFrames.delete(view);
-    this.#searchFrameViews.delete(view);
-    this.#linkFrames.delete(view);
-    this.#currentProducers.delete(view);
-    this.#hardEmissions.delete(view);
-    this.#labelContinuations.delete(view);
-    if (patch.findController) this.#searchSeams.delete(patch.findController);
-    for (const { history, original, wrapper, hadOwnProperty } of patch.histories) {
-      try {
-        if (history.save !== wrapper) continue;
-        if (hadOwnProperty) history.save = original;
-        else Reflect.deleteProperty(history, 'save');
-      } catch {
-        this.#debugSafely('reader history observer cleanup failed');
-      }
+    this.#patches.delete(view);
+    this.#retireSearch(patch, null);
+    for (const scope of this.#scopes) {
+      if (scope.view === view) this.#endWork(scope, 'disposed');
     }
     for (const { target, key, original, wrapper, hadOwnProperty } of patch.methods) {
       try {
@@ -1406,7 +1153,6 @@ export class ReaderJumpHistoryBridge {
         this.#debugSafely(`reader ${key} cleanup failed`);
       }
     }
-    this.#patches.delete(view);
   }
 
   #debugSafely(message: string): void {

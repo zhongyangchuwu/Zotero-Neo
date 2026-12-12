@@ -24,6 +24,21 @@ describe('local PDF token boundaries and source mapping', () => {
     expect(tokenRangeCovering(tokens, 4, 5)).toBeNull();
   });
 
+  it('finds the same covering interval as linear intersection for every range', () => {
+    const input = 'flow  matching, 中文 3.14 🧪';
+    const tokens = tokenBoundaries(input);
+    for (let start = -1; start <= input.length; start += 1) {
+      for (let end = start; end <= input.length + 1; end += 1) {
+        const expected = tokens.filter(
+          (token) => end > start && token.end > start && token.start < end,
+        );
+        expect(tokenRangeCovering(tokens, start, end)).toEqual(
+          expected.length ? { start: expected[0]!.start, end: expected.at(-1)!.end } : null,
+        );
+      }
+    }
+  });
+
   it('keeps Chinese, mixed scripts, decimals, hyphens and symbols at valid boundaries', () => {
     const input = '机器人学习 flow-matching 3.14 🧪';
     const tokens = tokenBoundaries(input);

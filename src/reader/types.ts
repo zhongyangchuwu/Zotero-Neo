@@ -1,4 +1,4 @@
-import type { AnnotationSelectionParams } from '../toolkit/reader';
+import type { AnnotationSelectionParams, PdfWindow, ReaderViewRuntime } from '../toolkit/reader';
 export type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../toolkit/reader';
 
 export const COLORS = {
@@ -51,7 +51,11 @@ export interface MarksPayload {
 }
 
 export interface ReaderSessionState {
-  selectionParams: AnnotationSelectionParams | null;
+  nativeSelection: {
+    readonly window: PdfWindow;
+    readonly view: ReaderViewRuntime;
+    readonly params: AnnotationSelectionParams;
+  } | null;
   indicator: HTMLElement | null;
   indicatorThemeCleanup: (() => void) | null;
 }

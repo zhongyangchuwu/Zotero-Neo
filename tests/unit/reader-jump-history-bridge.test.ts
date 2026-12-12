@@ -558,6 +558,164 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
+  it('isolates overlapping producer completions across patch retirement in every save order', async () => {
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ] as const;
+    const initial = expectedLocation({ pageIndex: 0, top: 10, left: 20 });
+    const retired = { pageIndex: 3, top: 33, left: 43 };
+    const owned = { pageIndex: 6, top: 66, left: 76 };
+    const fresh = { pageIndex: 9, top: 99, left: 109 };
+
+    for (const order of orders) {
+      for (const retirePending of [true, false]) {
+        const h = harness();
+        h.setDeferredProducerSaves(true);
+        const retiredResult = h.view.navigate?.(request(retired));
+        if (!retirePending) {
+          h.resolveProducerSave(0);
+          await retiredResult;
+          expect(h.receipts[0]?.isCurrent()).toBe(true);
+        }
+        h.bridge.releaseWindow(h.pdfWindow);
+        h.bridge.sync();
+
+        const ownedResult = h.bridge.runOwned(
+          h.view,
+          makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+          (navigation) => navigation.runNative(() => h.view.navigate?.(request(owned))),
+          (_value, completion) => hardOutcome(completion),
+        );
+        const freshResult = h.view.navigate?.(request(fresh));
+        for (const index of order) {
+          if (index !== 0 || retirePending) {
+            h.resolveProducerSave(index);
+            await Promise.resolve();
+          }
+        }
+        await retiredResult;
+        await freshResult;
+        expect(await ownedResult).toEqual({
+          kind: 'completed',
+          evidence: 'native-hard',
+          destination: expectedLocation(owned),
+        });
+        expect(
+          h.receipts.map(({ source, destination, isCurrent }) => ({
+            source,
+            destination,
+            current: isCurrent(),
+          })),
+        ).toEqual([
+          ...(retirePending
+            ? []
+            : [{ source: initial, destination: expectedLocation(retired), current: false }]),
+          { source: expectedLocation(owned), destination: expectedLocation(fresh), current: true },
+        ]);
+        h.bridge.dispose();
+      }
+    }
+  });
+
+  it('delegates retained native callbacks without letting them observe a replacement patch', async () => {
+    const h = harness();
+    const retiredSave = h.history.save!;
+    const retiredPush = h.view._pushHistoryPoint!;
+    const retiredNavigate = h.view.navigate!;
+    h.bridge.releaseWindow(h.pdfWindow);
+    h.bridge.sync();
+
+    const failure = new Error('retired Reader callback rejected');
+    h.nativeViewNavigate.mockImplementationOnce(() => {
+      throw failure;
+    });
+    expect(() => retiredNavigate.call(h.view, { pageIndex: 2 })).toThrow(failure);
+
+    const result = retiredNavigate.call(h.view, { pageIndex: 3 });
+    expect(result).toBe(h.nativeViewNavigate.mock.results[1]?.value);
+    await result;
+    h.setPosition({ pageIndex: 4, top: 44, left: 54 });
+    await retiredPush.call(h.view);
+    expect(retiredSave.call(h.history, historyLocation(5, 55, 65))).toBe('native-save');
+    expect(h.nativeSave).toHaveBeenCalledTimes(3);
+    expect(h.receipts).toEqual([]);
+
+    const destination = { pageIndex: 6, top: 66, left: 76 };
+    h.setPosition(destination);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      {
+        source: expectedLocation({ pageIndex: 0, top: 10, left: 20 }),
+        destination: expectedLocation(destination),
+      },
+    ]);
+    h.bridge.dispose();
+  });
+
+  it('does not let a retired page-label continuation change the replacement baseline', async () => {
+    const h = harness();
+    const labels = Promise.withResolvers<void>();
+    nativeLabelNavigation(h, labels.promise);
+    const old = h.view.navigate?.({ pageLabel: '5' });
+    h.bridge.releaseWindow(h.pdfWindow);
+    h.bridge.sync();
+    labels.resolve(undefined);
+    await old;
+    expect(h.nativeSave).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+
+    const destination = { pageIndex: 6, top: 66, left: 76 };
+    h.setPosition(destination);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      {
+        source: expectedLocation({ pageIndex: 0, top: 10, left: 20 }),
+        destination: expectedLocation(destination),
+      },
+    ]);
+    h.bridge.dispose();
+  });
+
+  it('does not record an unreadable Reader source or hard destination', async () => {
+    const h = harness();
+    const viewer = h.pdfWindow.PDFViewerApplication?.pdfViewer;
+    if (!viewer) throw new Error('Expected native PDF viewer');
+    Object.defineProperty(viewer, '_location', {
+      get() {
+        throw new TypeError('cannot access viewer position');
+      },
+    });
+    // The existing history snapshot is readable but does not prove the inaccessible live source.
+    await h.view.navigate?.(request({ pageIndex: 4, top: 40, left: 50 }));
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+
+    const unreadable = harness();
+    unreadable.view._pushHistoryPoint = () => {
+      unreadable.history.save?.({
+        get dest(): never {
+          throw new TypeError('cannot access hard destination');
+        },
+      });
+    };
+    unreadable.bridge.sync();
+    expect(
+      await unreadable.bridge.runOwned(
+        unreadable.view,
+        makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+        (navigation) => navigation.runNative(() => unreadable.view._pushHistoryPoint?.()),
+        (_value, completion) => hardOutcome(completion),
+      ),
+    ).toEqual({ kind: 'unavailable' });
+    expect(unreadable.receipts).toEqual([]);
+    unreadable.bridge.dispose();
+  });
+
   it('does not let an independent raw save satisfy a pending owned producer', async () => {
     const h = harness();
     h.setDeferredProducerSaves(true);
@@ -911,6 +1069,48 @@ describe('ReaderJumpHistoryBridge', () => {
       destination: expectedLocation({ pageIndex: 9, top: 99, left: 109 }),
     });
     expect(h.observeNativeHard).not.toHaveBeenCalled();
+  });
+
+  it('keeps an in-flight Find navigation through a nested update of the same request', async () => {
+    const state = {};
+    const pending = Promise.withResolvers<void>();
+    const destination = { pageIndex: 8, top: 88, left: 98 };
+    let h!: Harness;
+    let updating = false;
+    const controller: ReaderFindControllerRuntime = {
+      find(requestState) {
+        this._state = requestState;
+        this._updateMatch?.();
+      },
+      _updateMatch() {
+        if (updating) return;
+        updating = true;
+        this._onNavigate?.(0, 0);
+        this._updateMatch?.();
+        updating = false;
+      },
+      _onNavigate() {
+        return pending.promise.then(() => h.setPosition(destination));
+      },
+    };
+    h = harness({ findController: controller });
+    const running = h.bridge.runOwned(
+      h.view,
+      makeAttempt({ kind: 'record', evidence: 'settled-change' }),
+      (navigation) => {
+        controller.find?.(state);
+        return navigation.waitForSearch();
+      },
+      (outcome) => outcome,
+    );
+    pending.resolve(undefined);
+    await h.advanceFrames();
+    expect(await running).toEqual({
+      kind: 'completed',
+      evidence: 'settled-change',
+      destination: expectedLocation(destination),
+    });
+    h.bridge.dispose();
   });
 
   it('settles a native search with no active match as unchanged', async () => {
