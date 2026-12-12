@@ -49,6 +49,8 @@ function edge(file, specifier, typeOnly) {
     to !== 'core'
   )
     deny('pure algorithms depend only on their own layer and core');
+  if (from === 'input' && !['input', 'core', 'i18n'].includes(to))
+    deny('input depends only on core command contracts and translations');
   if (to === 'toolkit' && target.endsWith('/private-types.ts') && from !== 'toolkit')
     deny('consume host capabilities, not private shapes');
   if (from === 'operations' && ['reader', 'main', 'modules', 'ui'].includes(to))

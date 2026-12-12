@@ -125,6 +125,32 @@ describe('configured local binding lifecycle', () => {
     }
   });
 
+  it('cannot confirm after reading the same bindings synchronously retires the surface', () => {
+    const bindings = compileBindings({ 'picker-list:x': 'uiConfirm', 'picker-list:xy': 'uiNext' });
+    let expire: (() => void) | undefined;
+    let confirmations = 0;
+    const runtime = new LocalBindingRuntime({
+      bindings: () => {
+        if (expire) runtime.deactivate();
+        return bindings;
+      },
+      execute: () => {
+        confirmations++;
+        return true;
+      },
+      schedule: (task) => {
+        expire = task;
+        return 1;
+      },
+      clearTimer: () => {},
+    });
+    const event = { key: 'x' } as KeyboardEvent;
+    expect(runtime.handle(event, 'picker-list', keyString(event))).toBe(true);
+    if (!expire) throw new Error('Expected a pending confirmation');
+    expire();
+    expect(confirmations).toBe(0);
+  });
+
   it('delivers the original shifted confirmation event after an exact-prefix timeout', () => {
     const host = harness({
       'picker-list:<S-Enter>': 'uiConfirm',

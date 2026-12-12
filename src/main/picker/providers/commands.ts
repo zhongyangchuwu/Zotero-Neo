@@ -1,7 +1,6 @@
 import type { CommandPaletteContext } from '../../../core/contracts';
-import { actionsForBindingMode } from '../../../input/binding-capabilities';
 import { ACTION_LABELS } from '../../../input/action-labels';
-import { isActionId, type ActionId } from '../../../core/actions';
+import { isActionId, isContextAction } from '../../../core/actions';
 import { listActionsTagsActions } from '../../../platform/actions-tags';
 import { t } from '../../../i18n';
 import {
@@ -14,16 +13,12 @@ import {
 import type { PickerItem } from '../model';
 import type { PickerPreview, PickerProvider } from '../types';
 
-function isSupportedAction(context: CommandPaletteContext, action: unknown): action is ActionId {
-  return isActionId(action) && actionsForBindingMode(context.bindingMode).includes(action);
-}
-
 function commandItems(context: CommandPaletteContext): PickerItem[] {
   const { language, bindingMode } = context;
   const owner = contextLabel(bindingMode, language);
   const actions = [];
   for (const action of new Set(context.actions)) {
-    if (!isSupportedAction(context, action) || action === 'openCommandPalette') continue;
+    if (!isContextAction(context.bindingMode, action) || action === 'openCommandPalette') continue;
     actions.push({
       action,
       title: ACTION_LABELS[action][language],

@@ -111,6 +111,20 @@ describe('recording key admission', () => {
 });
 
 describe('Settings keybindings controller', () => {
+  it('can inspect and remove an explicit Visual Trash key without inheriting or unbinding Normal Trash', () => {
+    const target = { context: 'main-select', action: 'mainTrashItems' } as const;
+    const { page, preferences } = setup({ ...DEFAULT_BINDINGS, 'main-select:x': target.action });
+    expect(page.model().unavailable).toEqual([]);
+    expect(page.model().catalog).toContainEqual(
+      expect.objectContaining({ ...target, keys: ['x'], defaultKeys: [] }),
+    );
+    page.dispatch({ type: 'unbind', ...target });
+    const after = bindingsFromPreferences(preferences).bindings;
+    expect(after['main-select:x']).toBeUndefined();
+    expect(after['main-normal:x']).toBe(target.action);
+    page.dispose();
+  });
+
   it.each(['record', 'unbind'])(
     'preserves a new %s after resetting both preferences and restarting',
     (action) => {

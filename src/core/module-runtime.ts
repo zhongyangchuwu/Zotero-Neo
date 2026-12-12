@@ -1,4 +1,4 @@
-import type { ActionId } from './actions';
+import { isContextAction, type ActionId } from './actions';
 import { BindingSnapshot, type BindingContext } from './binding-types';
 import type { Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
@@ -19,7 +19,6 @@ import type { PreferenceReader } from './preferences';
 interface ModuleRuntimePolicy {
   readonly descriptions: Readonly<Record<BuiltinModuleId, BuiltinModuleDescriptor>>;
   actionContribution(context: BindingContext, action: ActionId): ModuleActionContribution | null;
-  actionsForBindingMode(context: BindingContext): readonly ActionId[];
 }
 
 type ActivationStatus = 'enabled' | 'failed' | 'pending';
@@ -275,7 +274,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
     const contribution = this.#policy.actionContribution(context, action);
-    if (!contribution) return this.#policy.actionsForBindingMode(context).includes(action);
+    if (!contribution) return isContextAction(context, action);
     const options = this.#options;
     let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
     if (contribution.host !== options.kind) {

@@ -168,7 +168,7 @@ export const WORKSETS_SELECT_ACTIONS = Object.freeze([
   'mainSelectFinish',
   'mainSelectCancel',
 ] as const);
-export const SHARED_COMMANDS = Object.freeze([
+const SHARED_COMMANDS = [
   'openCommandPalette',
   'openZoteroBases',
   'openNeoSettings',
@@ -176,65 +176,132 @@ export const SHARED_COMMANDS = Object.freeze([
   'findNotes',
   'navigateBack',
   'navigateForward',
-] as const);
+] as const;
+export const EXTENSIONS_SURFACE_ACTIONS = Object.freeze(['managePlugins'] as const);
 
-export const ACTION_IDS = Object.freeze([
-  ...NAVIGATION,
-  ...READER_HINT_ACTIONS,
-  ...READER_SELECTION_NORMAL_ACTIONS,
-  ...READER_SELECTION_SELECT_ACTIONS,
-  ...READER_ANNOTATION_NORMAL_ACTIONS,
-  ...READER_ANNOTATION_SELECT_ACTIONS,
-  ...READER_WORKSPACE_ACTIONS,
-  ...LIBRARY_MAIN_ACTIONS,
-  ...TAG_MAIN_ACTIONS,
-  ...COLLECTION_MAIN_ACTIONS,
-  ...WORKSETS_MAIN_ACTIONS,
-  ...WORKSETS_SELECT_ACTIONS,
-  ...TAB_ACTIONS,
-  ...SHARED_COMMANDS,
-  'enterInsert',
-  'recolorBlue',
-  'mainCancelTarget',
-  'mainFocusTree',
-  'mainFocusLeft',
-  'mainFocusRight',
-  'mainFocusItems',
-  'managePlugins',
-  'openSettingsSnapshots',
-  'showInLibrary',
+const READER_PANEL = [
+  'focusReaderOutline',
+  'focusReaderMarks',
+  'focusReaderAnnotations',
+  'focusReaderThumbnails',
+  'prevHeading',
+  'nextHeading',
+  'uiNext',
+  'uiPrevious',
+] as const;
+const NATIVE_LIST = Object.freeze([...READER_PANEL, 'uiCancel'] as const);
+const PICKER_INPUT = Object.freeze([
   'uiNext',
   'uiPrevious',
   'uiFirst',
   'uiLast',
-  'uiParent',
-  'uiChild',
   'uiConfirm',
   'uiCancel',
-  'uiDelete',
-  'uiClear',
-  'uiSearch',
   'uiFocusList',
   'uiPreviewDown',
   'uiPreviewUp',
   'uiNextPane',
   'uiPreviousPane',
-  'uiPageDown',
-  'uiPageUp',
-  'pluginsRefresh',
-  'pluginsInstall',
-  'pluginsUpdate',
-  'pluginsUpdateAll',
-  'pluginsUninstall',
-  'pluginsEnable',
-  'pluginsDisable',
-  'pluginsPreferences',
-  'pluginsHomepage',
-  'pluginsReadme',
-  'pluginsGitLog',
 ] as const);
 
-export type ActionId = (typeof ACTION_IDS)[number];
+/** Ordered settings catalog and executor domains. A command exists only in its listed contexts. */
+export const ACTIONS_BY_CONTEXT = Object.freeze({
+  'reader-normal': Object.freeze([
+    ...READER_NAVIGATION_ACTIONS,
+    ...READER_HINT_ACTIONS,
+    ...READER_ANNOTATION_NORMAL_ACTIONS,
+    ...READER_SELECTION_NORMAL_ACTIONS,
+    ...READER_WORKSPACE_ACTIONS,
+    ...SHARED_COMMANDS,
+    ...ITEM_FIND_ACTIONS,
+    ...TAG_ITEM_ACTIONS,
+    ...COLLECTION_MEMBERSHIP_ACTIONS,
+    ...TAB_ACTIONS,
+    ...EXTENSIONS_SURFACE_ACTIONS,
+    'enterInsert',
+    // zb scrolls to the bottom unless there is an annotation to recolor.
+    'recolorBlue',
+    'showInLibrary',
+    'mainYankCitekey',
+    'mainAddByIdentifier',
+  ] as const),
+  'reader-select': Object.freeze([
+    ...READER_SELECTION_SELECT_ACTIONS,
+    ...READER_ANNOTATION_SELECT_ACTIONS,
+  ] as const),
+  'main-normal': Object.freeze([
+    ...SHARED_COMMANDS,
+    ...LIBRARY_MAIN_ACTIONS,
+    ...SPLIT_FOCUS_ACTIONS,
+    ...TAB_ACTIONS,
+    ...WORKSETS_MAIN_ACTIONS,
+    ...EXTENSIONS_SURFACE_ACTIONS,
+    'openSettingsSnapshots',
+    'mainFocusTree',
+    'mainFocusLeft',
+    'mainFocusRight',
+    'mainFocusItems',
+    ...TAG_MAIN_ACTIONS,
+    ...COLLECTION_MAIN_ACTIONS,
+    'mainCancelTarget',
+  ] as const),
+  // Trash is explicitly bindable here; Visual never inherits a Normal key.
+  'main-select': Object.freeze([...WORKSETS_SELECT_ACTIONS, 'mainTrashItems'] as const),
+  'reader-outline': Object.freeze([
+    ...READER_PANEL,
+    'uiParent',
+    'uiChild',
+    'uiConfirm',
+    'uiCancel',
+  ] as const),
+  'reader-marks': Object.freeze([
+    ...READER_PANEL,
+    'uiFirst',
+    'uiLast',
+    'uiConfirm',
+    'uiCancel',
+    'uiDelete',
+    'uiClear',
+  ] as const),
+  'reader-annotations': NATIVE_LIST,
+  'reader-thumbnails': NATIVE_LIST,
+  'picker-input': PICKER_INPUT,
+  'picker-list': Object.freeze([...PICKER_INPUT, 'uiSearch'] as const),
+  'plugins-input': Object.freeze(['uiFocusList'] as const),
+  'plugins-list': Object.freeze([
+    'uiNext',
+    'uiPrevious',
+    'uiFirst',
+    'uiLast',
+    'uiPageDown',
+    'uiPageUp',
+    'uiCancel',
+    'uiSearch',
+    'pluginsRefresh',
+    'pluginsInstall',
+    'pluginsUpdate',
+    'pluginsUpdateAll',
+    'pluginsUninstall',
+    'pluginsEnable',
+    'pluginsDisable',
+    'pluginsPreferences',
+    'pluginsHomepage',
+    'pluginsReadme',
+    'pluginsGitLog',
+  ] as const),
+});
+
+type Context = keyof typeof ACTIONS_BY_CONTEXT;
+export type ActionFor<C extends Context> = (typeof ACTIONS_BY_CONTEXT)[C][number];
+export type ActionId = ActionFor<Context>;
+
+export function isContextAction<C extends Context>(
+  context: C,
+  action: unknown,
+): action is ActionFor<C> {
+  const actions: readonly unknown[] = ACTIONS_BY_CONTEXT[context];
+  return actions.includes(action);
+}
 
 export function unhandledAction(value: never): never {
   throw new Error(`Unhandled action: ${String(value)}`);
@@ -253,8 +320,12 @@ export function focusDirectionForAction(action: ActionId | undefined): FocusDire
   return action ? (FOCUS_DIRECTION_BY_ACTION[action] ?? null) : null;
 }
 
-const ACTION_ID_SET = new Set<unknown>(ACTION_IDS);
+const ids = new Set<ActionId>();
+for (const actions of Object.values(ACTIONS_BY_CONTEXT))
+  for (const action of actions) ids.add(action);
+export const ACTION_IDS = Object.freeze([...ids]);
 
 export function isActionId(value: unknown): value is ActionId {
-  return ACTION_ID_SET.has(value);
+  const known: ReadonlySet<unknown> = ids;
+  return known.has(value);
 }

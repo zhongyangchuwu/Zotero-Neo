@@ -41,13 +41,15 @@ import { keyString } from '../input/keys';
 import { shortcutsForAction } from '../input/shortcut-catalog';
 import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
-import {
-  READER_NORMAL_ACTIONS,
-  isReaderActionForMode,
-  type ReaderAction,
-} from './action-capabilities';
 import { ACTION_LABELS } from '../input/action-labels';
-import { focusDirectionForAction, unhandledAction, type ActionId } from '../core/actions';
+import {
+  ACTIONS_BY_CONTEXT,
+  isContextAction,
+  focusDirectionForAction,
+  unhandledAction,
+  type ActionFor,
+  type ActionId,
+} from '../core/actions';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
 import type { NativeReactView } from '../platform/native-ui-contracts';
@@ -1106,7 +1108,7 @@ export class ReaderSession {
     if (decision.kind === 'execute') {
       this.#prefixGuide.clear();
       this.updateIndicator();
-      if (!isReaderActionForMode(this.#surfaceMode, decision.action)) {
+      if (!isContextAction(readerBindingMode(this.#surfaceMode), decision.action)) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
@@ -1263,7 +1265,7 @@ export class ReaderSession {
     );
     if (transition.kind === 'pass') return false;
     if (transition.kind !== 'execute') return true;
-    if (!isReaderActionForMode(this.#surfaceMode, transition.action)) return true;
+    if (!isContextAction(readerBindingMode(this.#surfaceMode), transition.action)) return true;
     if (this.#dependencies.tutor && !isTutorAction(transition.action)) return true;
     const direction = focusDirectionForAction(transition.action);
     return direction ? (this.#workspace?.canFocusDirection(direction) ?? false) : true;
@@ -1278,8 +1280,9 @@ export class ReaderSession {
     this.#annotations?.cancelCommentFocus();
     // Drain a replaced view before a fresh action can acquire resources in its reused Window.
     this.#viewLifecycle.sync();
-    if (!this.#modules.available(readerBindingMode(this.#surfaceMode), action)) return;
-    if (!isReaderActionForMode(this.#surfaceMode, action)) {
+    const mode = readerBindingMode(this.#surfaceMode);
+    if (!this.#modules.available(mode, action)) return;
+    if (!isContextAction(mode, action)) {
       this.#dependencies.host.logger.debug(
         `ignored Reader action ${String(action)} in ${this.#surfaceMode} mode`,
       );
@@ -1291,7 +1294,7 @@ export class ReaderSession {
   }
 
   private executeReaderAction(
-    action: ReaderAction,
+    action: ActionFor<'reader-normal' | 'reader-select'>,
     count: number,
     pdfWindow: PdfWindow | null,
   ): void {
@@ -1304,7 +1307,7 @@ export class ReaderSession {
       this.#dependencies.host.main.openCommandPalette(ownerWindow, {
         mode: 'normal',
         bindingMode: 'reader-normal',
-        actions: READER_NORMAL_ACTIONS.filter((action) =>
+        actions: ACTIONS_BY_CONTEXT['reader-normal'].filter((action) =>
           this.#modules.available('reader-normal', action),
         ),
         bindings: this.availableBindings(),

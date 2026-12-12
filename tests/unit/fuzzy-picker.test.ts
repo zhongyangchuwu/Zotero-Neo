@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isActionId, type ActionId } from '../../src/core/actions';
+import { ACTIONS_BY_CONTEXT, isActionId, type ActionId } from '../../src/core/actions';
 import {
   compileBindings,
   DEFAULT_BINDING_SNAPSHOT,
   resolveBindings,
 } from '../../src/input/bindings';
-import { MAIN_EXECUTABLE_ACTIONS, MAIN_NORMAL_ACTIONS } from '../../src/main/action-capabilities';
-import { READER_NORMAL_ACTIONS } from '../../src/reader/action-capabilities';
 import type { CommandPaletteContext, MainWindow } from '../../src/core/contracts';
 import type { MainWindowSession } from '../../src/main/session';
 import { FuzzyPicker, fuzzyMatchScore } from '../../src/main/picker';
@@ -1102,8 +1100,8 @@ describe('command palette provider', () => {
     'reopens Tutor from either %s palette without a binding',
     async (language) => {
       for (const [mode, bindingMode, actions] of [
-        ['main', 'main-normal', MAIN_NORMAL_ACTIONS],
-        ['normal', 'reader-normal', READER_NORMAL_ACTIONS],
+        ['main', 'main-normal', ACTIONS_BY_CONTEXT['main-normal']],
+        ['normal', 'reader-normal', ACTIONS_BY_CONTEXT['reader-normal']],
       ] as const) {
         const { window, session } = createPickerHarnessWithFocusStub();
         const picker = createFuzzyPicker();
@@ -1140,7 +1138,7 @@ describe('command palette provider', () => {
       const context: CommandPaletteContext = {
         mode: 'normal',
         bindingMode: 'reader-normal',
-        actions: READER_NORMAL_ACTIONS,
+        actions: ACTIONS_BY_CONTEXT['reader-normal'],
         language,
         bindings: resolveBindings(
           JSON.stringify({ 'reader-normal:]f': null, 'reader-normal:zx': 'nextFigure' }),
@@ -1200,7 +1198,7 @@ describe('command palette provider', () => {
     const readerContext: CommandPaletteContext = {
       mode: 'normal',
       bindingMode: 'reader-normal',
-      actions: READER_NORMAL_ACTIONS,
+      actions: ACTIONS_BY_CONTEXT['reader-normal'],
       language: 'en',
       bindings: compileBindings({
         'reader-normal:z': 'zoomIn',
@@ -1221,7 +1219,12 @@ describe('command palette provider', () => {
     const mainContext: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
-      actions: [...MAIN_EXECUTABLE_ACTIONS, 'nextFigure', 'focusReaderOutline'],
+      actions: [
+        ...ACTIONS_BY_CONTEXT['main-normal'],
+        ...ACTIONS_BY_CONTEXT['main-select'],
+        'nextFigure',
+        'focusReaderOutline',
+      ],
       language: 'en',
       bindings: compileBindings({
         'main-normal:x': 'findAllItems',

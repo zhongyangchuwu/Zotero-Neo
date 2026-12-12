@@ -1,6 +1,5 @@
-import type { ActionId } from '../core/actions';
+import { isContextAction, type ActionId } from '../core/actions';
 import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
-import { actionsForBindingMode } from './binding-capabilities';
 import { nativeTokenReservation } from './shortcut-catalog';
 import { InputRuntime } from './runtime';
 
@@ -37,6 +36,10 @@ export class LocalBindingRuntime {
     });
   }
 
+  get context(): BindingContext | null {
+    return this.#active?.context ?? null;
+  }
+
   handle(event: KeyboardEvent, context: BindingContext, key: KeyToken | ''): boolean {
     if (event.key === 'Dead') {
       this.deactivate();
@@ -46,7 +49,6 @@ export class LocalBindingRuntime {
     let active = this.#active;
     if (!active || active.context !== context || !sameBindings(active.source, bindings)) {
       this.#runtime.reset();
-      const actions = actionsForBindingMode(context);
       active = {
         context,
         target: event.target,
@@ -55,7 +57,7 @@ export class LocalBindingRuntime {
           bindings.entries.filter(
             (entry) =>
               entry.mode === context &&
-              actions.includes(entry.action) &&
+              isContextAction(context, entry.action) &&
               entry.tokens.every((token) => !nativeTokenReservation(context, token)),
           ),
         ),
@@ -72,7 +74,11 @@ export class LocalBindingRuntime {
     if (decision.kind === 'execute') return this.#host.execute(decision.action, event);
     if (decision.kind === 'pending') {
       this.#runtime.schedule(decision, decision.timeoutMs, (resolved) => {
-        if (resolved.kind === 'execute' && sameBindings(bindings, this.#host.bindings())) {
+        if (
+          resolved.kind === 'execute' &&
+          sameBindings(bindings, this.#host.bindings()) &&
+          this.#active === active
+        ) {
           this.#host.execute(resolved.action, event);
         }
       });

@@ -98,8 +98,9 @@ src/
   addon.ts                 组合后的插件控制器
   i18n/                    共享应用本地化、动作标签和语言目录
   bootstrap.ts             Gecko Bootstrap 全局生命周期入口
-  input/                   规范绑定、动作和匹配器
-  modules/                 内置能力模块；可选模块 `reader-hints`、`extensions`、`references`
+  core/                    命令及绑定上下文、模块契约和生命周期
+  input/                   规范绑定、快捷键目录和匹配器
+  modules/                 内置能力模块；可选模块 `reader-hints`、`extensions`
   reader/                  Reader 生命周期与功能
   toolkit/                 内部 Main（含 Note pane）及 Reader 宿主能力，包含 Main 标签页宿主接缝
   platform/                窄范围的宿主边界适配器
@@ -129,10 +130,10 @@ vendor/                    固定版本且带许可证的第三方源码／构�
 
 ### 状态管理
 
-- `ReaderController` 使用以 `instanceID` 为键的 `Map` 管理 Reader session。
+- `ReaderController` 按 `instanceID` 跟踪待注入或已启动的 Reader，并核对宿主对象身份。练习按 Reader 对象单独管理。
 - `MainWindowController` 使用以 window 为键的 `Map` 管理 MainWindow session。
 - Session 清理负责监听器、定时器、observer、DOM 和宿主 patch。
-- Reader Surface mode 仅为 `normal | visual`。`ReaderCommentEditor` 和 References panel 向 Reader controller 报告精确视图的文本焦点；共享 `featureInputFocused` 谓词连接 Toolkit 的 `_textAnnotationFocused` 接缝。`ReaderNativeInput` 在 Escape／停用之前负责 Reader 范围的原生按键透传。这些是输入负责方，不是 Reader mode 或绑定作用域。
+- Reader Surface mode 仅为 `normal | visual`。评论编辑器绑定确切视图，`ReaderNativeInput` 负责临时透传。不要把输入负责方当作 Reader mode 或绑定作用域。
 
 ### 跨 compartment 安全（Chrome ↔ Content）
 
@@ -156,7 +157,7 @@ Components.utils.cloneInto(value, targetWindow);
 
 该插件在 Zotero PDF 阅读器中运行于**三级 iframe 结构**内。架构决策记录在 `docs/DEVELOPMENT.md`。修改批注导航、文本选择、PDF 链接提示或 iframe 注入前，先阅读该指南。
 
-插件会 patch Zotero Reader 的按键转发回调（`PdfView` 实例上的 `_onKeyDown`），避免 Neo 已消费的按键再次由 Zotero 处理（例如 `l`/`r` 对应 Read Aloud，`h`/`s` 对应工具）。`src/toolkit/reader/input-bridge.ts` 中的 `ReaderHostKeyBridge` 负责安装／恢复该私有回调和 `_textAnnotationFocused` 接缝；策略来源仍是 `ReaderSession.readerConsumesKey()`。
+插件会 patch Zotero Reader 的按键转发回调，避免 Neo 已消费的按键再次由 Zotero 处理。`src/toolkit/reader/input-bridge.ts` 中的 `ReaderHostKeyBridge` 负责安装与恢复；按键策略来自 `ReaderSession.readerConsumesKey()`。
 
 `src/toolkit/reader/view-lifecycle.ts` 中的 `ReaderViewLifecycle` 负责发现主／次 PDF window、重扫定时器、视图本地 DOM 监听器和 detached view 释放。`src/modules/reader-navigation/navigation.ts` 中的 `ReaderNavigation` 负责语义遍历和用户反馈；`src/toolkit/reader/navigation.ts` 中的 `ReaderNavigationHost` 负责原生缩放、翻页、搜索、分屏／焦点委托和活动视图解析。
 
@@ -166,7 +167,7 @@ Components.utils.cloneInto(value, targetWindow);
 
 Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、排序、渲染、预览、焦点、IME、确认／取消和过期工作隔离。普通条目／笔记／标签候选来源只负责数据与展示；打开选择器的语义动作注入确认含义。不要为减少一次分发而在 provider 内加入创建／删除／yank／open 语法，或将领域写入移入 Picker。Command Palette 可以复用候选界面来选择 `ActionId`。标签来源可以限制／投影候选。`TagActions` 负责标签候选和动作编排；`src/operations/item-tags.ts` 执行对明确条目的写入。`MainViewActions` 负责 Main Quick/Advanced/tag View 修改，Zotero 原生过滤界面仍是权威来源。
 
-在发起操作的 Surface 中解析条目目标：`src/main/main-item-target.ts` 应用 Main EffectiveSelection（Persistent Selection 优先于 CurrentTarget），`src/reader/item-target.ts` 解析活动 Reader 条目，`src/main/note-item-target.ts` 解析活动 Note 上下文。只在 `src/core/item-target.ts` 共享结果形状，并在 `src/platform/zotero-items.ts` 共享查找／顶层身份归一化；`src/operations/` 中的具体 Operation 接收明确解析过的条目或 ID。Reader 和 Note 不借用 Main Selection。调用方直接导入类型化的 Surface resolver；不保留共享兼容分发器／重导出。
+在发起操作的 Surface 中解析条目目标：`src/main/main-item-target.ts` 应用 Main EffectiveSelection（持久选择优先于当前目标），`src/reader/item-target.ts` 解析活动 Reader 条目。`src/main/active-surface.ts` 从标签页与焦点识别 Note，编辑按键留给宿主。查找笔记的上下文由 `MainWindowController.openNotesPickerForSurface()` 提供。Reader 和 Note 不借用 Main 选择集。`src/operations/` 只接收明确解析过的条目或 ID。
 
 核心 `workspace` 按 MainWindow 使用 Zotero 原生标签页清单进行查找、激活和关闭，并复用共享导航历史。私有原生标签 API 由 Main Toolkit 封装，Workspace 不接管原生标签栏布局。
 
@@ -177,8 +178,9 @@ Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、�
 | `src/bootstrap.ts` | Gecko Bootstrap 生命周期入口 |
 | `src/addon.ts` | 运行时组合与偏好注册 |
 | `src/i18n/` | 共享应用本地化、动作标签和语言目录 |
-| `src/input/` | 规范绑定与动作元数据 |
-| `src/reader/controller.ts` | Reader session 编排、输入、动作、选择、批注和滚动行为 |
+| `src/core/actions.ts` | `ACTIONS_BY_CONTEXT` 定义可绑定命令和执行类型。Tutor 另有独立许可清单 |
+| `src/input/` | 规范绑定、快捷键目录和匹配器 |
+| `src/reader/controller.ts`、`src/reader/session.ts` | Reader 注入、单个会话的输入与动作调度 |
 | `src/toolkit/index.ts` | 统一宿主能力入口，重导出 Main 和 Reader 能力 |
 | `src/toolkit/main/index.ts` | Main 宿主能力公开入口，包含 Note pane 能力 |
 | `src/toolkit/reader/index.ts` | Reader 宿主能力公开入口 |
@@ -187,11 +189,7 @@ Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、�
 | `src/modules/reader-navigation/` | Reader 导航、marks、语义目标、作用域化原生侧栏和平滑滚动行为 |
 | `src/modules/reader-selection/` | Select 范围／移动、Flash、选择动作和稳定选择 API 领域 |
 | `src/modules/reader-annotations/` | 批注创建／删除／改色／过滤／复制、Select 贡献和精确视图评论编辑 |
-| `src/modules/references/` | Reader 模块入口、动作和视图生命周期 |
-| `src/references/` | 引用 controller、元数据 provider 和 Reader port |
-| `src/operations/references.ts` | 本地引用匹配及明确的 Zotero 添加操作 |
 | `src/toolkit/reader/references.ts` | 原生全文快照和 PDF 来源校验 |
-| `src/platform/reference-credentials.ts` | 通过 Zotero Login Manager 保存可选 Semantic Scholar key |
 | `src/main/controller.ts` | MainWindow 按键分发与生命周期 |
 | `src/preferences/index.ts` | 旧式 Preferences 注册与行为 |
 | `tools/build.mjs` | esbuild/XPI 打包流水线 |

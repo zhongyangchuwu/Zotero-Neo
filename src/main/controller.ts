@@ -11,23 +11,18 @@ import type { NavigationIntent, NavigationPort, NavigationSurface } from '../cor
 import type { ItemTargetSet } from '../core/item-target';
 import { t, type TranslationKey } from '../i18n';
 import {
+  ACTIONS_BY_CONTEXT,
+  isContextAction,
+  type ActionFor,
   focusDirectionForAction,
   isActionId,
   unhandledAction,
   type ActionId,
 } from '../core/actions';
-import {
-  MAIN_EXECUTABLE_ACTIONS,
-  MAIN_NORMAL_ACTIONS,
-  MAIN_SELECT_ACTIONS,
-  isMainExecutableAction,
-  type MainExecutableAction,
-} from './action-capabilities';
 import { keyGuideConfig, neoCommandLanguage, pickerMouseEnabled } from '../core/preferences';
 import { bindingsForMode, resolveBindings } from '../input/bindings';
 import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { compositionOwnsKey } from '../input/composition';
-import { actionsForBindingMode } from '../input/binding-capabilities';
 import { keyGuideTimeout } from '../input/key-guide-config';
 import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
@@ -1100,7 +1095,7 @@ class MainWindowController implements MainWindowControllerApi {
         this.clearKeyGuide(window, session);
         return;
       }
-      if (!isMainExecutableAction(decision.action)) {
+      if (!isContextAction(mode, decision.action)) {
         event.preventDefault();
         event.stopPropagation();
         this.clearKeyGuide(window, session);
@@ -1127,7 +1122,7 @@ class MainWindowController implements MainWindowControllerApi {
     session.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
       this.clearKeyGuide(window, session);
       if (resolved.kind !== 'execute') return;
-      if (!isMainExecutableAction(resolved.action)) return;
+      if (this.bindingMode(window) !== mode || !isContextAction(mode, resolved.action)) return;
       const direction = focusDirectionForAction(resolved.action);
       if (direction) {
         this.#navigation.focusDirection(window, session, direction);
@@ -1228,9 +1223,10 @@ class MainWindowController implements MainWindowControllerApi {
     count: number,
     shouldDebounce = false,
   ): void {
+    const mode = this.bindingMode(window);
     if (
-      !isMainExecutableAction(action) ||
-      !this.#modules.get(session)?.scope.available(this.bindingMode(window), action)
+      !isContextAction(mode, action) ||
+      !this.#modules.get(session)?.scope.available(mode, action)
     ) {
       this.#dependencies.logger.debug(`ignored Main action: ${String(action)}`);
       return;
@@ -1239,7 +1235,7 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private executeMain(
-    action: MainExecutableAction,
+    action: ActionFor<'main-normal' | 'main-select'>,
     window: MainWindow,
     session: MainWindowSession,
     count: number,
@@ -1264,7 +1260,7 @@ class MainWindowController implements MainWindowControllerApi {
         this.openCommandPalette(window, {
           mode: 'main',
           bindingMode: mode,
-          actions: mode === 'main-select' ? MAIN_SELECT_ACTIONS : MAIN_NORMAL_ACTIONS,
+          actions: ACTIONS_BY_CONTEXT[mode],
           bindings: this.sessionBindings(session),
           language: this.keyGuideLanguage(),
           actionsTagsTarget: targets.missing

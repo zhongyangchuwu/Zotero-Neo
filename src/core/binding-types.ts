@@ -1,21 +1,7 @@
-import type { ActionId } from './actions';
+import { ACTIONS_BY_CONTEXT, type ActionId } from './actions';
 
-export const BINDING_CONTEXTS = [
-  'reader-normal',
-  'reader-select',
-  'main-normal',
-  'main-select',
-  'reader-outline',
-  'reader-marks',
-  'reader-annotations',
-  'reader-thumbnails',
-  'picker-input',
-  'picker-list',
-  'plugins-input',
-  'plugins-list',
-] as const;
-
-export type BindingContext = (typeof BINDING_CONTEXTS)[number];
+export type BindingContext = keyof typeof ACTIONS_BY_CONTEXT;
+export const BINDING_CONTEXTS = Object.freeze(Object.keys(ACTIONS_BY_CONTEXT) as BindingContext[]);
 export type BindingKey = `${BindingContext}:${string}`;
 /** Rows supplied to the codec or the legacy expression editor. */
 export type BindingMap = Readonly<Record<BindingKey, ActionId>>;
