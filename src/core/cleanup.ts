@@ -57,10 +57,6 @@ export class CleanupScope {
     this.add(remove);
   }
 
-  addTimeout(cancel: () => void): void {
-    this.add(cancel);
-  }
-
   dispose(failure?: CleanupFailure): void {
     if (this.#disposed) return;
     this.#disposed = true;

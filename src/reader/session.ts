@@ -41,15 +41,13 @@ import { keyString } from '../input/keys';
 import { shortcutsForAction } from '../input/shortcut-catalog';
 import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
-import { ACTION_LABELS } from '../input/action-labels';
 import {
   ACTIONS_BY_CONTEXT,
   isContextAction,
   isWindowCommand,
   focusDirectionForAction,
-  unhandledAction,
-  type ActionFor,
   type ActionId,
+  unhandledAction,
 } from '../core/actions';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
@@ -104,8 +102,6 @@ import {
   readerMainWindow,
   readerWindow,
   readerIsClosed,
-  readerViewForWindow,
-  readerViewIsLive,
   readerByTabID,
   readerSelectedTabID,
   readerScrollContainer,
@@ -121,14 +117,12 @@ import { ReaderLocalLayout } from './local-layout';
 import { smoothScrollSpec } from '../modules/reader-navigation/smooth-scroll';
 import {
   COLORS,
-  type AnnotationColor,
   type ItemRuntime,
   type Mark,
   type PdfWindow,
   type ReaderMode,
   type ReaderRuntime,
   type ReaderSessionState,
-  type ReaderViewRuntime,
 } from './types';
 import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../toolkit/reader';
 import { isTutorAction } from './tutor-actions';
@@ -187,7 +181,7 @@ const READER_INPUT_TIMERS: InputTimerHost = {
 export class ReaderSession {
   readonly #dependencies: ReaderSessionDependencies;
   readonly #scope = new CleanupScope();
-  readonly #pendingTimers = new Set<ReaderTimer>();
+  readonly #pendingTimers = new Map<ReaderTimer, () => void>();
   readonly #hostKeyBridge: ReaderHostKeyBridge;
   readonly #jumpHistoryBridge: ReaderJumpHistoryBridge;
   readonly #viewLifecycle: ReaderViewLifecycle;
@@ -206,7 +200,7 @@ export class ReaderSession {
   readonly #annotations: ReaderAnnotationsModule | null;
   readonly #nativeInput: ReaderNativeInput;
   readonly #selection: ReaderSelectionModule | null;
-  readonly #themeManagers = new Map<Window, ThemeManager>();
+  readonly #themes = new Map<Window, ThemeManager>();
   #indicatorView: NativeReactView<ReaderStatusReactModel> | null = null;
   #indicatorModel: ReaderStatusReactModel | null = null;
   readonly #prefixGuide = new PrefixGuideRuntime(READER_INPUT_TIMERS);
@@ -214,22 +208,34 @@ export class ReaderSession {
   #markJumpRevision = 0;
   #surfaceMode: ReaderMode = 'normal';
   #interactionRevision = 0;
-  readonly state: ReaderSessionState;
+  readonly state: ReaderSessionState = { nativeSelection: null, indicator: null };
 
   constructor(dependencies: ReaderSessionDependencies) {
     this.#dependencies = dependencies;
-    const tutor = dependencies.tutor;
-    this.state = {
-      nativeSelection: null,
-      indicator: null,
-      indicatorThemeCleanup: null,
-    };
-    this.#modules = dependencies.host.modules.createScope({
+    const { reader, tutor, host } = dependencies;
+    const { logger, preferences } = host;
+    const debug = (message: string) => logger.debug(message);
+    const language = () => this.keyGuideLanguage();
+    const showStatus = (message: string, duration?: number) => this.showStatus(message, duration);
+    const themeRoot = (root: HTMLElement) => this.themeRoot(root);
+    const copyText = (text: string) => this.copyText(text);
+    const isViewCurrent = (window: PdfWindow) => this.readerViewCurrent(window);
+    const capturePresentation = (window: PdfWindow) => this.invocationCurrent(window);
+    const captureView = (window: PdfWindow) => this.invocationCurrent(window, null);
+    const itemForReader = () =>
+      tutor || reader.itemID === undefined
+        ? null
+        : ((zoteroItem(reader.itemID) as ItemRuntime | undefined) ?? null);
+    const selectedAnnotationKey = () => this.#annotationNavigation.selectedAnnotationKey(reader);
+    const rememberAnnotation = (key: string | null) =>
+      this.#annotationNavigation.rememberAnnotation(key);
+    const schedule = (delay: number, task: () => void) => this.schedule(delay, task);
+    this.#modules = host.modules.createScope({
       kind: 'reader',
       identity: this,
       isCurrent: () => !this.#scope.disposed,
-      mainOwner: () => (tutor ? null : (readerOwnerWindow(dependencies.reader) ?? null)),
-      mainOpener: () => (tutor ? null : (readerMainWindow(dependencies.reader) ?? null)),
+      mainOwner: () => (tutor ? null : this.ownerWindow),
+      mainOpener: () => (tutor ? null : (readerMainWindow(reader) ?? null)),
     });
     try {
       this.#library = tutor
@@ -237,24 +243,24 @@ export class ReaderSession {
         : this.#modules.activate('library', () =>
             createReaderLibraryModule(this.#modules.host, {
               status: (message) => this.showStatus(message),
-              language: () => this.keyGuideLanguage(),
-              logger: dependencies.host.logger,
+              language,
+              logger,
             }),
           );
       this.#hints = tutor
         ? null
         : this.#modules.activate('reader-hints', () =>
             createReaderHintsModule(this.#modules.host, {
-              reader: dependencies.reader,
-              viewForWindow: (pdfWindow) => this.readerViewForWindow(pdfWindow),
+              reader,
+              viewForWindow: (window) => this.#viewLifecycle.capture(window)?.view ?? null,
               executeNavigation: (pdfWindow, intent, perform) =>
                 this.executeReaderNavigation(pdfWindow, intent, perform),
-              copyText: (text) => this.copyText(text),
-              themeRoot: (root) => this.themeRoot(root),
-              showStatus: (message, duration) => this.showStatus(message, duration),
-              text: (key) => t(key, this.keyGuideLanguage()),
-              debug: (message) => dependencies.host.logger.debug(message),
-              diagnostic: (message) => dependencies.host.logger.diagnostic(message),
+              copyText,
+              themeRoot,
+              showStatus,
+              debug,
+              text: (key) => t(key, language()),
+              diagnostic: (message) => logger.diagnostic(message),
             }),
           );
       this.#nativeInput = new ReaderNativeInput((pdfWindow) => {
@@ -263,74 +269,55 @@ export class ReaderSession {
       });
       this.#annotations = this.#modules.activate('reader-annotations', () =>
         createReaderAnnotationsModule(this.#modules.host, {
-          reader: dependencies.reader,
+          reader,
           target: tutor ?? {
-            itemForReader: () => this.itemForReader(dependencies.reader),
+            itemForReader,
             selectionParams: (window) => {
               const selection = this.state.nativeSelection;
-              return selection?.window === window &&
-                selection.view === this.readerViewForWindow(window)
-                ? selection.params
-                : null;
+              return selection?.window === window && selection.current() ? selection.params : null;
             },
           },
-          capturePresentation: (window) => this.invocationCurrent(window),
-          captureView: (pdfWindow) => {
-            const current = this.invocationCurrent(pdfWindow, null);
-            const window = readerWindow(dependencies.reader);
-            if (window && isDeadObject(window)) return () => false;
-            const document = window?.document;
-            return () =>
-              current() &&
-              readerWindow(dependencies.reader) === window &&
-              (!window || (!isDeadObject(window) && window.document === document));
-          },
-          selectedAnnotationKey: () =>
-            this.#annotationNavigation.selectedAnnotationKey(dependencies.reader),
-          rememberAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
+          capturePresentation,
+          captureView,
+          selectedAnnotationKey,
+          rememberAnnotation,
           clearAnnotation: (key) => this.#annotationNavigation.clearAnnotation(key),
           clearNativeSelection: () => this.clearNativeSelection(),
           setModeNormal: () => this.setMode('normal'),
-          defaultHighlightColor: () => this.defaultHighlightColor(),
+          defaultHighlightColor: () => COLORS[readerDefaultHighlightColor(preferences)],
           beginSelectionAction: (closePanel) => {
             this.#interactionRevision += 1;
             this.#markJumpRevision += 1;
             if (closePanel) this.#selection?.actions.close();
           },
           copyText: copyToClipboard,
-          showStatus: (message, duration) => this.showStatus(message, duration),
-          language: () => this.keyGuideLanguage(),
-          debug: (message) => dependencies.host.logger.debug(message),
+          showStatus,
+          language,
+          debug,
         }),
       );
       this.#hostKeyBridge = new ReaderHostKeyBridge({
-        reader: dependencies.reader,
+        reader,
         nativeEditableFocused: () => this.nativeEditableFocused(),
         consumesKey: (key, pdfWindow) => this.readerConsumesKey(key, pdfWindow),
-        debug: (message) => dependencies.host.logger.debug(message),
+        debug,
       });
       this.#jumpHistoryBridge = new ReaderJumpHistoryBridge({
-        reader: dependencies.reader,
+        reader,
         host: dependencies.jumpHost,
-        navigation: () =>
-          tutor
-            ? null
-            : dependencies.host.main.navigationForReader(
-                readerOwnerWindow(dependencies.reader) ?? null,
-              ),
-        debug: (message) => dependencies.host.logger.debug(message),
+        navigation: () => (tutor ? null : host.main.navigationForReader(this.ownerWindow)),
+        debug,
       });
       this.#navigationHost = new ReaderNavigationHost({
-        reader: dependencies.reader,
+        reader,
         activePdfWindow: () => this.#viewLifecycle.activePdfWindow(),
         setActivePdfWindow: (pdfWindow) => this.#viewLifecycle.setActivePdfWindow(pdfWindow),
         syncViews: () => this.#viewLifecycle.sync(),
         scrollBoundary: (last, pdfWindow) => {
-          this.scrollTo(
-            pdfWindow,
-            last
-              ? Math.max(0, this.scrollContainer(pdfWindow).scrollHeight - this.viewport(pdfWindow))
-              : 0,
+          const container = readerScrollContainer(pdfWindow);
+          container.scrollTo(
+            0,
+            last ? Math.max(0, container.scrollHeight - (container.clientHeight || 600)) : 0,
           );
         },
         unavailable: (reason) =>
@@ -342,41 +329,34 @@ export class ReaderSession {
                 : 'No active search — press / to search',
             1500,
           ),
-        debug: (message) => dependencies.host.logger.debug(message),
+        debug,
       });
       this.#workspace = tutor
         ? null
         : this.#modules.activate('workspace', () =>
             createReaderWorkspaceModule(this.#modules.host, {
-              isViewCurrent: (window) => this.readerViewCurrent(window),
+              isViewCurrent,
               toggleSplit: (type) => this.#navigationHost.toggleSplit(type),
               focusDirection: (direction) => this.#navigationHost.focusDirection(direction),
               canFocusDirection: (direction) => this.#navigationHost.canFocusDirection(direction),
             }),
           );
-      const layout = new ReaderLocalLayout(dependencies.reader);
+      const layout = new ReaderLocalLayout(reader);
       this.#scope.add(() => layout.dispose());
       this.#startNavigation = () => {
         if (this.#modules.enabled('reader-navigation')) return;
         this.#navigationModule = this.#modules.activate('reader-navigation', () => {
           const module = createReaderNavigationModule(this.#modules.host, {
-            reader: dependencies.reader,
+            reader,
             navigationHost: this.#navigationHost,
             layout,
             smooth: {
-              preferences: dependencies.host.preferences,
-              scrollBy: (pdfWindow, x, y) => this.scrollContainer(pdfWindow).scrollBy(x, y),
+              preferences,
+              scrollBy: (pdfWindow, x, y) => readerScrollContainer(pdfWindow).scrollBy(x, y),
             },
-            scrollTo: (window, top) => this.scrollTo(window, top),
-            markViewCurrent: (window) => {
-              const reader = dependencies.reader;
-              const ownerWindow = readerOwnerWindow(reader);
-              return (
-                !!this.readerViewForWindow(window) &&
-                (!reader.tabID ||
-                  (!!ownerWindow && readerSelectedTabID(ownerWindow) === reader.tabID))
-              );
-            },
+            scrollTo: (window, top) => this.scroll(window, 'scrollTo', 0, top),
+            markViewCurrent: (window) =>
+              !!this.#viewLifecycle.capture(window) && canFilterReaderBody(reader),
             marks: tutor
               ? null
               : {
@@ -384,11 +364,11 @@ export class ReaderSession {
                     const window = this.#navigationHost.activePdfWindow();
                     return window ? this.invocationCurrent(window) : () => false;
                   },
-                  preferences: dependencies.host.preferences,
-                  itemForReader: (reader) => this.itemForReader(reader),
-                  schedule: (delay, task) => this.schedule(delay, task),
-                  showStatus: (message, duration) => this.showStatus(message, duration),
-                  log: (message) => dependencies.host.logger.debug(message),
+                  preferences,
+                  itemForReader,
+                  schedule,
+                  showStatus,
+                  log: debug,
                   pageNavigationSupported: (_reader, pdfWindow) =>
                     this.#navigationHost.pageNavigationSupported(pdfWindow),
                   onJump: (pdfWindow, perform) => this.recordMarkJump(pdfWindow, perform),
@@ -399,17 +379,14 @@ export class ReaderSession {
                 this.#modules.enabled('reader-navigation')
                   ? this.availableBindings()
                   : dependencies.bindings(),
-              language: () => this.keyGuideLanguage(),
+              language,
               activePdfWindow: () => this.#navigationHost.activePdfWindow(),
-              onAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
+              onAnnotation: rememberAnnotation,
               onDocumentAction: (action, pdfWindow) => {
                 if (
-                  this.#scope.disposed ||
-                  this.#nativeInput.ownsInput ||
+                  !isViewCurrent(pdfWindow) ||
                   this.nativeEditableFocused() ||
-                  this.#surfaceMode !== 'normal' ||
-                  !this.readerViewForWindow(pdfWindow) ||
-                  this.#navigationHost.activePdfWindow() !== pdfWindow
+                  this.#surfaceMode !== 'normal'
                 )
                   return false;
                 this.executeAction(action, 0, pdfWindow);
@@ -418,50 +395,47 @@ export class ReaderSession {
               onInput: () => {
                 this.#markJumpRevision += 1;
                 this.#interactionRevision += 1;
-                this.input.reset();
-                this.#prefixGuide.clear();
-                this.updateIndicator();
+                this.resetInput();
               },
-              themeRoot: (root) => this.themeRoot(root),
-              schedule: (delay, task) => this.schedule(delay, task),
+              themeRoot,
+              schedule,
               clearTimer: (timer) => this.clearTimer(timer),
-              log: (message) => dependencies.host.logger.debug(message),
+              log: debug,
             },
             actions: {
               executeNavigation: (window, intent, perform, options) =>
                 this.executeReaderNavigation(window, intent, perform, options),
               clearAnnotation: () => this.#annotationNavigation.clearAnnotation(),
-              scrollStep: () => this.scrollStep(),
-              viewport: (window) => this.viewport(window),
-              scrollBy: (window, x, y, smooth) => this.scrollBy(window, x, y, smooth),
+              scrollStep: () => readerScrollStep(preferences),
+              viewport: (window) => readerScrollContainer(window).clientHeight || 600,
+              scrollBy: (window, x, y, smooth) => this.scroll(window, 'scrollBy', x, y, smooth),
               scrollToPagePosition: (window, position) =>
                 this.scrollToPagePosition(window, position),
-              reader: dependencies.reader,
-              itemForReader: () => this.itemForReader(dependencies.reader),
-              selectedAnnotationKey: () =>
-                this.#annotationNavigation.selectedAnnotationKey(dependencies.reader),
+              reader,
+              itemForReader,
+              selectedAnnotationKey,
               filterColor: () => this.#annotations?.filterColor() ?? null,
-              rememberAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
-              invocationCurrent: (window) => this.invocationCurrent(window),
-              showStatus: (message, duration) => this.showStatus(message, duration),
-              debug: (message) => dependencies.host.logger.debug(message),
+              rememberAnnotation,
+              invocationCurrent: capturePresentation,
+              showStatus,
+              debug,
             },
-            showStatus: (message, duration) => this.showStatus(message, duration),
-            debug: (message) => dependencies.host.logger.debug(message),
+            showStatus,
+            debug,
           });
-          module.marks?.load(dependencies.reader);
+          module.marks?.load(reader);
           module.sidebar.start();
           return module;
         });
       };
       this.#selection = this.#modules.activate('reader-selection', () =>
         createReaderSelectionModule(this.#modules.host, {
-          reader: dependencies.reader,
+          reader,
           layout,
           activeWindow: () => this.#navigationHost.activePdfWindow(),
-          isViewCurrent: (window) => this.readerViewCurrent(window),
-          capturePresentation: (window) => this.invocationCurrent(window),
-          captureView: (window) => this.invocationCurrent(window, null),
+          isViewCurrent,
+          capturePresentation,
+          captureView,
           mode: () => this.#surfaceMode,
           setMode: (mode) => this.setMode(mode),
           enabled: () => this.visualEnabled(),
@@ -469,17 +443,17 @@ export class ReaderSession {
           noteOwner: () => this.#dependencies.selection?.noteOwner(this),
           clearOwner: () => this.#dependencies.selection?.clearOwner(this),
           updateIndicator: () => this.updateIndicator(),
-          scrollContainer: (window) => this.scrollContainer(window),
-          scrollBy: (window, x, y) => this.scrollBy(window, x, y),
-          copyText: (text) => this.copyText(text),
-          themeRoot: (root) => this.themeRoot(root),
-          language: () => this.keyGuideLanguage(),
+          scrollContainer: readerScrollContainer,
+          scrollBy: (window, x, y) => this.scroll(window, 'scrollBy', x, y),
+          copyText,
+          themeRoot,
+          language,
           registeredActions: (context, isCurrent) =>
             this.#dependencies.selection?.registered(context, isCurrent) ?? [],
           contributedActions: (window, language) =>
             this.#annotations?.selectionActions(window, language) ?? [],
-          showStatus: (message, duration) => this.showStatus(message, duration),
-          debug: (message) => dependencies.host.logger.debug(message),
+          showStatus,
+          debug,
         }),
       );
       const onViewportChange = (pdfWindow: PdfWindow): void => {
@@ -489,7 +463,7 @@ export class ReaderSession {
         this.#hints?.targets.onViewportChange(pdfWindow);
       };
       this.#viewLifecycle = new ReaderViewLifecycle({
-        reader: dependencies.reader,
+        reader,
         timerWindow: dependencies.firstPdfWindow,
         onKeyDown: (event, pdfWindow) => this.handleKeyDown(event, pdfWindow),
         onKeyUp: (event) => this.handleKeyUp(event),
@@ -507,9 +481,7 @@ export class ReaderSession {
           this.#markJumpRevision += 1;
           this.#interactionRevision += 1;
           this.#hints?.targets.close(undefined, 'interaction');
-          this.input.reset();
-          this.#prefixGuide.clear();
-          this.updateIndicator();
+          this.resetInput();
           this.#navigationModule?.sidebar.deactivate();
         },
         onBlur: (pdfWindow, event) => {
@@ -536,10 +508,10 @@ export class ReaderSession {
         onResize: onViewportChange,
         attachBodySelection: (pdfWindow, current) => {
           const release = leaseNativeBodySelection(
-            dependencies.reader,
+            reader,
             pdfWindow,
-            () => current() && canFilterReaderBody(dependencies.reader),
-            (message) => dependencies.host.logger.debug(message),
+            () => current() && canFilterReaderBody(reader),
+            debug,
           );
           this.#selection?.refreshLayout(pdfWindow);
           return () => {
@@ -560,7 +532,11 @@ export class ReaderSession {
           failure.run(() => selection?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.targets.close(pdfWindow));
           failure.run(() => selection?.actions.releaseView(pdfWindow));
-          failure.run(() => this.releaseViewTheme(pdfWindow));
+          failure.run(() => selection?.flash.releaseView(pdfWindow));
+          failure.run(() => this.#navigationModule?.smooth.releaseView(pdfWindow));
+          const theme = this.#themes.get(pdfWindow);
+          this.#themes.delete(pdfWindow);
+          failure.run(() => theme?.dispose());
           failure.run(() => this.#jumpHistoryBridge.releaseWindow(pdfWindow));
           failure.rethrow();
         },
@@ -570,15 +546,15 @@ export class ReaderSession {
         },
       });
       this.#scope.add(() => this.input.dispose());
-      this.#scope.addTimeout(() => {
+      this.#scope.add(() => {
         const failure = new CleanupFailure();
-        for (const timer of this.#pendingTimers) failure.run(() => this.clearTimer(timer));
+        for (const timer of this.#pendingTimers.keys()) failure.run(() => this.clearTimer(timer));
         failure.rethrow();
       });
     } catch (error) {
       try {
         const failure = new CleanupFailure();
-        failure.run(() => this.#scope.dispose());
+        this.#scope.dispose(failure);
         failure.run(() => this.#modules.dispose());
         failure.rethrow();
       } catch (cleanupError) {
@@ -614,13 +590,14 @@ export class ReaderSession {
       readonly onUnavailable?: () => void;
     } = {},
   ): NavigationExecution | null {
-    const reader = this.#dependencies.reader;
-    const view = this.readerViewForWindow(pdfWindow);
-    if (!view) {
+    const { reader } = this;
+    const presentation = this.#viewLifecycle.capture(pdfWindow);
+    if (!presentation) {
       options.onUnavailable?.();
       return null;
     }
 
+    const { view } = presentation;
     const parentCurrent = intent.isCurrent;
     const tabID = reader.tabID;
     const ownerWindow = readerOwnerWindow(reader);
@@ -628,8 +605,10 @@ export class ReaderSession {
       try {
         return (
           !this.#scope.disposed &&
-          this.readerViewForWindow(pdfWindow) === view &&
-          (!tabID || !ownerWindow || readerSelectedTabID(ownerWindow) === tabID) &&
+          presentation.current() &&
+          readerOwnerWindow(reader) === ownerWindow &&
+          reader.tabID === tabID &&
+          canFilterReaderBody(reader) &&
           (parentCurrent?.() ?? true)
         );
       } catch {
@@ -753,17 +732,8 @@ export class ReaderSession {
     perform: (isCurrent: () => boolean) => Promise<boolean>,
   ): Promise<boolean> {
     const revision = ++this.#markJumpRevision;
-    const reader = this.#dependencies.reader;
-    const view = this.readerViewForWindow(pdfWindow);
-    const tabID = reader.tabID;
-    const ownerWindow = readerOwnerWindow(reader);
-    const isCurrent = (): boolean =>
-      revision === this.#markJumpRevision &&
-      !this.#scope.disposed &&
-      !!view &&
-      this.#navigationHost.activePdfWindow() === pdfWindow &&
-      this.readerViewForWindow(pdfWindow) === view &&
-      (!tabID || !ownerWindow || readerSelectedTabID(ownerWindow) === tabID);
+    const current = this.invocationCurrent(pdfWindow, null);
+    const isCurrent = () => revision === this.#markJumpRevision && current();
     if (!isCurrent()) return false;
     const execution = this.executeReaderNavigation(
       pdfWindow,
@@ -785,14 +755,17 @@ export class ReaderSession {
   }
 
   start(): void {
+    if (this.#scope.disposed) return;
     this.#dependencies.host.logger.debug(
       `injecting reader ${readerInstanceID(this.#dependencies.reader) ?? '?'}`,
     );
-    this.state.indicator = this.createIndicator(
-      readerWindow(this.#dependencies.reader)?.document ?? null,
-    );
-    if (this.state.indicator)
-      this.state.indicatorThemeCleanup = this.themeRoot(this.state.indicator);
+    const reader = this.reader;
+    const indicator = this.createIndicator(readerWindow(reader)?.document ?? null);
+    if (indicator) {
+      if (this.#scope.disposed) return indicator.remove();
+      this.state.indicator = indicator;
+      this.#scope.add(this.themeRoot(indicator));
+    }
     this.#viewLifecycle.start();
     this.activateInteraction();
     this.installOuterReaderListeners();
@@ -802,7 +775,7 @@ export class ReaderSession {
       (!this.#selection || !this.#annotations || !this.#navigationModule)
     )
       throw new Error('Tutor Reader actions are not available');
-    const reader = this.#dependencies.reader;
+    if (this.#scope.disposed) return;
     const logger = this.#dependencies.host.logger;
     const outlineError = (error: unknown): void =>
       reportDiagnosticError(logger, 'Reader outline follow failed', error);
@@ -814,7 +787,9 @@ export class ReaderSession {
     if (this.#dependencies.tutor) return;
     try {
       this.#scope.add(
-        mountReaderCommentLinks(reader, (uri) => openSafeURI(uri, readerMainWindow(reader))),
+        mountReaderCommentLinks(reader, (uri) =>
+          openSafeURI(uri, readerMainWindow(reader) ?? null),
+        ),
       );
     } catch (error) {
       reportDiagnosticError(logger, 'Reader comment links failed', error);
@@ -826,22 +801,19 @@ export class ReaderSession {
     if (this.#scope.disposed) return;
     this.#interactionRevision += 1;
     // Reject reentrant input and queued work before any host cleanup can fail.
-    this.#scope.dispose();
     const failure = new CleanupFailure();
-    failure.run(() => this.clearNativeSelection());
+    this.#scope.dispose(failure);
+    this.clearNativeSelection();
     failure.run(() => this.#nativeInput.release());
     failure.run(() => this.#viewLifecycle.dispose());
     failure.run(() => this.#hostKeyBridge.dispose());
     failure.run(() => this.#jumpHistoryBridge.dispose());
+    for (const theme of this.#themes.values()) failure.run(() => theme.dispose());
+    this.#themes.clear();
     const indicatorView = this.#indicatorView;
     this.#indicatorView = null;
     this.#indicatorModel = null;
     failure.run(() => indicatorView?.dispose());
-    const indicatorCleanup = this.state.indicatorThemeCleanup;
-    this.state.indicatorThemeCleanup = null;
-    failure.run(() => indicatorCleanup?.());
-    for (const manager of this.#themeManagers.values()) failure.run(() => manager.dispose());
-    this.#themeManagers.clear();
     const indicator = this.state.indicator;
     this.state.indicator = null;
     failure.run(() => {
@@ -858,11 +830,13 @@ export class ReaderSession {
     this.#viewLifecycle.sync();
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
-    const view = this.readerViewForWindow(pdfWindow);
-    if ((!this.#selection && !this.#annotations) || !view || !this.readerViewCurrent(pdfWindow))
-      return;
+    if ((!this.#selection && !this.#annotations) || !this.readerViewCurrent(pdfWindow)) return;
     this.#interactionRevision += 1;
-    this.state.nativeSelection = { window: pdfWindow, view, params };
+    this.state.nativeSelection = {
+      window: pdfWindow,
+      current: this.invocationCurrent(pdfWindow, null),
+      params,
+    };
     if (
       this.#selection &&
       this.mode === 'normal' &&
@@ -934,88 +908,45 @@ export class ReaderSession {
         });
       this.#scope.add(() => flush('dispose'));
     }
-    this.#scope.addEventListener(
-      document,
-      'focusin',
-      () => {
-        this.#interactionRevision += 1;
-        this.#annotations?.cancelCommentFocus();
-      },
-      true,
-    );
+    const interrupt = (): void => {
+      this.#interactionRevision++;
+      this.#annotations?.cancelCommentFocus();
+    };
+    this.#scope.addEventListener(document, 'focusin', interrupt, true);
     if (this.#annotations && typeof window.addEventListener === 'function') {
-      this.#scope.addEventListener(
-        window,
-        'pointerdown',
-        () => {
-          this.#interactionRevision += 1;
-          this.#annotations?.cancelCommentFocus();
-        },
-        true,
-      );
-      this.#scope.addEventListener(window, 'blur', () => {
-        this.#interactionRevision += 1;
-        this.#annotations?.cancelCommentFocus();
-      });
+      this.#scope.addEventListener(window, 'pointerdown', interrupt, true);
+      this.#scope.addEventListener(window, 'blur', interrupt);
     }
     this.#scope.addEventListener(
       document,
       'keydown',
-      ((event: Event) => {
-        const keyEvent = asKeyboardEvent(event);
-        if (!keyEvent) return;
+      (event) => {
+        const key = asKeyboardEvent(event);
+        if (!key || this.#scope.disposed || readerWindow(this.reader)?.document !== document)
+          return;
+        const pdfWindow = this.#navigationHost.activePdfWindow();
         if (this.nativeEditableFocused() && !this.#nativeInput.ownsInput) {
           this.#annotations?.cancelCommentFocus();
-          this.input.reset();
-          this.#prefixGuide.clear();
-          this.updateIndicator();
-          return;
-        }
-        const pdfWindow = this.#navigationHost.activePdfWindow();
-        if (pdfWindow) this.handleKeyDown(keyEvent, pdfWindow);
-      }) as EventListener,
-      true,
-    );
-    this.#scope.addEventListener(
-      document,
-      'keydown',
-      ((event: Event) => {
-        const keyEvent = asKeyboardEvent(event);
-        if (!keyEvent || keyEvent.key !== 'Enter' || compositionOwnsKey(keyEvent, false)) return;
+          this.resetInput();
+        } else if (pdfWindow) this.handleKeyDown(key, pdfWindow);
+        if (!pdfWindow || key.key !== 'Enter' || compositionOwnsKey(key, false)) return;
         const active = document.activeElement;
         if (!active || !readerFindInputFocused(document)) return;
-        const pdfWindow = this.#navigationHost.activePdfWindow();
-        if (!pdfWindow) return;
-        const isCurrent = this.invocationCurrent(pdfWindow);
+        const current = this.invocationCurrent(pdfWindow);
         this.schedule(150, () => {
           if (
-            !isCurrent() ||
+            !current() ||
             isDeadObject(active) ||
             document.activeElement !== active ||
             !active.isConnected
           )
             return;
           if ('blur' in active && typeof active.blur === 'function') active.blur();
-          if (isCurrent()) pdfWindow.focus();
+          if (current()) pdfWindow.focus();
         });
-      }) as EventListener,
+      },
       true,
     );
-  }
-
-  /**
-   * Releases Neo overlays and theme subscriptions owned by a PDF view that Zotero removed or
-   * recreated, without affecting the reader chrome or surviving split view.
-   */
-  private releaseViewTheme(pdfWindow: PdfWindow): void {
-    this.#interactionRevision += 1;
-    const failure = new CleanupFailure();
-    failure.run(() => this.#selection?.flash.releaseView(pdfWindow));
-    failure.run(() => this.#navigationModule?.smooth.releaseView(pdfWindow));
-    const manager = this.#themeManagers.get(pdfWindow);
-    this.#themeManagers.delete(pdfWindow);
-    failure.run(() => manager?.dispose());
-    failure.rethrow();
   }
 
   private handleKeyUp(event: KeyboardEvent): void {
@@ -1031,9 +962,7 @@ export class ReaderSession {
     this.#annotations?.cancelCommentFocus();
     const sidebar = this.#navigationModule?.sidebar;
     if (!this.#nativeInput.ownsInput && sidebarTarget) {
-      this.input.reset();
-      this.#prefixGuide.clear();
-      this.updateIndicator();
+      this.resetInput();
       sidebar?.handleKey(event);
       return;
     }
@@ -1055,10 +984,7 @@ export class ReaderSession {
     if (flash?.isOpen && flash.handleKey(event, pdfWindow)) return;
     if (this.#hints?.targets.handleKey(event, pdfWindow)) return;
     if (isEditableElement(asElement(event.target))) {
-      this.input.reset();
-      this.#prefixGuide.clear();
-      this.updateIndicator();
-      return;
+      return this.resetInput();
     }
     if (compositionOwnsKey(event, false)) return;
     const mode = readerBindingMode(this.#surfaceMode);
@@ -1186,6 +1112,10 @@ export class ReaderSession {
 
   private cancelPendingChord(): void {
     if (!this.input.keyBuffer.length && !this.input.countBuffer) return;
+    this.resetInput();
+  }
+
+  private resetInput(): void {
     this.input.reset();
     this.#prefixGuide.clear();
     this.updateIndicator();
@@ -1263,20 +1193,12 @@ export class ReaderSession {
     }
     this.#interactionRevision += 1;
     this.#markJumpRevision += 1;
-    this.executeReaderAction(action, count, pdfWindow);
-  }
-
-  private executeReaderAction(
-    action: ActionFor<'reader-normal' | 'reader-select'>,
-    count: number,
-    pdfWindow: PdfWindow | null,
-  ): void {
     if (action === 'openCommandPalette') {
       if (!pdfWindow || this.#scope.disposed) return;
-      const ownerWindow = readerMainWindow(this.#dependencies.reader);
+      const ownerWindow = readerMainWindow(this.reader);
       if (!ownerWindow) return;
-      const actionsTagsItemIDs = readerActionsTagsItemIDs(this.#dependencies.reader);
-      const isActionsTagsCurrent = this.invocationCurrent(pdfWindow, null);
+      const current = this.invocationCurrent(pdfWindow, null);
+      const isCurrent = () => current() && readerMainWindow(this.reader) === ownerWindow;
       this.#dependencies.host.main.openCommandPalette(ownerWindow, {
         mode: 'normal',
         bindingMode: 'reader-normal',
@@ -1286,14 +1208,11 @@ export class ReaderSession {
         bindings: this.availableBindings(),
         language: this.keyGuideLanguage(),
         actionsTagsTarget: {
-          itemIDs: actionsTagsItemIDs,
-          isCurrent: isActionsTagsCurrent,
+          itemIDs: readerActionsTagsItemIDs(this.reader),
+          isCurrent,
         },
-        execute: (nextAction, _count) => {
-          if (this.#scope.disposed) return;
-          const active = this.#navigationHost.activePdfWindow();
-          if (!active || !this.readerViewForWindow(active)) return;
-          this.executeAction(nextAction, 0, active);
+        execute: (nextAction) => {
+          if (isCurrent()) this.executeAction(nextAction, 0, pdfWindow);
         },
       });
       return;
@@ -1326,49 +1245,39 @@ export class ReaderSession {
           : readerOwnerWindow(reader);
       return main.windowCommand(owner ?? null, action, Math.max(1, count || 1));
     }
-    const ownerWindow = readerOwnerWindow(reader) ?? null;
+    const ownerWindow = this.ownerWindow;
     switch (action) {
       case 'findNotes':
         return main.openNotesPicker(ownerWindow, reader.itemID);
       case 'openZoteroBases': {
         const isCurrent = this.invocationCurrent(pdfWindow, null);
-        main.openZoteroBasesFromReader(
-          readerMainWindow(this.#dependencies.reader) ?? null,
-          (message) => {
-            if (isCurrent()) this.showStatus(message);
-          },
-        );
+        main.openZoteroBasesFromReader(readerMainWindow(reader) ?? null, (message) => {
+          if (isCurrent()) this.showStatus(message);
+        });
         return;
       }
       case 'showInLibrary':
-        main.showReaderItemInLibrary(
+        return main.showReaderItemInLibrary(ownerWindow, READER_ITEM_TARGET.resolve(reader));
+      case 'addTag':
+      case 'removeTag':
+        return main.openReaderTagPicker(
           ownerWindow,
-          READER_ITEM_TARGET.resolve(this.#dependencies.reader),
+          READER_ITEM_TARGET.resolve(reader),
+          action === 'addTag',
         );
+      case 'mainYankCitekey':
+        this.#library?.yankCitekeys(READER_ITEM_TARGET.resolve(reader));
         return;
-      default:
-        break;
-    }
-    if (action === 'addTag' || action === 'removeTag') {
-      return main.openReaderTagPicker(
-        ownerWindow,
-        READER_ITEM_TARGET.resolve(reader),
-        action === 'addTag',
-      );
-    }
-    if (action === 'addToCollection' || action === 'removeFromCollection') {
-      return main.openReaderCollectionPicker(ownerWindow, action === 'addToCollection', () => {
-        const selectedID = ownerWindow ? readerSelectedTabID(ownerWindow) : undefined;
-        if (this.#scope.disposed || !selectedID || readerByTabID(selectedID) !== reader)
-          return READER_ITEM_TARGET.resolve(null);
-        return READER_ITEM_TARGET.resolve(reader);
-      });
-    }
-    if (action === 'mainYankCitekey') {
-      this.#library?.yankCitekeys(READER_ITEM_TARGET.resolve(this.#dependencies.reader));
-      return;
-    }
-    switch (action) {
+      case 'addToCollection':
+      case 'removeFromCollection': {
+        const current = this.invocationCurrent(pdfWindow, null);
+        return main.openReaderCollectionPicker(ownerWindow, action === 'addToCollection', () => {
+          const selectedID = ownerWindow && readerSelectedTabID(ownerWindow);
+          return READER_ITEM_TARGET.resolve(
+            selectedID && current() && readerByTabID(selectedID) === reader ? reader : null,
+          );
+        });
+      }
       case 'followLink':
       case 'copyTarget': {
         this.#hints?.targets.close();
@@ -1408,17 +1317,19 @@ export class ReaderSession {
   }
 
   private themeRoot(root: HTMLElement): () => void {
-    const window = root.ownerDocument.defaultView;
-    if (!window) return () => undefined;
-    let manager = this.#themeManagers.get(window);
-    if (!manager) {
-      manager = new ThemeManager(
-        readerWindow(this.#dependencies.reader) ?? window,
+    // Split roots share the outer palette, but each view must retire its subscriptions on detach.
+    const owner = root.ownerDocument.defaultView;
+    if (!owner || this.#scope.disposed) return () => undefined;
+    let theme = this.#themes.get(owner);
+    if (!theme) {
+      theme = new ThemeManager(
+        readerWindow(this.reader) ?? owner,
         this.#dependencies.host.preferences,
       );
-      this.#themeManagers.set(window, manager);
+      if (this.#scope.disposed) theme.dispose();
+      else this.#themes.set(owner, theme);
     }
-    return manager.add(root);
+    return theme.add(root);
   }
 
   private createIndicator(document: Document | null): HTMLElement | null {
@@ -1446,11 +1357,11 @@ export class ReaderSession {
     }
     if (mode !== 'normal') this.#navigationModule?.smooth.stop(true);
     this.#surfaceMode = mode;
-    this.input.reset();
-    this.#prefixGuide.clear();
-    if (mode !== 'visual') this.clearNativeSelection();
-    if (mode !== 'visual') selection?.range.leave();
-    this.updateIndicator();
+    if (mode !== 'visual') {
+      this.clearNativeSelection();
+      selection?.range.leave();
+    }
+    this.resetInput();
   }
 
   /** Let a learner read the displayed choices without a countdown. */
@@ -1607,47 +1518,26 @@ export class ReaderSession {
     );
   }
 
-  private scrollStep(): number {
-    return readerScrollStep(this.#dependencies.host.preferences);
-  }
-
-  private defaultHighlightColor(): AnnotationColor {
-    return COLORS[readerDefaultHighlightColor(this.#dependencies.host.preferences)];
-  }
-
-  private scrollContainer(pdfWindow: PdfWindow): HTMLElement {
-    return readerScrollContainer(pdfWindow);
-  }
-
-  private scrollBy(pdfWindow: PdfWindow, x: number, y: number, smooth = false): void {
-    const container = this.scrollContainer(pdfWindow);
+  /** A single Gecko option-object boundary for absolute and relative scrolling. */
+  private scroll(
+    window: PdfWindow,
+    operation: 'scrollBy' | 'scrollTo',
+    x: number,
+    y: number,
+    smooth = false,
+  ): boolean {
+    const container = readerScrollContainer(window);
     if (smooth && scrollModeFromPreferences(this.#dependencies.host.preferences) !== 'step') {
+      const offsets = operation === 'scrollBy' ? { left: x, top: y } : { top: y };
       try {
-        container.scrollBy(cloneInto({ left: x, top: y, behavior: 'smooth' as const }, pdfWindow));
-        return;
-      } catch {
-        // Fall through to coordinate scrolling where a host view rejects options objects.
-      }
-    }
-    container.scrollBy(x, y);
-  }
-
-  private scrollTo(pdfWindow: PdfWindow, top: number, smooth = false): boolean {
-    const container = this.scrollContainer(pdfWindow);
-    if (smooth && scrollModeFromPreferences(this.#dependencies.host.preferences) !== 'step') {
-      try {
-        container.scrollTo(cloneInto({ top, behavior: 'smooth' as const }, pdfWindow));
+        container[operation](cloneInto({ ...offsets, behavior: 'smooth' as const }, window));
         return true;
       } catch {
-        // Fall through to numeric scrollTo.
+        // Some native views support only coordinates.
       }
     }
-    container.scrollTo(0, top);
+    container[operation](x, y);
     return true;
-  }
-
-  private viewport(pdfWindow: PdfWindow): number {
-    return this.scrollContainer(pdfWindow).clientHeight || 600;
   }
 
   private scrollToPagePosition(
@@ -1655,23 +1545,16 @@ export class ReaderSession {
     position: 'top' | 'center' | 'bottom',
   ): boolean {
     const top = readerPagePositionTop(pdfWindow, position);
-    return top === null ? false : this.scrollTo(pdfWindow, top, true);
-  }
-
-  private readerViewForWindow(pdfWindow: PdfWindow): ReaderViewRuntime | null {
-    return readerViewForWindow(this.#dependencies.reader, pdfWindow);
+    return top !== null && this.scroll(pdfWindow, 'scrollTo', 0, top, true);
   }
 
   private readerViewCurrent(window: PdfWindow): boolean {
-    if (this.#scope.disposed || this.#nativeInput.ownsInput) return false;
-    const reader = this.#dependencies.reader;
-    const view = this.readerViewForWindow(window);
-    if (!view || isDeadObject(window) || isDeadObject(view)) return false;
-    const ownerWindow = readerOwnerWindow(reader);
     return (
-      readerViewIsLive(reader, view, window) &&
+      !this.#scope.disposed &&
+      !this.#nativeInput.ownsInput &&
+      !!this.#viewLifecycle.capture(window) &&
       this.#navigationHost.activePdfWindow() === window &&
-      (!reader.tabID || !ownerWindow || readerSelectedTabID(ownerWindow) === reader.tabID)
+      canFilterReaderBody(this.reader)
     );
   }
 
@@ -1680,29 +1563,23 @@ export class ReaderSession {
     pdfWindow: PdfWindow,
     revision: number | null = this.#interactionRevision,
   ): () => boolean {
-    const reader = this.#dependencies.reader;
-    const view = this.readerViewForWindow(pdfWindow);
-    const document = isDeadObject(pdfWindow) ? null : pdfWindow.document;
-    const tabID = reader.tabID;
-    const ownerWindow = readerOwnerWindow(reader);
-    return () => {
-      if (
-        this.#scope.disposed ||
-        (revision !== null && this.#interactionRevision !== revision) ||
-        !view ||
-        isDeadObject(pdfWindow) ||
-        isDeadObject(view) ||
-        !document ||
-        isDeadObject(document) ||
-        pdfWindow.document !== document
-      )
-        return false;
-      return (
-        readerViewIsLive(reader, view, pdfWindow) &&
-        this.#navigationHost.activePdfWindow() === pdfWindow &&
-        (!tabID || !ownerWindow || readerSelectedTabID(ownerWindow) === tabID)
-      );
-    };
+    const { reader, ownerWindow } = this;
+    const { tabID } = reader;
+    const chrome = readerWindow(reader);
+    if (chrome && isDeadObject(chrome)) return () => false;
+    const document = chrome?.document;
+    const presentation = this.#viewLifecycle.capture(pdfWindow);
+    return () =>
+      !this.#scope.disposed &&
+      (revision === null || this.#interactionRevision === revision) &&
+      !!presentation &&
+      presentation.current() &&
+      this.#navigationHost.activePdfWindow() === pdfWindow &&
+      readerWindow(reader) === chrome &&
+      (!chrome || (!isDeadObject(chrome) && chrome.document === document)) &&
+      this.ownerWindow === ownerWindow &&
+      reader.tabID === tabID &&
+      canFilterReaderBody(reader);
   }
 
   selectionContext(): ReaderSelectionContext | null {
@@ -1773,23 +1650,19 @@ export class ReaderSession {
     return true;
   }
 
-  private itemForReader(reader: ReaderRuntime): ItemRuntime | null {
-    if (this.#dependencies.tutor || reader.itemID === undefined) return null;
-    return (zoteroItem(reader.itemID) as ItemRuntime | undefined) ?? null;
-  }
-
   private schedule(delay: number, task: () => void): ReaderTimer {
-    const timer = setTimeout(() => {
-      if (!this.#pendingTimers.delete(timer) || this.#scope.disposed) return;
+    const deliver = () => {
+      if (this.#pendingTimers.get(timer) !== deliver || this.#scope.disposed) return;
+      this.#pendingTimers.delete(timer);
       task();
-    }, delay);
-    this.#pendingTimers.add(timer);
-    if (this.#scope.disposed) this.clearTimer(timer);
+    };
+    const timer = setTimeout(deliver, delay);
+    if (this.#scope.disposed) clearTimeout(timer);
+    else this.#pendingTimers.set(timer, deliver);
     return timer;
   }
 
   private clearTimer(timer: ReaderTimer | null): void {
-    if (timer !== null) this.#pendingTimers.delete(timer);
-    clearTimeout(timer ?? undefined);
+    if (timer !== null && this.#pendingTimers.delete(timer)) clearTimeout(timer);
   }
 }

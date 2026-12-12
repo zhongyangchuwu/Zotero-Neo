@@ -7,7 +7,7 @@ import {
   readerHasPresentation,
   readerPresentationView,
 } from './presentation';
-import type { PdfWindow, ReaderRuntime } from './contracts';
+import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from './contracts';
 import type { NativeReaderViewRuntime } from './private-types';
 
 interface TextLayerBus {
@@ -121,6 +121,14 @@ export class ReaderViewLifecycle {
 
   activePdfWindow(): PdfWindow {
     return this.#activePdfWindow;
+  }
+
+  /** Borrow the mounted scope, not just its Window. A removed scope never becomes current again. */
+  capture(
+    window: PdfWindow,
+  ): { readonly view: ReaderViewRuntime; readonly current: () => boolean } | undefined {
+    const scope = this.#views?.get(window);
+    return scope?.current() ? scope : undefined;
   }
 
   setActivePdfWindow(pdfWindow: PdfWindow): void {

@@ -337,6 +337,45 @@ describe('Reader failure diagnostics', () => {
 });
 
 describe('Reader event lifecycle', () => {
+  it.each(['stop', 'replace', 'replace and throw'] as const)(
+    'retires late Reader subscriptions if the native registry asks to %s while attaching',
+    (action) => {
+      const { service, dependencies } = createReaderRegistryHarness();
+      const controller = new ReaderController(dependencies);
+      const register = service.registerEventListener.bind(service);
+      vi.spyOn(service, 'registerEventListener').mockImplementationOnce((type, listener, id) => {
+        if (action === 'stop') controller.shutdown();
+        else controller.start('replacement');
+        register(type, listener, id);
+        if (action === 'replace and throw') throw new Error('partial subscription');
+      });
+      try {
+        controller.start('first');
+        expect(service._registeredListeners.map(({ type, pluginID }) => [type, pluginID])).toEqual(
+          action === 'stop'
+            ? []
+            : [
+                ['renderToolbar', 'replacement'],
+                ['renderTextSelectionPopup', 'replacement'],
+              ],
+        );
+        const fresh = createUnstartedHistorySession();
+        try {
+          Reflect.set(fresh.reader, '_instanceID', 'after-registration');
+          service.dispatch('renderToolbar', { reader: fresh.reader });
+          expect(fresh.bodyChildren.some((node) => node.id === 'zotero-vim-mode-indicator')).toBe(
+            action !== 'stop',
+          );
+        } finally {
+          fresh.session.dispose();
+        }
+      } finally {
+        controller.shutdown();
+      }
+      expect(service._registeredListeners).toEqual([]);
+    },
+  );
+
   it('keeps stable inventory scans silent and replaces only the exact retired Reader', async () => {
     const old = createUnstartedHistorySession();
     const next = createUnstartedHistorySession();
@@ -2737,14 +2776,6 @@ function executeReaderAction(session: ReaderSession, action: string, pdfWindow: 
   const executable = session as unknown as ActionExecutorSession;
   executable.executeAction(action, 1, pdfWindow);
 }
-type ViewReleaseSession = {
-  releaseViewTheme: (pdfWindow: PdfWindow) => void;
-};
-
-function releaseReaderView(session: ReaderSession, pdfWindow: PdfWindow): void {
-  const releaser = session as unknown as ViewReleaseSession;
-  releaser.releaseViewTheme(pdfWindow);
-}
 function linkPosition(rect: readonly number[], pageIndex = 0): ReaderLinkPosition {
   return { pageIndex, rects: [rect] };
 }
@@ -4193,6 +4224,46 @@ describe('reader Space-leader key guide', () => {
   });
 });
 describe('Reader command palette', () => {
+  it.each(['document', 'view', 'reattached view', 'window', 'split'] as const)(
+    'refuses commands from a palette owned by a replaced %s',
+    (replacement) => {
+      const palette = vi.fn<ReaderMainOperations['openCommandPalette']>();
+      const zoomIn = vi.fn();
+      const created = createHistorySession({ zoomIn }, {}, DEFAULT_BINDINGS, palette);
+      const { session, reader, pdfWindow } = created;
+      const internal = reader._internalReader!;
+      const original = internal._primaryView;
+      try {
+        session.focusAndHandle(readerKey(':').event);
+        const old = palette.mock.calls[0]![1];
+        if (replacement === 'document')
+          Reflect.set(pdfWindow, 'document', { ...pdfWindow.document });
+        else if (replacement === 'window') Reflect.set(reader, '_window', {});
+        else if (replacement === 'split') {
+          const secondary = { ...pdfWindow } as PdfWindow;
+          Reflect.set(internal, '_secondaryView', { _iframeWindow: secondary });
+          Reflect.set(internal, '_lastViewPrimary', false);
+          Reflect.set(Services.focus, 'focusedWindow', secondary);
+        } else {
+          Reflect.set(internal, '_primaryView', { _iframeWindow: pdfWindow });
+          if (replacement === 'reattached view') {
+            created.intervalTasks[0]!();
+            Reflect.set(internal, '_primaryView', original);
+            created.intervalTasks[0]!();
+          }
+        }
+        old.execute('zoomIn', 0);
+        expect(zoomIn).not.toHaveBeenCalled();
+        expect(old.actionsTagsTarget?.isCurrent()).toBe(false);
+        session.focusAndHandle(readerKey(':').event);
+        palette.mock.calls[1]![1].execute('zoomIn', 0);
+        expect(zoomIn).toHaveBeenCalledOnce();
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
   it('opens from Reader Normal and preserves owner-specific operations', () => {
     const windowCommand = vi.fn();
     const zoomIn = vi.fn(function (this: InternalReaderRuntime) {

@@ -1,8 +1,8 @@
 import type { MainWindow } from '../../core/contracts';
 import type { ReaderEventRuntime, ReaderRuntime, ReaderViewRuntime } from './contracts';
-import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
+import type { NativeReaderRuntime } from './private-types';
 import { isDeadObject } from '../../platform/cross-compartment';
-import { readerHasPresentation, readerPresentationViews } from './presentation';
+import { readerPresentationViews } from './presentation';
 
 type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup';
 export type ReaderEventListener = (event: ReaderEventRuntime) => void;
@@ -130,18 +130,6 @@ export function readerViewForWindow(
   window: Window,
 ): ReaderViewRuntime | null {
   return readerPresentationViews(reader).find((view) => view._iframeWindow === window) ?? null;
-}
-
-export function readerViewIsLive(
-  reader: ReaderRuntime,
-  view: ReaderViewRuntime,
-  window?: Window,
-): boolean {
-  const nativeView = view as NativeReaderViewRuntime;
-  return (
-    readerHasPresentation(reader, nativeView) &&
-    (window === undefined || nativeView._iframeWindow === window)
-  );
 }
 
 /** Exact owner/tab eligibility used by native producer receipts. */
