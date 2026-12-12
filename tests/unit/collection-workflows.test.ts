@@ -47,7 +47,8 @@ function workflowHarness(language: AppLanguage = 'en') {
       return [...collections.values()].filter((collection) => collection.parentID === this.id);
     }
     save = vi.fn(async (_options?: unknown) => {
-      if (!this.id) this.id = nextID++;
+      if (this.id) return true;
+      this.id = nextID++;
       collections.set(this.id, this);
       return this.id;
     });
@@ -76,7 +77,8 @@ function workflowHarness(language: AppLanguage = 'en') {
       getField: (field: string) => (field === 'title' ? `Paper ${id}` : ''),
       addToCollection: vi.fn((collectionID: number) => direct.add(collectionID)),
       removeFromCollection: vi.fn((collectionID: number) => direct.delete(collectionID)),
-      save: vi.fn(async () => undefined),
+      hasChanged: () => false,
+      save: vi.fn(async () => true),
       loadAllData: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
     } as unknown as Zotero.Item;
@@ -542,6 +544,58 @@ describe('collection workflows', () => {
     expect(pickerModel(h.session).status).toContain('Could not complete the action for “Paper 2”');
   });
 
+  it('does not add a different native item returned for the selected item ID', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.addItems());
+    const cursor = Zotero.Items.get(3);
+    if (!cursor) throw new Error('Missing test item');
+    h.items.set(2, cursor);
+
+    await h.confirm(2);
+
+    expect(cursor.getCollections()).toEqual([]);
+    expect(h.second.getCollections()).toEqual([11]);
+    expect(h.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a coerced collection ID and never accepts create in the removal workflow', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.remove(h.request));
+    const confirm = h.session.picker.confirm!;
+
+    await confirm({ id: '0xa', title: 'Source', search: 'Source' }, false);
+    await confirm({ id: 'create', title: 'New', search: '', collectionCandidate: 'create' }, false);
+    await confirm(
+      { id: 'root', title: 'Root', search: 'root', collectionCandidate: 'root' },
+      false,
+    );
+
+    expect(h.first.getCollections()).toEqual([10]);
+    expect(h.collections.size).toBe(3);
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(h.transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not add an item when its window closes while native item data is loading', async () => {
+    const h = workflowHarness();
+    const entered = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    vi.mocked(h.second.loadAllData).mockImplementationOnce(() => {
+      entered.resolve();
+      return loading.promise;
+    });
+    await h.start(() => h.actions.addItems());
+    const confirmation = h.confirm(2);
+    await entered.promise;
+    Reflect.set(h.window, 'closed', true);
+    loading.resolve();
+    await confirmation;
+
+    expect(h.second.getCollections()).toEqual([11]);
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(h.status).not.toHaveBeenCalled();
+  });
+
   it('retains query and candidate on a failed addition and rejects changed permissions before save', async () => {
     const h = workflowHarness();
     await h.start(() => h.actions.addItems());
@@ -716,6 +770,25 @@ describe('collection workflows', () => {
     expect(h.session.picker.open).toBe(false);
   });
 
+  it('does not ask to create and add after the target selection changes inside the name prompt', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.add(h.request));
+    await h.confirm('create');
+    h.prompt.mockImplementationOnce((_window, _title, _label, value) => {
+      value.value = 'Wrong selection';
+      h.targets({ ...h.resolveTargets(), items: [h.second] });
+      return true;
+    });
+
+    await h.confirm('root');
+
+    expect(h.nativeConfirm).not.toHaveBeenCalled();
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(h.first.getCollections()).toEqual([10]);
+    expect(h.second.getCollections()).toEqual([11]);
+    expect(pickerModel(h.session).status).toContain('The selection changed');
+  });
+
   it('creates and adds the live subset when an original target disappears during confirmation', async () => {
     const h = workflowHarness();
     h.targets({
@@ -787,6 +860,17 @@ describe('collection workflows', () => {
     expect(h.window.document.activeElement).toBe(items);
     expect(h.session.activePanel).toBe('items');
     expect(recordedPanels).toEqual(['items']);
+  });
+
+  it('does not navigate when the native collection lookup returns a different identity', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.find());
+    h.collections.set(20, h.collections.get(11)!);
+
+    await h.confirm(20);
+
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(pickerModel(h.session).status).toContain('This collection is no longer available');
   });
 
   it('chooses a source and then a destination without including the source or its descendants', async () => {
@@ -916,6 +1000,123 @@ describe('collection workflows', () => {
     expect(h.second.getCollections()).toEqual([11]);
     expect(h.navigate).not.toHaveBeenCalled();
   });
+
+  it('does not create at the old root after the library changes inside native confirmation', async () => {
+    const h = workflowHarness();
+    h.libraries.set(2, { ...h.library, libraryID: 2, name: 'Another library' });
+    h.nativeConfirm.mockImplementationOnce(() => {
+      h.scopeRows[1]!.ref.libraryID = 2;
+      h.scopeSelection.selected = new Set([1]);
+      h.scopeSelection.focused = 1;
+      return true;
+    });
+    await h.start(() => h.actions.create());
+
+    await h.confirm('root');
+
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(h.collections.size).toBe(3);
+  });
+
+  it('does not admit a competing collection mutation from inside a native prompt', async () => {
+    const h = workflowHarness();
+    h.nativeConfirm.mockImplementationOnce(() => {
+      h.actions.removeCollection();
+      return true;
+    });
+    await h.start(() => h.actions.create());
+
+    await h.confirm('root');
+
+    expect(h.collections.get(10)?.deleted).toBe(false);
+    expect(h.collections.size).toBe(4);
+    expect(h.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['prompt', 'confirmation'] as const)(
+    'does not create under a replacement parent installed by the native %s',
+    async (stage) => {
+      const h = workflowHarness();
+      const replaceParent = () => {
+        const parent = h.collections.get(20)!;
+        const replacement = Object.assign(Object.create(Object.getPrototypeOf(parent)), parent);
+        h.collections.set(20, replacement);
+      };
+      if (stage === 'prompt') {
+        h.prompt.mockImplementationOnce((_window, _title, _label, value) => {
+          value.value = 'Wrong parent';
+          replaceParent();
+          return true;
+        });
+      } else {
+        h.nativeConfirm.mockImplementationOnce(() => {
+          replaceParent();
+          return true;
+        });
+      }
+      await h.start(() => h.actions.create());
+
+      await h.confirm(20);
+
+      expect(h.transaction).not.toHaveBeenCalled();
+      expect(h.collections.size).toBe(3);
+      expect(h.nativeConfirm).toHaveBeenCalledTimes(stage === 'confirmation' ? 1 : 0);
+      expect(pickerModel(h.session).status).toContain('This collection is no longer available');
+    },
+  );
+
+  it.each(['acceptance', 'name', 'confirmation'] as const)(
+    'does not create from a malformed native %s',
+    async (stage) => {
+      const h = workflowHarness();
+      if (stage === 'confirmation') {
+        h.nativeConfirm.mockReturnValueOnce('yes' as unknown as boolean);
+      } else {
+        h.prompt.mockImplementationOnce((_window, _title, _label, value) => {
+          Reflect.set(value, 'value', stage === 'name' ? Object('Invalid name') : 'Invalid name');
+          return (stage === 'acceptance' ? 1 : true) as unknown as boolean;
+        });
+      }
+      await h.start(() => h.actions.create());
+
+      await h.confirm('root');
+
+      expect(h.transaction).not.toHaveBeenCalled();
+      expect(h.collections.size).toBe(3);
+      expect(h.nativeConfirm).toHaveBeenCalledTimes(stage === 'confirmation' ? 1 : 0);
+      expect(h.session.picker.open).toBe(true);
+    },
+  );
+
+  it.each(['rename', 'removeCollection'] as const)(
+    'does not %s after the collection selection changes inside its native dialog',
+    (action) => {
+      const h = workflowHarness();
+      const changeScope = () => {
+        h.scopeSelection.selected = new Set([1]);
+        h.scopeSelection.focused = 1;
+        return true;
+      };
+      h.nativeConfirm.mockImplementationOnce(changeScope);
+      h.prompt.mockImplementationOnce((_window, _title, _label, value) => {
+        value.value = 'Wrong collection';
+        return changeScope();
+      });
+
+      h.actions[action]();
+
+      expect(h.transaction).not.toHaveBeenCalled();
+      expect([...h.collections.values()].map(({ name, deleted }) => [name, deleted])).toEqual([
+        ['Source', false],
+        ['Nested', false],
+        ['Destination', false],
+      ]);
+      expect(h.status).toHaveBeenLastCalledWith(
+        h.session,
+        expect.stringContaining('source collection changed'),
+      );
+    },
+  );
 
   it('cancels native rename and deletion without saving, then renames by stable identity and deletes with items kept', async () => {
     const h = workflowHarness();

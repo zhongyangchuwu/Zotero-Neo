@@ -155,7 +155,9 @@ export function promptMainCollectionName(
     '',
     { value: false },
   );
-  return accepted ? value.value.trim() : undefined;
+  if (accepted !== true) return;
+  const name = value.value;
+  return typeof name === 'string' ? name.trim() : undefined;
 }
 
 export function confirmMainCollectionAction(
@@ -163,10 +165,12 @@ export function confirmMainCollectionAction(
   title: string,
   message: string,
 ): boolean {
-  return Services.prompt.confirm(
-    window as unknown as Parameters<typeof Services.prompt.confirm>[0],
-    title,
-    message,
+  return (
+    Services.prompt.confirm(
+      window as unknown as Parameters<typeof Services.prompt.confirm>[0],
+      title,
+      message,
+    ) === true
   );
 }
 

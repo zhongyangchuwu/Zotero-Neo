@@ -40,43 +40,25 @@ export function createCollectionsModule(
     const actions = new CollectionMembershipActions({
       ...ports,
       isCurrent: () => scope.isCurrent(),
-      status: (message) => {
-        if (scope.isCurrent()) ports.status(message);
-      },
-      captureCurrent: () => {
-        const current = ports.captureCurrent();
-        return () => scope.isCurrent() && current();
-      },
       choose: (source, confirm, options) => {
-        if (!scope.isCurrent()) return;
-        const guard =
-          <T>(callback: CollectionConfirmation<T>): CollectionConfirmation<T> =>
-          (candidate, pickerCurrent, query) => {
-            const isCurrent = () => scope.isCurrent() && pickerCurrent();
-            if (!isCurrent()) throw new Error('Collection workflow expired');
-            return callback(candidate, isCurrent, query);
-          };
-        const release = ports.choose(
-          source,
-          guard(confirm),
-          options?.confirmMany ? { ...options, confirmMany: guard(options.confirmMany) } : options,
-        );
+        const release = ports.choose(source, confirm, options);
         if (!release) return;
         if (scope.isCurrent()) releaseChooser = release;
         else release();
       },
     });
-    const bindMembership = (source: 'main' | 'reader', present: boolean) =>
-      scope.bind<CollectionTargetRequest>(
-        source === 'main' ? 'main-normal' : 'reader-normal',
-        present ? 'addToCollection' : 'removeFromCollection',
-        (request) => actions.open(request, present),
-      );
-    const add = { main: bindMembership('main', true), reader: bindMembership('reader', true) };
-    const remove = { main: bindMembership('main', false), reader: bindMembership('reader', false) };
+    const membership = ['addToCollection', 'removeFromCollection'] as const;
+    const apply = scope.bindGroup(
+      [
+        ['main-normal', membership],
+        ['reader-normal', membership],
+      ],
+      (action, request: CollectionTargetRequest) =>
+        actions.open(request, action === 'addToCollection'),
+    );
     return {
-      add: (request) => add[request.source](request),
-      remove: (request) => remove[request.source](request),
+      add: (request) => apply('addToCollection', request),
+      remove: (request) => apply('removeFromCollection', request),
       moveItems: scope.bind<CollectionTargetRequest>('main-normal', 'moveToCollection', (request) =>
         actions.moveItems(request),
       ),

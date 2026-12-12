@@ -35,7 +35,8 @@ function item(id: number, libraryID = 1, collections: number[] = []): Zotero.Ite
       current.delete(collectionID);
       return true;
     }),
-    save: vi.fn(async () => undefined),
+    hasChanged: () => false,
+    save: vi.fn(async () => true),
     reload: vi.fn(async () => undefined),
   } as unknown as Zotero.Item;
 }
