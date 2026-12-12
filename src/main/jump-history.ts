@@ -2,6 +2,7 @@ import { showItemInLibrary, type ShowInLibraryHost } from '../operations/show-in
 import type { MainWindow, ReaderControllerApi } from '../core/contracts';
 import { reportDiagnosticError, type Logger } from '../core/logging';
 import { NavigationCoordinator } from '../navigation/coordinator';
+import { sameStrings } from '../navigation/history';
 import type {
   LibraryNavigationLocation,
   NavigationExecution,
@@ -10,7 +11,6 @@ import type {
   NavigationOperation,
   NavigationOutcome,
   NavigationPort,
-  NavigationSurface,
   TraversalAction,
 } from '../core/navigation';
 import type { MainPanel, MainWindowSession } from './session';
@@ -46,11 +46,7 @@ export interface LibrarySelectionOptions {
   readonly afterSelection?: () => void | Promise<void>;
 }
 
-interface RestoreResult {
-  readonly restored: boolean;
-  readonly stale: boolean;
-  readonly missing: readonly string[];
-}
+type RestoreResult = 'stale' | 'restored' | { readonly missing: string };
 
 /** Main's host adapter for the shared per-session navigation coordinator. */
 export class MainNavigationExecutor {
@@ -125,7 +121,7 @@ export class MainNavigationExecutor {
     const execution = this.coordinatorFor(window, session).execute(intent, operation);
     const source = this.#scopeMotionSources.get(session);
     if (scopeMotion && source) {
-      if (!execution.pending && execution.result.kind === 'completed') {
+      if ('kind' in execution.result && execution.result.kind === 'completed') {
         source.revision = session.jumpHistory.revision;
         source.expectedScopeIDs = mainScopeSelectedIDs(window);
       } else {
@@ -136,7 +132,7 @@ export class MainNavigationExecutor {
   }
 
   port(window: MainWindow, session: MainWindowSession): NavigationPort {
-    return this.coordinatorFor(window, session).port();
+    return this.coordinatorFor(window, session);
   }
 
   private coordinatorFor(window: MainWindow, session: MainWindowSession): NavigationCoordinator {
@@ -212,16 +208,13 @@ export class MainNavigationExecutor {
     return {
       dispatch: 'serial-navigation',
       destinationPanel: 'items',
-      start: (attempt) => ({
-        kind: 'deferred',
-        settled: (async (): Promise<NavigationOutcome> => {
-          await showItemInLibrary(itemID, host);
-          if (!attempt.isCurrent()) return { kind: 'stale' };
-          await options.afterSelection?.();
-          if (!attempt.isCurrent()) return { kind: 'stale' };
-          return { kind: 'completed', evidence: 'settled-change' };
-        })(),
-      }),
+      start: async (attempt): Promise<NavigationOutcome> => {
+        await showItemInLibrary(itemID, host);
+        if (!attempt.isCurrent()) return { kind: 'stale' };
+        await options.afterSelection?.();
+        if (!attempt.isCurrent()) return { kind: 'stale' };
+        return { kind: 'completed', evidence: 'settled-change' };
+      },
     };
   }
 
@@ -278,23 +271,16 @@ export class MainNavigationExecutor {
     return {
       dispatch: 'serial-navigation',
       destinationPanel: 'items',
-      start: (attempt) => {
+      start: async (attempt): Promise<NavigationOutcome> => {
         const isCurrent = (): boolean =>
           attempt.isCurrent() && ownsView() && selectedMainTabID(window) === tabID;
-        return {
-          kind: 'deferred',
-          settled: (async (): Promise<NavigationOutcome> => {
-            if (!isCurrent()) return { kind: 'stale' };
-            const selected = await select(isCurrent);
-            if (!isCurrent()) return { kind: 'stale' };
-            if (!selected || !this.#navigation.focusPanel(window, session, 'items'))
-              return { kind: 'unavailable' };
-            focusMainItemsImmediately(window);
-            return isCurrent()
-              ? { kind: 'completed', evidence: 'settled-change' }
-              : { kind: 'stale' };
-          })(),
-        };
+        if (!isCurrent()) return { kind: 'stale' };
+        const selected = await select(isCurrent);
+        if (!isCurrent()) return { kind: 'stale' };
+        if (!selected || !this.#navigation.focusPanel(window, session, 'items'))
+          return { kind: 'unavailable' };
+        focusMainItemsImmediately(window);
+        return isCurrent() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'stale' };
       },
     };
   }
@@ -303,15 +289,16 @@ export class MainNavigationExecutor {
     window: MainWindow,
     session: MainWindowSession,
     action: TraversalAction,
-    surface: NavigationSurface,
     count = 1,
   ): NavigationExecution {
     this.#scopeMotionSources.delete(session);
     const backwards = action === 'navigateBack';
     const direction = backwards ? -1 : 1;
-    return this.coordinatorFor(window, session).traverse(action, surface, ({ isCurrent }) => {
+    return this.coordinatorFor(window, session).traverse(action, ({ isCurrent }) => {
       const history = session.jumpHistory;
-      history.refresh(this.captureSafely(window, session));
+      const departure = this.captureSafely(window, session);
+      if (!isCurrent()) return { kind: 'stale' };
+      history.refresh(departure);
       const targetIndex = Math.max(
         0,
         Math.min(
@@ -326,16 +313,16 @@ export class MainNavigationExecutor {
             session,
             backwards ? '✗ No earlier location' : '✗ No later location',
           );
-        return { kind: 'immediate', outcome: { kind: 'unavailable' } };
+        return { kind: 'unavailable' };
       }
 
-      const settled = this.restoreLocation(window, session, target, isCurrent).then(
+      return this.restoreLocation(window, session, target, isCurrent).then(
         (result) => {
-          if (result.stale || !isCurrent()) return { kind: 'stale' } as const;
-          if (!result.restored) {
+          if (result === 'stale' || !isCurrent()) return { kind: 'stale' } as const;
+          if (result !== 'restored') {
             this.#navigation.status(
               session,
-              `→ ${backwards ? 'Back' : 'Forward'} partial · missing ${result.missing.join(', ')}`,
+              `→ ${backwards ? 'Back' : 'Forward'} partial · missing ${result.missing}`,
               3200,
             );
             return { kind: 'unavailable' } as const;
@@ -353,7 +340,6 @@ export class MainNavigationExecutor {
           return { kind: 'unavailable' } as const;
         },
       );
-      return { kind: 'deferred', settled };
     });
   }
 
@@ -365,19 +351,18 @@ export class MainNavigationExecutor {
   ): Promise<RestoreResult> {
     if (location.kind === 'reader') {
       const tabID = await this.#reader.restoreJumpLocation(window, location, isCurrent);
-      if (!isCurrent()) return { restored: false, stale: true, missing: [] };
-      if (!tabID) return { restored: false, stale: false, missing: ['Reader location'] };
-      if (selectedMainTabID(window) !== tabID) return { restored: false, stale: true, missing: [] };
+      if (!isCurrent()) return 'stale';
+      if (!tabID) return { missing: 'Reader location' };
+      if (selectedMainTabID(window) !== tabID) return 'stale';
       // Exact duplicate-PDF views keep their own history identity; only a fallback remaps it.
       if (tabID !== location.tabID) session.jumpHistory.remapReaderTab(location, tabID);
       this.#navigation.afterTabSwitch(window);
-      return { restored: true, stale: false, missing: [] };
+      return 'restored';
     }
-    if (!selectMainTab(window, location.tabID))
-      return { restored: false, stale: false, missing: ['tab'] };
+    if (!selectMainTab(window, location.tabID)) return { missing: 'tab' };
     this.#navigation.afterTabSwitch(window);
-    if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return STALE;
-    if (location.kind === 'tab') return RESTORED;
+    if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return 'stale';
+    if (location.kind === 'tab') return 'restored';
     const ownsView = captureMainLibrary(window);
     const claimed = captureMainQuickSearchFocusClaim(window);
     const current = () =>
@@ -389,54 +374,46 @@ export class MainNavigationExecutor {
     let step = 'scope';
     try {
       if (!(await selectMainScope(window, location.scopeIDs, current)))
-        return current() ? missing(step) : STALE;
-      if (!inScope()) return STALE;
+        return current() ? { missing: step } : 'stale';
+      if (!inScope()) return 'stale';
       step = 'Quick Search';
       const applied = await view.applyQuickSearch(window, location.quickSearchText);
-      if (!inScope()) return STALE;
+      if (!inScope()) return 'stale';
       if (!applied || view.state(window).quickSearchText !== location.quickSearchText)
-        return missing(step);
+        return { missing: step };
       step = 'tags';
       await view.applyTagFilter(window, location.tags);
-      if (!inScope()) return STALE;
+      if (!inScope()) return 'stale';
       const filters = view.state(window);
-      if (!sameStrings(filters.tags, location.tags)) return missing(step);
+      if (!sameStrings(filters.tags, location.tags)) return { missing: step };
       step = 'Advanced Search';
       if (filters.advancedSearch !== location.advancedSearch) {
         if (location.advancedSearch || !(await view.closeAdvancedSearch(window)))
-          return current() ? missing(step) : STALE;
-        if (!inScope()) return STALE;
-        if (view.state(window).advancedSearch) return missing(step);
+          return current() ? { missing: step } : 'stale';
+        if (!inScope()) return 'stale';
+        if (view.state(window).advancedSearch) return { missing: step };
       }
       step = 'Cursor';
       if (location.cursor && !restoreMainItemCursorAnchor(window, location.cursor))
-        return missing(step);
-      if (!inScope()) return STALE;
+        return { missing: step };
+      if (!inScope()) return 'stale';
       const cursor = currentMainItemCursorRef(window);
       if (
         cursor?.libraryID !== location.cursor?.libraryID ||
         cursor?.itemID !== location.cursor?.itemID
       )
-        return missing(step);
+        return { missing: step };
       step = 'focus';
-      if (!this.#navigation.focusPanel(window, session, location.panel)) return missing(step);
-      if (!current()) return STALE;
+      if (!this.#navigation.focusPanel(window, session, location.panel)) return { missing: step };
+      if (!current()) return 'stale';
       if (location.panel === 'items') focusMainItemsImmediately(window);
-      if (!current()) return STALE;
-      return this.#navigation.panel(window, session) === location.panel ? RESTORED : missing(step);
+      if (!current()) return 'stale';
+      return this.#navigation.panel(window, session) === location.panel
+        ? 'restored'
+        : { missing: step };
     } catch (error) {
       this.#logger.debug(`jump history ${step} restore failed: ${String(error)}`);
-      return current() ? missing(step) : STALE;
+      return current() ? { missing: step } : 'stale';
     }
   }
-}
-
-const STALE: RestoreResult = { restored: false, stale: true, missing: [] };
-const RESTORED: RestoreResult = { restored: true, stale: false, missing: [] };
-function missing(name: string): RestoreResult {
-  return { restored: false, stale: false, missing: [name] };
-}
-
-function sameStrings(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value) => right.includes(value));
 }

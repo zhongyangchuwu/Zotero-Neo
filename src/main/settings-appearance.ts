@@ -38,7 +38,7 @@ import type {
 
 /** Main-session navigation state; never persisted as a preference. */
 export interface SettingsAppearanceState {
-  view: 'library' | 'editor';
+  view: AppearancePageModel['view'];
   editingThemeId: string | null;
   paletteMode: AppearancePaletteMode;
 }

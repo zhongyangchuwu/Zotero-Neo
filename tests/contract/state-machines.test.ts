@@ -64,14 +64,11 @@ it('agrees with two stacks for every five-step path through three tabs, Back and
       if (action === '<' || action === '>') {
         const reverse = action === '<';
         const target = (reverse ? back : forward).pop();
-        const result = port.traverse(reverse ? 'navigateBack' : 'navigateForward', 'main', () => {
+        const result = port.traverse(reverse ? 'navigateBack' : 'navigateForward', () => {
           const targetIndex = history.index + (reverse ? -1 : 1);
-          return {
-            kind: 'immediate',
-            outcome: history.locations[targetIndex]
-              ? { kind: 'completed', evidence: 'managed-final', targetIndex }
-              : { kind: 'unavailable' },
-          };
+          return history.locations[targetIndex]
+            ? { kind: 'completed', evidence: 'managed-final', targetIndex }
+            : { kind: 'unavailable' };
         });
         assert.equal((await result.result).kind, target ? 'completed' : 'unavailable');
         if (target) {
@@ -84,8 +81,9 @@ it('agrees with two stacks for every five-step path through three tabs, Back and
           {
             dispatch: 'inline',
             start: () => ({
-              kind: 'immediate',
-              outcome: { kind: 'completed', evidence: 'settled-change', destination: tab(action) },
+              kind: 'completed',
+              evidence: 'settled-change',
+              destination: tab(action),
             }),
           },
         );
@@ -125,7 +123,7 @@ it('only admits a live latest navigation across every settlement order and cance
             { kind: 'action', action: 'switchTab', surface: 'main', isCurrent: () => current },
             {
               dispatch: 'inline',
-              start: () => ({ kind: 'deferred', settled: d.promise }),
+              start: () => d.promise,
             },
           );
           return { ...d, result };

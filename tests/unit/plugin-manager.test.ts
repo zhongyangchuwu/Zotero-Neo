@@ -1101,14 +1101,14 @@ describe('extensions module lifetime', () => {
         });
         vi.spyOn(root, 'addEventListener').mockImplementationOnce((...args) => {
           module.close();
-          module.open('reader-normal');
+          module.open();
           attached.add(args[1]);
           add(...args);
         });
       }
       return () => {};
     });
-    module.open('main-normal');
+    module.open();
     await vi.waitFor(() =>
       expect(panelElements(bodyChildren[1]).list.textContent).toContain('Alpha'),
     );
@@ -1125,7 +1125,7 @@ describe('extensions module lifetime', () => {
       Promise.withResolvers<[typeof native.alpha, typeof native.beta, typeof native.neo]>();
     native.manager.getAddonsByTypes.mockReturnValueOnce(pending.promise);
     const { host, module, bodyChildren } = createModuleFixture();
-    expect(module.open('main-normal')).toBe(true);
+    expect(module.open()).toBe(true);
     const overlay = bodyChildren[0] as HTMLElement & {
       emit(type: string, event?: Partial<Event>): void;
     };
@@ -1155,7 +1155,7 @@ describe('extensions module lifetime', () => {
     const pending = Promise.withResolvers<void>();
     native.alpha.enable.mockReturnValueOnce(pending.promise);
     const { host, module, bodyChildren } = createModuleFixture();
-    module.open('main-normal');
+    module.open();
     const overlay = bodyChildren[0];
     await Promise.resolve();
     const { list, details } = panelElements(overlay);
@@ -1178,8 +1178,8 @@ describe('extensions module lifetime', () => {
     installManagerHost();
     const first = createModuleFixture();
     const second = createModuleFixture();
-    expect(first.module.open('main-normal')).toBe(true);
-    expect(second.module.open('reader-normal')).toBe(true);
+    expect(first.module.open()).toBe(true);
+    expect(second.module.open()).toBe(true);
     const firstOverlay = first.bodyChildren[0];
     const secondOverlay = second.bodyChildren[0];
     await Promise.resolve();
@@ -1207,7 +1207,7 @@ describe('extensions module lifetime', () => {
     const { host, module, bodyChildren } = createModuleFixture(() => {
       throw failure;
     });
-    expect(() => module.open('main-normal')).toThrow(failure);
+    expect(() => module.open()).toThrow(failure);
     expect(module.isOpen).toBe(false);
     expect(bodyChildren.every((overlay) => !overlay.isConnected)).toBe(true);
     host.dispose();

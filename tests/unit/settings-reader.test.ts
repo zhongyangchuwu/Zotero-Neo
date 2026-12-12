@@ -118,7 +118,7 @@ describe('Reader Settings', () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
-  it('keeps the number draft in the focused control until a non-IME Enter commits it once', () => {
+  it('commits the focused number draft once, even after an external preference update', async () => {
     const { page, preferences } = mount();
     const root = document.createElement('div');
     document.body.append(root);
@@ -142,6 +142,22 @@ describe('Reader Settings', () => {
         'input[aria-label="Scroll speed (px/s)"]',
       )!;
       flushSync(() => field.focus());
+      const preference = 'smoothScroll.followSpeed';
+      let generation = model.generation;
+      const refresh = () =>
+        view.update({
+          ...model,
+          generation: ++generation,
+          page: { kind: 'form', model: page.model() },
+        });
+      preferences.set(preference, 2600);
+      refresh();
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe('2600');
+      flushSync(() => field.blur());
+      expect(preferences.writes).toEqual([[preference, 2600]]);
+      preferences.writes.length = 0;
+      flushSync(() => field.focus());
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
         field,
         '2501',
@@ -152,13 +168,28 @@ describe('Reader Settings', () => {
       field.dispatchEvent(imeEnter);
       expect(document.activeElement).toBe(field);
       expect(preferences.writes).toEqual([]);
+      preferences.set(preference, 1850);
+      refresh();
+      // Include passive effects scheduled by an observer update, not just its initial paint.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(field.value).toBe('2501');
+      expect(document.activeElement).toBe(field);
       flushSync(() =>
         field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
       );
       expect(document.activeElement).not.toBe(field);
-      expect(preferences.writes).toEqual([['smoothScroll.followSpeed', 2501]]);
-      view.update({ ...model, page: { kind: 'form', model: page.model() } });
+      expect(preferences.writes).toEqual([
+        [preference, 1850],
+        [preference, 2501],
+      ]);
+      refresh();
       expect(field.value).toBe('2501');
+
+      const step = Array.from(root.querySelectorAll('button')).find(
+        (button): button is HTMLButtonElement => button?.textContent === 'Step',
+      )!;
+      flushSync(() => step.click());
+      expect(preferences.get(MODE, '')).toBe('step');
     } finally {
       view.dispose();
       page.dispose();

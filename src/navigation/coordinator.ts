@@ -2,7 +2,6 @@ import type {
   HistoryDecision,
   NativeHardNavigationReceipt,
   NavigationAttempt,
-  NavigationCause,
   NavigationCompletion,
   NavigationExecution,
   NavigationIntent,
@@ -11,7 +10,6 @@ import type {
   NavigationOutcome,
   NavigationPort,
   NavigationResult,
-  NavigationSurface,
   StartNavigationTraversal,
   TraversalAction,
 } from '../core/navigation';
@@ -33,12 +31,11 @@ const TRAVERSE: HistoryDecision = { kind: 'traverse' };
 const alwaysCurrent = (): boolean => true;
 
 /** Owns admission, scheduling and commits for one Main window's history. */
-export class NavigationCoordinator {
+export class NavigationCoordinator implements NavigationPort {
   readonly #history: NavigationHistoryState;
   readonly #host: NavigationCoordinatorHost;
-  readonly #completionFences = new Set<Promise<unknown>>();
+  #inline?: PromiseWithResolvers<void>;
   #serialTail: Promise<void> = Promise.resolve();
-  #nextID = 0;
   #disposed = false;
 
   constructor(history: NavigationHistoryState, host: NavigationCoordinatorHost) {
@@ -49,37 +46,25 @@ export class NavigationCoordinator {
   execute(intent: NavigationIntent, operation: NavigationOperation): NavigationExecution {
     const policy = resolveHistoryPolicy(intent);
     const admitted = operation.admission !== 'motion' || policy.kind !== 'ignore';
-    const epoch = admitted ? this.#history.invalidate() : this.#history.revision;
-    const cause: NavigationCause =
-      intent.kind === 'action'
-        ? { kind: 'action', action: intent.action }
-        : { kind: 'event', event: intent.event };
-    const attempt = this.#attempt(cause, intent.surface, policy, epoch, intent.isCurrent);
+    const epoch = admitted ? this.#supersede() : this.#history.revision;
+    const attempt = this.#attempt(policy, epoch, intent.isCurrent);
     if (operation.dispatch === 'serial-navigation')
       return this.#enqueue(attempt, () => this.#execute(attempt, operation));
 
     const result = this.#execute(attempt, operation);
-    if ('then' in result) {
-      if (admitted) this.#addFence(result);
-      return { isCurrent: attempt.isCurrent, pending: true, result };
+    if (admitted && 'then' in result && this.#live(epoch)) {
+      const fence = (this.#inline = Promise.withResolvers<void>());
+      const release = () => fence.resolve();
+      void result.then(release, release);
     }
-    return { isCurrent: attempt.isCurrent, pending: false, result };
+    return { isCurrent: attempt.isCurrent, result };
   }
 
-  traverse(
-    action: TraversalAction,
-    surface: NavigationSurface,
-    start: StartNavigationTraversal,
-  ): NavigationExecution {
-    const attempt = this.#attempt(
-      { kind: 'action', action },
-      surface,
-      TRAVERSE,
-      this.#history.revision,
-    );
+  traverse(action: TraversalAction, start: StartNavigationTraversal): NavigationExecution {
+    const attempt = this.#attempt(TRAVERSE, this.#history.revision);
     return this.#enqueue(attempt, async () => {
       // Back/Forward starts from the location committed by an in-flight inline jump.
-      await Promise.all(this.#completionFences);
+      if (this.#inline && this.#live(attempt.epoch)) await this.#inline.promise;
       if (!attempt.isCurrent()) return STALE;
       return this.#complete(
         attempt,
@@ -97,37 +82,30 @@ export class NavigationCoordinator {
   }
 
   observeNativeHard(receipt: NativeHardNavigationReceipt): void {
-    if (this.#disposed || !this.#host.isCurrent() || !receipt.isCurrent()) return;
-    if (this.#history.append(receipt.source, receipt.destination)) this.#history.invalidate();
+    if (!this.#current(this.#history.revision, () => receipt.isCurrent())) return;
+    if (this.#history.append(receipt.source, receipt.destination)) this.#supersede();
   }
 
-  port(): NavigationPort {
-    return {
-      execute: (intent, operation) => this.execute(intent, operation),
-      observeNativeHard: (receipt) => this.observeNativeHard(receipt),
-    };
+  #live(epoch: number): boolean {
+    return !this.#disposed && this.#history.revision === epoch;
+  }
+
+  // Either native ownership probe can synchronously admit a newer navigation.
+  #current(epoch: number, ownerIsCurrent: () => boolean): boolean {
+    return this.#live(epoch) && this.#host.isCurrent() && ownerIsCurrent() && this.#live(epoch);
   }
 
   dispose(): void {
     this.#disposed = true;
+    this.#inline?.resolve();
   }
 
   #attempt(
-    cause: NavigationCause,
-    surface: NavigationSurface,
     policy: HistoryDecision,
     epoch: number,
     ownerIsCurrent = alwaysCurrent,
   ): NavigationAttempt {
-    return {
-      token: Object.freeze({ id: ++this.#nextID, epoch, cause: Object.freeze(cause), surface }),
-      policy,
-      isCurrent: () =>
-        !this.#disposed &&
-        this.#history.revision === epoch &&
-        this.#host.isCurrent() &&
-        ownerIsCurrent(),
-    };
+    return { epoch, policy, isCurrent: () => this.#current(epoch, ownerIsCurrent) };
   }
 
   #enqueue(
@@ -139,7 +117,7 @@ export class NavigationCoordinator {
       () => undefined,
       () => undefined,
     );
-    return { isCurrent: attempt.isCurrent, pending: true, result };
+    return { isCurrent: attempt.isCurrent, result };
   }
 
   #execute(
@@ -175,22 +153,20 @@ export class NavigationCoordinator {
     );
   }
 
-  #complete<Outcome>(
+  #complete<Outcome extends NavigationOutcome>(
     attempt: NavigationAttempt,
     start: () => NavigationCompletion<Outcome>,
     finish: (outcome: Outcome) => NavigationResult,
   ): NavigationResult | Promise<NavigationResult> {
     let completion: NavigationCompletion<Outcome>;
+    const fail = (error: unknown) =>
+      attempt.isCurrent() ? this.#unrecorded({ kind: 'failed', error }) : STALE;
     try {
       completion = start();
     } catch (error) {
-      return this.#unrecorded({ kind: 'failed', error });
+      return fail(error);
     }
-    return completion.kind === 'immediate'
-      ? finish(completion.outcome)
-      : completion.settled.then(finish, (error: unknown) =>
-          attempt.isCurrent() ? this.#unrecorded({ kind: 'failed', error }) : STALE,
-        );
+    return 'then' in completion ? completion.then(finish, fail) : finish(completion);
   }
 
   #unrecorded(outcome: NavigationOutcome): NavigationResult {
@@ -205,11 +181,10 @@ export class NavigationCoordinator {
     return operation.capture ? operation.capture() : this.#host.capture(operation, phase);
   }
 
-  #addFence(promise: Promise<unknown>): void {
-    this.#completionFences.add(promise);
-    void promise.then(
-      () => this.#completionFences.delete(promise),
-      () => this.#completionFences.delete(promise),
-    );
+  // Only the current epoch can commit. A dropped Reader callback must not block future Back.
+  #supersede(): number {
+    this.#inline?.resolve();
+    this.#inline = undefined;
+    return this.#history.invalidate();
   }
 }

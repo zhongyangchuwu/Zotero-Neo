@@ -1,7 +1,7 @@
 import type { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { CleanupScope } from '../../core/cleanup';
 import type { PickerItem, PickerScope } from './model';
-import type { PickerOpenOptions, PickerProvider } from './types';
+import type { PickerOpenOptions, PickerPane, PickerProvider } from './types';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { PickerReactModel } from './react-model';
 
@@ -19,10 +19,12 @@ export class PickerRuntime {
   get open(): boolean {
     return this.options !== null;
   }
+  isCurrent: () => boolean = () => false;
   ownsView: (() => boolean) | null = null;
   scope: PickerScope = 'all';
   view: NativeReactView<PickerReactModel> | null = null;
   status = '';
+  #projection = 0;
   load: { phase: 'loading' | 'ready' | 'failed'; selectedID?: PickerItem['id'] } = {
     phase: 'loading',
   };
@@ -48,8 +50,23 @@ export class PickerRuntime {
   }
   /** IDs survive filtering; the snapshots support providers whose queries return only visible rows. */
   marked: Map<PickerItem['id'], PickerItem> | null = null;
-  focusPane: 'search' | 'list' | 'preview' = 'search';
+  focusPane: PickerPane = 'search';
   provider: PickerProvider | null = null;
   localBindings: LocalBindingRuntime | null = null;
   origin: PickerFocus | null = null;
+
+  render(project: (picker: PickerRuntime) => PickerReactModel): void {
+    const { view } = this;
+    if (!view || !this.isCurrent()) return;
+    // Provider presentation can reenter input. Only the newest projection reaches the DOM.
+    const revision = ++this.#projection;
+    const model = project(this);
+    if (revision !== this.#projection || !this.isCurrent()) return;
+    view.update(model);
+    if (revision === this.#projection && this.isCurrent()) this.scrollSelection();
+  }
+
+  scrollSelection(): void {
+    this.results?.children[this.selected]?.scrollIntoView({ block: 'nearest' });
+  }
 }

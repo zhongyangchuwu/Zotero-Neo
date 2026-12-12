@@ -10,6 +10,8 @@ import { lineLeading, textLines, textScale } from './text';
 import type {
   LocalFigurePage,
   LocalRuleObserver,
+  Line,
+  LocalRuleDiagnostic,
   LocalRuleRegion,
   PageTextLayout,
   RuleContext,
@@ -40,15 +42,7 @@ export function localFigureRegions(
   profile: LocalRuleProfile = DEFAULT_LOCAL_RULE_PROFILE,
   observe?: LocalRuleObserver,
 ): readonly LocalRuleRegion[] {
-  const result: LocalRuleRegion[] = [];
-  for (const page of [...pages].sort((a, b) => a.pageIndex - b.pageIndex)) {
-    const context: RuleContext = { pageIndex: page.pageIndex, profile, observe };
-    const layout = pageTextLayout(page, context, true);
-    if (!layout) continue;
-    const graphics = graphicsFromPage(page, layout, context);
-    result.push(...pageFigureRegions(layout, graphics, context));
-  }
-  return result;
+  return extractRegions(pages, 'figures', profile, observe);
 }
 
 /** Complete local regions, with explicit figure/caption text exclusions for paragraphs. */
@@ -57,85 +51,114 @@ export function localDocumentRegions(
   profile: LocalRuleProfile = DEFAULT_LOCAL_RULE_PROFILE,
   observe?: LocalRuleObserver,
 ): readonly LocalRuleRegion[] {
-  const result: LocalRuleRegion[] = [];
-  let order = 0;
-  for (const page of [...pages].sort((a, b) => a.pageIndex - b.pageIndex)) {
-    const context: RuleContext = { pageIndex: page.pageIndex, profile, observe };
-    const rules = completePage(page, context, order, false);
-    if (!rules) continue;
-    const { objects, paragraphs } = rules;
-    order += paragraphs.length;
-    result.push(...objects, ...paragraphs);
-  }
-  return result;
+  return extractRegions(pages, 'document', profile, observe);
 }
 
 /** Explicit body and exclusion evidence for selection, independent of missing regions. */
 export function localVisibleRegions(page: LocalFigurePage): readonly DocumentRegion[] {
-  const context: RuleContext = { pageIndex: page.pageIndex, profile: DEFAULT_LOCAL_RULE_PROFILE };
-  const rules = completePage(page, context, 0, true);
-  if (!rules) return [];
-  return [
-    ...rules.objects,
-    ...rules.paragraphs,
-    ...[...rules.excluded].map((line, index) => ({
-      ...region(
-        `local:${page.pageIndex}:excluded:${index}`,
-        page.pageIndex,
-        'text',
-        line.rect,
-        line.text,
-      ),
-      flow: 'excluded' as const,
-    })),
-  ];
+  return extractRegions([page], 'visible', DEFAULT_LOCAL_RULE_PROFILE);
 }
 
-function completePage(
-  page: LocalFigurePage,
-  context: RuleContext,
-  order: number,
-  markMargins: boolean,
-) {
-  const layout = pageTextLayout(page, context);
-  if (!layout) return null;
-  const graphics = graphicsFromPage(page, layout, context);
-  const objects = pageFigureRegions(layout, graphics, context);
-  const excluded = figureTextExclusions(layout, graphics, objects, context);
-  if (markMargins) {
-    const [left, bottom, right, top] = page.viewBox;
-    const edge = layout.unit * 2;
-    for (const line of layout.lines) {
-      const [x1, y1, x2, y2] = line.rect;
-      const folio =
-        line.fontSize <= layout.unit &&
-        /^(?:\d{1,4}|[ivxlcdm]{1,7})$/iu.test(line.text) &&
-        (y1 <= bottom + edge ||
-          y2 >= top - edge ||
-          // Typeset folios can sit well inside the physical page edge. Only admit the
-          // lowest, isolated line on the center axis, not an in-flow number or table cell.
-          (y2 <= bottom + (top - bottom) / 10 &&
-            Math.abs(x1 + x2 - left - right) <= layout.unit &&
-            layout.lines.length > 1 &&
-            layout.lines.every((other) => other === line || other.rect[1] >= y2 + layout.unit)));
-      const verticalLabel =
-        (x1 <= left + edge || x2 >= right - edge) &&
-        width(line.rect) <= layout.unit * 1.4 &&
-        height(line.rect) >= layout.unit * 3;
-      if (folio || verticalLabel) excluded.add(line);
+function extractRegions(
+  pages: readonly LocalFigurePage[],
+  mode: 'figures' | 'document',
+  profile: LocalRuleProfile,
+  observe?: LocalRuleObserver,
+): LocalRuleRegion[];
+function extractRegions(
+  pages: readonly LocalFigurePage[],
+  mode: 'visible',
+  profile: LocalRuleProfile,
+): DocumentRegion[];
+function extractRegions(
+  pages: readonly LocalFigurePage[],
+  mode: 'figures' | 'document' | 'visible',
+  profile: LocalRuleProfile,
+  observe?: LocalRuleObserver,
+): DocumentRegion[] {
+  const result: DocumentRegion[] = [];
+  let order = 0;
+  for (const page of pages.length > 1
+    ? [...pages].sort((a, b) => a.pageIndex - b.pageIndex)
+    : pages) {
+    const { pageIndex } = page;
+    const trace: RuleContext['trace'] =
+      observe &&
+      ((ruleId, outcome, reason, rect, candidateIds, captionId) => {
+        const event: { -readonly [K in keyof LocalRuleDiagnostic]: LocalRuleDiagnostic[K] } = {
+          pageIndex,
+          ruleId,
+          outcome,
+          reason,
+        };
+        if (captionId !== undefined) event.captionId = captionId;
+        if (candidateIds !== undefined) event.candidateIds = candidateIds;
+        if (rect !== undefined) event.rect = rect;
+        observe(event);
+      });
+    const context = { pageIndex, profile, trace };
+    const layout = pageTextLayout(page, context, mode === 'figures');
+    if (!layout) continue;
+    const graphics = graphicsFromPage(page, layout, context);
+    const objects = pageFigureRegions(layout, graphics, context);
+    result.push(...objects);
+    if (mode === 'figures') continue;
+
+    const excluded = figureTextExclusions(layout, graphics, objects, context);
+    if (mode === 'visible') markPageMargins(page, layout, excluded);
+    const paragraphs = paragraphRegions(pageIndex, layout, excluded, order);
+    order += paragraphs.length;
+    result.push(...paragraphs);
+    if (mode === 'visible') {
+      let index = 0;
+      for (const line of excluded) {
+        result.push({
+          ...region(
+            `local:${pageIndex}:excluded:${index++}`,
+            pageIndex,
+            'text',
+            line.rect,
+            line.text,
+          ),
+          flow: 'excluded',
+        });
+      }
     }
   }
-  return {
-    objects,
-    paragraphs: paragraphRegions(page.pageIndex, layout, excluded, order),
-    excluded,
-  };
+  return result;
+}
+
+function markPageMargins(
+  page: LocalFigurePage,
+  { lines, unit }: PageTextLayout,
+  excluded: Set<Line>,
+): void {
+  const [left, bottom, right, top] = page.viewBox;
+  const edge = unit * 2;
+  for (const line of lines) {
+    const [x1, y1, x2, y2] = line.rect;
+    const folio =
+      line.fontSize <= unit &&
+      /^(?:\d{1,4}|[ivxlcdm]{1,7})$/iu.test(line.text) &&
+      (y1 <= bottom + edge ||
+        y2 >= top - edge ||
+        // Only admit the lowest, isolated line on the center axis, not an in-flow number or cell.
+        (y2 <= bottom + (top - bottom) / 10 &&
+          Math.abs(x1 + x2 - left - right) <= unit &&
+          lines.length > 1 &&
+          lines.every((other) => other === line || other.rect[1] >= y2 + unit)));
+    const verticalLabel =
+      (x1 <= left + edge || x2 >= right - edge) &&
+      width(line.rect) <= unit * 1.4 &&
+      height(line.rect) >= unit * 3;
+    if (folio || verticalLabel) excluded.add(line);
+  }
 }
 
 function pageTextLayout(
   page: LocalFigurePage,
   context: RuleContext,
-  requireCaption = false,
+  requireCaption: boolean,
 ): PageTextLayout | null {
   if (!valid(page.viewBox)) return null;
   const text = page.text.filter(
@@ -145,24 +168,19 @@ function pageTextLayout(
   const lines = textLines(text, unit);
   const leading = lineLeading(lines, unit);
   const { captions, captionLines } = captionsFromLines(lines, unit, leading, page.graphics);
-  if (context.observe) {
+  const { trace, pageIndex } = context;
+  if (trace) {
     captions.forEach((caption, index) =>
-      context.observe?.({
-        pageIndex: page.pageIndex,
-        ruleId: 'captions',
-        outcome: 'accepted',
-        reason: 'authored-caption',
-        captionId: `local:${page.pageIndex}:caption:${index}`,
-        rect: caption.rect,
-      }),
+      trace(
+        'captions',
+        'accepted',
+        'authored-caption',
+        caption.rect,
+        undefined,
+        `local:${pageIndex}:caption:${index}`,
+      ),
     );
-    if (!captions.length)
-      context.observe({
-        pageIndex: page.pageIndex,
-        ruleId: 'captions',
-        outcome: 'rejected',
-        reason: 'missing-caption-evidence',
-      });
+    if (!captions.length) trace('captions', 'rejected', 'missing-caption-evidence');
   }
   if (requireCaption && !captions.length) return null;
   const barriers = bodyLines(lines, captionLines, unit, leading);

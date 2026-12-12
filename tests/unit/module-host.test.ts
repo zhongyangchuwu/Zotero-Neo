@@ -10,7 +10,7 @@ describe('module contribution lifetimes', () => {
     const host = new ModuleHost(logger(), () => true);
     const writes: string[] = [];
     const apply = host.activate('tags', (scope) => {
-      const invoke = scope.bind<string>('main-normal', 'addTag', (name) => writes.push(name));
+      const invoke = scope.guard((name: string) => writes.push(name));
       expect(invoke('partial')).toBe(false);
       return invoke;
     });
@@ -23,10 +23,10 @@ describe('module contribution lifetimes', () => {
     const host = new ModuleHost(logger(), () => true);
     const selected = { main: '', reader: '' };
     const { main, reader } = host.activate('library', (scope) => ({
-      main: scope.bind<string>('main-normal', 'mainAddByIdentifier', (query) => {
+      main: scope.guard((query: string) => {
         selected.main = query;
       }),
-      reader: scope.bind<string>('reader-normal', 'mainAddByIdentifier', (query) => {
+      reader: scope.guard((query: string) => {
         selected.reader = query;
       }),
     }));
@@ -41,7 +41,7 @@ describe('module contribution lifetimes', () => {
     const attach = () =>
       host.activate('tags', (scope) => {
         scope.add(() => lease.delete('observer'));
-        return scope.bind('main-normal', 'addTag', () => {});
+        return scope.guard((_name: string) => {});
       });
     const invoke = attach();
     expect(attach).toThrow();
@@ -63,14 +63,14 @@ describe('module contribution lifetimes', () => {
       host.activate('tags', (scope) => {
         oldScope = scope;
         scope.add(() => resources.delete('old overlay'));
-        stale = scope.bind<string>('main-normal', 'addTag', (value) => {
+        stale = scope.guard((value: string) => {
           selection.value = value;
         });
         throw original;
       }),
     ).toThrow(original);
     const active = host.activate('tags', (scope) =>
-      scope.bind<string>('main-normal', 'addTag', (value) => {
+      scope.guard((value: string) => {
         selection.value = value;
       }),
     );
@@ -78,25 +78,28 @@ describe('module contribution lifetimes', () => {
     expect(stale('stale target')).toBe(false);
     expect(active('current target')).toBe(true);
     expect(selection.value).toBe('current target');
-    expect(() => oldScope.bind('reader-normal', 'addTag', () => undefined)).toThrow();
+    expect(() => oldScope.guard(() => undefined)).toThrow();
   });
 
   it('does not roll back a replacement if a retired factory throws on its way out', () => {
     const host = new ModuleHost(logger(), () => true);
     const writes: string[] = [];
     let invoke!: (name: string) => boolean;
+    const close = vi.fn();
     expect(() =>
       host.activate('tags', () => {
         host.release('tags');
-        invoke = host.activate('tags', (scope) =>
-          scope.bind<string>('main-normal', 'addTag', (name) => writes.push(name)),
-        );
+        invoke = host.activate('tags', (scope) => {
+          scope.add(close);
+          return scope.guard((name: string) => writes.push(name));
+        });
         throw new Error('old activation');
       }),
     ).toThrow('old activation');
     expect(invoke('kept')).toBe(true);
     expect(writes).toEqual(['kept']);
     host.dispose();
+    expect(close).toHaveBeenCalledOnce();
     expect(invoke('late')).toBe(false);
   });
 
@@ -105,12 +108,8 @@ describe('module contribution lifetimes', () => {
     const writes: string[] = [];
     const attach = () =>
       host.activate('reader-selection', (scope) =>
-        scope.bindGroup(
-          [
-            ['reader-normal', ['enterVisual']],
-            ['reader-select', ['copySelection']],
-          ],
-          (action, value: string) => writes.push(`${action}:${value}`),
+        scope.guard((action: 'enterVisual' | 'copySelection', value: string) =>
+          writes.push(`${action}:${value}`),
         ),
       );
     const previous = attach();
@@ -159,7 +158,7 @@ describe('module contribution lifetimes', () => {
     });
     host.activate('tags', (scope) => {
       scope.add(() => resources.delete('second'));
-      invokeOther = scope.bind<string>('main-normal', 'toggleTagFilter', (value) => {
+      invokeOther = scope.guard((value: string) => {
         state.filter = value;
       });
     });
@@ -176,12 +175,12 @@ describe('module contribution lifetimes', () => {
     const second = new ModuleHost(logger(), () => true);
     const values = { first: '', second: '' };
     const setFirst = first.activate('tags', (scope) =>
-      scope.bind<string>('main-normal', 'addTag', (value) => {
+      scope.guard((value: string) => {
         values.first = value;
       }),
     );
     const setSecond = second.activate('tags', (scope) =>
-      scope.bind<string>('main-normal', 'addTag', (value) => {
+      scope.guard((value: string) => {
         values.second = value;
       }),
     );
@@ -190,6 +189,20 @@ describe('module contribution lifetimes', () => {
     first.dispose();
     expect(setSecond('live window')).toBe(true);
     expect(values).toEqual({ first: '', second: 'live window' });
+  });
+
+  it('rejects an invocation retired by the native owner check itself', () => {
+    let retire = false;
+    const host = new ModuleHost(logger(), () => {
+      if (retire) host.release('tags');
+      return true;
+    });
+    const writes: string[] = [];
+    const add = host.activate('tags', (scope) => scope.guard((tag: string) => writes.push(tag)));
+    add('live');
+    retire = true;
+    expect(add('old')).toBe(false);
+    expect(writes).toEqual(['live']);
   });
 
   it('releases acquisitions once, including resources acquired after retirement', () => {

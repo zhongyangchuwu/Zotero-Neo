@@ -89,14 +89,19 @@ export function paragraphRegions(
 ): LocalRuleRegion[] {
   const { unit, leading } = layout;
   const lines = layout.lines.filter((line) => !excludedLines.has(line));
-  const paragraphs: { lines: Line[]; heading: boolean; rect: LocalRuleRect; hanging: boolean }[] =
-    [];
+  const paragraphs: {
+    last: Line;
+    text: string;
+    heading: boolean;
+    rect: LocalRuleRect;
+    hanging: boolean;
+  }[] = [];
   for (const line of lines) {
     const heading = headingLine(line, lines, unit);
     let match: (typeof paragraphs)[number] | undefined;
     for (const paragraph of paragraphs) {
       if (paragraph.heading !== heading) continue;
-      const last = paragraph.lines[paragraph.lines.length - 1]!;
+      const { last } = paragraph;
       const distance = centerY(last.rect) - centerY(line.rect);
       if (
         distance < unit * 0.55 ||
@@ -119,11 +124,17 @@ export function paragraphRegions(
       match = paragraph;
     }
     if (match) {
-      match.lines.push(line);
+      const joined =
+        /[-\u00ad]$/u.test(match.text) ||
+        (/[\u3400-\u9fff]$/u.test(match.text) && /^[\u3400-\u9fff]/u.test(line.text));
+      match.text =
+        match.text.replace(/\u00ad$/u, '') + (match.text && !joined ? ' ' : '') + line.text;
+      match.last = line;
       match.rect = union(match.rect, line.rect);
     } else {
       paragraphs.push({
-        lines: [line],
+        last: line,
+        text: line.text,
         heading,
         rect: line.rect,
         hanging: !heading && /^(?:[-•*]|\d+[.)])\s/u.test(line.text),
@@ -133,16 +144,15 @@ export function paragraphRegions(
   return paragraphs
     .sort((a, b) => readingOrder(a.rect, b.rect))
     .map((paragraph, index) => {
-      let content = '';
-      for (const line of paragraph.lines) {
-        const joined =
-          /[-\u00ad]$/u.test(content) ||
-          (/[\u3400-\u9fff]$/u.test(content) && /^[\u3400-\u9fff]/u.test(line.text));
-        content = content.replace(/\u00ad$/u, '') + (content && !joined ? ' ' : '') + line.text;
-      }
       const id = `local:${pageIndex}:paragraph:${index}`;
       return {
-        ...region(id, pageIndex, paragraph.heading ? 'heading' : 'text', paragraph.rect, content),
+        ...region(
+          id,
+          pageIndex,
+          paragraph.heading ? 'heading' : 'text',
+          paragraph.rect,
+          paragraph.text,
+        ),
         flow: 'body' as const,
         sourceBlock: { id, order: firstOrder + index },
       };

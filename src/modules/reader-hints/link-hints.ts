@@ -76,10 +76,10 @@ export function followReaderLink<Value>(
       if (result.kind === 'failed') fail(result.error);
     };
     // Observe even a stale execution: its rejection belongs to this invocation, not its successor.
-    if (execution.pending) void execution.result.then(complete, fail);
+    if ('then' in execution.result) void execution.result.then(complete, fail);
     if (typeof location !== 'string' && current())
       hints.showCue(source, location.position, current);
-    if (!execution.pending) complete(execution.result);
+    if ('kind' in execution.result) complete(execution.result);
   } catch (error) {
     fail(error);
   }

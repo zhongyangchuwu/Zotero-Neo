@@ -3625,6 +3625,48 @@ describe('picker pending query admission and external destination', () => {
 });
 
 describe('picker superseded context repairs', () => {
+  it('keeps a newer query loading when an earlier result starts it during projection', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const old = { id: 1, title: 'Older result', search: 'older' };
+    const next = { id: 2, title: 'Newer result', search: 'newer' };
+    const older = deferred<PickerItem[]>();
+    const newer = deferred<PickerItem[]>();
+    const confirm = vi.fn();
+    const source: PickerProvider = {
+      ...candidateSource([]),
+      query: (query) =>
+        query === 'older' ? older.promise : query === 'newer' ? newer.promise : Promise.resolve([]),
+      rowText: (item) => {
+        const input = session.picker.input as HTMLInputElement & EmittingElement;
+        if (item === old && input.value === 'older') {
+          input.value = 'newer';
+          input.emit('input');
+        }
+        return item.title;
+      },
+    };
+    await picker.open(window, session, 'notes', { source, confirm });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = 'older';
+    input.emit('input');
+    older.resolve([old]);
+    await older.promise;
+
+    expect(pickerModel(session).loading).toBe(true);
+    expect(session.picker.results!.children).toHaveLength(0);
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    newer.resolve([next]);
+    await newer.promise;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(pickerModel(session).previewTitle).toBe(next.title);
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    await session.picker.queue;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(next, false);
+    expect(session.picker.open).toBe(false);
+  });
+
   it.each([true, false])(
     'retains identity across unresolved source round-trips until the latest results retain it=%s',
     async (retained) => {

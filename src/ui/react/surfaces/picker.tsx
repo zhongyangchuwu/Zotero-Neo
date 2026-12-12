@@ -201,16 +201,18 @@ const PickerRow = React.memo(function PickerRow({
 
 function PickerSurface({
   model,
+  rows,
   dispatch,
 }: {
-  model: PickerReactModel;
+  model: PickerReactUpdate;
+  rows: readonly PickerReactRow[];
   dispatch: (command: PickerReactCommand) => void;
 }): React.ReactNode {
   const id = React.useId();
   const resultsID = `${id}-results`;
   const previewTitleID = `${id}-preview-title`;
   const targetID = `${id}-target`;
-  const hasRows = !model.loading && model.rows.length > 0;
+  const hasRows = !model.loading && rows.length > 0;
   const marked = model.multiSelect && model.marked.length > 0 ? new Set(model.marked) : undefined;
 
   return (
@@ -284,11 +286,11 @@ function PickerSurface({
           aria-multiselectable={hasRows && model.multiSelect ? true : undefined}
           aria-busy={model.loading}
           aria-activedescendant={
-            hasRows && model.rows[model.selected] ? `${resultsID}-${model.selected}` : undefined
+            hasRows && rows[model.selected] ? `${resultsID}-${model.selected}` : undefined
           }
         >
           {hasRows ? (
-            model.rows.map((row, index) => (
+            rows.map((row, index) => (
               <PickerRow
                 key={index}
                 row={row}
@@ -331,7 +333,7 @@ function PickerPreview({
   model,
   titleID,
 }: {
-  model: PickerReactModel;
+  model: PickerReactUpdate;
   titleID: string;
 }): React.ReactNode {
   const hasStructuredPreview =
@@ -380,16 +382,12 @@ export function mountPickerReactView(
   dispatch: (command: PickerReactCommand) => void,
 ): ReactView<PickerReactUpdate> {
   let rows = initialModel.rows;
-  const view = createReactView(
+  return createReactView<PickerReactUpdate>(
     root,
-    (model: PickerReactModel) => <PickerSurface model={model} dispatch={dispatch} />,
+    (model) => {
+      rows = model.rows ?? rows;
+      return <PickerSurface model={model} rows={rows} dispatch={dispatch} />;
+    },
     initialModel,
   );
-  return {
-    ...view,
-    update(model) {
-      rows = model.rows ?? rows;
-      view.update({ ...model, rows });
-    },
-  };
 }

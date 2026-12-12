@@ -106,6 +106,10 @@ function sameReaderAttachment(left: ReaderJumpLocation, right: ReaderJumpLocatio
   return left.libraryID === right.libraryID && left.itemID === right.itemID;
 }
 
-function sameStrings(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value) => right.includes(value));
+/** Host order is immaterial. Repeated IDs cannot stand in for a missing member. */
+export function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  if (left.length < 2) return left[0] === right[0];
+  const remaining = new Set(left);
+  return remaining.size === left.length && right.every((value) => remaining.delete(value));
 }

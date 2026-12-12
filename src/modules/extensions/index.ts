@@ -6,8 +6,6 @@ import type { BindingSnapshot } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { PluginManagerPanel } from './panel';
 
-type ExtensionsContext = 'main-normal' | 'reader-normal';
-
 interface ExtensionsModuleHost {
   readonly window: MainWindow;
   readonly logger: Logger;
@@ -18,7 +16,7 @@ interface ExtensionsModuleHost {
 
 export interface ExtensionsModule {
   readonly isOpen: boolean;
-  open(context: ExtensionsContext): boolean;
+  open(): boolean;
   close(): void;
   handleKey(event: KeyboardEvent): void;
 }
@@ -28,16 +26,13 @@ export function createExtensionsModule(
   scope: ModuleScope,
   ports: ExtensionsModuleHost,
 ): ExtensionsModule {
-  const panel = new PluginManagerPanel({ ...ports, isCurrent: () => scope.isCurrent() });
+  const panel = new PluginManagerPanel({ ...ports, isCurrent: scope.isCurrent });
   scope.add(() => panel.close());
-  const open = scope.bind<void>(['main-normal', 'reader-normal'], 'managePlugins', () =>
-    panel.open(),
-  );
   return {
     get isOpen() {
       return panel.isOpen;
     },
-    open: () => open(),
+    open: scope.guard(() => panel.open()),
     close: () => panel.close(),
     handleKey: (event) => panel.handleKey(event),
   };

@@ -17,12 +17,7 @@ import { ReaderFlash } from './flash';
 import { ReaderSelectionRange } from './selection-range';
 import { ReaderSelectionActions } from './selection-actions';
 import { selectionClipboardText } from './selection-text';
-import {
-  READER_SELECTION_NORMAL_ACTIONS,
-  READER_SELECTION_SELECT_ACTIONS,
-  type ReaderAction,
-  unhandledAction,
-} from '../../core/actions';
+import { isContextAction, type ReaderAction, unhandledAction } from '../../core/actions';
 type ReaderSelectionAction = ReaderAction<'reader-selection'>;
 
 export interface ReaderSelectionModulePorts {
@@ -99,7 +94,7 @@ export function createReaderSelectionModule(
   scope.add(ports.clearOwner);
   const body = new ReaderBodySelection({
     layout: ports.layout,
-    isCurrent: () => scope.isCurrent(),
+    isCurrent: scope.isCurrent,
     captureView: ports.captureView,
     debug: ports.debug,
     onChange: () => {
@@ -303,36 +298,30 @@ export function createReaderSelectionModule(
         return unhandledAction(action);
     }
   };
-  const execute = scope.bindGroup(
-    [
-      ['reader-normal', READER_SELECTION_NORMAL_ACTIONS],
-      ['reader-select', READER_SELECTION_SELECT_ACTIONS],
-    ],
-    (action, window: PdfWindow) => {
-      if (
-        !readerSelectionIsFiltered(window) ||
-        !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)
-      ) {
-        run(action, window);
-        return;
-      }
-      const current = ports.capturePresentation(window);
-      void validateReaderSelection(window)
-        .then((valid) => {
-          if (!scope.isCurrent() || !current()) return;
-          if (valid) run(action, window);
-          else showStatus(t('bodySelection.changed', ports.language()));
-        })
-        .catch((error: unknown) =>
-          ports.debug(`Reader selection source check failed: ${String(error)}`),
-        );
-    },
-  );
+  const execute = scope.guard((action: ReaderSelectionAction, window: PdfWindow) => {
+    if (
+      !readerSelectionIsFiltered(window) ||
+      !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)
+    ) {
+      run(action, window);
+      return;
+    }
+    const current = ports.capturePresentation(window);
+    void validateReaderSelection(window)
+      .then((valid) => {
+        if (!scope.isCurrent() || !current()) return;
+        if (valid) run(action, window);
+        else showStatus(t('bodySelection.changed', ports.language()));
+      })
+      .catch((error: unknown) =>
+        ports.debug(`Reader selection source check failed: ${String(error)}`),
+      );
+  });
   return {
     flash,
     range,
     actions,
-    isCurrent: () => scope.isCurrent(),
+    isCurrent: scope.isCurrent,
     context,
     refreshLayout: (window) => {
       if (isCurrent(window)) body.refreshLayout(window);
@@ -345,9 +334,7 @@ export function createReaderSelectionModule(
       failure.rethrow();
     },
     executeAction: (action, window) => {
-      const normal = (READER_SELECTION_NORMAL_ACTIONS as readonly ReaderSelectionAction[]).includes(
-        action,
-      );
+      const normal = isContextAction('reader-normal', action);
       if (!isCurrent(window) || ports.mode() !== (normal ? 'normal' : 'visual')) return false;
       return execute(action, window);
     },

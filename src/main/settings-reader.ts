@@ -60,18 +60,16 @@ export class SettingsReader extends SettingsFormPage<ReaderScrollConfig> {
             id: 'input',
             title: s('Reader input'),
             fields: [
-              setting(
-                READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
-                {
-                  kind: 'boolean',
-                  id: 'visual',
-                  label: s('Text Select mode'),
-                  description: zh
-                    ? '按 v 或用鼠标选中文字后，可用 Neo 的选区快捷键。'
-                    : 'Press v or select text with the mouse to use Neo’s selection shortcuts.',
-                },
-                () => readerVisualEnabled(preferences),
-              ),
+              setting({
+                key: READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
+                kind: 'boolean',
+                id: 'visual',
+                label: s('Text Select mode'),
+                description: zh
+                  ? '按 v 或用鼠标选中文字后，可用 Neo 的选区快捷键。'
+                  : 'Press v or select text with the mouse to use Neo’s selection shortcuts.',
+                read: () => readerVisualEnabled(preferences),
+              }),
             ],
           },
           {
@@ -81,59 +79,53 @@ export class SettingsReader extends SettingsFormPage<ReaderScrollConfig> {
               ? '选择 j、k、zh 和 zl 在阅读器中的滚动方式。'
               : 'Choose how j, k, zh, and zl scroll in the reader.',
             fields: [
-              setting(
-                READER_SCROLL_MODE_PREFERENCE_KEY,
-                {
-                  kind: 'choice',
-                  id: 'mode',
-                  label: s('Scrolling mode'),
-                  options: SCROLL_MODES.map((value) => ({ value, label: s(MODE_LABELS[value]) })),
-                },
-                (scroll: ReaderScrollConfig) => scroll.mode,
-              ),
-              ...SCROLL_NUMBERS.map(([id, mode, label]) => {
-                const { key, minimum, maximum, step } = READER_SCROLL_NUMBER_SPECS[id];
-                return setting(
-                  key,
-                  { kind: 'number', id, label: s(label), minimum, maximum, step },
-                  (scroll: ReaderScrollConfig) => scroll[id],
-                  {
-                    visible: (scroll) => scroll.mode === mode,
-                    normalize: (value) => normalizeReaderScrollNumber(id, value),
-                  },
-                );
+              setting({
+                key: READER_SCROLL_MODE_PREFERENCE_KEY,
+                kind: 'choice',
+                id: 'mode',
+                label: s('Scrolling mode'),
+                options: SCROLL_MODES.map((value) => ({ value, label: s(MODE_LABELS[value]) })),
+                read: (scroll: ReaderScrollConfig) => scroll.mode,
               }),
-              setting(
-                READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
-                {
-                  kind: 'boolean',
-                  id: 'stop',
-                  label: zh ? '松开按键时立即停止' : 'Stop as soon as the key is released',
-                  description: zh
-                    ? '关闭后，加速滚动会在松开按键后减速。'
-                    : 'Otherwise, accelerating scrolling slows down after release.',
-                },
-                (scroll: ReaderScrollConfig) => scroll.stopOnRelease,
-                { visible: (scroll) => scroll.mode === 'trapezoid' },
-              ),
+              ...SCROLL_NUMBERS.map(([id, mode, label]) => {
+                const { defaultValue: _defaultValue, ...input } = READER_SCROLL_NUMBER_SPECS[id];
+                return setting({
+                  ...input,
+                  kind: 'number',
+                  id,
+                  label: s(label),
+                  read: (scroll: ReaderScrollConfig) => scroll[id],
+                  visible: (scroll) => scroll.mode === mode,
+                  normalize: (value) => normalizeReaderScrollNumber(id, value),
+                });
+              }),
+              setting({
+                key: READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
+                kind: 'boolean',
+                id: 'stop',
+                label: zh ? '松开按键时立即停止' : 'Stop as soon as the key is released',
+                description: zh
+                  ? '关闭后，加速滚动会在松开按键后减速。'
+                  : 'Otherwise, accelerating scrolling slows down after release.',
+                read: (scroll: ReaderScrollConfig) => scroll.stopOnRelease,
+                visible: (scroll) => scroll.mode === 'trapezoid',
+              }),
             ],
           },
           {
             id: 'marks',
             title: s('Marks'),
             fields: [
-              setting(
-                READER_MARKS_PERSIST_PREFERENCE_KEY,
-                {
-                  kind: 'boolean',
-                  id: 'marks',
-                  label: zh ? '保存位置标记' : 'Save marks',
-                  description: zh
-                    ? '重启 Zotero 后仍可跳回保存的位置。'
-                    : 'Return to marked positions after restarting Zotero.',
-                },
-                () => readerMarksPersist(preferences),
-              ),
+              setting({
+                key: READER_MARKS_PERSIST_PREFERENCE_KEY,
+                kind: 'boolean',
+                id: 'marks',
+                label: zh ? '保存位置标记' : 'Save marks',
+                description: zh
+                  ? '重启 Zotero 后仍可跳回保存的位置。'
+                  : 'Return to marked positions after restarting Zotero.',
+                read: () => readerMarksPersist(preferences),
+              }),
             ],
           },
           {
@@ -143,19 +135,17 @@ export class SettingsReader extends SettingsFormPage<ReaderScrollConfig> {
               ? '为选中文字添加下划线或创建笔记时，未指定颜色则使用此颜色。'
               : 'Used when underlining selected text or adding a note without choosing a color.',
             fields: [
-              setting(
-                READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
-                {
-                  kind: 'choice',
-                  id: 'color',
-                  label: s('Default color'),
-                  options: HIGHLIGHT_COLORS.map((value) => ({
-                    value,
-                    label: s(COLOR_LABELS[value]),
-                  })),
-                },
-                () => readerDefaultHighlightColor(preferences),
-              ),
+              setting({
+                key: READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
+                kind: 'choice',
+                id: 'color',
+                label: s('Default color'),
+                options: HIGHLIGHT_COLORS.map((value) => ({
+                  value,
+                  label: s(COLOR_LABELS[value]),
+                })),
+                read: () => readerDefaultHighlightColor(preferences),
+              }),
             ],
           },
         ],

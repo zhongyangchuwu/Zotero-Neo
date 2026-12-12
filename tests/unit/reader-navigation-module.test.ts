@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModuleHost } from '../../src/core/module-host';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
+import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
+import { DEFAULT_BINDING_SNAPSHOT } from '../../src/input/bindings';
 import {
   createReaderNavigationModule,
   type ReaderNavigationModulePorts,
@@ -90,7 +93,8 @@ describe('Reader navigation module lifetime', () => {
   });
 
   it('releases the sidebar contributions when native navigation host acquisition fails', () => {
-    const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
+    const logger = { debug: vi.fn(), diagnostic: vi.fn() };
+    const host = new ModuleHost(logger, () => true);
     const ports = minimalPorts();
     const failure = new Error('native navigation host unavailable');
     expect(() =>
@@ -103,11 +107,52 @@ describe('Reader navigation module lifetime', () => {
         }),
       ),
     ).toThrow(failure);
-    expect(host.actionOwner('reader-outline', 'uiCancel')).toBeUndefined();
+    expect(host.status('reader-navigation')).toBe('failed');
 
     host.activate('reader-navigation', (scope) => createReaderNavigationModule(scope, ports));
-    expect(host.actionOwner('reader-outline', 'uiCancel')).toBe('reader-navigation');
+    expect(host.status('reader-navigation')).toBe('enabled');
     host.dispose();
+  });
+
+  it('does not advertise sidebar keys before the whole navigation module is ready', () => {
+    const runtime = new BuiltinModuleRuntime(
+      { get: <T extends boolean | number | string>(_key: string, fallback: T): T => fallback },
+      { debug: vi.fn(), diagnostic: vi.fn() },
+      OPTIONAL_MODULE_DEFAULTS,
+    );
+    const attach = () =>
+      runtime.createScope({
+        kind: 'reader',
+        identity: {},
+        isCurrent: () => true,
+        mainOwner: () => null,
+        mainOpener: () => null,
+      });
+    const failed = attach();
+    const live = attach();
+    const outline = (reader: typeof live) =>
+      reader
+        .filterBindings(DEFAULT_BINDING_SNAPSHOT)
+        .entries.filter(({ mode }) => mode === 'reader-outline')
+        .map(({ action }) => action);
+    failed.activate('reader-navigation', (scope) =>
+      createReaderNavigationModule(scope, {
+        ...minimalPorts(),
+        get navigationHost(): never {
+          throw new Error('native navigation host unavailable');
+        },
+      }),
+    );
+    live.activate('reader-navigation', (scope) =>
+      createReaderNavigationModule(scope, minimalPorts()),
+    );
+    expect(failed.available('reader-outline', 'uiCancel')).toBe(false);
+    expect(outline(failed)).toEqual([]);
+    expect(live.available('reader-outline', 'uiCancel')).toBe(true);
+    expect(outline(live)).toContain('uiCancel');
+    live.dispose();
+    expect(outline(live)).toEqual([]);
+    failed.dispose();
   });
 
   const fixtureForAnnotations = () => {
@@ -136,7 +181,6 @@ describe('Reader navigation module lifetime', () => {
     const annotations: AnnotationRuntime[] = [];
     const executeNavigation = vi.fn<ReaderNavigationModulePorts['actions']['executeNavigation']>(
       (_window, _intent, perform) => ({
-        pending: false,
         result: {
           ...(perform({} as ReaderNativeNavigation) as NavigationOutcome),
           recorded: false,
@@ -252,7 +296,6 @@ describe('Reader navigation module lifetime', () => {
     f.add('target', '01');
     const settled = Promise.withResolvers<NavigationResult>();
     f.executeNavigation.mockReturnValueOnce({
-      pending: true,
       result: settled.promise,
       isCurrent: () => false,
     });

@@ -68,7 +68,7 @@ export function createReaderNavigationModule(
     ports.marks &&
     new ReaderMarks({
       ...ports.marks,
-      isCurrent: () => scope.isCurrent(),
+      isCurrent: scope.isCurrent,
       scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
         const current = () =>
           scope.isCurrent() && invocationCurrent() && ports.markViewCurrent(window);
@@ -105,7 +105,7 @@ export function createReaderNavigationModule(
     ports.reader.itemID,
     () => sidebar.refreshCaptions(),
     ports.debug,
-    () => scope.isCurrent(),
+    scope.isCurrent,
     ports.layout,
   );
   scope.add(() => captions.dispose());

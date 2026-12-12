@@ -8,10 +8,13 @@ import type {
 } from './settings-form-model';
 
 type ValueField = Exclude<SettingsFormField, { kind: 'action' }>;
-type ValueControl = {
-  [K in ValueField['kind']]: Omit<Extract<ValueField, { kind: K }>, 'value'>;
+type ValueSetting<C> = {
+  [K in ValueField['kind']]: Omit<Extract<ValueField, { kind: K }>, 'value' | 'note'> & {
+    readonly read: (context: C) => Extract<ValueField, { kind: K }>['value'];
+  } & (K extends 'number'
+      ? { readonly normalize: (value: number) => number }
+      : { readonly normalize?: never });
 }[ValueField['kind']];
-type ValueFor<T extends ValueControl> = Extract<ValueField, { kind: T['kind'] }>['value'];
 
 type Setting<C> = {
   readonly id: string;
@@ -27,41 +30,38 @@ type FormDefinition<C> = Omit<SettingsFormModel, 'groups' | 'status' | 'notice'>
   readonly notice?: (context: C) => string | undefined;
 };
 
-/** A preference's control supplies its command ID, displayed choices and accepted input. */
-export function setting<C, T extends ValueControl>(
-  key: string,
-  control: T,
-  read: (context: C) => ValueFor<T>,
-  options?: {
+/** One definition owns the control, its preference subscription and accepted input. */
+export function setting<C>(
+  definition: ValueSetting<C> & {
+    readonly key: string;
     readonly observe?: false;
     readonly visible?: (context: C) => boolean;
     readonly note?: (context: C) => string | undefined;
-    readonly normalize?: (number: number) => number;
   },
 ): Setting<C> {
+  const { key, read, observe, visible, note, normalize: _normalize, ...control } = definition;
   return {
     id: control.id,
-    observe: options?.observe === false ? undefined : key,
+    observe: observe === false ? undefined : key,
     project: (context) => {
-      if (options?.visible && !options.visible(context)) return;
-      return { ...control, value: read(context), note: options?.note?.(context) } as ValueField;
+      if (visible && !visible(context)) return;
+      return { ...control, value: read(context), note: note?.(context) } as ValueField;
     },
     apply: (store, command) => {
       if (command.type !== 'value') return false;
       let value = command.value;
-      switch (control.kind) {
+      switch (definition.kind) {
         case 'boolean':
           if (typeof value !== 'boolean') return false;
           break;
         case 'choice':
-          if (!control.options.some((option) => option.value === value)) return false;
+          if (!definition.options.some((option) => option.value === value)) return false;
           break;
         case 'text':
-          if (typeof value !== 'string') return false;
-          break;
         case 'number':
-          if (typeof value !== 'string' || !options?.normalize) return false;
-          value = options.normalize(Number.parseInt(value, 10));
+          if (typeof value !== 'string') return false;
+          if (definition.kind === 'number')
+            value = definition.normalize(Number.parseInt(value, 10));
           break;
       }
       store.set(key, value);
@@ -70,10 +70,12 @@ export function setting<C, T extends ValueControl>(
   };
 }
 
-export function settingsAction(
-  control: Extract<SettingsFormField, { kind: 'action' }>,
-  run: () => string | undefined,
-): Setting<unknown> {
+export function settingsAction({
+  run,
+  ...control
+}: Extract<SettingsFormField, { kind: 'action' }> & {
+  run: () => string | undefined;
+}): Setting<unknown> {
   return {
     id: control.id,
     project: () => control,

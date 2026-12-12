@@ -87,13 +87,7 @@ export function addTableComponentLabels(
         captions.some((caption) => intersects(caption.rect, enclosure)) ||
         barrierLines.some((line) => !table.labels.has(line) && intersects(line.rect, enclosure))
       ) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'unruledTables',
-          outcome: 'rejected',
-          reason: 'prose-or-caption-barrier',
-          rect: enclosure,
-        });
+        context.trace?.('unruledTables', 'rejected', 'prose-or-caption-barrier', enclosure);
         return;
       }
       for (const line of table.labels) labels[graphicIndex]!.add(line);

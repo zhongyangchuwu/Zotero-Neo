@@ -75,10 +75,6 @@ type EventIntent =
     }>
   | Readonly<{ kind: 'event'; event: 'reader-mark.jump'; surface: 'reader' }>;
 
-export type NavigationCause =
-  | { readonly kind: 'action'; readonly action: ActionId }
-  | { readonly kind: 'event'; readonly event: EventIntent['event'] };
-
 export type NavigationIntent = (
   | RoutedActionIntent
   | ActionIntent<Exclude<ActionId, RoutedActionIntent['action'] | TraversalAction>>
@@ -95,16 +91,9 @@ export type HistoryDecision =
   | { readonly kind: 'traverse' }
   | { readonly kind: 'record'; readonly evidence: NavigationEvidence };
 
-/** Immutable ownership survives completion/retirement; it never becomes native work. */
-export interface NavigationToken {
-  readonly id: number;
-  readonly epoch: number;
-  readonly cause: NavigationCause;
-  readonly surface: NavigationSurface;
-}
-
+/** The history epoch is shared by ordered traversals. Each attempt owns its own guard. */
 export interface NavigationAttempt {
-  readonly token: NavigationToken;
+  readonly epoch: number;
   readonly policy: HistoryDecision;
   isCurrent(): boolean;
 }
@@ -129,9 +118,8 @@ type TraversalOutcome =
       readonly targetIndex: number;
     };
 
-export type NavigationCompletion<Outcome = NavigationOutcome> =
-  | { readonly kind: 'immediate'; readonly outcome: Outcome }
-  | { readonly kind: 'deferred'; readonly settled: Promise<Outcome> };
+/** Inline motion must commit before the next key. Deferred work may come from another realm. */
+export type NavigationCompletion<Outcome = NavigationOutcome> = Outcome | Promise<Outcome>;
 
 export type StartNavigationTraversal = (
   attempt: NavigationAttempt,
@@ -151,10 +139,10 @@ export type NavigationResult = (NavigationOutcome | TraversalOutcome) & {
   readonly recorded: boolean;
 };
 
-export type NavigationExecution = { isCurrent(): boolean } & (
-  | { readonly pending: false; readonly result: NavigationResult }
-  | { readonly pending: true; readonly result: Promise<NavigationResult> }
-);
+export interface NavigationExecution {
+  isCurrent(): boolean;
+  readonly result: NavigationCompletion<NavigationResult>;
+}
 
 /** The Reader host already observed a native hard point. This port never dispatches it again. */
 export interface NativeHardNavigationReceipt {

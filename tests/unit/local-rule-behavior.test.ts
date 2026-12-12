@@ -138,6 +138,24 @@ describe('local rule profiles act on evidence and geometry', () => {
     ).toHaveLength(1);
   });
 
+  it('uses two same-baseline cells to prove a single-row ruled table', () => {
+    const input = page(
+      [
+        text('Table 1: Values.', [50, 600, 280, 610]),
+        text('11', [60, 562, 80, 572]),
+        text('22', [140, 562, 160, 572]),
+      ],
+      [
+        [50, 585, 280, 586],
+        [50, 550, 280, 551],
+      ],
+    );
+    expect(bodies(extract(input))).toMatchObject([
+      { kind: 'table', rect: [50, 550, 280, 586], text: '11\n22' },
+    ]);
+    expect(bodies(extract({ ...input, text: input.text.slice(0, 2) }))).toEqual([]);
+  });
+
   it('retains competing panels instead of choosing one when panel joins are disabled', () => {
     expect(bodies(extract(panels))).toHaveLength(2);
     expect(bodies(extract(panels, { rules: { compoundPanels: { enabled: false } } }))).toEqual([]);

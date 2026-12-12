@@ -130,7 +130,7 @@ function fixture() {
       perform(native);
       const { promise, reject } = Promise.withResolvers<NavigationResult>();
       pending.push({ intent, reject });
-      return { pending: true, result: promise, isCurrent: () => true };
+      return { result: promise, isCurrent: () => true };
     },
   };
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
@@ -373,6 +373,29 @@ describe('Reader hints module lifetime', () => {
       host.dispose();
     },
   );
+
+  it('releases late follow theming without clearing the replacement group or copy labels', () => {
+    const f = fixture();
+    const { host, module } = f.makeModule();
+    module.copyTarget(f.window);
+    const copy = f.badges('zoteroNeoCopyHint');
+    const theme = f.themeRoot.getMockImplementation()!;
+    f.themeRoot.mockImplementationOnce((root) => {
+      module.followLink(f.window);
+      return theme(root);
+    });
+
+    module.followLink(f.window);
+    expect(f.registered).toEqual(new Set(f.roots));
+    expect(f.badges('zoteroNeoLinkHint')).toHaveLength(2);
+    expect(f.badges('zoteroNeoCopyHint')).toEqual(copy);
+    module.targets.handleKey(f.key('a'), f.window);
+    expect(f.openLink).toHaveBeenCalledExactlyOnceWith('https://example.com/source');
+    expect(f.copyText).not.toHaveBeenCalled();
+    module.targets.handleKey(f.key('a'), f.window);
+    expect(f.copyText).toHaveBeenCalledExactlyOnceWith('https://example.com/source');
+    host.dispose();
+  });
 
   it('retires pending native navigation immediately and ignores its late failure', async () => {
     const f = fixture();

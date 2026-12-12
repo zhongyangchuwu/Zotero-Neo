@@ -28,23 +28,21 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
             id: 'main-window',
             title: settingsText(language, 'Main window'),
             fields: [
-              setting(
-                MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
-                {
-                  id: 'mainStartupFocus',
-                  label: settingsText(language, 'Startup focus'),
-                  description: settingsText(
-                    language,
-                    'Applies the next time Zotero starts in the library.',
-                  ),
-                  kind: 'choice',
-                  options: [
-                    { value: 'items', label: settingsText(language, 'Item list') },
-                    { value: 'quickSearch', label: settingsText(language, 'Zotero Quick Search') },
-                  ],
-                },
-                mainStartupFocus,
-              ),
+              setting({
+                key: MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
+                id: 'mainStartupFocus',
+                label: settingsText(language, 'Startup focus'),
+                description: settingsText(
+                  language,
+                  'Applies the next time Zotero starts in the library.',
+                ),
+                kind: 'choice',
+                options: [
+                  { value: 'items', label: settingsText(language, 'Item list') },
+                  { value: 'quickSearch', label: settingsText(language, 'Zotero Quick Search') },
+                ],
+                read: mainStartupFocus,
+              }),
             ],
           },
           {
@@ -54,18 +52,16 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
               ? '适用于条目、分类、标签、标签页和笔记等选择器。'
               : 'Applies to pickers for items, collections, tags, tabs, and notes.',
             fields: [
-              setting(
-                PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
-                {
-                  id: 'pickerMouseEnabled',
-                  label: zh ? '使用鼠标选择和确认' : 'Select and confirm with the mouse',
-                  description: zh
-                    ? '点击选择一行，双击确认。'
-                    : 'Click to select a row and double-click to confirm.',
-                  kind: 'boolean',
-                },
-                pickerMouseEnabled,
-              ),
+              setting({
+                key: PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
+                id: 'pickerMouseEnabled',
+                label: zh ? '使用鼠标选择和确认' : 'Select and confirm with the mouse',
+                description: zh
+                  ? '点击选择一行，双击确认。'
+                  : 'Click to select a row and double-click to confirm.',
+                kind: 'boolean',
+                read: pickerMouseEnabled,
+              }),
             ],
           },
         ],

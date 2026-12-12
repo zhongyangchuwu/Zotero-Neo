@@ -12,6 +12,7 @@ export function ruledTableLinks(
   const links: ComponentLink[] = [];
   if (!context.profile.rules.ruledTables.enabled) return links;
   const { lines, captions, captionLines, barrierLines, unit, leading } = layout;
+  const { pageIndex, trace } = context;
   // Booktabs-style tables have disconnected horizontal rules. Join only with aligned endpoints,
   // intervening cell text, and no prose/caption barrier; empty whitespace is not table evidence.
   for (let i = 0; i < boxes.length; i++) {
@@ -28,17 +29,10 @@ export function ruledTableLinks(
         continue;
       const enclosure = union(a, b);
       let authored: readonly Line[] | undefined;
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'ruledTables',
-        outcome: 'candidate',
-        reason: 'aligned-horizontal-rules',
-        candidateIds: [
-          `component:${context.pageIndex}:${i}`,
-          `component:${context.pageIndex}:${j}`,
-        ],
-        rect: enclosure,
-      });
+      trace?.('ruledTables', 'candidate', 'aligned-horizontal-rules', enclosure, [
+        `component:${pageIndex}:${i}`,
+        `component:${pageIndex}:${j}`,
+      ]);
       if (
         captions.some((c) => intersects(c.rect, enclosure)) ||
         barrierLines.some((line) => {
@@ -54,55 +48,34 @@ export function ruledTableLinks(
           return !authored.includes(line);
         })
       ) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'ruledTables',
-          outcome: 'rejected',
-          reason: 'prose-or-caption-barrier',
-          rect: enclosure,
-        });
+        trace?.('ruledTables', 'rejected', 'prose-or-caption-barrier', enclosure);
         continue;
       }
-      const cells = lines.filter(
-        (line) => !captionLines.has(line) && contains(enclosure, line.rect),
-      );
-      if (cells.length < 2) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'ruledTables',
-          outcome: 'rejected',
-          reason: 'missing-intervening-cells',
-          rect: enclosure,
-        });
+      const levels = new Set<number>();
+      let cellCount = 0;
+      for (const line of lines) {
+        if (captionLines.has(line) || !contains(enclosure, line.rect)) continue;
+        levels.add(centerY(line.rect));
+        cellCount++;
+      }
+      if (cellCount < 2) {
+        trace?.('ruledTables', 'rejected', 'missing-intervening-cells', enclosure);
         continue;
       }
-      const levels = [...new Set(cells.map((line) => centerY(line.rect)))].sort((x, y) => y - x);
+      const sorted = [...levels].sort((x, y) => y - x);
       if (
-        a[1] - levels[0]! > leading * 2 ||
-        levels[levels.length - 1]! - b[3] > leading * 2 ||
-        levels.some((level, index) => index > 0 && levels[index - 1]! - level > leading * 2)
+        a[1] - sorted[0]! > leading * 2 ||
+        sorted[sorted.length - 1]! - b[3] > leading * 2 ||
+        sorted.some((level, index) => index > 0 && sorted[index - 1]! - level > leading * 2)
       ) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'ruledTables',
-          outcome: 'rejected',
-          reason: 'missing-continuous-cell-rows',
-          rect: enclosure,
-        });
+        trace?.('ruledTables', 'rejected', 'missing-continuous-cell-rows', enclosure);
         continue;
       }
       links.push({ from: i, to: j });
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'ruledTables',
-        outcome: 'accepted',
-        reason: 'aligned-rules-with-cells',
-        candidateIds: [
-          `component:${context.pageIndex}:${i}`,
-          `component:${context.pageIndex}:${j}`,
-        ],
-        rect: enclosure,
-      });
+      trace?.('ruledTables', 'accepted', 'aligned-rules-with-cells', enclosure, [
+        `component:${pageIndex}:${i}`,
+        `component:${pageIndex}:${j}`,
+      ]);
     }
   }
   return links;
