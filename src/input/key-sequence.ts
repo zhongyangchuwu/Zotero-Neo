@@ -3,54 +3,41 @@ import type { KeyToken } from '../core/binding-types';
 // Kept outside saved notation for compatibility with the old runtime framing.
 const RESERVED_KEY_CHARACTER = '\u001f';
 
-const MODIFIER_ORDER = ['ctrl', 'alt', 'shift'] as const;
-type Modifier = (typeof MODIFIER_ORDER)[number];
+const MODIFIER_NOTATION = { ctrl: 'C', alt: 'M', shift: 'S' } as const;
+type Modifier = keyof typeof MODIFIER_NOTATION;
+const MODIFIER_ORDER = Object.keys(MODIFIER_NOTATION) as Modifier[];
+const NOTATION_MODIFIERS = new Map(
+  MODIFIER_ORDER.map((modifier) => [MODIFIER_NOTATION[modifier].toLowerCase(), modifier] as const),
+);
 
-const SPECIAL_KEY_ALIASES: Readonly<Record<string, string>> = {
-  space: ' ',
-  lt: '<',
-  enter: 'enter',
-  cr: 'enter',
-  return: 'return',
-  esc: 'escape',
-  escape: 'escape',
-  tab: 'tab',
-  bs: 'backspace',
-  backspace: 'backspace',
-  del: 'delete',
-  delete: 'delete',
-  up: 'arrowup',
-  down: 'arrowdown',
-  left: 'arrowleft',
-  right: 'arrowright',
-  home: 'home',
-  end: 'end',
-  pageup: 'pageup',
-  pagedown: 'pagedown',
-  insert: 'insert',
-};
+// First spelling is canonical; the remaining spellings are accepted aliases.
+const LEGACY_KEY_NAMES = {
+  enter: ['Enter', 'cr'],
+  return: ['Return'],
+  escape: ['Esc', 'escape'],
+  tab: ['Tab'],
+  backspace: ['BS', 'backspace'],
+  delete: ['Del', 'delete'],
+  arrowup: ['Up'],
+  arrowdown: ['Down'],
+  arrowleft: ['Left'],
+  arrowright: ['Right'],
+  home: ['Home'],
+  end: ['End'],
+  pageup: ['PageUp'],
+  pagedown: ['PageDown'],
+  insert: ['Insert'],
+} as const;
+const KEY_NAMES = { ' ': ['Space'], '<': ['lt'], ...LEGACY_KEY_NAMES } as const;
+const SAVED_KEY_TOKENS = new Map<string, string>();
+for (const [token, names] of Object.entries(KEY_NAMES)) {
+  for (const name of names) SAVED_KEY_TOKENS.set(name.toLowerCase(), token);
+}
 
-const INTERNAL_KEY_NAMES: Readonly<Record<string, string>> = {
-  ' ': 'Space',
-  '<': 'lt',
-  enter: 'Enter',
-  return: 'Return',
-  escape: 'Esc',
-  tab: 'Tab',
-  backspace: 'BS',
-  delete: 'Del',
-  arrowup: 'Up',
-  arrowdown: 'Down',
-  arrowleft: 'Left',
-  arrowright: 'Right',
-  home: 'Home',
-  end: 'End',
-  pageup: 'PageUp',
-  pagedown: 'PageDown',
-  insert: 'Insert',
-};
-
+// Recognize even retired named keys before serialization rejects them. Otherwise
+// a legacy Ctrl+Media... binding would become Ctrl+m followed by literal keys.
 const LEGACY_NAMED_KEYS = [
+  ...Object.keys(LEGACY_KEY_NAMES),
   'audiovolumedown',
   'audiovolumemute',
   'audiovolumeup',
@@ -70,25 +57,12 @@ const LEGACY_NAMED_KEYS = [
   'contextmenu',
   'printscreen',
   'scrolllock',
-  'arrowright',
-  'arrowdown',
-  'arrowleft',
-  'arrowup',
-  'backspace',
-  'pagedown',
-  'pageup',
   'numlock',
   'capslock',
-  'insert',
-  'delete',
-  'escape',
-  'return',
-  'enter',
   'pause',
-  'home',
-  'end',
-  'tab',
-] as const;
+];
+const MAX_LEGACY_NAME_LENGTH = Math.max(...LEGACY_NAMED_KEYS.map((name) => name.length));
+const FUNCTION_KEY = /^f(?:2[0-4]|1\d|[1-9])/;
 
 function codePointAt(value: string, index: number): KeyToken {
   return String.fromCodePoint(value.codePointAt(index)!) as KeyToken;
@@ -100,62 +74,24 @@ export function isSingleKeyCharacter(value: string): boolean {
 }
 
 function functionKeyToken(value: string): string | null {
+  if (value[0] !== 'f' && value[0] !== 'F') return null;
   const normalized = value.toLowerCase();
-  return /^f(?:[1-9]|1\d|2[0-4])$/.test(normalized) ? normalized : null;
-}
-
-function normalizeSpecialKey(value: string): string | null {
-  return ownName(SPECIAL_KEY_ALIASES, value.toLowerCase()) ?? functionKeyToken(value);
-}
-
-function ownName(
-  names: Readonly<Partial<Record<string, string>>>,
-  name: string,
-): string | undefined {
-  return Object.hasOwn(names, name) ? names[name] : undefined;
+  return FUNCTION_KEY.exec(normalized)?.[0] === normalized ? normalized : null;
 }
 
 function normalizeModifiers(values: readonly Modifier[]): readonly Modifier[] {
-  const unique = new Set(values);
-  return MODIFIER_ORDER.filter((modifier) => unique.has(modifier));
+  return values.length > 1
+    ? MODIFIER_ORDER.filter((modifier) => values.includes(modifier))
+    : values;
 }
 
-function normalizeShiftedPrintable(
-  value: string,
-  modifiers: readonly Modifier[],
-): { readonly terminal: string; readonly modifiers: readonly Modifier[] } | null {
-  if (!modifiers.includes('shift')) return { terminal: value, modifiers };
-  const withoutShift = modifiers.filter((modifier) => modifier !== 'shift');
-  if (/^[A-Za-z]$/.test(value)) {
-    return { terminal: value.toUpperCase(), modifiers: withoutShift };
-  }
+function printableToken(value: string, modifiers: readonly Modifier[]): KeyToken | null {
+  if (!modifiers.includes('shift')) return joinKeyToken(value, modifiers);
   if (/^[0-9]$/.test(value)) return null;
-  return { terminal: value, modifiers: withoutShift };
-}
-
-function parseNotationToken(source: string): KeyToken | null {
-  const modifiers: Modifier[] = [];
-  let terminalSource = source;
-  while (terminalSource.length >= 2 && terminalSource[1] === '-') {
-    const modifier = terminalSource[0]!.toLowerCase();
-    if (modifier === 'c') modifiers.push('ctrl');
-    else if (modifier === 'm') modifiers.push('alt');
-    else if (modifier === 's') modifiers.push('shift');
-    else break;
-    terminalSource = terminalSource.slice(2);
-  }
-  if (!terminalSource) return null;
-
-  const special = normalizeSpecialKey(terminalSource);
-  if (special !== null) {
-    const prefix = normalizeModifiers(modifiers);
-    return joinKeyToken(special, prefix);
-  }
-
-  if (!isSingleKeyCharacter(terminalSource) || modifiers.length === 0) return null;
-  const shifted = normalizeShiftedPrintable(terminalSource, normalizeModifiers(modifiers));
-  if (!shifted) return null;
-  return joinKeyToken(shifted.terminal, shifted.modifiers);
+  return joinKeyToken(
+    /^[A-Za-z]$/.test(value) ? value.toUpperCase() : value,
+    modifiers.filter((modifier) => modifier !== 'shift'),
+  );
 }
 
 function joinKeyToken(terminal: string, modifiers: readonly Modifier[]): KeyToken {
@@ -166,13 +102,34 @@ function notationTokenAt(
   sequence: string,
   index: number,
 ): { readonly token: KeyToken; readonly end: number } | null {
-  let close = sequence.indexOf('>', index + 1);
-  while (close >= 0) {
-    const token = parseNotationToken(sequence.slice(index + 1, close));
-    if (token) return { token, end: close + 1 };
-    close = sequence.indexOf('>', close + 1);
+  const modifiers: Modifier[] = [];
+  let start = index + 1;
+  while (sequence[start + 1] === '-') {
+    const modifier = NOTATION_MODIFIERS.get(sequence[start]!.toLowerCase());
+    if (!modifier) break;
+    modifiers.push(modifier);
+    start += 2;
   }
-  return null;
+
+  let close = start;
+  while (close < sequence.length && sequence[close] !== '>') {
+    if (sequence[close] === '<' && (close !== start || sequence[close + 1] !== '>')) return null;
+    close++;
+  }
+  if (close === sequence.length) return null;
+  // '>' itself can only be a terminal when followed by the closing '>'.
+  if (close === start && sequence[++close] !== '>') return null;
+
+  const terminal = sequence.slice(start, close);
+  const special = SAVED_KEY_TOKENS.get(terminal.toLowerCase()) ?? functionKeyToken(terminal);
+  const ordered = normalizeModifiers(modifiers);
+  const token =
+    special !== null
+      ? joinKeyToken(special, ordered)
+      : ordered.length && isSingleKeyCharacter(terminal)
+        ? printableToken(terminal, ordered)
+        : null;
+  return token ? { token, end: close + 1 } : null;
 }
 
 export function bindingSequenceTokens(sequence: string): readonly KeyToken[] | null {
@@ -202,17 +159,22 @@ export function tokenPrefix(prefix: readonly string[], candidate: readonly strin
 
 /** Render a runtime token only if it can be represented in saved notation. */
 export function serializeBindingToken(token: string): string | null {
-  let terminal = token;
+  let start = 0;
   let prefix = '';
-  for (let separator = terminal.indexOf('+'); separator > 0; separator = terminal.indexOf('+')) {
-    const modifier = terminal.slice(0, separator);
-    if (modifier === 'ctrl') prefix += 'C-';
-    else if (modifier === 'alt') prefix += 'M-';
-    else if (modifier === 'shift') prefix += 'S-';
-    else return null;
-    terminal = terminal.slice(separator + 1);
+  for (
+    let separator = token.indexOf('+');
+    separator > start;
+    separator = token.indexOf('+', start)
+  ) {
+    const modifier = token.slice(start, separator);
+    if (!Object.hasOwn(MODIFIER_NOTATION, modifier)) return null;
+    prefix += `${MODIFIER_NOTATION[modifier as Modifier]}-`;
+    start = separator + 1;
   }
-  const named = ownName(INTERNAL_KEY_NAMES, terminal) ?? functionKeyToken(terminal)?.toUpperCase();
+  const terminal = start ? token.slice(start) : token;
+  const named = Object.hasOwn(KEY_NAMES, terminal)
+    ? KEY_NAMES[terminal as keyof typeof KEY_NAMES][0]
+    : functionKeyToken(terminal)?.toUpperCase();
   if (named) return `<${prefix}${named}>`;
   if (terminal === RESERVED_KEY_CHARACTER || !isSingleKeyCharacter(terminal)) return null;
   return prefix ? `<${prefix}${terminal}>` : terminal;
@@ -250,9 +212,8 @@ export function bindingSequenceIsStrictPrefix(left: string, right: string): bool
 }
 
 function legacyNamedKeyAt(value: string, index: number): string | null {
-  const remaining = value.slice(index).toLowerCase();
-  const functionKey = /^f(?:2[0-4]|1\d|[1-9])/.exec(remaining)?.[0] ?? null;
-  let winner = functionKey;
+  const remaining = value.slice(index, index + MAX_LEGACY_NAME_LENGTH).toLowerCase();
+  let winner = FUNCTION_KEY.exec(remaining)?.[0] ?? null;
   for (const name of LEGACY_NAMED_KEYS) {
     if (remaining.startsWith(name) && (!winner || name.length > winner.length)) winner = name;
   }
@@ -267,24 +228,21 @@ function legacyModifiedTokenAt(
   readonly modifiers: readonly Modifier[];
   readonly end: number;
 } | null {
-  const modifiers: Modifier[] = [];
+  let modifiers: Modifier[] | undefined;
   let cursor = index;
-  while (true) {
-    const tail = value.slice(cursor).toLowerCase();
-    if (tail.startsWith('ctrl+')) {
-      modifiers.push('ctrl');
-      cursor += 5;
-    } else if (tail.startsWith('alt+')) {
-      modifiers.push('alt');
-      cursor += 4;
-    } else if (tail.startsWith('shift+')) {
-      modifiers.push('shift');
-      cursor += 6;
-    } else {
+  for (;;) {
+    let recognized: Modifier | undefined;
+    for (const modifier of MODIFIER_ORDER) {
+      const end = cursor + modifier.length;
+      if (value[end] !== '+' || value.slice(cursor, end).toLowerCase() !== modifier) continue;
+      recognized = modifier;
       break;
     }
+    if (!recognized) break;
+    (modifiers ??= []).push(recognized);
+    cursor += recognized.length + 1;
   }
-  if (!modifiers.length || cursor === value.length) return null;
+  if (!modifiers || cursor === value.length) return null;
 
   const terminal = legacyNamedKeyAt(value, cursor) ?? codePointAt(value, cursor);
   return { terminal, modifiers: normalizeModifiers(modifiers), end: cursor + terminal.length };
@@ -308,12 +266,12 @@ export function parseLegacyBindingSequence(sequence: string): ParsedSequence | n
     const modified = legacyModifiedTokenAt(sequence, index);
     if (modified) {
       const { terminal, modifiers } = modified;
-      const shifted =
+      const token =
         terminal !== ' ' && isSingleKeyCharacter(terminal)
-          ? normalizeShiftedPrintable(terminal, modifiers)
-          : modified;
-      if (!shifted) return null;
-      tokens.push(joinKeyToken(shifted.terminal, shifted.modifiers));
+          ? printableToken(terminal, modifiers)
+          : joinKeyToken(terminal, modifiers);
+      if (!token) return null;
+      tokens.push(token);
       index = modified.end;
       continue;
     }

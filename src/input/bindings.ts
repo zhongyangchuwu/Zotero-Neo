@@ -9,7 +9,7 @@ import {
   type BindingSequence,
 } from '../core/binding-types';
 import { BINDING_SCHEMA_VERSION } from '../core/preferences';
-import { parseBindingSequence, parseLegacyBindingSequence, tokenPrefix } from './key-sequence';
+import { parseBindingSequence, parseLegacyBindingSequence } from './key-sequence';
 
 const LEGACY_MODE_ALIASES: Readonly<Record<string, BindingContext>> = {
   normal: 'reader-normal',
@@ -55,6 +55,36 @@ export function compileBindings(bindings: BindingMap): BindingSnapshot {
   }
   return new BindingSnapshot([...entries.values()]);
 }
+
+type ContextRows<Context extends BindingContext, Rows> = {
+  readonly [Sequence in keyof Rows & string as `${Context}:${Sequence}`]: Rows[Sequence];
+};
+
+/** Expand one authored chord table into each context that shares it. */
+function inContexts<
+  const Context extends BindingContext,
+  const Rows extends Readonly<Record<string, unknown>>,
+>(contexts: readonly Context[], rows: Rows): ContextRows<Context, Rows> {
+  const scoped: Record<string, unknown> = {};
+  const entries = Object.entries(rows);
+  for (const context of contexts) {
+    for (const [sequence, value] of entries) scoped[bindingKey(context, sequence)] = value;
+  }
+  return scoped as ContextRows<Context, Rows>;
+}
+
+const READER_SIDEBARS = [
+  'reader-outline',
+  'reader-marks',
+  'reader-annotations',
+  'reader-thumbnails',
+] as const;
+const READER_PANEL_COMMANDS = {
+  '<Space>ro': 'focusReaderOutline',
+  '<Space>rm': 'focusReaderMarks',
+  '<Space>ra': 'focusReaderAnnotations',
+  '<Space>rt': 'focusReaderThumbnails',
+} as const;
 
 export const DEFAULT_BINDINGS = {
   'reader-normal:j': 'scrollDown',
@@ -120,10 +150,7 @@ export const DEFAULT_BINDINGS = {
   'reader-normal:<C-l>': 'focusReaderSplitRight',
   'reader-normal:<Esc>': 'clearSearch',
   'reader-normal:<Space>rr': 'toggleReadingMode',
-  'reader-normal:<Space>ro': 'focusReaderOutline',
-  'reader-normal:<Space>rm': 'focusReaderMarks',
-  'reader-normal:<Space>ra': 'focusReaderAnnotations',
-  'reader-normal:<Space>rt': 'focusReaderThumbnails',
+  ...inContexts(['reader-normal'], READER_PANEL_COMMANDS),
   'reader-normal:<Space>-': 'toggleReaderSplitHorizontal',
   'reader-normal:<Space>|': 'toggleReaderSplitVertical',
   'reader-normal:<Space>ff': 'findAllItems',
@@ -235,30 +262,8 @@ export const DEFAULT_BINDINGS = {
   'main-select:o': 'mainSelectSwapEnds',
   'main-select:v': 'mainSelectCancel',
   'main-select:<Esc>': 'mainSelectCancel',
-  'reader-outline:[s': 'prevHeading',
-  'reader-outline:]s': 'nextHeading',
-  'reader-marks:[s': 'prevHeading',
-  'reader-marks:]s': 'nextHeading',
-  'reader-annotations:[s': 'prevHeading',
-  'reader-annotations:]s': 'nextHeading',
-  'reader-thumbnails:[s': 'prevHeading',
-  'reader-thumbnails:]s': 'nextHeading',
-  'reader-outline:<Space>ro': 'focusReaderOutline',
-  'reader-outline:<Space>rm': 'focusReaderMarks',
-  'reader-outline:<Space>ra': 'focusReaderAnnotations',
-  'reader-outline:<Space>rt': 'focusReaderThumbnails',
-  'reader-marks:<Space>ro': 'focusReaderOutline',
-  'reader-marks:<Space>rm': 'focusReaderMarks',
-  'reader-marks:<Space>ra': 'focusReaderAnnotations',
-  'reader-marks:<Space>rt': 'focusReaderThumbnails',
-  'reader-annotations:<Space>ro': 'focusReaderOutline',
-  'reader-annotations:<Space>rm': 'focusReaderMarks',
-  'reader-annotations:<Space>ra': 'focusReaderAnnotations',
-  'reader-annotations:<Space>rt': 'focusReaderThumbnails',
-  'reader-thumbnails:<Space>ro': 'focusReaderOutline',
-  'reader-thumbnails:<Space>rm': 'focusReaderMarks',
-  'reader-thumbnails:<Space>ra': 'focusReaderAnnotations',
-  'reader-thumbnails:<Space>rt': 'focusReaderThumbnails',
+  ...inContexts(READER_SIDEBARS, { '[s': 'prevHeading', ']s': 'nextHeading' }),
+  ...inContexts(READER_SIDEBARS, READER_PANEL_COMMANDS),
   'reader-outline:j': 'uiNext',
   'reader-outline:k': 'uiPrevious',
   'reader-outline:h': 'uiParent',
@@ -272,34 +277,24 @@ export const DEFAULT_BINDINGS = {
   'reader-marks:<Esc>': 'uiCancel',
   'reader-marks:d': 'uiDelete',
   'reader-marks:x': 'uiClear',
-  'reader-annotations:j': 'uiNext',
-  'reader-annotations:k': 'uiPrevious',
-  'reader-annotations:<Esc>': 'uiCancel',
-  'reader-thumbnails:j': 'uiNext',
-  'reader-thumbnails:k': 'uiPrevious',
-  'reader-thumbnails:<Esc>': 'uiCancel',
-  'picker-input:<C-j>': 'uiNext',
-  'picker-input:<C-n>': 'uiNext',
-  'picker-input:<Down>': 'uiNext',
-  'picker-input:<C-k>': 'uiPrevious',
-  'picker-input:<C-p>': 'uiPrevious',
-  'picker-input:<Up>': 'uiPrevious',
-  'picker-input:<C-d>': 'uiPreviewDown',
-  'picker-input:<C-u>': 'uiPreviewUp',
-  'picker-input:<Enter>': 'uiConfirm',
-  'picker-input:<S-Enter>': 'uiConfirm',
-  'picker-input:<Esc>': 'uiCancel',
-  'picker-list:<C-j>': 'uiNext',
-  'picker-list:<C-n>': 'uiNext',
-  'picker-list:<Down>': 'uiNext',
-  'picker-list:<C-k>': 'uiPrevious',
-  'picker-list:<C-p>': 'uiPrevious',
-  'picker-list:<Up>': 'uiPrevious',
-  'picker-list:<C-d>': 'uiPreviewDown',
-  'picker-list:<C-u>': 'uiPreviewUp',
-  'picker-list:<Enter>': 'uiConfirm',
-  'picker-list:<S-Enter>': 'uiConfirm',
-  'picker-list:<Esc>': 'uiCancel',
+  ...inContexts(['reader-annotations', 'reader-thumbnails'], {
+    j: 'uiNext',
+    k: 'uiPrevious',
+    '<Esc>': 'uiCancel',
+  }),
+  ...inContexts(['picker-input', 'picker-list'], {
+    '<C-j>': 'uiNext',
+    '<C-n>': 'uiNext',
+    '<Down>': 'uiNext',
+    '<C-k>': 'uiPrevious',
+    '<C-p>': 'uiPrevious',
+    '<Up>': 'uiPrevious',
+    '<C-d>': 'uiPreviewDown',
+    '<C-u>': 'uiPreviewUp',
+    '<Enter>': 'uiConfirm',
+    '<S-Enter>': 'uiConfirm',
+    '<Esc>': 'uiCancel',
+  }),
   'picker-list:j': 'uiNext',
   'picker-list:k': 'uiPrevious',
   'picker-list:/': 'uiSearch',
@@ -331,7 +326,6 @@ export const DEFAULT_BINDINGS = {
 } as const satisfies BindingMap;
 
 export const DEFAULT_BINDING_SNAPSHOT = compileBindings(DEFAULT_BINDINGS);
-const defaultActions = DEFAULT_BINDING_SNAPSHOT.bindings;
 
 const PREFIX_LABELS = {
   commands: { en: 'Commands', 'zh-CN': '命令' },
@@ -357,61 +351,50 @@ function prefix(label: keyof typeof PREFIX_LABELS) {
   return { kind: 'prefix', label: PREFIX_LABELS[label] } as const;
 }
 
+const COMMAND_PREFIXES = {
+  '<Space>': prefix('commands'),
+  '<Space>a': prefix('add'),
+  '<Space>f': prefix('find'),
+  '<Space>o': prefix('open'),
+  '<Space>t': prefix('tags'),
+  '<Space>c': prefix('collections'),
+  '<Space>p': prefix('neo'),
+} as const;
+const TARGET_PREFIXES = { '[': prefix('previous'), ']': prefix('next') } as const;
+const CITATION_PREFIX = prefix('citations');
+const READER_PANEL_PREFIX = prefix('reader');
+
 /** Explicit, non-executing namespaces; keys include their owning mode. */
 export const DEFAULT_PREFIX_BINDINGS = {
   'reader-normal:g': prefix('navigation'),
   'reader-normal:d': prefix('delete'),
   'reader-normal:z': prefix('view'),
   'reader-normal:Z': prefix('filters'),
-  'reader-normal:[': prefix('previous'),
-  'reader-normal:]': prefix('next'),
-  'reader-normal:<Space>': prefix('commands'),
-  'reader-normal:<Space>a': prefix('add'),
-  'reader-normal:<Space>f': prefix('find'),
-  'reader-normal:<Space>o': prefix('open'),
-  'reader-normal:<Space>t': prefix('tags'),
-  'reader-normal:<Space>c': prefix('collections'),
-  'reader-normal:<Space>p': prefix('neo'),
-  'reader-normal:<Space>y': prefix('citations'),
-  'reader-normal:<Space>r': prefix('reader'),
+  ...inContexts(['reader-normal'], TARGET_PREFIXES),
+  ...inContexts(['reader-normal'], COMMAND_PREFIXES),
+  'reader-normal:<Space>y': CITATION_PREFIX,
+  'reader-normal:<Space>r': READER_PANEL_PREFIX,
   'reader-select:z': prefix('view'),
   'main-normal:g': prefix('navigation'),
   'main-normal:d': prefix('delete'),
   'main-normal:z': prefix('view'),
   'main-normal:w': prefix('panes'),
-  'main-normal:<Space>': prefix('commands'),
-  'main-normal:<Space>a': prefix('add'),
-  'main-normal:<Space>f': prefix('find'),
-  'main-normal:<Space>o': prefix('open'),
-  'main-normal:<Space>t': prefix('tags'),
-  'main-normal:<Space>c': prefix('collections'),
-  'main-normal:<Space>p': prefix('neo'),
+  ...inContexts(['main-normal'], COMMAND_PREFIXES),
   'main-normal:<Space>s': prefix('selection'),
-  'main-normal:<Space>y': prefix('citations'),
+  'main-normal:<Space>y': CITATION_PREFIX,
   'main-select:g': prefix('navigation'),
   'reader-marks:g': prefix('navigation'),
   'plugins-list:g': prefix('navigation'),
-  'reader-outline:[': prefix('previous'),
-  'reader-outline:]': prefix('next'),
-  'reader-marks:[': prefix('previous'),
-  'reader-marks:]': prefix('next'),
-  'reader-annotations:[': prefix('previous'),
-  'reader-annotations:]': prefix('next'),
-  'reader-thumbnails:[': prefix('previous'),
-  'reader-thumbnails:]': prefix('next'),
-  'reader-outline:<Space>': prefix('commands'),
-  'reader-outline:<Space>r': prefix('reader'),
-  'reader-marks:<Space>': prefix('commands'),
-  'reader-marks:<Space>r': prefix('reader'),
-  'reader-annotations:<Space>': prefix('commands'),
-  'reader-annotations:<Space>r': prefix('reader'),
-  'reader-thumbnails:<Space>': prefix('commands'),
-  'reader-thumbnails:<Space>r': prefix('reader'),
+  ...inContexts(READER_SIDEBARS, TARGET_PREFIXES),
+  ...inContexts(READER_SIDEBARS, {
+    '<Space>': COMMAND_PREFIXES['<Space>'],
+    '<Space>r': READER_PANEL_PREFIX,
+  }),
 } as const satisfies Partial<
   Record<BindingKey, { readonly label: Readonly<Record<'en' | 'zh-CN', string>> }>
 >;
 
-type Overrides = Map<BindingKey, BindingEntry | null>;
+type Overrides = Map<BindingKey, ActionId | null>;
 
 const LEGACY_ACTION_ALIASES: Readonly<Record<string, ActionId>> = {
   mainFuzzyAll: 'findAllItems',
@@ -447,14 +430,15 @@ function bindingRecord(raw: string): Record<string, unknown> | null {
   }
 }
 
-function currentOverrides(raw: string): Overrides {
-  const overrides: Overrides = new Map();
+function currentOverrides(raw: string): Map<BindingKey, BindingEntry | null> {
+  const overrides = new Map<BindingKey, BindingEntry | null>();
   const source = bindingRecord(raw);
   if (!source) return overrides;
   for (const [key, value] of Object.entries(source)) {
-    const sequence = parseBindingKey(key);
     const action = canonicalAction(value);
-    if (sequence && action !== undefined)
+    if (action === undefined) continue;
+    const sequence = parseBindingKey(key);
+    if (sequence)
       overrides.set(sequence.key, action === null ? null : bindingEntry(sequence, action));
   }
   return overrides;
@@ -463,7 +447,9 @@ function currentOverrides(raw: string): Overrides {
 export function parseBindingOverrides(
   raw: string,
 ): Readonly<Partial<Record<BindingKey, ActionId | null>>> {
-  return Object.fromEntries(actionRows(currentOverrides(raw)));
+  return Object.fromEntries(
+    Array.from(currentOverrides(raw), ([key, entry]) => [key, entry?.action ?? null]),
+  );
 }
 
 const RETIRED_DEFAULT_BINDINGS = {
@@ -471,38 +457,39 @@ const RETIRED_DEFAULT_BINDINGS = {
   'reader-select:l': 'extendRight',
   'reader-select:j': 'extendDown',
   'reader-select:k': 'extendUp',
-  'reader-normal:gr': 'mainReturnContext',
-  'main-normal:gr': 'mainReturnContext',
+  ...inContexts(['reader-normal', 'main-normal'], { gr: 'mainReturnContext' }),
   'reader-normal:s': 'flashText',
   'reader-normal:yy': 'yankAnnotationComment',
   'reader-select:yy': 'yankParagraph',
   'reader-normal:H': 'scrollLeft',
   'reader-normal:L': 'scrollRight',
-  'reader-normal:J': 'previousTab',
-  'reader-normal:K': 'nextTab',
-  'main-normal:J': 'previousTab',
-  'main-normal:K': 'nextTab',
-  'reader-normal: fb': 'findCollectionItems',
-  'reader-normal: bj': 'switchTab',
+  ...inContexts(['reader-normal', 'main-normal'], { J: 'previousTab', K: 'nextTab' }),
+  ...inContexts(['reader-normal', 'main-normal'], {
+    ' fb': 'findCollectionItems',
+    ' bj': 'switchTab',
+    ' q': 'closeCurrentTab',
+    ' n': 'findNotes',
+    ' tp': 'switchTab',
+    ' ft': 'switchTab',
+    ' td': 'closeCurrentTab',
+  }),
   'reader-normal: o': 'mainOpenPDF',
-  'reader-normal: q': 'closeCurrentTab',
-  'main-normal: fb': 'findCollectionItems',
-  'main-normal: bj': 'switchTab',
-  'main-normal: q': 'closeCurrentTab',
-  'reader-normal: n': 'findNotes',
-  'main-normal: n': 'findNotes',
-  'reader-normal: tp': 'switchTab',
-  'main-normal: tp': 'switchTab',
-  'reader-normal: ft': 'switchTab',
-  'main-normal: ft': 'switchTab',
-  'reader-normal: td': 'closeCurrentTab',
-  'main-normal: td': 'closeCurrentTab',
   'main-normal: fT': 'toggleTagFilter',
   'main-normal:ctrl+u': 'mainRestoreTrashedItems',
 } as const;
 
-function actionRows(overrides: Overrides): [BindingKey, ActionId | null][] {
-  return Array.from(overrides, ([key, entry]) => [key, entry?.action ?? null]);
+/** Move a row without overwriting an explicit destination. */
+function moveOverride(
+  overrides: Overrides,
+  from: BindingKey,
+  to: BindingKey | undefined,
+  onlyNull = false,
+): boolean {
+  const action = overrides.get(from);
+  if (action === undefined || (onlyNull && action !== null)) return false;
+  overrides.delete(from);
+  if (to && !overrides.has(to)) overrides.set(to, action);
+  return true;
 }
 
 function stringifyOverrides(rows: [BindingKey, ActionId | null][]): string {
@@ -517,11 +504,8 @@ function moveNulls(
   moves: Iterable<readonly [BindingKey, BindingKey]>,
 ): boolean {
   let changed = false;
-  for (const [oldKey, newKey] of moves) {
-    if (overrides.get(oldKey) !== null) continue;
-    overrides.delete(oldKey);
-    if (!overrides.has(newKey)) overrides.set(newKey, null);
-    changed = true;
+  for (const [from, to] of moves) {
+    if (moveOverride(overrides, from, to, true)) changed = true;
   }
   return changed;
 }
@@ -534,41 +518,19 @@ const SEMANTIC_LEADER_MOVES = [
   ['main-normal:<Space>fT', 'main-normal:<Space>tf'],
 ] as const;
 
-const MAIN_DIRECT_KEYS = [
-  'ff',
-  'fc',
-  ',',
-  'ta',
-  'tr',
-  'tf',
-  'tc',
-  'q',
-  'fn',
-  'pp',
-  'e',
-  'yy',
-  'o',
-  'wh',
-  'wl',
-  'ww',
-] as const;
-const MAIN_LEADER_KEYS = [
-  'ff',
-  'fq',
-  'fa',
-  'fc',
-  ',',
-  'ta',
-  'tr',
-  'ca',
-  'cr',
-  'tf',
-  'tc',
-  'q',
-  'fn',
-  'pp',
-  'yy',
-] as const;
+// These are historical key sets, not whichever commands happen to use Space today.
+const MAIN_SPACE_ROUNDTRIP = ['ff', 'fc', ',', 'ta', 'tr', 'tf', 'tc', 'q', 'fn', 'pp', 'yy'];
+const MAIN_SPACE_RELEASED = [...MAIN_SPACE_ROUNDTRIP, 'e', 'o', 'wh', 'wl', 'ww'];
+const MAIN_SPACE_RESTORED = [...MAIN_SPACE_ROUNDTRIP, 'fq', 'fa', 'ca', 'cr'];
+
+function moveMainSpaceNulls(overrides: Overrides, restoring: boolean): void {
+  for (const sequence of restoring ? MAIN_SPACE_RESTORED : MAIN_SPACE_RELEASED) {
+    const direct = bindingKey('main-normal', sequence);
+    const leader = bindingKey('main-normal', `<Space>${sequence}`);
+    moveOverride(overrides, restoring ? direct : leader, restoring ? leader : direct, true);
+  }
+}
+
 const READER_SHORTCUT_MOVES = [
   ['reader-normal:<Space>e', 'reader-normal:<Space>ro'],
   ['reader-normal:<Space>m', 'reader-normal:<Space>rm'],
@@ -579,60 +541,28 @@ const READER_SHORTCUT_MOVES = [
 /** Schema 14 released Main Space for Selection. Keep custom chords at their direct sequence. */
 function releaseMainSpace(overrides: Overrides): void {
   const prefix = 'main-normal:<Space>';
-  for (const [key, entry] of [...overrides]) {
+  for (const key of [...overrides.keys()]) {
     if (!key.startsWith(prefix)) continue;
-    overrides.delete(key);
     const sequence = key.slice(prefix.length);
-    const next = bindingKey('main-normal', sequence);
-    if (!sequence || overrides.has(next)) continue;
-    overrides.set(
-      next,
-      entry
-        ? bindingEntry(
-            { key: next, mode: entry.mode, sequence, tokens: Object.freeze(entry.tokens.slice(1)) },
-            entry.action,
-          )
-        : null,
-    );
+    moveOverride(overrides, key, sequence ? bindingKey('main-normal', sequence) : undefined);
   }
 }
 
-const selectionSlots = DEFAULT_BINDING_SNAPSHOT.entries.filter(
-  ({ key }) => key === 'main-normal:s' || key === 'main-select:s',
-);
-const selectionCommands = DEFAULT_BINDING_SNAPSHOT.entries.filter(
-  ({ key }) => key === 'main-normal:<Space>ss' || key === 'main-normal:<Space>sc',
-);
-
 /** Schema 15 moved Selection's exact Space override to s and restored the leader. */
 function restoreMainLeader(overrides: Overrides): void {
-  moveNulls(
-    overrides,
-    MAIN_LEADER_KEYS.map((key) => [`main-normal:${key}`, `main-normal:<Space>${key}`] as const),
-  );
-  for (const slot of selectionSlots) {
-    const old = bindingKey(slot.mode, '<Space>');
-    const entry = overrides.get(old);
-    if (entry === undefined) continue;
-    overrides.delete(old);
-    if (!overrides.has(slot.key))
-      overrides.set(slot.key, entry ? bindingEntry(slot, entry.action) : null);
-  }
+  moveMainSpaceNulls(overrides, true);
+  moveOverride(overrides, 'main-normal:<Space>', 'main-normal:s');
+  moveOverride(overrides, 'main-select:<Space>', 'main-select:s');
 }
 
 /** Keep schema-15 custom chords from acquiring a new timing conflict. */
 function protectSelectionCommands(overrides: Overrides): void {
-  for (const command of selectionCommands) {
-    if (overrides.has(command.key)) continue;
-    for (const entry of overrides.values()) {
-      if (entry?.mode !== command.mode) continue;
-      const tokens = entry.tokens;
-      const conflicts =
-        tokens.length < command.tokens.length
-          ? tokenPrefix(tokens, command.tokens)
-          : tokens.length > command.tokens.length && tokenPrefix(command.tokens, tokens);
-      if (conflicts) {
-        overrides.set(command.key, null);
+  for (const command of ['main-normal:<Space>ss', 'main-normal:<Space>sc'] as const) {
+    if (overrides.has(command)) continue;
+    for (const [key, action] of overrides) {
+      // These ASCII commands are complete canonical tokens, so a shared prefix is token-aligned.
+      if (action !== null && (key.startsWith(command) || command.startsWith(key))) {
+        overrides.set(command, null);
         break;
       }
     }
@@ -656,8 +586,8 @@ function rewriteBindings(version: number, raw: string, portable: boolean): strin
   if (!source) return portable ? null : version < 16 ? '' : raw;
   const parseSequence = version < 13 ? parseLegacyBindingSequence : parseBindingSequence;
   const overrides: Overrides = new Map();
-  // The late H/L migration historically checks destination *presence*, including unknown values.
-  const selectionRows =
+  // Only the schema-20 fallback rule cares about unrecognized raw values.
+  const rawSelection =
     !portable && version >= 16 && version < 20 ? new Map<BindingKey, unknown>() : null;
   const seen = portable ? new Set<BindingKey>() : null;
   let rawChanged = false;
@@ -669,9 +599,9 @@ function rewriteBindings(version: number, raw: string, portable: boolean): strin
     const mode = inactive ? 'reader-normal' : canonicalMode(rawMode);
     const rawSequence = key.slice(separator + 1);
     const needsSequence =
-      portable || version < 18 || (selectionRows !== null && mode === 'reader-select');
-    const parsed = mode && needsSequence ? parseSequence(rawSequence) : null;
-    const binding = mode && parsed ? sequenceInMode(mode, parsed) : null;
+      portable || version < 18 || (rawSelection !== null && mode === 'reader-select');
+    const sequence = mode && needsSequence ? parseSequence(rawSequence)?.sequence : undefined;
+    const binding = mode && sequence ? bindingKey(mode, sequence) : null;
     const translated = typeof value === 'string' ? RETIRED_SHORTCUT_ACTIONS.get(value) : undefined;
     const retired = translated === undefined ? value : translated;
     const discarded = translated === null;
@@ -693,24 +623,25 @@ function rewriteBindings(version: number, raw: string, portable: boolean): strin
       source[key] = retired;
       rawChanged = true;
     }
-    if (!binding || discardedFullTable) continue;
-    if (seen?.has(binding.key)) return null;
-    seen?.add(binding.key);
-    if (binding.mode === 'reader-select') selectionRows?.set(binding.key, retired);
+    if (!mode || !binding || discardedFullTable) continue;
+    if (seen?.has(binding)) return null;
+    seen?.add(binding);
+    if (rawSelection && mode === 'reader-select' && sequence && /^[hHlL]$/.test(sequence))
+      rawSelection.set(binding, retired);
     if (action === undefined) continue;
     if (version < 7) {
-      const exactKey = bindingKey(binding.mode, rawSequence);
+      const exactKey = bindingKey(mode, rawSequence);
       const retiredDefault =
         RETIRED_DEFAULT_BINDINGS[exactKey as keyof typeof RETIRED_DEFAULT_BINDINGS];
       if (
         action === null ||
         retiredDefault === action ||
         (value === 'mainReturnContext' && retiredDefault === value) ||
-        defaultActions[binding.key] === action
+        DEFAULT_BINDING_SNAPSHOT.bindings[binding] === action
       )
         continue;
     }
-    overrides.set(binding.key, action === null ? null : bindingEntry(binding, action));
+    overrides.set(binding, action);
   }
 
   if (version < 10) {
@@ -718,19 +649,14 @@ function rewriteBindings(version: number, raw: string, portable: boolean): strin
     if (overrides.get('reader-select:yy') === null) overrides.delete('reader-select:yy');
   }
   if (version < 11) moveNulls(overrides, SEMANTIC_LEADER_MOVES);
-  if (version < 12) {
-    moveNulls(
-      overrides,
-      MAIN_DIRECT_KEYS.map((key) => [`main-normal:<Space>${key}`, `main-normal:${key}`] as const),
-    );
-  }
+  if (version < 12) moveMainSpaceNulls(overrides, false);
   if (version < 14) releaseMainSpace(overrides);
   if (version < 15) restoreMainLeader(overrides);
   if (version < 16) protectSelectionCommands(overrides);
   const shortcutChanged = version < 18 && moveNulls(overrides, READER_SHORTCUT_MOVES);
   const canonical = version < 16 || shortcutChanged;
   if (version < 20) {
-    const rows = (!canonical && selectionRows) || overrides;
+    const rows = (!canonical && rawSelection) || overrides;
     for (const [key, fallback] of [
       ['reader-select:h', 'reader-select:H'],
       ['reader-select:l', 'reader-select:L'],
@@ -741,12 +667,9 @@ function rewriteBindings(version: number, raw: string, portable: boolean): strin
       rawChanged = true;
     }
   }
-  if (canonical) return stringifyOverrides(actionRows(overrides));
-  if (portable) {
-    return insertRemoved && !overrides.size
-      ? ''
-      : JSON.stringify(Object.fromEntries(actionRows(overrides)));
-  }
+  if (canonical) return stringifyOverrides([...overrides]);
+  if (portable)
+    return insertRemoved && !overrides.size ? '' : JSON.stringify(Object.fromEntries(overrides));
   if (rawChanged)
     return insertRemoved && Object.keys(source).length === 0 ? '' : JSON.stringify(source);
   return raw;
@@ -764,6 +687,7 @@ export function preparePortableBindingOverrides(version: number, raw: string): s
 export function encodeBindingOverrides(bindings: BindingSnapshot): string {
   if (bindings === DEFAULT_BINDING_SNAPSHOT) return '';
   const rows: [BindingKey, ActionId | null][] = [];
+  const defaultActions = DEFAULT_BINDING_SNAPSHOT.bindings;
   for (const { key, action } of bindings.entries) {
     if (defaultActions[key] !== action) rows.push([key, action]);
   }
