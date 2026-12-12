@@ -493,6 +493,18 @@ describe('interaction theme v2 contract', () => {
     expect(mode.listeners.size).toBe(0);
   });
 
+  it('releases preference observers if installing the theme listener fails', () => {
+    const preferences = new Preferences();
+    const theme = new ThemeSource();
+    vi.spyOn(theme, 'observe').mockImplementation(() => {
+      throw new Error('Theme source retired');
+    });
+    expect(() => new InteractionAppearanceManager(preferences, theme)).toThrow(
+      'Theme source retired',
+    );
+    expect(preferences.listenerCount()).toBe(0);
+  });
+
   it('uses Zotero for unknown prototype names but still resolves legitimate custom IDs', () => {
     for (const id of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
       const preferences = new Preferences({ [PRESET]: id });

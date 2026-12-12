@@ -5,6 +5,7 @@ import {
   appearancePreset,
   isAppearancePreset,
 } from '../core/appearance-preferences';
+import { CleanupScope } from '../core/cleanup';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import {
@@ -24,11 +25,7 @@ import {
   isInteractionHex,
   isInteractionMarkerWidth,
   isInteractionStatusStyle,
-  parseCustomInteractionThemes,
-  resolveInteractionAppearance,
-  resolveInteractionTheme,
   seedCustomInteractionTheme,
-  serializeCustomInteractionThemes,
   type CustomInteractionTheme,
   type InteractionAppearanceManager,
 } from './interaction-appearance';
@@ -66,13 +63,11 @@ export class SettingsAppearance {
   readonly #state: SettingsAppearanceState;
   readonly #language: SettingsLanguage;
   readonly #changed: () => void;
-  readonly #cleanups: Array<() => void>;
-  #catalog = { raw: '', themes: [] as readonly CustomInteractionTheme[] };
+  readonly #scope = new CleanupScope();
   #editor: Editor | null = null;
   #confirmedDelete: string | null = null;
   #status = '';
   #dispatching = false;
-  #disposed = false;
 
   constructor(
     window: MainWindow,
@@ -89,30 +84,26 @@ export class SettingsAppearance {
     this.#language = language;
     this.#changed = changed;
     const refresh = () => this.#refresh();
-    this.#cleanups = [
-      appearance.observe(refresh),
-      ...[CUSTOM, PRESET, APPEARANCE_PRESET_KEY, APPEARANCE_CUSTOM_CSS_KEY].map((key) =>
-        preferences.observe(key, refresh),
-      ),
-    ];
+    try {
+      this.#scope.add(appearance.observe(refresh));
+      for (const key of [CUSTOM, PRESET, APPEARANCE_PRESET_KEY, APPEARANCE_CUSTOM_CSS_KEY])
+        this.#scope.add(preferences.observe(key, refresh));
+    } catch (error) {
+      this.#scope.dispose();
+      throw error;
+    }
     const restored = state.view === 'editor' && this.#customTheme(state.editingThemeId);
     this.#showEditor(restored || null);
   }
 
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
     if (this.#editor?.isNew) this.#showEditor(null);
-    for (const cleanup of this.#cleanups.splice(0)) cleanup();
+    this.#scope.dispose();
   }
 
   model(): AppearancePageModel {
     const { theme, marker, statusStyle } = this.#appearance.appearance;
-    const { themes } = this.#readCatalog();
-    const active = resolveInteractionTheme(
-      interactionThemePreference(this.#preferences),
-      () => themes,
-    );
+    const active = this.#appearance.savedTheme;
     return {
       language: this.#language,
       view: this.#editor ? 'editor' : 'library',
@@ -120,14 +111,17 @@ export class SettingsAppearance {
       statusStyle,
       appearancePreset: appearancePreset(this.#preferences),
       appearanceCustomCss: appearanceCustomCss(this.#preferences),
-      themes: [...INTERACTION_THEME_CATALOG, ...themes].map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        flavor: 'flavor' in entry ? entry.flavor : this.#t('Custom'),
-        custom: 'version' in entry,
-        selected: entry === active,
-        palette: { ...entry[theme] },
-      })),
+      themes: [...INTERACTION_THEME_CATALOG, ...this.#appearance.customThemes].map((entry) => {
+        const custom = 'version' in entry;
+        return {
+          id: entry.id,
+          name: entry.name,
+          flavor: custom ? this.#t('Custom') : entry.flavor,
+          custom,
+          selected: entry === active,
+          palette: entry[theme],
+        };
+      }),
       confirmedDelete: this.#confirmedDelete,
       status: this.#status,
       editor: this.#editor && this.#editorModel(this.#editor),
@@ -135,7 +129,8 @@ export class SettingsAppearance {
   }
 
   dispatch(command: AppearancePageCommand): void {
-    if (this.#disposed || this.#dispatching || !command || typeof command !== 'object') return;
+    if (this.#scope.disposed || this.#dispatching || !command || typeof command !== 'object')
+      return;
     this.#dispatching = true;
     try {
       const editor = this.#editor;
@@ -153,15 +148,8 @@ export class SettingsAppearance {
     return settingsText(this.#language, message);
   }
 
-  #readCatalog() {
-    const raw = this.#preferences.get(CUSTOM, '');
-    if (raw !== this.#catalog.raw)
-      this.#catalog = { raw, themes: parseCustomInteractionThemes(raw).themes };
-    return this.#catalog;
-  }
-
   #customTheme(id: string | null): CustomInteractionTheme | undefined {
-    return this.#readCatalog().themes.find((entry) => entry.id === id);
+    return this.#appearance.customThemes.find((entry) => entry.id === id);
   }
 
   #showEditor(theme: CustomInteractionTheme | null, isNew = false): void {
@@ -172,7 +160,7 @@ export class SettingsAppearance {
   }
 
   #refresh(): void {
-    if (this.#disposed || this.#dispatching) return;
+    if (this.#scope.disposed || this.#dispatching) return;
     if (this.#editor) this.#syncEditor(this.#editor);
     if (this.#confirmedDelete && !this.#customTheme(this.#confirmedDelete))
       this.#confirmedDelete = null;
@@ -206,25 +194,22 @@ export class SettingsAppearance {
 
   #editorModel(editor: Editor): NonNullable<AppearancePageModel['editor']> {
     const mode = this.#state.paletteMode;
-    const resolved = resolveInteractionAppearance(
-      this.#preferences,
-      mode,
-      editor.isNew ? editor.theme : null,
-    );
-    const { background, foreground, border } = interactionStatusColors(resolved, 'neutral');
+    const resolved = this.#appearance.preview(editor.theme, mode);
+    const { neutralStatusBackground, neutralStatusForeground, neutralStatusBorder } =
+      resolved.colors;
     const name = interactionThemeName(editor.name.trim());
     return {
       isNew: editor.isNew,
       name: editor.name,
       nameValid: !!name,
       mode,
-      colors: { ...editor.theme[mode] },
+      colors: editor.theme[mode],
       hex: paletteText(editor.hex),
       canAdd: this.#canAdd(editor, name),
       preview: {
-        background,
-        foreground,
-        border,
+        background: neutralStatusBackground,
+        foreground: neutralStatusForeground,
+        border: neutralStatusBorder,
         markerWidth: resolved.marker.width,
         selection: interactionStatusColors(resolved, 'selection'),
         visual: interactionStatusColors(resolved, 'visual'),
@@ -247,12 +232,7 @@ export class SettingsAppearance {
         if (typeof command.value === 'string') this.#set(APPEARANCE_CUSTOM_CSS_KEY, command.value);
         return;
       case 'create':
-        this.#create(
-          resolveInteractionTheme(
-            interactionThemePreference(this.#preferences),
-            () => this.#readCatalog().themes,
-          ),
-        );
+        this.#create(this.#appearance.savedTheme);
         return;
       case 'select':
       case 'copy':
@@ -327,83 +307,86 @@ export class SettingsAppearance {
     }
   }
 
+  #write(key: string, value: string | number): boolean {
+    try {
+      this.#preferences.set(key, value);
+    } catch {
+      // The host can throw after publishing its write. Settle by reading what persisted.
+    }
+    return typeof value === 'number'
+      ? this.#preferences.get(key, 0) === value
+      : this.#preferences.get(key, value === '' ? '\0' : '') === value;
+  }
+
   #set(
     key: string,
     value: string | number,
     failure: SettingsMessage = 'Could not update appearance.',
-    activation?: { raw: string; id: string },
+    activate?: string,
   ): boolean {
     const preferences = this.#preferences;
-    const selected = activation && interactionThemePreference(preferences);
-    try {
-      preferences.set(key, value);
-      if (activation) {
-        // Each native write can synchronously notify observers, including a replacement page.
-        if (
-          this.#disposed ||
-          preferences.get(CUSTOM, '') !== value ||
-          interactionThemePreference(preferences) !== selected
-        )
-          throw new Error('Theme selection changed during save');
-        preferences.set(PRESET, activation.id);
-        activation = undefined;
-      }
-      if (!this.#disposed && key !== APPEARANCE_PRESET_KEY && key !== APPEARANCE_CUSTOM_CSS_KEY)
-        this.#appearance.refresh();
-      if (this.#disposed) return false;
-      this.#status = '';
-      return true;
-    } catch {
-      // Undo only our own unadopted state; never restore a snapshot over a newer write.
+    let saved: boolean;
+    if (activate === undefined) {
+      saved = this.#write(key, value);
+    } else {
+      const raw = preferences.get(CUSTOM, '');
+      const hadCatalog = raw !== '' || preferences.get(CUSTOM, '\0') === '';
+      const selected = interactionThemePreference(preferences);
+      saved =
+        this.#write(CUSTOM, value) &&
+        !this.#scope.disposed &&
+        interactionThemePreference(preferences) === selected &&
+        this.#write(PRESET, activate) &&
+        preferences.get(CUSTOM, '') === value;
+      // Roll back only our unadopted catalog; native notifications can reenter either write.
       if (
-        activation &&
+        !saved &&
         preferences.get(CUSTOM, '') === value &&
-        interactionThemePreference(preferences) !== activation.id
+        interactionThemePreference(preferences) !== activate
       ) {
         try {
-          preferences.set(CUSTOM, activation.raw);
+          if (hadCatalog) preferences.set(CUSTOM, raw);
+          else preferences.clear(CUSTOM);
         } catch {}
       }
-      if (!this.#disposed) this.#status = this.#t(failure);
-      return false;
     }
+    if (key !== APPEARANCE_PRESET_KEY && key !== APPEARANCE_CUSTOM_CSS_KEY)
+      this.#appearance.refresh();
+    if (this.#scope.disposed) return false;
+    this.#status = saved ? '' : this.#t(failure);
+    return saved;
   }
 
   #saveCatalog(
     themes: readonly CustomInteractionTheme[],
     failure: SettingsMessage,
-    activation?: { raw: string; id: string },
+    activate?: string,
   ): boolean {
-    return this.#set(
-      CUSTOM,
-      serializeCustomInteractionThemes({ version: 2, themes }),
-      failure,
-      activation,
-    );
+    // These entries come from the decoded catalog or validated editor fields.
+    return this.#set(CUSTOM, JSON.stringify({ version: 2, themes }), failure, activate);
   }
 
   #create(source: Pick<CustomInteractionTheme, 'light' | 'dark'>): void {
     const id = generateCustomInteractionThemeId(
-      this.#readCatalog().themes.map((theme) => theme.id),
+      this.#appearance.customThemes.map((theme) => theme.id),
       () => {
         const uuid: unknown = this.#window.document.defaultView?.crypto?.randomUUID();
         return typeof uuid === 'string' && uuid ? `custom:${uuid}` : '';
       },
     );
-    if (this.#disposed) return;
+    if (this.#scope.disposed) return;
     this.#state.paletteMode = this.#appearance.appearance.theme;
     this.#showEditor(seedCustomInteractionTheme(source, id, this.#t('New theme')), true);
   }
 
   #add(theme: CustomInteractionTheme): void {
-    const { raw, themes } = this.#readCatalog();
+    const themes = this.#appearance.customThemes;
     const failure = 'Could not add theme. Your edits are still here.';
     if (themes.some(({ id }) => id === theme.id)) {
       this.#status = this.#t(failure);
       return;
     }
-    if (this.#saveCatalog([...themes, theme], failure, { raw, id: theme.id }))
-      this.#showEditor(null);
+    if (this.#saveCatalog([...themes, theme], failure, theme.id)) this.#showEditor(null);
   }
 
   #delete(id: string): void {
@@ -412,19 +395,19 @@ export class SettingsAppearance {
       return;
     }
     this.#confirmedDelete = null;
-    const { raw, themes } = this.#readCatalog();
     const active = interactionThemePreference(this.#preferences) === id;
     this.#saveCatalog(
-      themes.filter((theme) => theme.id !== id),
+      this.#appearance.customThemes.filter((theme) => theme.id !== id),
       'Could not delete theme.',
-      active ? { raw, id: DEFAULT_INTERACTION_THEME.id } : undefined,
+      active ? DEFAULT_INTERACTION_THEME.id : undefined,
     );
   }
 
   #save(editor: Editor, theme: CustomInteractionTheme): boolean {
     if (!editor.isNew) {
-      const { themes } = this.#readCatalog();
-      const updated = themes.map((entry) => (entry.id === theme.id ? theme : entry));
+      const updated = this.#appearance.customThemes.map((entry) =>
+        entry.id === theme.id ? theme : entry,
+      );
       if (!this.#saveCatalog(updated, 'Could not save change. Previous theme is still active.'))
         return false;
     }

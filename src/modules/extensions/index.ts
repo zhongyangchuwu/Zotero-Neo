@@ -5,7 +5,6 @@ import type { ModuleHost } from '../../core/module-host';
 import type { BindingSnapshot } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { PluginManagerPanel } from './panel';
-import { PluginManagerRuntime } from './runtime';
 
 type ExtensionsContext = 'main-normal' | 'reader-normal';
 
@@ -30,12 +29,7 @@ export function createExtensionsModule(
   ports: ExtensionsModuleHost,
 ): ExtensionsModule {
   return host.activate('extensions', (scope) => {
-    const state = new PluginManagerRuntime();
-    const panel = new PluginManagerPanel({
-      ...ports,
-      state,
-      isCurrent: () => scope.isCurrent(),
-    });
+    const panel = new PluginManagerPanel({ ...ports, isCurrent: () => scope.isCurrent() });
     scope.add(() => panel.close());
     const open = {
       'main-normal': scope.bind<void>('main-normal', 'managePlugins', () => panel.open()),
@@ -43,7 +37,7 @@ export function createExtensionsModule(
     };
     return {
       get isOpen() {
-        return scope.isCurrent() && state.open;
+        return panel.isOpen;
       },
       open: (context) => open[context](),
       close: () => panel.close(),

@@ -43,7 +43,7 @@ import { createTagModule } from '../modules/tags';
 import { createWorksetsModule } from '../modules/worksets';
 import { createLibraryModule } from '../modules/library';
 import { createNotesModule } from '../modules/notes';
-import { createNoteLinkLifecycle } from '../modules/content-links/note-lifecycle';
+import { createNoteEditors } from '../modules/content-links/note-lifecycle';
 import { createWorkspaceModule } from '../modules/workspace';
 import type { PickerScope } from './picker/model';
 import type { PickerOpenOptions } from './picker/types';
@@ -80,9 +80,16 @@ type KeyboardEventWithHandled = KeyboardEvent & {
   _zvPickerHandled?: boolean;
 };
 
+interface Attachment {
+  readonly window: MainWindow;
+  readonly document: Document;
+  session?: MainWindowSession;
+}
+
 class MainWindowController implements MainWindowControllerApi {
   readonly #dependencies: MainWindowControllerDependencies;
-  readonly #sessions = new Map<MainWindow, MainWindowSession>();
+  readonly #sessions = new Map<Window, Attachment>();
+  #stopping = false;
   readonly #navigation: MainNavigation;
   readonly #picker: FuzzyPicker;
   readonly #itemDecorations = new MainItemStateDecoration();
@@ -101,7 +108,7 @@ class MainWindowController implements MainWindowControllerApi {
         closeAdvancedSearch: closeMainAdvancedSearch,
       },
       dependencies.reader,
-      (window, session) => this.#sessions.get(window) === session,
+      (window, session) => this.session(window) === session,
       (session) => session.picker.open || (session.modules?.worksets?.isPanelOpen ?? false),
     );
     this.#picker = new FuzzyPicker(
@@ -109,21 +116,21 @@ class MainWindowController implements MainWindowControllerApi {
       this.#navigation,
       () => pickerMouseEnabled(dependencies.preferences),
       () => this.bindings(),
-      (session) =>
-        this.#sessions.get(session.window) === session &&
-        !session.cleanup.disposed &&
-        !session.window.closed,
+      (session) => this.session(session.window) === session,
       () => this.keyGuideLanguage(),
       (session) => session.modules?.worksets?.manageSelection(),
     );
   }
 
-  private attachModules(window: MainWindow, session: MainWindowSession): void {
+  private attachModules(
+    window: MainWindow,
+    session: MainWindowSession,
+    isCurrent: () => boolean,
+  ): void {
     const scope = this.#dependencies.modules.createScope({
       kind: 'main',
       identity: window,
-      isCurrent: () =>
-        this.#sessions.get(window) === session && !session.cleanup.disposed && !window.closed,
+      isCurrent,
     });
     const host = scope.host;
     session.cleanup.add(() => scope.dispose());
@@ -333,42 +340,66 @@ class MainWindowController implements MainWindowControllerApi {
       this.#itemDecorations.refresh(window);
   }
 
+  private session(window: MainWindow): MainWindowSession | undefined {
+    const entry = this.#sessions.get(this.#dependencies.identity(window));
+    if (
+      !entry ||
+      !entry.session ||
+      entry.session.cleanup.disposed ||
+      isDeadObject(entry.window) ||
+      entry.window.closed ||
+      entry.window.document !== entry.document
+    )
+      return;
+    return entry.session;
+  }
+
+  firstWindow(): MainWindow | undefined {
+    for (const { window } of this.#sessions.values()) if (this.session(window)) return window;
+  }
+
+  syncLibrary(window: MainWindow): void {
+    this.session(window)?.syncLibrary?.();
+  }
+
   addWindow(window: MainWindow): void {
-    if (window.closed) return;
-    const existing = this.#sessions.get(window);
-    if (existing) return existing.syncLibrary?.();
-    const session = new MainWindowSession(
-      window,
-      this.#dependencies.preferences,
-      this.#dependencies.modules,
-      this.#dependencies.mayClaimInitialLibraryFocus(),
-    );
-    this.#sessions.set(window, session);
-    const isCurrent = (): boolean =>
-      this.#sessions.get(window) === session && !session.cleanup.disposed && !window.closed;
-    const addListener = session.cleanup.addEventListener.bind(session.cleanup);
-    const noteLinks = createNoteLinkLifecycle(window, (error) =>
-      reportDiagnosticError(this.#dependencies.logger, 'Note links failed', error),
-    );
-    session.cleanup.add(() => noteLinks.dispose());
-    const noteFrames = new Map<Window, Document>();
-    const noteFocusKeydown: EventListener = (event) => {
-      const document = event.currentTarget as Document;
-      const editor = document.defaultView;
-      if (!isCurrent() || !editor || noteFrames.get(editor) !== document) return;
-      this.handleNativeNoteFocusKey(event as KeyboardEvent, window, session);
-    };
-    session.cleanup.add(() => {
-      const failure = new CleanupFailure();
-      for (const document of noteFrames.values()) {
-        if (!isDeadObject(document))
-          failure.run(() => document.removeEventListener('keydown', noteFocusKeydown, true));
-      }
-      noteFrames.clear();
-      failure.rethrow();
-    });
+    if (this.#stopping || window.closed) return;
+    const { identity, preferences, modules, logger } = this.#dependencies;
+    const key = identity(window);
+    const previous = this.#sessions.get(key);
+    if (previous) {
+      if (
+        !isDeadObject(previous.document) &&
+        identity(previous.document) === identity(window.document)
+      )
+        return this.syncLibrary(window);
+      this.removeSession(key, previous);
+      if (this.#sessions.has(key) || window.closed) return;
+    }
+    // Reserve before subscriptions, DOM insertion or logging can re-enter attachment.
+    const entry: Attachment = { window, document: window.document };
+    this.#sessions.set(key, entry);
     try {
-      this.attachModules(window, session);
+      const session = new MainWindowSession(
+        window,
+        preferences,
+        modules,
+        this.#dependencies.mayClaimInitialLibraryFocus(),
+      );
+      if (this.#sessions.get(key) !== entry) return session.dispose();
+      entry.session = session;
+      const isCurrent = (): boolean => this.session(window) === session;
+      if (!isCurrent()) return this.removeSession(key, entry);
+      const addListener = session.cleanup.addEventListener.bind(session.cleanup);
+      const editors = createNoteEditors(
+        window,
+        (event) => {
+          if (isCurrent()) this.handleNativeNoteFocusKey(event, window, session);
+        },
+        (error) => reportDiagnosticError(logger, 'Note editor failed', error),
+      );
+      session.cleanup.add(() => editors.dispose());
+      this.attachModules(window, session, isCurrent);
       if (!isCurrent()) return;
       const decoration = this.#itemDecorations.addWindow(
         window,
@@ -446,22 +477,7 @@ class MainWindowController implements MainWindowControllerApi {
           readerScanFailed = true;
         }
         if (!isCurrent()) return;
-        const editors = mainNoteEditorWindows(window);
-        noteLinks.sync(editors);
-        if (!isCurrent()) return;
-        for (const [editor, document] of noteFrames) {
-          if (editors.includes(editor) && editor.document === document) continue;
-          noteFrames.delete(editor);
-          if (!isDeadObject(document))
-            document.removeEventListener('keydown', noteFocusKeydown, true);
-        }
-        for (const editor of editors) {
-          if (!isCurrent()) return;
-          if (noteFrames.has(editor) || isDeadObject(editor)) continue;
-          const document = editor.document;
-          noteFrames.set(editor, document);
-          document.addEventListener('keydown', noteFocusKeydown, true);
-        }
+        editors.sync(mainNoteEditorWindows(window));
         if (!isCurrent()) return;
         this.syncSurfaceActivation(window, session);
       };
@@ -477,7 +493,7 @@ class MainWindowController implements MainWindowControllerApi {
       }
       const keydown: EventListener = (event) => {
         session.syncLibrary?.();
-        this.onKeyDown(event as KeyboardEventWithHandled, window, session, noteFrames);
+        this.onKeyDown(event as KeyboardEventWithHandled, window, session, editors);
       };
       const pickerKeydown: EventListener = (event) => {
         if (isCurrent() && session.picker.open && !mainIdentifierLookupOwnsInput(window))
@@ -497,7 +513,7 @@ class MainWindowController implements MainWindowControllerApi {
       if (!isCurrent()) return;
     } catch (error) {
       try {
-        this.removeSession(window, session);
+        this.removeSession(key, entry);
       } catch (cleanupError) {
         reportDiagnosticError(
           this.#dependencies.logger,
@@ -510,13 +526,16 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   removeWindow(window: MainWindow): void {
-    const session = this.#sessions.get(window);
-    if (session) this.removeSession(window, session);
+    const key = this.#dependencies.identity(window);
+    const entry = this.#sessions.get(key);
+    if (entry) this.removeSession(key, entry);
   }
 
-  private removeSession(window: MainWindow, session: MainWindowSession): void {
-    if (this.#sessions.get(window) !== session) return;
-    this.#sessions.delete(window);
+  private removeSession(key: Window, entry: Attachment): void {
+    if (this.#sessions.get(key) !== entry) return;
+    this.#sessions.delete(key);
+    const { session } = entry;
+    if (!session) return;
     const modules = session.modules;
     session.modules = undefined;
     session.syncLibrary = undefined;
@@ -537,17 +556,17 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   shutdown(): void {
+    if (this.#stopping) return;
+    this.#stopping = true;
     const failure = new CleanupFailure();
-    for (const window of this.#sessions.keys()) failure.run(() => this.removeWindow(window));
+    for (const [key, entry] of this.#sessions) failure.run(() => this.removeSession(key, entry));
+    this.#stopping = false;
     failure.rethrow();
   }
 
   openSettings(owner?: Window | null, focusTransfer = false): boolean {
-    const resolved = owner
-      ? this.#sessions.get(owner as MainWindow)
-      : this.#sessions.size === 1
-        ? this.#sessions.values().next().value
-        : undefined;
+    const target = owner ?? (this.#sessions.size === 1 ? this.firstWindow() : undefined);
+    const resolved = target && this.session(target);
     if (!resolved || resolved.window.closed) return false;
     const window = resolved.window;
     this.#picker.close(resolved);
@@ -557,7 +576,7 @@ class MainWindowController implements MainWindowControllerApi {
     this.resetMainInput(window, resolved);
     try {
       window.focus();
-      if (this.#sessions.get(window) !== resolved || window.closed) return false;
+      if (this.session(window) !== resolved) return false;
       resolved.settings.openWorkspace(focusTransfer);
       return true;
     } catch (error) {
@@ -602,8 +621,7 @@ class MainWindowController implements MainWindowControllerApi {
     });
   }
   private readerSession(owner: MainWindow | null): MainWindowSession | undefined {
-    const session =
-      owner && !isDeadObject(owner) && !owner.closed ? this.#sessions.get(owner) : undefined;
+    const session = owner && !isDeadObject(owner) ? this.session(owner) : undefined;
     if (!session)
       this.#dependencies.logger.debug('ignored Reader operation: no attached owner window');
     return session;
@@ -678,7 +696,7 @@ class MainWindowController implements MainWindowControllerApi {
     session: MainWindowSession,
     showStatus: (message: string) => void,
   ): void {
-    const isCurrent = () => this.#sessions.get(window) === session && !session.cleanup.disposed;
+    const isCurrent = () => this.session(window) === session;
     const open = async (): Promise<TranslationKey | undefined> => {
       try {
         const active = await mainPluginActive(ZOTERO_BASES_PLUGIN_ID);
@@ -734,12 +752,13 @@ class MainWindowController implements MainWindowControllerApi {
     else collections.remove(request);
   }
 
-  openCommandPalette(window: MainWindow, context: CommandPaletteContext): void {
-    const session = this.#sessions.get(window);
+  openCommandPalette(owner: MainWindow, context: CommandPaletteContext): void {
+    const session = this.session(owner);
     if (!session) {
       this.#dependencies.logger.debug('ignored command palette: owner window detached');
       return;
     }
+    const { window } = session;
     activateMainWindow(window);
     const execute = context.execute;
     const ownerContext: CommandPaletteContext = {
@@ -751,7 +770,7 @@ class MainWindowController implements MainWindowControllerApi {
               (action) => session.modules?.scope.available(context.bindingMode, action) === true,
             ),
       execute: (action, count) => {
-        if (this.#sessions.get(window) !== session) {
+        if (this.session(window) !== session) {
           this.#dependencies.logger.debug('ignored command palette action: owner window detached');
           return;
         }
@@ -772,13 +791,13 @@ class MainWindowController implements MainWindowControllerApi {
           if (
             !target ||
             !item.id.startsWith('actions-tags:') ||
-            this.#sessions.get(window) !== session ||
+            this.session(window) !== session ||
             !target.isCurrent()
           )
             return;
           void runActionsTagsAction(item.id.slice('actions-tags:'.length), target.itemIDs)
             .then((executed) => {
-              if (!executed && this.#sessions.get(window) === session)
+              if (!executed && this.session(window) === session)
                 this.#navigation.status(session, 'Actions & Tags action is no longer available');
             })
             .catch((error: unknown) => {
@@ -787,7 +806,7 @@ class MainWindowController implements MainWindowControllerApi {
                 'Actions & Tags action failed',
                 error,
               );
-              if (this.#sessions.get(window) === session)
+              if (this.session(window) === session)
                 this.#navigation.status(session, 'Actions & Tags action failed');
             });
           return;
@@ -808,7 +827,7 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private bindingMode(window: MainWindow): Extract<BindingContext, 'main-normal' | 'main-select'> {
-    const session = this.#sessions.get(window);
+    const session = this.session(window);
     return session && session.modules?.worksets?.isVisual ? 'main-select' : 'main-normal';
   }
   private rescan = (window: MainWindow): void => this.#dependencies.reader.rescan(window);
@@ -817,9 +836,9 @@ class MainWindowController implements MainWindowControllerApi {
     event: KeyboardEventWithHandled,
     window: MainWindow,
     session: MainWindowSession,
-    noteFrames: ReadonlyMap<Window, Document>,
+    editors: ReturnType<typeof createNoteEditors>,
   ): void {
-    if (window.closed || this.#sessions.get(window) !== session) return;
+    if (this.session(window) !== session) return;
     if (mainIdentifierLookupOwnsInput(window)) {
       this.resetMainInput(window, session);
       return;
@@ -862,14 +881,14 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     }
     const targetWindow = target?.ownerDocument?.defaultView;
-    if (targetWindow && noteFrames.get(targetWindow) === target?.ownerDocument) return;
+    if (targetWindow && editors.owns(targetWindow, target?.ownerDocument)) return;
     const active = window.document.activeElement;
     const activeFrame =
       active?.localName === 'iframe' || active?.localName === 'browser'
         ? (active as HTMLIFrameElement).contentWindow
         : null;
     const activeSurface = resolveActiveSurface(window);
-    if ((activeFrame && noteFrames.has(activeFrame)) || activeSurface.kind === 'note') {
+    if ((activeFrame && editors.owns(activeFrame)) || activeSurface.kind === 'note') {
       // Leave the note in charge of editing, including Escape. The iframe
       // listener handles commands dispatched inside that separate document.
       if (!targetWindow || targetWindow === window)
@@ -939,11 +958,10 @@ class MainWindowController implements MainWindowControllerApi {
         this.clearKeyGuide(window, session);
         return;
       }
-      if (decision.action === 'mainEnterSelect' && !mainTreeFocused(window, 'items')) {
-        this.clearKeyGuide(window, session);
-        return;
-      }
-      if (decision.action === 'mainToggleSelection' && !mainTreeFocused(window, 'items')) {
+      if (
+        (decision.action === 'mainEnterSelect' || decision.action === 'mainToggleSelection') &&
+        !mainTreeFocused(window, 'items')
+      ) {
         this.clearKeyGuide(window, session);
         return;
       }
@@ -1101,10 +1119,10 @@ class MainWindowController implements MainWindowControllerApi {
             ? undefined
             : {
                 itemIDs: targets.items.map((item) => item.id),
-                isCurrent: () => this.#sessions.get(window) === session,
+                isCurrent: () => this.session(window) === session,
               },
           execute: (nextAction, nextCount) => {
-            if (this.#sessions.get(window) === session)
+            if (this.session(window) === session)
               this.execute(nextAction, window, session, nextCount);
           },
         });

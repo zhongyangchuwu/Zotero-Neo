@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mountNoteLinks, mountReaderCommentLinks } from '../../src/modules/content-links';
-import { createNoteLinkLifecycle } from '../../src/modules/content-links/note-lifecycle';
+import { installNoteLinks, installReaderCommentLinks } from '../../src/toolkit';
+import { createNoteEditors } from '../../src/modules/content-links/note-lifecycle';
 
 let releases: (() => void)[];
 
@@ -123,7 +123,7 @@ describe('Reader annotation comment links', () => {
     const fire = trustedGestures();
     const open = vi.fn(() => true);
     const reader = { itemID: 1, _iframeWindow: window };
-    const release = mountReaderCommentLinks(reader, open);
+    const release = installReaderCommentLinks(reader, open);
     releases.push(release);
     const highlight = [...registry.values()][0]!;
     expect([...highlight].map((range) => range.toString())).toEqual([
@@ -198,7 +198,7 @@ describe('Reader annotation comment links', () => {
     const fire = trustedGestures();
     const open = vi.fn(() => true);
     const reader = { itemID: 1, _iframeWindow: window };
-    releases.push(mountReaderCommentLinks(reader, open));
+    releases.push(installReaderCommentLinks(reader, open));
     fire('pointerdown', content);
     text.replaceData(8, 3, 'new');
     expect(fire('click', content).canceled).toBe(false);
@@ -218,7 +218,7 @@ describe('Reader annotation comment links', () => {
       throw new Error('observer failed');
     });
     const reader = { itemID: 1, _iframeWindow: window };
-    expect(() => mountReaderCommentLinks(reader, () => true)).toThrow('observer failed');
+    expect(() => installReaderCommentLinks(reader, () => true)).toThrow('observer failed');
     expect(registry.get(name)).toBe(previous);
     expect(document.querySelector('[data-zv-comment-link-underlines]')).toBeNull();
     expect(document.head.querySelector('style')).toBeNull();
@@ -244,7 +244,7 @@ describe('Reader annotation comment links', () => {
     vi.stubGlobal('Highlight', Set);
     const request = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
     const reader = { itemID: 1, _iframeWindow: window };
-    releases.push(mountReaderCommentLinks(reader, () => true));
+    releases.push(installReaderCommentLinks(reader, () => true));
     const line = document.querySelector('[data-zv-comment-link-underlines] path')!;
     request.mock.calls[0]![0](0);
     expect(line.getAttribute('d')).toBe('M10 31H105');
@@ -282,7 +282,7 @@ describe('Note modifier links', () => {
       const before = document.body.innerHTML;
       const fire = trustedGestures();
       const open = vi.fn(() => true);
-      const release = mountNoteLinks(window, open);
+      const release = installNoteLinks(window, open);
       releases.push(release);
 
       for (const element of [target, bare]) {
@@ -375,7 +375,8 @@ describe('Note modifier links', () => {
     const readerEditor = readerPane.contentWindow!;
     const replacementEditor = replacement.contentWindow!;
     const reportError = vi.fn();
-    const lifecycle = createNoteLinkLifecycle(window, reportError);
+    const focus = vi.fn();
+    const lifecycle = createNoteEditors(window, focus, reportError);
     releases.push(() => lifecycle.dispose());
 
     lifecycle.sync([mainEditor, readerEditor]);
@@ -385,11 +386,18 @@ describe('Note modifier links', () => {
     expect(readerStyle.isConnected).toBe(true);
 
     lifecycle.sync([readerEditor, replacementEditor]);
+    const key = () => new KeyboardEvent('keydown', { key: 'h', ctrlKey: true });
+    mainEditor.document.dispatchEvent(key());
+    readerEditor.document.dispatchEvent(key());
+    replacementEditor.document.dispatchEvent(key());
+    expect(focus).toHaveBeenCalledTimes(2);
     expect(mainStyle.isConnected).toBe(false);
     expect(readerEditor.document.head.querySelector('style')).toBe(readerStyle);
     const replacementStyle = replacementEditor.document.head.querySelector('style')!;
     expect(replacementStyle.isConnected).toBe(true);
     lifecycle.dispose();
+    replacementEditor.document.dispatchEvent(key());
+    expect(focus).toHaveBeenCalledTimes(2);
     expect(readerStyle.isConnected).toBe(false);
     expect(replacementStyle.isConnected).toBe(false);
     expect(reportError).not.toHaveBeenCalled();

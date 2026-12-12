@@ -1,9 +1,4 @@
-import type {
-  CommandPaletteContext,
-  MainWindow,
-  MainWindowControllerApi,
-  ReaderSelectionApi,
-} from './core/contracts';
+import type { MainWindow, MainWindowControllerApi, ReaderSelectionApi } from './core/contracts';
 import { NEO_READER_API_CHANGED } from './core/contracts';
 import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
@@ -57,7 +52,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #logger = new ZoteroLogger();
   readonly #preferences: ZoteroPreferenceStore;
   readonly #modules: BuiltinModuleRuntime;
-  readonly #mainWindows = new Map<Window, MainWindow>();
   readonly #reader: ReaderController;
   readonly #tutor: Tutor;
   #offerTutor = false;
@@ -95,6 +89,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       logger: this.#logger,
       reader: this.#reader,
       openTutor: (owner) => this.#tutor.open(owner),
+      identity: nativeObjectIdentity,
       mayClaimInitialLibraryFocus: () => this.#context?.mayClaimInitialLibraryFocus === true,
     });
     this.#main = main;
@@ -155,13 +150,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       await Zotero.initializationPromise;
       if (!(await isNewNeoInstallation()) || !this.#context) return;
       this.#offerTutor = true;
-      for (const owner of this.#mainWindows.values()) {
-        if (!owner.closed) {
-          this.#offerTutor = false;
-          this.#tutor.invite(owner);
-          break;
-        }
-      }
+      this.#invite();
     } catch (error) {
       reportDiagnosticError(this.#logger, 'Could not offer Neo Tutor', error);
     }
@@ -176,7 +165,6 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#context = null;
     this.#offerTutor = false;
     const failure = new CleanupFailure();
-    this.#mainWindows.clear();
     const menu = this.#tutorMenu;
     this.#tutorMenu = false;
     if (menu) failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
@@ -191,37 +179,29 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#logger.diagnostic('addon shut down');
   }
 
+  #invite(): void {
+    if (!this.#offerTutor) return;
+    const owner = this.#main.firstWindow();
+    if (!owner) return;
+    this.#offerTutor = false;
+    this.#tutor.invite(owner);
+  }
+
   addToWindow(window: MainWindow): void {
-    if (!this.#context || window.closed) return;
-    const identity = nativeObjectIdentity(window);
-    const owner = this.#mainWindows.get(identity) ?? window;
-    this.#mainWindows.set(identity, owner);
-    try {
-      this.#main.addWindow(owner);
-    } catch (error) {
-      if (this.#mainWindows.get(identity) === owner) this.#mainWindows.delete(identity);
-      throw error;
-    }
-    if (this.#offerTutor && this.#mainWindows.get(identity) === owner) {
-      this.#offerTutor = false;
-      this.#tutor.invite(owner);
-    }
+    if (!this.#context) return;
+    this.#main.addWindow(window);
+    this.#invite();
   }
 
   syncLibrary(window: MainWindow): void {
-    const owner = this.#mainWindows.get(nativeObjectIdentity(window));
-    if (owner && !owner.closed) this.#main.addWindow(owner);
+    this.#main.syncLibrary(window);
   }
 
   removeFromWindow(window: MainWindow): void {
-    const identity = nativeObjectIdentity(window);
-    const owner = this.#mainWindows.get(identity);
-    if (!owner) return;
-    this.#mainWindows.delete(identity);
     try {
-      this.#tutor.close(owner);
+      this.#main.removeWindow(window);
     } finally {
-      this.#main.removeWindow(owner);
+      this.#tutor.close(window);
     }
   }
 

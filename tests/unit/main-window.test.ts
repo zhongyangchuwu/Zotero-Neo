@@ -69,7 +69,7 @@ const defaultPreferences: MainWindowControllerDependencies['preferences'] = {
 
 type ControllerFixture = Omit<
   MainWindowControllerDependencies,
-  'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
+  'identity' | 'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
 >;
 
 function createController(
@@ -87,6 +87,7 @@ function createController(
   return composeMainWindowController({
     ...dependencies,
     modules,
+    identity: (value) => value,
     mayClaimInitialLibraryFocus: () => false,
     openTutor: vi.fn(),
   });
@@ -1041,6 +1042,10 @@ describe('directional pane focus', () => {
         else expect(window.document.activeElement).toBe(destination);
         expect(moved.preventDefault).toHaveBeenCalledOnce();
         expect(moved.stopPropagation).toHaveBeenCalledOnce();
+        // The old listener can still run before a rescan notices a new editor document.
+        Reflect.set(editor, 'document', {});
+        expect(press({ key: 'h', ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
+        expect(focusPane).toHaveBeenCalledTimes(2);
       } finally {
         controller.shutdown();
         vi.unstubAllGlobals();

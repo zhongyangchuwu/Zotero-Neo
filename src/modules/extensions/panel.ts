@@ -1,4 +1,4 @@
-import { CleanupFailure, type Cleanup } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope, type Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import { reportDiagnosticError, type Logger } from '../../core/logging';
 import { ACTION_LABELS } from '../../input/action-labels';
@@ -24,7 +24,12 @@ import {
   updateExtension,
   type ExtensionTransport,
 } from './operations';
-import { CURATED_EXTENSIONS, resolveCuratedExtension, resolveExtensionCandidates } from './sources';
+import {
+  CURATED_EXTENSIONS,
+  resolveCuratedExtension,
+  resolveExtensionCandidates,
+  type ExtensionCandidate,
+} from './sources';
 import {
   installedPlugins,
   openPluginInfoURL,
@@ -34,11 +39,50 @@ import {
   ZOTERO_NEO_PLUGIN_ID,
   type InstalledPlugin,
 } from './host';
-import type {
-  ExtensionPanelInline,
-  ExtensionPanelOperation,
-  PluginManagerRuntime,
-} from './runtime';
+type ExtensionPanelInline =
+  | { readonly kind: 'source' }
+  | {
+      readonly kind: 'choose';
+      readonly candidates: readonly ExtensionCandidate[];
+      readonly selected: number;
+    }
+  | { readonly kind: 'install'; readonly candidate: ExtensionCandidate }
+  | { readonly kind: 'uninstall'; readonly plugin: InstalledPlugin };
+
+interface ExtensionPanelOperation {
+  readonly controller: AbortController;
+  cancel: (() => void) | null;
+  stoppable: boolean;
+}
+
+/** One opening. Only the restart receipt belongs to the longer-lived window. */
+class PanelState {
+  readonly cleanup = new CleanupScope();
+  overlay: HTMLElement | null = null;
+  previousElement: Element | null = null;
+  view?: NativeReactView<ExtensionsReactModel>;
+  localBindings: LocalBindingRuntime | null = null;
+  input: HTMLInputElement | null = null;
+  sourceInput: HTMLInputElement | null = null;
+  list: HTMLElement | null = null;
+  readonly composition = { active: false };
+  readonly sourceComposition = { active: false };
+  generation = 0;
+  loading = false;
+  operation: ExtensionPanelOperation | null = null;
+  inline: ExtensionPanelInline | null = null;
+  error = '';
+  notice = '';
+  report: string[] = [];
+  plugins: InstalledPlugin[] = [];
+  filtered: InstalledPlugin[] = [];
+  selected = 0;
+  query = '';
+
+  get busy(): boolean {
+    return this.operation !== null;
+  }
+}
 
 const H = 'http://www.w3.org/1999/xhtml';
 const CURATED_OPTIONS = ([0, 1] as const).map((language) =>
@@ -59,7 +103,6 @@ const INFO_URL = {
 
 interface PluginManagerPanelHost {
   readonly window: MainWindow;
-  readonly state: PluginManagerRuntime;
   readonly logger: Logger;
   readonly bindings: () => BindingSnapshot;
   readonly themeRoot: (root: HTMLElement) => Cleanup;
@@ -85,7 +128,15 @@ export function filterInstalledPlugins(
 
 export class PluginManagerPanel {
   readonly #host: PluginManagerPanelHost;
-  #view: NativeReactView<ExtensionsReactModel> | null = null;
+  #state = new PanelState();
+  #needsRestart = false;
+
+  get state(): Readonly<PanelState> {
+    return this.#state;
+  }
+  get isOpen(): boolean {
+    return this.isOpenView(this.#state.overlay);
+  }
 
   constructor(host: PluginManagerPanelHost) {
     this.#host = host;
@@ -93,23 +144,24 @@ export class PluginManagerPanel {
 
   open(): void {
     if (!this.#host.isCurrent()) return;
-    const state = this.#host.state;
-    if (state.open) {
-      const overlay = state.overlay;
-      if (this.isOpenView(overlay)) {
-        (state.sourceInput ?? overlay)?.focus();
-        return;
-      }
-      this.close();
-      if (!this.#host.isCurrent() || state.open) return;
+    if (this.isOpen) {
+      const { overlay, sourceInput } = this.#state;
+      (sourceInput ?? overlay)?.focus();
+      return;
     }
-    const window = this.#host.window;
-    let pendingOverlay: HTMLElement | null = null;
+    if (this.#state.overlay) this.close();
+    if (!this.#host.isCurrent() || this.#state.overlay) return;
+    const { window } = this.#host;
+    const state = this.#state;
+    const { cleanup } = state;
     try {
       const doc = window.document;
       const create = (tag: string): HTMLElement => doc.createElementNS(H, tag);
       const overlay = create('div');
-      pendingOverlay = overlay;
+      state.overlay = overlay;
+      state.loading = true;
+      state.previousElement = doc.activeElement;
+      const current = () => this.isOpenView(overlay);
       overlay.id = 'zv-plugin-manager';
       overlay.className = 'neo-appearance neo-extensions';
       overlay.tabIndex = -1;
@@ -117,32 +169,21 @@ export class PluginManagerPanel {
 
       const root = create('div');
       overlay.append(root);
-      (doc.body ?? doc.documentElement).append(overlay);
-
-      state.open = true;
-      state.loading = true;
-      state.overlay = overlay;
-      state.previousElement = doc.activeElement;
-      const themeCleanup = this.#host.themeRoot(overlay);
-      if (state.overlay !== overlay) {
-        const failure = new CleanupFailure();
-        failure.run(themeCleanup);
-        failure.run(() => overlay.remove());
-        failure.rethrow();
-        return;
+      try {
+        (doc.body ?? doc.documentElement).append(overlay);
+      } finally {
+        cleanup.add(() => overlay.remove());
       }
-      state.themeCleanup = themeCleanup;
-      if (!this.#host.isCurrent()) {
-        this.close();
-        return;
-      }
-      const current = (): boolean => this.isOpenView(overlay);
+      if (!current()) return;
+      cleanup.add(this.#host.themeRoot(overlay));
+      if (!current()) return;
       state.localBindings = new LocalBindingRuntime({
         bindings: this.#host.bindings,
         execute: (action) => current() && this.dispatch(action),
         schedule: (callback, delay) => window.setTimeout(callback, delay),
         clearTimer: (timer) => window.clearTimeout(timer),
       });
+      cleanup.add(() => state.localBindings?.deactivate());
       const deactivate = (): void => {
         if (current()) state.localBindings?.deactivate();
       };
@@ -153,8 +194,6 @@ export class PluginManagerPanel {
         composition.active = active;
         if (active) deactivate();
       };
-      const start = (event: Event): void => onComposition(event, true);
-      const end = (event: Event): void => onComposition(event, false);
       const onInput = (event: Event): void => {
         if (
           !current() ||
@@ -180,27 +219,16 @@ export class PluginManagerPanel {
         deactivate();
         if (event.target === state.input) this.render('plugins-list');
       };
-      const listeners: readonly (readonly [string, EventListener, boolean?])[] = [
-        ['compositionstart', start],
-        ['compositionend', end],
-        ['input', onInput],
-        ['focus', onFocus, true],
-        ['focusout', onFocusOut],
-        [
-          'mousedown',
-          (event) => {
-            if (current() && event.target === overlay) this.close();
-          },
-        ],
-      ];
-      state.inputCleanup = () => {
-        const failure = new CleanupFailure();
-        for (const [type, callback, capture] of listeners)
-          failure.run(() => overlay.removeEventListener(type, callback, capture));
-        failure.rethrow();
-      };
-      for (const [type, callback, capture] of listeners)
-        overlay.addEventListener(type, callback, capture);
+      const listen = cleanup.addEventListener.bind(cleanup, overlay);
+      listen('compositionstart', (event) => onComposition(event, true));
+      listen('compositionend', (event) => onComposition(event, false));
+      listen('input', onInput);
+      listen('focus', onFocus, true);
+      listen('focusout', onFocusOut);
+      listen('mousedown', (event) => {
+        if (current() && event.target === overlay) this.close();
+      });
+      if (!current()) return;
       const view = mountNativeReactView<ExtensionsReactModel, ExtensionsReactCommand>({
         surface: 'extensions',
         root,
@@ -217,19 +245,14 @@ export class PluginManagerPanel {
         onError: (error) =>
           reportDiagnosticError(this.#host.logger, 'Plugin manager renderer failed', error),
       });
-      if (!current()) {
-        view.dispose();
-        return;
-      }
-      this.#view = view;
+      cleanup.add(() => view.dispose());
+      if (!current()) return;
+      state.view = view;
       void view.ready.then(
         () => {
           if (!current()) return;
           state.input = view.getElement('input') as HTMLInputElement | null;
           state.list = view.getElement('list');
-          state.details = view.getElement('details');
-          state.count = view.getElement('count');
-          state.footer = view.getElement('footer');
           this.syncSourceInput();
           this.revealSelection(overlay);
           if (current()) state.sourceInput?.focus();
@@ -240,11 +263,8 @@ export class PluginManagerPanel {
       overlay.focus();
       if (current()) void this.refresh();
     } catch (error) {
-      const failure = new CleanupFailure();
-      if (state.overlay === pendingOverlay) failure.run(() => this.close());
-      failure.run(() => pendingOverlay?.remove());
       try {
-        failure.rethrow();
+        if (this.#state === state) this.close();
       } catch (cleanupError) {
         reportDiagnosticError(
           this.#host.logger,
@@ -254,54 +274,24 @@ export class PluginManagerPanel {
       }
       reportDiagnosticError(this.#host.logger, 'Plugin manager open failed', error);
       throw error;
+    } finally {
+      if (this.#state === state && !this.isOpen) this.close();
     }
   }
 
   /** Retires the old interaction before releasing resources that may re-enter the module. */
   close(): void {
-    const state = this.#host.state;
-    if (!state.open) return;
-    const generation = ++state.generation;
-    const { operation, localBindings, inputCleanup, themeCleanup, overlay, previousElement } =
-      state;
-    const view = this.#view;
-    this.#view = null;
-    state.open = false;
-    state.operation = null;
-    state.inline = null;
-    state.localBindings = null;
-    state.inputCleanup = null;
-    state.themeCleanup = null;
-    state.previousElement = null;
-    state.loading = false;
-    state.plugins = [];
-    state.filtered = [];
-    state.selected = 0;
-    state.query = '';
-    state.notice = '';
-    state.report = [];
-    state.error = '';
-    state.overlay = null;
-    state.list = null;
-    state.details = null;
-    state.count = null;
-    state.input = null;
-    state.sourceInput = null;
-    state.footer = null;
-    state.composition.active = false;
-    state.sourceComposition.active = false;
+    const { overlay, previousElement, cleanup, operation } = this.#state;
+    if (!overlay) return;
+    const idle = (this.#state = new PanelState());
     const failure = new CleanupFailure();
     failure.run(() => this.abortOperation(operation));
-    failure.run(() => localBindings?.deactivate());
-    failure.run(() => inputCleanup?.());
-    failure.run(() => view?.dispose());
-    failure.run(() => themeCleanup?.());
-    failure.run(() => overlay?.remove());
+    cleanup.dispose(failure);
     try {
       if (
         this.#host.isCurrent() &&
-        state.generation === generation &&
-        !state.open &&
+        this.#state === idle &&
+        !idle.overlay &&
         overlay?.ownerDocument === this.#host.window.document &&
         previousElement?.isConnected
       )
@@ -316,7 +306,7 @@ export class PluginManagerPanel {
   }
 
   handleKey(event: KeyboardEvent): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     if (!this.isOpenView(overlay)) return;
     let target = asElement(event.target);
@@ -379,14 +369,14 @@ export class PluginManagerPanel {
   }
 
   private compositionFor(target: EventTarget | null) {
-    const state = this.#host.state;
+    const state = this.#state;
     if (!target) return;
     if (target === state.input) return state.composition;
     if (target === state.sourceInput) return state.sourceComposition;
   }
 
   private dispatch(intent: ExtensionsReactCommand | ActionId): boolean {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     if (!this.isOpenView(overlay)) return false;
     if (typeof intent !== 'string') {
@@ -498,7 +488,7 @@ export class PluginManagerPanel {
   }
 
   async refresh(): Promise<void> {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     if (!this.isOpenView(overlay)) return;
     const generation = ++state.generation;
@@ -539,7 +529,7 @@ export class PluginManagerPanel {
     control: Element | null,
     inline: ExtensionPanelInline,
   ): void {
-    const state = this.#host.state;
+    const state = this.#state;
     state.localBindings?.deactivate();
     event.stopPropagation();
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
@@ -584,7 +574,7 @@ export class PluginManagerPanel {
   }
 
   private setInline(inline: ExtensionPanelInline | null, focus = true): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     if (!this.isOpenView(overlay)) return;
     state.localBindings?.deactivate();
@@ -598,7 +588,7 @@ export class PluginManagerPanel {
   }
 
   private openInline(kind: 'source' | 'uninstall'): void {
-    const state = this.#host.state;
+    const state = this.#state;
     if (state.busy || state.inline) return;
     if (kind === 'source') {
       this.clearNotice();
@@ -623,7 +613,7 @@ export class PluginManagerPanel {
   }
 
   private dismissInline(): void {
-    const state = this.#host.state;
+    const state = this.#state;
     if (!state.inline) return;
     if (state.inline.kind === 'source' && this.canStop()) {
       state.inline = null;
@@ -635,7 +625,7 @@ export class PluginManagerPanel {
     type: 'inline-submit' | 'choose' | 'curated' = 'inline-submit',
     index?: number,
   ): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const inline = state.inline;
     if (!inline || state.busy || (type !== 'inline-submit' && !Number.isInteger(index))) return;
     switch (inline.kind) {
@@ -680,7 +670,7 @@ export class PluginManagerPanel {
   }
 
   private confirm(inline: Extract<ExtensionPanelInline, { kind: 'install' | 'uninstall' }>): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const installing = inline.kind === 'install';
     const { name } = installing ? inline.candidate : inline.plugin;
     void this.run(
@@ -693,7 +683,7 @@ export class PluginManagerPanel {
           : await uninstallExtension(inline.plugin.id);
         if (!showing()) return;
         if (result) {
-          state.operationNeedsRestart ||= result.pendingRestart;
+          this.#needsRestart ||= result.pendingRestart;
           state.notice = installing
             ? this.text(`Installed ${name}.`, `已安装 ${name}。`)
             : this.text(`Uninstalled ${name}.`, `已卸载 ${name}。`);
@@ -706,7 +696,7 @@ export class PluginManagerPanel {
   }
 
   private async updateSelectedPlugin(): Promise<void> {
-    const state = this.#host.state;
+    const state = this.#state;
     const plugin = state.filtered[state.selected];
     if (!plugin || state.loading) return;
     const name = plugin.name;
@@ -716,7 +706,7 @@ export class PluginManagerPanel {
         const result = await updateExtension(plugin, transport);
         if (!showing()) return;
         if (result && typeof result === 'object') {
-          state.operationNeedsRestart ||= result.pendingRestart;
+          this.#needsRestart ||= result.pendingRestart;
           state.notice = this.text(`Updated ${name}.`, `已更新 ${name}。`);
         } else if (transport.signal.aborted) {
           return;
@@ -736,7 +726,7 @@ export class PluginManagerPanel {
   }
 
   private async updateAllPlugins(): Promise<void> {
-    const state = this.#host.state;
+    const state = this.#state;
     if (state.loading || state.busy || state.inline) return;
     const plugins = state.plugins.filter(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID);
     if (!plugins.length) {
@@ -771,7 +761,7 @@ export class PluginManagerPanel {
             if (result === 'current') current.push(plugin.name);
             else if (result === 'skipped') skipped.push(plugin.name);
             else if (result) {
-              state.operationNeedsRestart ||= result.pendingRestart;
+              this.#needsRestart ||= result.pendingRestart;
               updated.push(plugin.name);
             } else if (!transport.signal.aborted) {
               failed += 1;
@@ -829,7 +819,7 @@ export class PluginManagerPanel {
       inline?: ExtensionPanelInline;
     } = {},
   ): Promise<void> {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     const { inline = null, name } = options;
     if (!this.isOpenView(overlay) || state.busy || state.inline !== inline) return;
@@ -894,12 +884,12 @@ export class PluginManagerPanel {
     }
   }
 
-  private canStop(operation = this.#host.state.operation): operation is ExtensionPanelOperation {
+  private canStop(operation = this.#state.operation): operation is ExtensionPanelOperation {
     return !!operation?.stoppable && !operation.controller.signal.aborted;
   }
 
   private stopOperation(dismissed = false): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const { operation, overlay } = state;
     if (!this.canStop(operation)) return;
     const restoreFocus = dismissed || overlay?.ownerDocument.activeElement?.localName === 'button';
@@ -927,14 +917,14 @@ export class PluginManagerPanel {
 
   private operationError(error: unknown): string {
     if (error instanceof ExtensionSourceWriteError) {
-      this.#host.state.operationNeedsRestart ||= error.pendingRestart;
+      this.#needsRestart ||= error.pendingRestart;
     }
     reportDiagnosticError(this.#host.logger, 'Plugin manager operation failed', error);
     return extensionErrorText(error, this.#host.language() === 'zh-CN');
   }
 
   private async setEnabled(enabled: boolean): Promise<void> {
-    const state = this.#host.state;
+    const state = this.#state;
     const plugin = state.filtered[state.selected];
     if (!plugin || state.busy || state.loading) return;
     const name = plugin.name;
@@ -977,7 +967,7 @@ export class PluginManagerPanel {
   }
 
   private openPluginResource(kind: InfoLink | 'settings', feedback = true): void {
-    const state = this.#host.state;
+    const state = this.#state;
     const overlay = state.overlay;
     const plugin = state.filtered[state.selected];
     if (!plugin || state.busy || state.inline) return;
@@ -998,19 +988,19 @@ export class PluginManagerPanel {
   }
 
   private filter(): void {
-    const state = this.#host.state;
+    const state = this.#state;
     state.filtered = filterInstalledPlugins(state.plugins, state.query);
     state.selected = Math.min(state.selected, Math.max(0, state.filtered.length - 1));
   }
 
   private move(amount: number): void {
-    const state = this.#host.state;
+    const state = this.#state;
     if (!state.filtered.length) return;
     this.select(state.selected + amount);
   }
 
   private select(index: number): void {
-    const state = this.#host.state;
+    const state = this.#state;
     state.selected = Math.max(0, Math.min(state.filtered.length - 1, index));
     const overlay = state.overlay;
     this.render();
@@ -1018,8 +1008,8 @@ export class PluginManagerPanel {
   }
 
   private syncSourceInput(): void {
-    const state = this.#host.state;
-    const input = state.inline?.kind === 'source' ? this.#view?.getElement('install-input') : null;
+    const state = this.#state;
+    const input = state.inline?.kind === 'source' ? state.view?.getElement('install-input') : null;
     if (input === state.sourceInput) return;
     state.sourceInput = (input ?? null) as HTMLInputElement | null;
     state.sourceComposition.active = false;
@@ -1027,25 +1017,25 @@ export class PluginManagerPanel {
 
   private revealSelection(overlay: HTMLElement | null): void {
     if (!this.isOpenView(overlay)) return;
-    const state = this.#host.state;
+    const state = this.#state;
     if (state.inline?.kind === 'choose') {
-      this.#view?.getElement('install-selected')?.scrollIntoView({ block: 'nearest' });
+      state.view?.getElement('install-selected')?.scrollIntoView({ block: 'nearest' });
     } else if (!state.inline && !state.loading && !state.error) {
       state.list?.children[state.selected]?.scrollIntoView({ block: 'nearest' });
     }
   }
 
   private render(context?: PluginContext): void {
-    this.#view?.update(this.model(context));
+    this.#state.view?.update(this.model(context));
   }
 
   private clearNotice(): void {
-    this.#host.state.notice = '';
-    this.#host.state.report = [];
+    this.#state.notice = '';
+    this.#state.report = [];
   }
 
   private showNotice(notice: string): void {
-    this.#host.state.notice = notice;
+    this.#state.notice = notice;
     this.render();
   }
 
@@ -1057,7 +1047,7 @@ export class PluginManagerPanel {
   }
 
   private model(context?: PluginContext): ExtensionsReactModel {
-    const state = this.#host.state;
+    const state = this.#state;
     const plugin = state.filtered[state.selected];
     const bindings = this.#host.bindings();
     const language = this.#host.language();
@@ -1136,7 +1126,7 @@ export class PluginManagerPanel {
       canUpdateAll: canChange && state.plugins.some(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID),
       canUninstall: canChange && !!plugin?.canUninstall,
       needsRestart:
-        state.operationNeedsRestart || state.plugins.some(({ pendingRestart }) => pendingRestart),
+        this.#needsRestart || state.plugins.some(({ pendingRestart }) => pendingRestart),
       inline: inlineModel,
       notice: state.notice,
       report: state.report,
@@ -1149,7 +1139,7 @@ export class PluginManagerPanel {
   }
 
   private footer(bindings: BindingSnapshot, context?: PluginContext): string {
-    const state = this.#host.state;
+    const state = this.#state;
     if (state.inline) {
       return state.inline.kind === 'choose'
         ? this.text('↑/↓ Select · Enter Continue · Esc Back', '↑/↓ 选择 · Enter 继续 · Esc 返回')
@@ -1180,12 +1170,10 @@ export class PluginManagerPanel {
   }
 
   private isOpenView(overlay: HTMLElement | null): boolean {
-    const state = this.#host.state;
     return (
       this.#host.isCurrent() &&
-      state.open &&
       overlay !== null &&
-      state.overlay === overlay &&
+      this.#state.overlay === overlay &&
       overlay.ownerDocument === this.#host.window.document &&
       overlay.isConnected
     );

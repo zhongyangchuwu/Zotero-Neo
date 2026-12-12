@@ -61,47 +61,52 @@ export class MainWindowSession {
     mayClaimInitialLibraryFocus = false,
   ) {
     this.window = window;
-    this.theme = new ThemeManager(window, preferences);
-    this.cleanup.add(() => this.theme.dispose());
-    this.interactionAppearance = new InteractionAppearanceManager(preferences, this.theme);
-    this.cleanup.add(() => this.interactionAppearance.dispose());
-    this.settings = new SettingsCenter(
-      window,
-      this.theme,
-      this.interactionAppearance,
-      preferences,
-      modules,
-    );
-    this.cleanup.add(() => this.settings.close());
-    this.input = new InputRuntime(window);
-    this.prefixGuide = new PrefixGuideRuntime(window);
-    this.focusOwnership = new MainFocusOwnership(
-      window,
-      this,
-      mayClaimInitialLibraryFocus && mainStartupFocus(preferences) === 'items',
-    );
-    this.cleanup.add(() => this.focusOwnership.dispose());
-    const doc = window.document;
-    this.status = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-    this.status.className = 'neo-appearance neo-toast';
-    this.status.setAttribute('aria-live', 'polite');
-    (doc.body ?? doc.documentElement).append(this.status);
-    this.cleanup.add(this.theme.add(this.status));
-    this.cleanup.add(() => this.input.dispose());
-    this.cleanup.add(() => this.prefixGuide.dispose());
-    this.cleanup.add(() => {
-      try {
-        this.statusView?.dispose();
-      } finally {
-        this.statusView = null;
-        this.status.remove();
-      }
-    });
-    this.cleanup.add(() => {
-      const timer = this.statusTimer;
-      this.statusTimer = undefined;
-      this.window.clearTimeout(timer);
-    });
+    try {
+      this.theme = new ThemeManager(window, preferences);
+      this.cleanup.add(() => this.theme.dispose());
+      this.interactionAppearance = new InteractionAppearanceManager(preferences, this.theme);
+      this.cleanup.add(() => this.interactionAppearance.dispose());
+      this.settings = new SettingsCenter(
+        window,
+        this.theme,
+        this.interactionAppearance,
+        preferences,
+        modules,
+      );
+      this.cleanup.add(() => this.settings.close());
+      this.input = new InputRuntime(window);
+      this.prefixGuide = new PrefixGuideRuntime(window);
+      this.focusOwnership = new MainFocusOwnership(
+        window,
+        this,
+        mayClaimInitialLibraryFocus && mainStartupFocus(preferences) === 'items',
+      );
+      this.cleanup.add(() => this.focusOwnership.dispose());
+      const doc = window.document;
+      this.status = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+      this.status.className = 'neo-appearance neo-toast';
+      this.status.setAttribute('aria-live', 'polite');
+      this.cleanup.add(() => {
+        try {
+          this.statusView?.dispose();
+        } finally {
+          this.statusView = null;
+          this.status.remove();
+        }
+      });
+      (doc.body ?? doc.documentElement).append(this.status);
+      this.cleanup.add(this.theme.add(this.status));
+      this.cleanup.add(() => this.input.dispose());
+      this.cleanup.add(() => this.prefixGuide.dispose());
+      this.cleanup.add(() => {
+        const timer = this.statusTimer;
+        this.statusTimer = undefined;
+        this.window.clearTimeout(timer);
+      });
+    } catch (error) {
+      this.cleanup.dispose();
+      throw error;
+    }
   }
   dispose(): void {
     this.navigationCoordinator?.dispose();

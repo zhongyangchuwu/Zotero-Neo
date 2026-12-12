@@ -459,6 +459,78 @@ describe('Settings Appearance consumer contracts', () => {
     test.manager.dispose();
   });
 
+  it('completes Add when the host writes without notifying and then throws', () => {
+    const test = mount({ [PRESET]: 'zotero' });
+    test.appearance.dispatch({ type: 'create' });
+    test.appearance.dispatch({ type: 'hex', key: 'yellow', value: '#123456' });
+    vi.spyOn(test.preferences, 'set').mockImplementation((key, value) => {
+      test.preferences.data.set(key, value);
+      throw new Error('Post-write notification failed');
+    });
+    test.appearance.dispatch({ type: 'add' });
+    const [added] = themes(test.preferences);
+    expect(added?.light.yellow).toBe('#123456');
+    expect(test.preferences.get(PRESET, '')).toBe(added?.id);
+    expect(test.manager.appearance.colors.selectionMarker).toBe('#123456');
+    expect(test.appearance.model()).toMatchObject({ view: 'library', editor: null, status: '' });
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('keeps the draft and restores an absent catalog if the selection write silently fails', () => {
+    const test = mount({ [PRESET]: 'zotero' });
+    test.appearance.dispatch({ type: 'create' });
+    test.appearance.dispatch({ type: 'name', value: 'My draft' });
+    const write = test.preferences.set.bind(test.preferences);
+    vi.spyOn(test.preferences, 'set').mockImplementation((key, value) => {
+      if (key !== PRESET) write(key, value);
+    });
+    test.appearance.dispatch({ type: 'add' });
+    expect(test.preferences.has(CUSTOM)).toBe(false);
+    expect(test.manager.appearance.colorPreset).toBe('zotero');
+    expect(test.appearance.model()).toMatchObject({
+      view: 'editor',
+      editor: { name: 'My draft', canAdd: true },
+      status: 'Could not add theme. Your edits are still here.',
+    });
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('does not enter an editor if a reentrant selection supersedes its activation', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: 'zotero' });
+    const stop = test.preferences.observe(PRESET, () => {
+      if (test.preferences.get(PRESET, '') === custom.id) test.preferences.set(PRESET, 'gruvbox');
+    });
+    test.appearance.dispatch({ type: 'edit', id: custom.id });
+    expect(test.manager.appearance.colorPreset).toBe('gruvbox');
+    expect(test.appearance.model()).toMatchObject({
+      view: 'library',
+      editor: null,
+      status: 'Could not activate theme for editing.',
+    });
+    stop();
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('does not leave a half-mounted appearance page subscribed after registration fails', () => {
+    const test = mount();
+    test.appearance.dispose();
+    const previousListeners = test.preferences.listenerCount();
+    const observe = test.preferences.observe.bind(test.preferences);
+    vi.spyOn(test.preferences, 'observe').mockImplementation((key, listener) => {
+      if (key === PRESET) throw new Error('Preference observer unavailable');
+      return observe(key, listener);
+    });
+    expect(test.open).toThrow('Preference observer unavailable');
+    expect(test.preferences.listenerCount()).toBe(previousListeners);
+    test.preferences.set(PRESET, 'gruvbox');
+    expect(test.manager.appearance.colorPreset).toBe('gruvbox');
+    expect(test.changed).not.toHaveBeenCalled();
+    test.manager.dispose();
+  });
+
   it('keeps persisted appearance authoritative when autosave fails', () => {
     const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id });
     test.appearance.dispatch({ type: 'edit', id: custom.id });
@@ -497,6 +569,26 @@ describe('Settings Appearance consumer contracts', () => {
     });
     test.preferences.set(CUSTOM, serializeCustomInteractionThemes({ version: 2, themes: [] }));
     expect(test.appearance.model()).toMatchObject({ view: 'library', editor: null });
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('keeps the open editor preview on its own palette after another window switches themes', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id, [STYLE]: 'tinted' });
+    test.appearance.dispatch({ type: 'edit', id: custom.id });
+    const preview = test.appearance.model().editor!.preview;
+    test.preferences.set(PRESET, 'catppuccin');
+    expect(test.manager.appearance.colorPreset).toBe('catppuccin');
+    expect(test.appearance.model().editor).toMatchObject({ colors: custom.light, preview });
+    test.appearance.dispatch({ type: 'hex', key: 'yellow', value: '#445566' });
+    const expected = resolveInteractionAppearance(test.preferences, 'light', {
+      ...custom,
+      light: { ...custom.light, yellow: '#445566' },
+    });
+    expect(test.appearance.model().editor?.preview.selection).toEqual(
+      interactionStatusColors(expected, 'selection'),
+    );
+    expect(test.manager.appearance.colorPreset).toBe('catppuccin');
     test.appearance.dispose();
     test.manager.dispose();
   });

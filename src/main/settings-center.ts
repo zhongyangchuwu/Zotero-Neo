@@ -3,7 +3,7 @@ import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import { LANGUAGE_PREFERENCE_KEY, type PreferencePresenceReader } from '../core/preferences';
-import { CleanupFailure } from '../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import { ZoteroLogger } from '../platform/zotero-logger';
 import { isDeadObject } from '../platform/cross-compartment';
 import { compositionOwnsKey } from '../input/composition';
@@ -56,7 +56,7 @@ interface Page {
 interface Workspace {
   readonly panel: HTMLElement;
   readonly previous: Element | null;
-  readonly cleanups: Array<() => void>;
+  readonly cleanup: CleanupScope;
   view?: NativeReactView<SettingsReactModel>;
   page?: { readonly language: SettingsLanguage; controller?: Page };
   generation: number;
@@ -220,7 +220,7 @@ export class SettingsCenter {
     const workspace: Workspace = {
       panel,
       previous: doc.activeElement,
-      cleanups: [() => backdrop.remove(), () => panel.remove()],
+      cleanup: new CleanupScope(),
       generation: 0,
       focusPart,
       composing: false,
@@ -228,19 +228,10 @@ export class SettingsCenter {
     };
     this.#workspace = workspace;
     const isCurrent = () => this.#isCurrent(workspace);
-    const own = (cleanup: () => void): void => {
-      if (this.#workspace === workspace) workspace.cleanups.push(cleanup);
-      else cleanup();
-    };
-    const listen = (
-      target: EventTarget,
-      type: string,
-      listener: EventListener,
-      capture = false,
-    ) => {
-      target.addEventListener(type, listener, capture);
-      own(() => target.removeEventListener(type, listener, capture));
-    };
+    const { cleanup } = workspace;
+    cleanup.add(() => backdrop.remove());
+    cleanup.add(() => panel.remove());
+    const listen = cleanup.addEventListener.bind(cleanup);
     try {
       listen(backdrop, 'click', (event) => {
         if (event.target === backdrop && isCurrent()) this.close();
@@ -256,11 +247,13 @@ export class SettingsCenter {
       listen(panel, 'keydown', (event) => event.stopPropagation());
       (doc.body ?? doc.documentElement).append(backdrop, panel);
       if (!isCurrent()) return;
-      own(this.#theme.add(backdrop));
+      cleanup.add(this.#theme.add(backdrop));
       if (!isCurrent()) return;
-      own(this.#theme.add(panel));
+      cleanup.add(this.#theme.add(panel));
       if (!isCurrent()) return;
-      own(this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)));
+      cleanup.add(
+        this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)),
+      );
       this.#render(workspace);
       const model = this.#model(workspace);
       if (!model) return;
@@ -277,10 +270,8 @@ export class SettingsCenter {
           : 'Could not load Settings. Press Escape to close.',
         onError: (error) => this.#logger.debug(`Settings renderer failed: ${String(error)}`),
       });
-      if (!isCurrent()) {
-        view.dispose();
-        return;
-      }
+      cleanup.add(() => view.dispose());
+      if (!isCurrent()) return;
       workspace.view = view;
       panel.focus();
       void view.ready.then(
@@ -300,15 +291,14 @@ export class SettingsCenter {
   close(): void {
     const workspace = this.#workspace;
     if (!workspace) return;
-    const { panel, previous, page, view, cleanups } = workspace;
+    const { panel, previous, page, cleanup } = workspace;
     const restore = this.#isCurrent(workspace) && panel.contains(panel.ownerDocument.activeElement);
     this.#workspace = undefined;
     workspace.page = undefined;
     workspace.view = undefined;
     const failure = new CleanupFailure();
     failure.run(() => page?.controller?.dispose());
-    failure.run(() => view?.dispose());
-    while (cleanups.length) failure.run(cleanups.pop()!);
+    cleanup.dispose(failure);
     if (restore && !this.#workspace && previous && !isDeadObject(previous)) {
       try {
         if (previous.isConnected && this.#window.document === previous.ownerDocument)
