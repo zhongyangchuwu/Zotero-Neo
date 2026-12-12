@@ -24,14 +24,12 @@ import {
   captureMainQuickSearchFocusClaim,
   mainScopeSelectedIDs,
   restoreMainItemCursorAnchor,
-  restoreMainScopeIDs,
   selectMainCollection,
   mainScopeCursorID,
   selectMainScope,
   selectMainTab,
   selectedMainTabID,
   selectedMainTabInfo,
-  waitForMainItemView,
 } from '../toolkit/main';
 import type { MainNavigation } from './navigation';
 import type { MainViewFilterState } from '../toolkit/main';
@@ -381,19 +379,16 @@ export class MainNavigationExecutor {
     if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return STALE;
     if (location.kind === 'tab') return RESTORED;
     const ownsView = captureMainLibrary(window);
-    const current = () => isCurrent() && ownsView() && selectedMainTabID(window) === location.tabID;
     const claimed = captureMainQuickSearchFocusClaim(window);
-    const inScope = () =>
-      current() && !claimed() && sameStrings(mainScopeSelectedIDs(window), location.scopeIDs);
+    const current = () =>
+      isCurrent() && ownsView() && selectedMainTabID(window) === location.tabID && !claimed();
+    const inScope = () => current() && sameStrings(mainScopeSelectedIDs(window), location.scopeIDs);
     const view = this.#viewActions;
     // Each step must land on its requested state in the same view before the next
     // native write. A refused or partial restore never advances the history cursor.
     let step = 'scope';
     try {
-      if (
-        !(await restoreMainScopeIDs(window, location.scopeIDs, current)) ||
-        !(await waitForMainItemView(window, current))
-      )
+      if (!(await selectMainScope(window, location.scopeIDs, current)))
         return current() ? missing(step) : STALE;
       if (!inScope()) return STALE;
       step = 'Quick Search';

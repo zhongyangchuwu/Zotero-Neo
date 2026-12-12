@@ -141,6 +141,36 @@ describe('fuzzy picker bibliographic items', () => {
     expect(provider.emptyText?.('')).toContain('standalone PDFs');
   });
 
+  it('distinguishes an empty collection, an empty selection and a failed collection lookup', async () => {
+    const getAll = vi.fn(async () => []);
+    vi.stubGlobal('Zotero', { Items: { getAll }, Libraries: { userLibraryID: 7 } });
+    const { window } = createPickerHarness();
+    const collection = { getChildItems: () => [] };
+    let result: unknown = [collection];
+    const pane = {
+      getSelectedCollection() {
+        throw new Error('removed');
+      },
+      getSelectedCollections: () => result,
+      collectionsView: { selection: { count: 1 }, getSelectedCollections: () => [collection] },
+    };
+    Object.assign(window, { ZoteroPane: pane });
+    const provider = createItemsProvider(window, 'collection');
+    await expect(provider.load()).resolves.toEqual([]);
+    expect(provider.title).not.toBe('My Library');
+    for (result of [undefined, null, false, {}, [null]]) {
+      await expect(provider.load()).rejects.toThrow('collection selection');
+    }
+    expect(getAll).not.toHaveBeenCalled();
+    result = [];
+    await provider.load();
+    expect(provider.title).toBe('My Library');
+    expect(getAll).toHaveBeenCalledWith(7, true, false);
+    Object.assign(pane, { libraryView: null });
+    await expect(provider.load()).rejects.toThrow('view is unavailable');
+    expect(getAll).toHaveBeenCalledOnce();
+  });
+
   it('keeps a long citation key out of the highlighted title cell', () => {
     const title = 'Memory-Augmented Agents';
     const citekey = 'VeryLongCitationKeyThatMustNotDisplaceTheTitle2026';
@@ -1258,13 +1288,18 @@ describe('command palette provider', () => {
       bindings: compileBindings({ 'main-normal:x': 'nextTab' }),
       execute: () => {},
     };
-    const restore = { isConnected: true, focus: vi.fn() } as unknown as HTMLElement;
+    const restore = window.document.createElementNS(
+      'http://www.w3.org/1999/xhtml',
+      'button',
+    ) as HTMLElement;
+    restore.focus();
+    vi.spyOn(restore, 'focus');
     const onClose = vi.fn();
     await picker.open(window, session, 'commands', {
       ...commandPickerOptions(context),
       onClose,
     });
-    session.picker.previousElement = restore;
+    session.picker.input!.focus();
     picker.onKeyDown(pickerKey('Escape', session.picker.input), window, session);
     expect(session.picker.open).toBe(false);
     expect(restore.focus).toHaveBeenCalledOnce();
@@ -1850,8 +1885,8 @@ describe('Picker owner lifetime', () => {
       source: candidateSource([{ id: 'first', title: 'First', search: 'first' }]),
       onClose,
     });
-    expect(session.picker.previousElement).toBe(previousElement);
-    expect(session.picker.previousWindow).toBe(previousWindow);
+    expect(session.picker.origin?.element).toBe(previousElement);
+    expect(session.picker.origin?.window).toBe(previousWindow);
     const overlay = session.picker.overlay!;
     const original = session.picker;
     const cleanupInput = vi
@@ -1880,8 +1915,8 @@ describe('Picker owner lifetime', () => {
     expect(previousWindow.focus).not.toHaveBeenCalled();
     expect(session.picker.open).toBe(false);
     expect(session.picker.overlay).toBeNull();
-    expect(session.picker.previousElement).toBeNull();
-    expect(session.picker.previousWindow).toBeNull();
+    expect(session.picker.origin).toBeNull();
+    expect(session.picker).not.toBe(original);
     expect(session.picker.localBindings).toBeNull();
     expect(original.cleanup.disposed).toBe(true);
     expect(original.open).toBe(false);
@@ -3347,11 +3382,50 @@ describe('picker context continuity', () => {
 });
 
 describe('picker exact focus handoff', () => {
+  it.each(['tree', 'editor', 'other tree', 'replaced view'] as const)(
+    'settles a click immediately followed by a picker chord with late focus on the %s',
+    async (destination) => {
+      vi.useFakeTimers();
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const doc = window.document;
+      const make = (tag: string) =>
+        doc.createElementNS('http://www.w3.org/1999/xhtml', tag) as HTMLElement;
+      const root = make('div');
+      Reflect.set(doc, 'documentElement', root);
+      const tree = make('div');
+      const other = make('div');
+      const editor = make('input');
+      tree.append(editor);
+      const pane = {
+        collectionsView: { tree: { _topDiv: tree }, selection: { count: 1 } },
+        itemsView: { tree: { _topDiv: other } },
+      };
+      Reflect.set(window, 'ZoteroPane', pane);
+      root.focus();
+      const picker = createFuzzyPicker();
+      await picker.open(window, session, 'collection', { source: candidateSource([]) });
+      if (destination === 'replaced view') pane.collectionsView = { ...pane.collectionsView };
+      const target =
+        destination === 'editor' ? editor : destination === 'other tree' ? other : tree;
+      target.focus();
+      vi.advanceTimersByTime(30);
+      if (destination === 'tree') {
+        expect(doc.activeElement).toBe(session.picker.input);
+        picker.onKeyDown(pickerKey('Escape', session.picker.input), window, session);
+        expect(doc.activeElement).toBe(tree);
+      } else {
+        expect(doc.activeElement).toBe(target);
+        picker.close(session);
+      }
+    },
+  );
+
   it.each([
     'connected',
     'element removed',
     'window closed',
     'document replaced',
+    'element adopted',
     'document detached',
   ])('restores only the exact live nested origin when %s', async (lifetime) => {
     vi.useFakeTimers();
@@ -3368,12 +3442,14 @@ describe('picker exact focus handoff', () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: nested.window } });
     const picker = createFuzzyPicker();
     await picker.open(window, session, 'notes', { source: candidateSource([]) });
-    expect(session.picker.previousElement).toBe(origin);
+    expect(session.picker.origin?.element).toBe(origin);
+    expect(session.picker.origin?.document).toBe(nested.window.document);
     session.picker.input!.focus();
     if (lifetime === 'element removed') origin.remove();
     if (lifetime === 'window closed') Reflect.set(nested.window, 'closed', true);
     if (lifetime === 'document replaced')
       Reflect.set(nested.window, 'document', createPickerHarness().window.document);
+    if (lifetime === 'element adopted') Reflect.set(origin, 'ownerDocument', window.document);
     if (lifetime === 'document detached') Reflect.set(nested.window.document, 'defaultView', null);
     picker.onKeyDown(pickerKey('Escape', session.picker.input), window, session);
     expect(session.picker.open).toBe(false);

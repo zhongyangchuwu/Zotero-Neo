@@ -129,10 +129,40 @@ const probes = [
     'main/picker/shell',
     ['unit/fuzzy-picker'],
     [
+      ['lost-tree-handoff', "mainTreeFocused(window, panel, 'root')", 'false'],
+      ['stolen-picker-focus', "mainTreeFocused(window, panel, 'root')", 'true'],
       [
         'substituted-candidate',
         '!picker.filtered.includes(item)',
         '!picker.filtered.some(row => row.id === item.id)',
+      ],
+    ],
+  ],
+  [
+    'toolkit/main/host',
+    ['unit/main-window', 'unit/fuzzy-picker', 'unit/main-cursor'],
+    [
+      [
+        'stale-tree-selection',
+        'pane.getSelectedCollections ? pane : pane.collectionsView',
+        'pane.collectionsView ?? pane',
+      ],
+      ['replaced-event-source', 'source() === events', 'true'],
+    ],
+  ],
+  [
+    'toolkit/main/collections',
+    ['unit/collection-host', 'unit/jump-history'],
+    [
+      ['stale-scope-row', 'view.getRow?.(row)?.id === id', 'true'],
+      ['replaced-scope-selection', 'view.selection === selection', 'true'],
+      ['wrong-rendered-scope', 'entry.id === id', 'true'],
+      ['replaced-scope-items', 'pane.itemsView === items', 'true'],
+      ['stolen-scope-focus', 'window.document.activeElement !== tree', 'false'],
+      [
+        'scope-member-not-set',
+        'if (selectedScopeID(window, view) !== first)',
+        'if (!selection.selected?.has(row))',
       ],
     ],
   ],

@@ -5,6 +5,13 @@ import type { PickerOpenOptions, PickerProvider } from './types';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { PickerReactModel } from './react-model';
 
+export interface PickerFocus {
+  readonly window: Window | null;
+  readonly document: Document;
+  readonly element: Element | null;
+  readonly outerElement: Element | null;
+}
+
 /** Mutable runtime state owned by one active Main-window picker instance. */
 export class PickerRuntime {
   readonly cleanup = new CleanupScope();
@@ -44,6 +51,5 @@ export class PickerRuntime {
   focusPane: 'search' | 'list' | 'preview' = 'search';
   provider: PickerProvider | null = null;
   localBindings: LocalBindingRuntime | null = null;
-  previousElement: Element | null = null;
-  previousWindow: Window | null = null;
+  origin: PickerFocus | null = null;
 }

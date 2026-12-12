@@ -23,7 +23,6 @@ export {
   mainScopeCursorRow,
   mainScopeSelectedRows,
   mainScopeSelectedIDs,
-  restoreMainScopeIDs,
   mainScopeCursorDetached,
   moveMainScopeCursor,
   mainItemRefAtRow,
@@ -111,7 +110,6 @@ export {
   selectMainCollection,
   mainScopeCursorID,
   selectMainScope,
-  waitForMainItemView,
   type MainCollectionRef,
   type MainCollectionLibrary,
 } from './collections';

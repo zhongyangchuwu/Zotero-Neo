@@ -34,11 +34,16 @@ function renderedTree(window: MainWindow, panel: MainTreePanel): HTMLElement | n
 }
 
 /** Recognizes native tree focus without exporting host nodes. */
-export function mainTreeFocused(window: MainWindow, panel: MainTreePanel): boolean {
+export function mainTreeFocused(
+  window: MainWindow,
+  panel: MainTreePanel,
+  match: 'within' | 'root' = 'within',
+): boolean {
   const active = window.document.activeElement;
   if (!active) return false;
   const pane = mainPane(window);
   const view = panel === 'items' ? pane?.itemsView : pane?.collectionsView;
+  if (match === 'root') return view?.tree?._topDiv === active;
   if (
     containsTarget(view?.tree?._topDiv, active) ||
     containsTarget(view?.domEl, active) ||
@@ -137,7 +142,9 @@ export function mainScopeCursorNode(window: MainWindow): MainScopeCursorNode | u
   let row = view.selection?.focused ?? -1;
   if (!(row >= 0 && view.getRow?.(row))) {
     const id = mainSelectedCollection(window)?.id;
-    row = id ? (view.getRowIndexByID?.(`C${id}`) ?? -1) : -1;
+    const index = id && view.getRowIndexByID?.(`C${id}`);
+    if (typeof index !== 'number' || view.getRow?.(index)?.id !== `C${id}`) return undefined;
+    row = index;
   }
   if (row < 0) return undefined;
   return {
@@ -207,14 +214,6 @@ function focusRect(element: FocusElement): DOMRect | null {
   const height = rect.height ?? rect.bottom - rect.top;
   return width > 0 && height > 0 ? rect : null;
 }
-function containsFocus(root: FocusElement, active: Element | null): boolean {
-  if (!active) return false;
-  try {
-    return root === active || root.contains(active);
-  } catch {
-    return false;
-  }
-}
 function focusElement(document: Document, root: FocusElement): boolean {
   const target =
     asFocusElement(
@@ -223,7 +222,7 @@ function focusElement(document: Document, root: FocusElement): boolean {
       ),
     ) ?? root;
   target.focus?.();
-  return containsFocus(root, document.activeElement);
+  return containsTarget(root, document.activeElement);
 }
 
 export function focusMainDirection(
@@ -262,7 +261,7 @@ export function focusMainDirection(
   });
   const active = document.activeElement;
   const current = visible
-    .filter(({ target }) => containsFocus(target.root, active))
+    .filter(({ target }) => containsTarget(target.root, active))
     .sort(
       (a, b) =>
         (a.rect.right - a.rect.left) * (a.rect.bottom - a.rect.top) -

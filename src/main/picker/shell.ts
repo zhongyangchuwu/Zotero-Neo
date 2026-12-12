@@ -2,8 +2,8 @@ import { CleanupFailure } from '../../core/cleanup';
 
 import { reportDiagnosticError, type Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
-import { captureMainLibrary } from '../../toolkit/main';
-import { PickerRuntime } from './runtime';
+import { captureMainLibrary, mainTreeFocused } from '../../toolkit/main';
+import { PickerRuntime, type PickerFocus } from './runtime';
 import { PICKER_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { asElement } from '../../platform/dom';
 import { nativeFocusedWindow } from '../../platform/window-focus';
@@ -33,15 +33,8 @@ import { keyString } from '../../input/keys';
 type HandledKey = KeyboardEvent & { _zvPickerHandled?: boolean };
 const H = 'http://www.w3.org/1999/xhtml';
 
-interface PickerFocusSnapshot {
-  readonly window: Window | null;
-  readonly document: Document;
-  readonly element: Element | null;
-  readonly outerElement: Element | null;
-}
-
 /** Read native focus without retaining a dead content-window wrapper. */
-function capturePickerFocus(document: Document): PickerFocusSnapshot | null {
+function capturePickerFocus(document: Document): PickerFocus | null {
   try {
     const window = nativeFocusedWindow() ?? null;
     if (window?.closed) return null;
@@ -59,18 +52,17 @@ function capturePickerFocus(document: Document): PickerFocusSnapshot | null {
   }
 }
 
-function samePickerFocus(
-  before: PickerFocusSnapshot | null,
-  after: PickerFocusSnapshot | null,
-): boolean {
-  return Boolean(
-    before &&
-      after &&
-      before.window === after.window &&
-      before.document === after.document &&
-      before.element === after.element &&
-      before.outerElement === after.outerElement,
+function samePickerFocus(before: PickerFocus, after: PickerFocus): boolean {
+  return (
+    before.window === after.window &&
+    before.document === after.document &&
+    before.element === after.element &&
+    before.outerElement === after.outerElement
   );
+}
+
+function hasFocusTarget({ element, document }: PickerFocus): boolean {
+  return !!element && element !== document.body && element !== document.documentElement;
 }
 
 function pickerRowFromEvent(event: Event, results: HTMLElement): HTMLElement | null {
@@ -142,7 +134,7 @@ export class FuzzyPicker {
         session.cleanup.add(() => this.close(session));
       }
       picker.ownsView = captureMainLibrary(window);
-      this.#navigation.panel(window, session);
+      const panel = this.#navigation.panel(window, session);
       this.trace(`picker open scope=${scope}`);
       if (!current()) return;
       const provider = options.source;
@@ -153,9 +145,7 @@ export class FuzzyPicker {
       picker.provider = provider;
       picker.focusPane = openPane;
       const doc = window.document;
-      const initialFocus = capturePickerFocus(doc);
-      picker.previousElement = initialFocus?.element ?? doc.activeElement;
-      picker.previousWindow = initialFocus?.window ?? null;
+      picker.origin = capturePickerFocus(doc);
       const create = (tag: string): HTMLElement => doc.createElementNS(H, tag);
       const overlay = create('div');
       overlay.id = 'zv-picker-overlay';
@@ -277,8 +267,23 @@ export class FuzzyPicker {
         if (event.target === overlay) this.cancel(session);
       });
       const timer = window.setTimeout(() => {
-        if (current() && samePickerFocus(initialFocus, capturePickerFocus(doc)))
-          this.focusPane(session, openPane);
+        const { origin } = picker;
+        if (!origin || !current()) return;
+        const now = capturePickerFocus(doc);
+        if (!now) return;
+        // VirtualizedTable queues focus after mousedown. Only the initiating tree
+        // can complete a provisional document-root origin, never an editor.
+        if (!samePickerFocus(origin, now)) {
+          if (
+            hasFocusTarget(origin) ||
+            origin.document !== doc ||
+            now.document !== doc ||
+            !mainTreeFocused(window, panel, 'root')
+          )
+            return;
+          picker.origin = now;
+        }
+        this.focusPane(session, openPane);
       }, 30);
       cleanup.add(() => window.clearTimeout(timer));
       this.trace(`picker mounted scope=${scope}`);
@@ -298,8 +303,7 @@ export class FuzzyPicker {
     const {
       scope,
       overlay,
-      previousElement,
-      previousWindow,
+      origin,
       ownsView,
       options: { onClose },
     } = picker;
@@ -321,63 +325,50 @@ export class FuzzyPicker {
         focusOwner === overlay;
     });
     picker.cleanup.dispose(cleanup);
-    let focusBeforeClose: PickerFocusSnapshot | null = null;
+    let focusBeforeClose: PickerFocus | null = null;
     cleanup.run(() => {
       if (overlay) focusBeforeClose = capturePickerFocus(overlay.ownerDocument);
     });
     cleanup.run(() => onClose?.(reason));
     cleanup.run(() => {
-      const currentElement = overlay?.ownerDocument.activeElement;
-      const currentFocus = overlay ? capturePickerFocus(overlay.ownerDocument) : null;
-      const closeHandedOffFocus =
-        onClose &&
-        focusBeforeClose &&
-        currentFocus &&
-        !samePickerFocus(focusBeforeClose, currentFocus) &&
-        (currentFocus.window !== focusBeforeClose.window ||
-          currentFocus.document !== focusBeforeClose.document ||
-          (currentFocus.element &&
-            currentFocus.element !== currentFocus.document.body &&
-            currentFocus.element !== currentFocus.document.documentElement));
-      const focusedWindow = nativeFocusedWindow();
-      const destinationWindowFocused =
-        reason === 'confirm' &&
-        focusedWindow &&
-        !focusedWindow.closed &&
-        focusedWindow.document &&
-        focusedWindow.document !== overlay?.ownerDocument;
-      const destinationFocused =
-        reason === 'confirm' &&
-        currentElement !== activeElement &&
-        currentElement &&
-        currentElement !== overlay?.ownerDocument.body &&
-        currentElement !== overlay?.ownerDocument.documentElement;
       if (
         !restoreFocus ||
+        !origin ||
+        !overlay ||
         !ownsView?.() ||
-        closeHandedOffFocus ||
-        destinationFocused ||
-        destinationWindowFocused ||
         session.picker !== idle ||
         idle.open ||
         !this.#isSessionCurrent(session)
       )
         return;
-      const previousDocument = previousElement?.ownerDocument ?? previousWindow?.document;
+      const doc = overlay.ownerDocument;
+      const now = capturePickerFocus(doc);
+      if (!now) return;
       if (
-        previousWindow?.closed ||
-        previousDocument?.defaultView === null ||
-        previousDocument?.defaultView?.closed ||
-        (previousWindow?.document &&
-          previousDocument &&
-          previousWindow.document !== previousDocument) ||
-        (previousElement && !previousElement.isConnected)
+        onClose &&
+        focusBeforeClose &&
+        !samePickerFocus(focusBeforeClose, now) &&
+        (now.window !== focusBeforeClose.window ||
+          now.document !== focusBeforeClose.document ||
+          hasFocusTarget(now))
       )
         return;
-      if (previousElement?.isConnected) {
-        previousWindow?.focus();
-        (previousElement as HTMLElement).focus();
-      } else previousWindow?.focus();
+      if (
+        reason === 'confirm' &&
+        (now.document !== doc || (now.element !== activeElement && hasFocusTarget(now)))
+      )
+        return;
+      const { window, document, element } = origin;
+      if (
+        window?.closed ||
+        document.defaultView === null ||
+        document.defaultView?.closed ||
+        (window?.document && window.document !== document) ||
+        (element && (!element.isConnected || element.ownerDocument !== document))
+      )
+        return;
+      window?.focus();
+      (element as HTMLElement | null)?.focus();
     });
     cleanup.run(() => this.trace(`picker close scope=${scope}`));
     this.reportCleanupFailure('picker close cleanup', cleanup);

@@ -32,7 +32,8 @@ async function exercise(mouse, profile, data, file, exit, replay) {
       tabs.selectedType === 'library' &&
       !Services.wm.getMostRecentWindow('neo:tutor') &&
       !document.getElementById('zotero-neo-invitation') &&
-      !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM items')),
+      !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM items')) &&
+      !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM collections')),
     'Requires an empty, disposable profile with Neo and the invitation dismissed',
   );
   const prior = [Services.io.offline, Services.io.manageOfflineStatus];
@@ -150,6 +151,73 @@ async function exercise(mouse, profile, data, file, exit, replay) {
       'Duplicate window resources',
     );
     timings.libraryViews = 'secondary + rebuilt';
+  }
+  async function checkCollectionPicker(other) {
+    const pane = w.ZoteroPane;
+    const collection = new z.Collection();
+    collection.libraryID = z.Libraries.userLibraryID;
+    collection.name = 'Neo scope probe';
+    await collection.saveTx({ skipSelect: true });
+    const row = () =>
+      [...document.querySelectorAll('[id*="collection-tree-row-"]')].find(
+        (node) => node.innerText === collection.name,
+      );
+    await until(row, 'collection row');
+    click(w, row());
+    const inScope = () =>
+      pane
+        .getSelectedCollections()
+        .map((c) => c.id)
+        .join() === String(collection.id) &&
+      pane.itemsView.collectionTreeRows[0]?.id === `C${collection.id}`;
+    await until(inScope, 'native collection selection and rendered scope');
+    const query = () => document.querySelector('.picker-query');
+    const rows = () => document.querySelectorAll('.picker-row');
+    type(' fc');
+    await until(
+      () =>
+        query() &&
+        document.activeElement === query() &&
+        /standalone PDFs|独立 PDF/iu.test(document.querySelector('.picker-empty')?.innerText ?? ''),
+      'empty collection, not an error or the whole library',
+    );
+    check(rows().length === 0, 'An empty collection returned references');
+    key('Escape');
+    await until(() => !query() && inScope(), 'dismiss empty collection');
+    const item = z.Items.get(other);
+    item.addToCollection(collection.id);
+    await item.saveTx();
+    await until(() => inScope() && pane.itemsView.rowCount === 1, 'single collection member');
+    click(w, row());
+    await until(
+      () => document.activeElement?.id.includes('collection-tree'),
+      'collection tree focus',
+    );
+    key('Enter');
+    await until(
+      () => inScope() && document.activeElement?.id.includes('item-tree'),
+      'confirmed scope',
+    );
+    type(' fc');
+    await until(
+      () =>
+        query() &&
+        document.activeElement === query() &&
+        rows().length === 1 &&
+        rows()[0].innerText.includes('Amber reference'),
+      'only the collection member',
+    );
+    key('Enter');
+    await until(
+      () => !query() && inScope() && pane.itemsView.getSelectedItems(true).join() === String(other),
+      'exact collection target',
+    );
+    const links = await z.DB.queryAsync('SELECT itemID, collectionID FROM collectionItems');
+    check(
+      links.length === 1 && links[0].itemID === other && links[0].collectionID === collection.id,
+      'Unexpected collection membership',
+    );
+    timings.collection = [0, links[0].itemID];
   }
   try {
     w.focus();
@@ -321,6 +389,7 @@ async function exercise(mouse, profile, data, file, exit, replay) {
       'Incorrect write target or stray mutation',
     );
     if (typeof tabs.addLibraryTab === 'function') await checkLibraryViews();
+    await checkCollectionPicker(other);
     return {
       ...timings,
       saved: result.comment,
