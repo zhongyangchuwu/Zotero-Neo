@@ -256,6 +256,30 @@ describe('Reader annotation comment links', () => {
 });
 
 describe('Note modifier links', () => {
+  it('rolls back a partially installed editor without stealing later modifier clicks', () => {
+    document.body.innerHTML =
+      '<div class="primary-editor ProseMirror"><p><a href="https://note.test/">note</a></p></div>';
+    const target = document.querySelector('a')!;
+    const open = vi.fn(() => true);
+    const fire = trustedGestures();
+    const error = new Error('pointerleave registration failed');
+    const fail = vi
+      .spyOn(document.documentElement, 'addEventListener')
+      .mockImplementationOnce(() => {
+        throw error;
+      });
+    try {
+      expect(() => installNoteLinks(window, open)).toThrow(error);
+    } finally {
+      fail.mockRestore();
+    }
+    const modifier = /^Mac/.test(window.navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+    expect(fire('pointerdown', target, modifier).canceled).toBe(false);
+    expect(fire('click', target, modifier).stopped).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+    expect(document.head.querySelector('style')).toBeNull();
+  });
+
   it.each([
     { platform: 'Linux x86_64', modifier: { ctrlKey: true }, wrong: { metaKey: true } },
     { platform: 'MacIntel', modifier: { metaKey: true }, wrong: { ctrlKey: true } },

@@ -109,6 +109,31 @@ const probes = [
     [
       ['replaced-main-document', 'entry.window.document !== entry.document', 'false'],
       ['revived-window', 'this.#stopping || window.closed', 'window.closed'],
+      [
+        'retargeted-command',
+        'target?.() && isContextAction(mode, action)',
+        'isContextAction(mode, action)',
+      ],
+    ],
+  ],
+  [
+    'ui/key-guide-runtime',
+    ['unit/main-selection-input', 'unit/key-guide-runtime', 'unit/reader-controller'],
+    [
+      ['transferred-chord', 'this.#owner && !this.#owner()', 'false'],
+      ['replaced-guide', 'latest.document !== view.document ||', ''],
+      ['retired-binding', 'view.bindings.node(mode, prefix)?.action === result.action', 'true'],
+    ],
+  ],
+  [
+    'main/picker/shell',
+    ['unit/fuzzy-picker'],
+    [
+      [
+        'substituted-candidate',
+        '!picker.filtered.includes(item)',
+        '!picker.filtered.some(row => row.id === item.id)',
+      ],
     ],
   ],
 ];

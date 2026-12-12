@@ -651,6 +651,35 @@ describe('configurable plugin manager contexts', () => {
     },
   );
 
+  it('can start a new install lookup when a dismissed metadata request has not returned', async () => {
+    installManagerHost();
+    const metadata = Promise.withResolvers<Response>();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValueOnce(metadata.promise);
+    vi.stubGlobal('fetch', fetch);
+    const { panel } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    const key = (value: string, target = panel.state.overlay) =>
+      panel.handleKey(pickerKey(value, target));
+    key('i');
+    panel.state.sourceInput!.value = 'example/lost';
+    key('Enter', panel.state.sourceInput);
+    expect(fetch).toHaveBeenCalledOnce();
+    key('Escape', panel.state.sourceInput);
+    key('i');
+    const approved = 'https://example.test/approved.xpi';
+    panel.state.sourceInput!.value = approved;
+    key('Enter', panel.state.sourceInput);
+    await vi.waitFor(() =>
+      expect(panel.state.inline).toMatchObject({
+        kind: 'install',
+        candidate: { url: approved },
+      }),
+    );
+    metadata.resolve(new Response(null, { status: 404 }));
+    panel.close();
+  });
+
   it('reserves the confirmed install before focus can enter another plugin action', async () => {
     const { alpha } = installManagerHost();
     const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
@@ -838,6 +867,36 @@ describe('configurable plugin manager contexts', () => {
     panel.close();
   });
 
+  it('ignores a previous batch download callback without losing Stop for the current download', async () => {
+    installManagerHost();
+    const first = Promise.withResolvers<'current'>();
+    const second = Promise.withResolvers<null>();
+    const cancel = vi.fn();
+    const update = vi
+      .mocked(updateExtension)
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce((_plugin, transport) => {
+        transport.registerCancel(cancel);
+        return second.promise;
+      });
+    const { panel } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('U', panel.state.overlay, { shift: true }));
+    first.resolve('current');
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    const old = update.mock.calls[0][1];
+    old.progress(9, 10);
+    old.registerCancel(null);
+    expect(panel.state.notice).toBe('Checking Beta (2/2)…');
+    panel.handleKey(pickerKey('Escape', panel.state.overlay));
+    expect(cancel).toHaveBeenCalledOnce();
+    second.resolve(null);
+    await vi.waitFor(() => expect(panel.state.notice).toContain('Update check stopped'));
+    expect(panel.state.report).toEqual(['Already up to date: Alpha']);
+    panel.close();
+  });
+
   it('cancels a batch and never starts more updates or paints a replacement panel', async () => {
     const native = installManagerHost();
     const pending = Promise.withResolvers<{ pendingRestart: boolean }>();
@@ -867,6 +926,10 @@ describe('configurable plugin manager contexts', () => {
     expect(panel.state.report).toEqual([]);
     expect(panel.state.notice).toBe('');
     expect(panelElements(panel.state.overlay!).restart.textContent).toBe('');
+    panel.close();
+    panel.open();
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    expect(panelElements(panel.state.overlay!).restart.textContent).toContain('Restart required');
     panel.close();
   });
 

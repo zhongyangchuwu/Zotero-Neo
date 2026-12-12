@@ -33,10 +33,8 @@ import { zoteroLocale } from '../platform/zotero-app';
 import { zoteroItem } from '../platform/zotero-items';
 import { compositionOwnsKey } from '../input/composition';
 import { advanceInput } from '../input/engine';
-import { InputRuntime, type InputTimerHost } from '../input/runtime';
-import { isGuidePrefix } from '../input/key-guide';
-import { keyGuideTimeout } from '../input/key-guide-config';
-import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
+import type { InputTimerHost } from '../input/runtime';
+import type { KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
 import { shortcutsForAction } from '../input/shortcut-catalog';
 import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
@@ -50,7 +48,7 @@ import {
   type ActionId,
   unhandledAction,
 } from '../core/actions';
-import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
+import { GuidedInput, type PrefixGuideView } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
 import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { ReaderStatusReactModel } from './status-react-model';
@@ -200,8 +198,7 @@ export class ReaderSession {
   readonly #themes = new Map<Window, ThemeManager>();
   #indicatorView: NativeReactView<ReaderStatusReactModel> | null = null;
   #indicatorModel: ReaderStatusReactModel | null = null;
-  readonly #prefixGuide = new PrefixGuideRuntime(READER_INPUT_TIMERS);
-  readonly input = new InputRuntime(READER_INPUT_TIMERS);
+  readonly input = new GuidedInput(READER_INPUT_TIMERS);
   #markJumpRevision = 0;
   #surfaceMode: ReaderMode = 'normal';
   #interactionRevision = 0;
@@ -817,7 +814,6 @@ export class ReaderSession {
       if (indicator && !isDeadObject(indicator)) indicator.remove();
     });
     failure.run(() => this.#modules.dispose());
-    failure.run(() => this.#prefixGuide.dispose());
     failure.run(() => this.#dependencies.release());
     failure.rethrow();
   }
@@ -874,9 +870,17 @@ export class ReaderSession {
     if (this.#scope.disposed) return;
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
+    // A host-forwarded key can reach a newly focused split before its first rescan.
+    let target = this.#viewLifecycle.capture(pdfWindow);
+    if (!target) {
+      this.#viewLifecycle.sync();
+      target = this.#viewLifecycle.capture(pdfWindow);
+    }
+    if (!target) return;
     const sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target);
     if (!sidebarTarget) pdfWindow.focus();
-    this.handleKeyDown(event, pdfWindow, sidebarTarget);
+    if (target.current() && this.#navigationHost.activePdfWindow() === pdfWindow)
+      this.handleKeyDown(event, pdfWindow, sidebarTarget);
   }
 
   private installOuterReaderListeners(): void {
@@ -984,41 +988,23 @@ export class ReaderSession {
       return this.resetInput();
     }
     if (compositionOwnsKey(event, false)) return;
-    const mode = readerBindingMode(this.#surfaceMode);
-    if (event.key.toLowerCase() === 'escape' && this.input.cancel(mode)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      this.#prefixGuide.clear();
-      this.updateIndicator();
-      return;
-    }
-    if (event.key.toLowerCase() === 'backspace' && this.input.backspace(mode)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      this.refreshKeyGuide();
-      this.updateIndicator();
-      if (this.input.keyBuffer.length && !this.waitingForTutorChoice()) {
-        this.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () => {
-          this.#prefixGuide.clear();
-          this.updateIndicator();
-        });
-      }
-      return;
-    }
     if (!key) return;
+    this.input.sync();
+    const mode = readerBindingMode(this.#surfaceMode);
+    const consume = () => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
     const bindings = this.inputBindings();
     const mark = this.markChord(key, bindings);
     const navigation = this.#navigationModule;
     if (mark && navigation) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      this.#prefixGuide.clear();
+      consume();
       if (this.#dependencies.tutor) {
         this.input.reset();
         this.showTutorUnavailable();
       } else if (mark === 'prefix') {
-        this.input.replace([...this.input.keyBuffer, key], '');
-        this.input.scheduleReset(1200, () => this.updateIndicator());
+        this.input.mark(key, this.invocationCurrent(pdfWindow, null), () => this.updateIndicator());
         this.updateIndicator();
       } else {
         this.input.reset();
@@ -1041,62 +1027,54 @@ export class ReaderSession {
     }
     if (this.#navigationModule?.smooth.isRepeat(event)) {
       this.input.replace(this.input.keyBuffer, this.input.countBuffer);
-      event.preventDefault();
-      event.stopImmediatePropagation();
+      consume();
       return;
     }
     const hadCount = this.input.countBuffer !== '';
-    const decision = this.input.advance(mode, bindings, key, this.#surfaceMode === 'normal');
-    if (decision.kind === 'pass') {
-      this.refreshKeyGuide();
-      this.updateIndicator();
-      return;
-    }
-    if (decision.kind === 'execute') {
-      this.#prefixGuide.clear();
-      this.updateIndicator();
-      if (!isContextAction(readerBindingMode(this.#surfaceMode), decision.action)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        return;
-      }
-      const direction = focusDirectionForAction(decision.action);
-      if (direction && !this.#dependencies.tutor) {
-        if (this.#workspace?.focusDirection(direction, pdfWindow)) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-        }
-        return;
-      }
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (captionJumpPending && decision.action === 'navigateBack') {
-        this.showStatus(`→ ${t('reader.navigation.jumpCancelled', this.keyGuideLanguage())}`);
-        return;
-      }
-      if (
-        !hadCount &&
-        (!this.#dependencies.tutor || isTutorAction(decision.action)) &&
-        this.startSmoothHold(event, pdfWindow, decision.action)
-      )
-        return;
-      this.executeAction(decision.action, decision.count, pdfWindow);
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    this.refreshKeyGuide();
+    const result = this.input.press(
+      event,
+      key,
+      mode,
+      bindings,
+      () => {
+        const revision = this.#interactionRevision;
+        return {
+          current: this.invocationCurrent(pdfWindow, null),
+          view: () => this.guideView(),
+          tutor: !!this.#dependencies.tutor,
+          execute: (action, count) => {
+            if (this.#interactionRevision === revision)
+              this.executeAction(action, count, pdfWindow);
+          },
+        };
+      },
+      () => this.updateIndicator(),
+    );
     this.updateIndicator();
-    if (decision.kind === 'count') return;
-    if (decision.timeoutAction === null && this.waitingForTutorChoice()) return;
-    const current = this.invocationCurrent(pdfWindow);
-    this.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
-      if (this.#scope.disposed) return;
-      this.#prefixGuide.clear();
-      this.updateIndicator();
-      if (resolved.kind === 'execute' && current())
-        this.executeAction(resolved.action, resolved.count, pdfWindow);
-    });
+    if (result === 'pass') return;
+    if (
+      result === 'consumed' ||
+      !isContextAction(readerBindingMode(this.#surfaceMode), result.action)
+    )
+      return consume();
+    const { action, count } = result;
+    const direction = focusDirectionForAction(action);
+    if (direction && !this.#dependencies.tutor) {
+      if (this.#workspace?.focusDirection(direction, pdfWindow)) consume();
+      return;
+    }
+    consume();
+    if (captionJumpPending && action === 'navigateBack') {
+      this.showStatus(`→ ${t('reader.navigation.jumpCancelled', this.keyGuideLanguage())}`);
+      return;
+    }
+    if (
+      !hadCount &&
+      (!this.#dependencies.tutor || isTutorAction(action)) &&
+      this.startSmoothHold(event, pdfWindow, action)
+    )
+      return;
+    this.executeAction(action, count, pdfWindow);
   }
 
   /** Retires prior presentation work before admitting a jump in the initiating PDF view. */
@@ -1114,7 +1092,6 @@ export class ReaderSession {
 
   private resetInput(): void {
     this.input.reset();
-    this.#prefixGuide.clear();
     this.updateIndicator();
   }
 
@@ -1149,6 +1126,7 @@ export class ReaderSession {
     if (actions?.isOpen && pdfWindow && actions.ownsView(pdfWindow)) return true;
     if (flash?.isOpen && pdfWindow && flash.ownsView(pdfWindow)) return true;
     if (pdfWindow && this.#hints?.targets.ownsView(pdfWindow)) return true;
+    this.input.sync();
     const { keyBuffer, countBuffer } = this.input;
     if ((keyBuffer.length || countBuffer) && (key === 'escape' || key === 'backspace')) return true;
     const bindings = this.inputBindings();
@@ -1276,7 +1254,6 @@ export class ReaderSession {
         if (flash?.isOpen) flash.cancel();
         this.#navigationModule?.smooth.stop(true);
         this.input.reset();
-        this.#prefixGuide.clear();
         pdfWindow.focus();
         this.#hints?.[action](pdfWindow);
         break;
@@ -1355,31 +1332,19 @@ export class ReaderSession {
     this.resetInput();
   }
 
-  /** Let a learner read the displayed choices without a countdown. */
-  private waitingForTutorChoice(): boolean {
-    return (
-      !!this.#dependencies.tutor &&
-      isGuidePrefix(this.availableBindings(), readerBindingMode(this.mode), this.input.keyBuffer)
-    );
-  }
-
-  private refreshKeyGuide(): void {
-    this.#prefixGuide.refresh(() => {
-      const config = keyGuideConfig(this.#dependencies.host.preferences);
-      return {
-        input: this.input,
-        mode: readerBindingMode(this.mode),
-        bindings: this.availableBindings(),
-        enabled:
-          (this.#dependencies.tutor !== undefined || config.enabled) &&
-          !this.#nativeInput.ownsInput,
-        language: this.keyGuideLanguage(),
-        delayMs: config.delayMs,
-        fontSizePx: config.fontSizePx,
-        document: readerWindow(this.#dependencies.reader)?.document ?? null,
-        theme: { add: (root) => this.themeRoot(root as HTMLElement) },
-      };
-    });
+  private guideView(): PrefixGuideView {
+    const config = keyGuideConfig(this.#dependencies.host.preferences);
+    return {
+      ...config,
+      input: this.input,
+      mode: readerBindingMode(this.mode),
+      bindings: this.availableBindings(),
+      enabled:
+        (this.#dependencies.tutor !== undefined || config.enabled) && !this.#nativeInput.ownsInput,
+      language: this.keyGuideLanguage(),
+      document: readerWindow(this.reader)?.document ?? null,
+      theme: { add: (root) => this.themeRoot(root as HTMLElement) },
+    };
   }
 
   private keyGuideLanguage(): KeyGuideLanguage {

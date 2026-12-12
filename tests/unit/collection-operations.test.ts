@@ -373,6 +373,23 @@ describe('atomic collection item operations', () => {
     expect(target.getChildItems(true)).toEqual([]);
   });
 
+  it('never removes the source when the destination rejected its membership change', async () => {
+    const h = host();
+    const source = h.addCollection(10);
+    const target = h.addCollection(20);
+    const item = h.addItem(1, [10]);
+    item.addToCollection.mockReturnValueOnce(new Set([10]));
+
+    await expect(moveCollectionItems(targets(item), 10, 20)).resolves.toEqual({
+      done: 0,
+      failed: 1,
+    });
+    expect(item.getCollections()).toEqual([10]);
+    expect(h.persistedMemberships(item.id)).toEqual([10]);
+    expect(source.getChildItems(true)).toEqual([1]);
+    expect(target.getChildItems(true)).toEqual([]);
+  });
+
   it('adds only uncovered targets and removes only the assigned union', async () => {
     const h = host();
     h.addCollection(10);
@@ -744,6 +761,21 @@ describe('collection structure operations', () => {
     source.save.mockRejectedValueOnce(new Error('move failed'));
     await expect(moveCollection(11, false)).rejects.toThrow('move failed');
     expect(source.parentID).toBe(10);
+  });
+
+  it('does not overwrite a competing native rename while rolling back a save', async () => {
+    const h = host();
+    const collection = h.addCollection(10, 'Original');
+    const save = collection.save.getMockImplementation()!;
+    collection.save.mockImplementationOnce(async () => {
+      const receipt = await save();
+      collection.name = 'Native draft';
+      return receipt;
+    });
+
+    await expect(renameCollection(10, 'Neo rename')).rejects.toThrow('Collection field changed');
+    expect(collection.name).toBe('Native draft');
+    expect(h.db._commitCount).toBe(0);
   });
 
   it('keeps both parent child-collection caches correct after failed reparent and later commit', async () => {

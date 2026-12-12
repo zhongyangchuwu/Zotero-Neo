@@ -73,6 +73,7 @@ function harness(
   const keydown = new Set<EventListener>();
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
+  let deliverCommand: (() => void) | undefined;
   const elements: HTMLElement[] = [];
   let onDocumentListener: (() => void) | undefined;
   const forwardKey = vi.fn();
@@ -183,7 +184,8 @@ function harness(
     removeEventListener: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
-    setTimeout: (callback: () => void) => {
+    setTimeout: (callback: () => void, delay: number) => {
+      if (delay === 800) deliverCommand = callback;
       const id = ++nextTimer;
       timers.set(id, callback);
       return id;
@@ -235,6 +237,21 @@ function harness(
   return {
     controller,
     window,
+    changeBindings: (raw: string) => {
+      bindingOverrides = raw;
+    },
+    moveCursor: (index: number) => {
+      focused = index;
+    },
+    changeSelection: (...indices: number[]) => {
+      selected = new Set(indices);
+    },
+    replaceTree: () =>
+      Reflect.set(Reflect.get(window, 'ZoteroPane'), 'itemsView', { ...itemsView }),
+    deliver: () => {
+      if (!deliverCommand) throw Error('No ambiguous command pending');
+      deliverCommand();
+    },
     setBadgeRemoval: (callback: () => void) => {
       const badge = elements.findLast((element) => element.id === 'zotero-neo-item-select-status');
       if (!badge) throw new Error('Expected worksets badge');
@@ -280,6 +297,58 @@ function harness(
 }
 
 describe('Main window reentrant ownership', () => {
+  it.each(['tree', 'focus', 'cursor', 'selection', 'binding'] as const)(
+    'never transfers a delayed action to a new %s when observer events are lost',
+    (change) => {
+      const bindings = JSON.stringify({
+        'main-normal:q': 'mainToggleSelection',
+        'main-normal:qq': 'mainNavFirst',
+      });
+      const host = harness(bindings);
+      try {
+        host.press('q');
+        switch (change) {
+          case 'tree':
+            host.replaceTree();
+            break;
+          case 'focus':
+            host.focusEditable();
+            break;
+          case 'cursor':
+            host.moveCursor(1);
+            break;
+          case 'selection':
+            host.changeSelection(0, 1);
+            break;
+          case 'binding':
+            host.changeBindings('');
+            break;
+        }
+        host.deliver();
+        host.deliver();
+        host.flush();
+        expect(host.rowClasses.map((row) => row.has('zotero-neo-selection'))).toEqual([
+          false,
+          false,
+        ]);
+        host.focusItems();
+        host.moveCursor(0);
+        host.changeSelection(0);
+        host.changeBindings(bindings);
+        host.press('q');
+        host.deliver();
+        host.deliver();
+        host.flush();
+        expect(host.rowClasses.map((row) => row.has('zotero-neo-selection'))).toEqual([
+          true,
+          false,
+        ]);
+      } finally {
+        host.controller.shutdown();
+      }
+    },
+  );
+
   it('treats a duplicate wrapper as one owner and ignores a delayed Library event after unload', () => {
     const wrappers = new WeakMap<object, object>();
     const host = harness(

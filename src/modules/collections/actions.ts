@@ -33,7 +33,7 @@ import {
 } from '../../toolkit/main';
 import type { PickerItem } from '../../main/picker/model';
 import { pickerTarget } from '../../main/picker/item-target';
-import { createCollectionCandidateProvider } from './providers/collections';
+import { createCollectionCandidateProvider, nativeCandidates } from './providers/collections';
 import { createCollectionItemsProvider } from './providers/items';
 import type {
   PickerConfirmationResult,
@@ -99,9 +99,17 @@ function membershipMessage(
     missing ? { ...result, unavailable: (result.unavailable ?? 0) + missing } : result,
     locale,
   );
-  return result.cacheWarning
-    ? `${summary} · ${t('workflow.collections.savedRefreshWarning', locale)}`
-    : summary;
+  return withCacheWarning(summary, result.cacheWarning, locale);
+}
+
+function withCacheWarning(
+  message: string,
+  warning: boolean | undefined,
+  locale: AppLanguage,
+): string {
+  return warning
+    ? `${message} · ${t('workflow.collections.savedRefreshWarning', locale)}`
+    : message;
 }
 
 function membershipInventory(
@@ -195,13 +203,6 @@ function writable(libraryID: number): void {
   if (!mainLibraryWritable(libraryID)) throw new CollectionWorkflowError('libraryUnavailable');
 }
 
-function collectionInLibrary(id: number, libraryID: number): MainCollectionRef {
-  const collection = mainCollectionRef(id);
-  if (collection?.libraryID !== libraryID)
-    throw new CollectionWorkflowError('collectionUnavailable');
-  return collection;
-}
-
 function candidateID({ id, collectionCandidate }: PickerItem): number | undefined {
   if (
     (collectionCandidate === undefined || collectionCandidate === 'collection') &&
@@ -212,32 +213,38 @@ function candidateID({ id, collectionCandidate }: PickerItem): number | undefine
     return id;
 }
 
-function chooseCollection(candidate: PickerItem, libraryID: number): MainCollectionRef {
+function chooseCollection(candidate: PickerItem, libraryID: number): CollectionPin {
   const id = candidateID(candidate);
   if (id === undefined) throw new CollectionWorkflowError('chooseCollection');
-  return collectionInLibrary(id, libraryID);
+  return new CollectionPin(id, libraryID, nativeCandidates.get(candidate));
 }
 
-function chooseParent(candidate: PickerItem, libraryID: number): MainCollectionRef | undefined {
+function chooseParent(candidate: PickerItem, libraryID: number): CollectionPin | undefined {
   if (candidate.id === 'root' && candidate.collectionCandidate === 'root') return;
   return chooseCollection(candidate, libraryID);
 }
 
 /** Keep the accepted native identity across a picker step, modal, or queued save. */
 class CollectionPin {
-  readonly original: object | undefined;
+  constructor(
+    readonly id: number,
+    readonly libraryID: number,
+    readonly original: object | undefined,
+  ) {}
 
-  constructor(readonly id: number) {
-    this.original = mainCollectionIdentity(id);
+  static capture({ id, libraryID }: MainCollectionRef): CollectionPin {
+    return new CollectionPin(id, libraryID, mainCollectionIdentity(id));
   }
 
   isCurrent(): boolean {
     return !!this.original && mainCollectionIdentity(this.id) === this.original;
   }
 
-  read(libraryID: number): MainCollectionRef {
-    if (!this.isCurrent()) throw new CollectionWorkflowError('collectionUnavailable');
-    return collectionInLibrary(this.id, libraryID);
+  read(): MainCollectionRef {
+    const collection = this.isCurrent() ? mainCollectionRef(this.id) : undefined;
+    if (collection?.libraryID !== this.libraryID)
+      throw new CollectionWorkflowError('collectionUnavailable');
+    return collection;
   }
 }
 
@@ -293,7 +300,9 @@ export class CollectionMembershipActions {
         libraryID !== zoteroUserLibraryID() || items.some((item) => item.libraryID !== libraryID)
           ? t('picker.libraryLabel', locale).replace('{library}', () => libraryName)
           : '';
-      let memberships = group.memberships;
+      let initialCoverage: number[][] | undefined = group.memberships;
+      const apply = (candidate: PickerItem, current: () => boolean) =>
+        this.saveMembership(chooseCollection(candidate, libraryID), items, present, current);
       const compact = { target, presentation: 'compact', libraryName, language: locale } as const;
       const source = createCollectionCandidateProvider(libraryID, {
         title: t(
@@ -303,7 +312,13 @@ export class CollectionMembershipActions {
         ...compact,
         help: help ? { query: help, list: help } : undefined,
         get memberships() {
-          return memberships;
+          if (initialCoverage) {
+            const coverage = initialCoverage;
+            initialCoverage = undefined;
+            return coverage;
+          }
+          const live = membershipInventory(items, libraryID, true, logger).group;
+          return live?.libraryID === libraryID ? live.memberships : [];
         },
         targetCount: count,
         present,
@@ -311,86 +326,60 @@ export class CollectionMembershipActions {
         preferredID: active?.id,
       });
       let originalQuery: string | undefined;
-      const askCreation = present
-        ? this.creationDialog(
-            libraryID,
-            `${libraryName} / (root)`,
-            (name, path) => [
+      const create = present
+        ? this.creationConfirmation(libraryID, `${libraryName} / (root)`, {
+            checkTargets: check,
+            confirmation: (name, path) => [
               t('workflow.collections.createAndAddConfirmTitle', locale),
               t('workflow.collections.createAndAddConfirmMessage', locale)
                 .replace('{name}', () => name)
                 .replace('{parent}', () => path)
                 .replace('{target}', () => `${target.summary} — ${target.names}`),
             ],
-            check,
-          )
+            cancel: () => {
+              const query = originalQuery;
+              originalQuery = undefined;
+              return { keepOpen: true, source, query, multiSelect: true };
+            },
+            commit: async ({ name, parentID }, current) =>
+              this.finishMembership(
+                action,
+                await createCollectionAndAdd(items, libraryID, name, parentID, current),
+                missing,
+                locale,
+                current,
+              ),
+          })
         : undefined;
       this.openPicker(
         source,
         async (candidate, current, query) => {
-          let saving: Promise<CollectionBatchOutcome>;
-          if (askCreation && originalQuery !== undefined) {
-            const created = askCreation(candidate, current);
-            if (!created) {
-              const query = originalQuery;
-              originalQuery = undefined;
-              return { keepOpen: true, source, query, multiSelect: true };
-            }
-            saving = createCollectionAndAdd(
-              items,
-              libraryID,
-              created.name,
-              created.parentID,
-              current,
-            );
-          } else {
-            check();
+          if (create && originalQuery !== undefined) return create(candidate, current, query);
+          check();
+          if (create && candidate.id === 'create' && candidate.collectionCandidate === 'create') {
             writable(libraryID);
-            if (
-              askCreation &&
-              candidate.id === 'create' &&
-              candidate.collectionCandidate === 'create'
-            ) {
-              originalQuery = query;
-              return {
-                keepOpen: true,
-                query: '',
-                multiSelect: false,
-                source: createCollectionCandidateProvider(libraryID, {
-                  ...compact,
-                  title: scopeTitle(
-                    t('picker.chooseCollectionParent', locale),
-                    libraryName,
-                    locale,
-                  ),
-                  includeRoot: true,
-                }),
-              };
-            }
-            const { id } = chooseCollection(candidate, libraryID);
-            saving = setCollectionMembership(items, id, present, current);
+            originalQuery = query;
+            return {
+              keepOpen: true,
+              query: '',
+              multiSelect: false,
+              source: createCollectionCandidateProvider(libraryID, {
+                ...compact,
+                title: scopeTitle(t('picker.chooseCollectionParent', locale), libraryName, locale),
+                includeRoot: true,
+              }),
+            };
           }
-          return this.finishMembership(action, await saving, missing, locale, current);
+          const result = await apply(candidate, current);
+          return this.finishMembership(action, result, missing, locale, current);
         },
         {
           layout: compactLayout,
           multiSelect: true,
-          confirmMany: async (candidates, current) => {
+          confirmMany: (candidates, current) => {
             if (originalQuery !== undefined) throw new CollectionWorkflowError('chooseCollection');
             check();
-            const result = await this.applyMembershipMany(
-              candidates,
-              initial,
-              libraryID,
-              present,
-              locale,
-              current,
-            );
-            if (result?.keepOpen && current()) {
-              const { group } = membershipInventory(items, libraryID, true, logger);
-              memberships = group?.libraryID === libraryID ? group.memberships : [];
-            }
-            return result;
+            return this.applyMembershipMany(candidates, initial, locale, apply, current);
           },
         },
       );
@@ -409,7 +398,7 @@ export class CollectionMembershipActions {
           libraryName: scope.name,
         }),
         async (candidate, current) => {
-          const { id } = chooseCollection(candidate, scope.libraryID);
+          const { id } = chooseCollection(candidate, scope.libraryID).read();
           requireCurrent(current);
           await this.#host.navigate(id);
         },
@@ -421,22 +410,23 @@ export class CollectionMembershipActions {
     this.start(() => {
       const collection = mainActiveCollection(this.#host.window);
       if (!collection) throw new CollectionWorkflowError('chooseCollection');
-      const { id, libraryID } = collection;
+      const { libraryID } = collection;
       writable(libraryID);
-      const accepted = new CollectionPin(id);
+      const accepted = CollectionPin.capture(collection);
       const language = this.#host.language();
       this.openPicker(
         createCollectionItemsProvider(collection, language),
         async (candidate, current) => {
           const itemID = candidateID(candidate);
-          if (itemID === undefined || !accepted.isCurrent())
-            throw new CollectionWorkflowError('collectionUnavailable');
+          if (itemID === undefined) throw new CollectionWorkflowError('collectionUnavailable');
+          accepted.read();
           writable(libraryID);
-          collectionInLibrary(id, libraryID);
+          const original = nativeCandidates.get(candidate);
+          if (!original || zoteroItem(itemID, libraryID) !== original)
+            throw new Error('Item target changed');
           const item = await prepareMainCollectionItem(itemID, libraryID);
-          accepted.read(libraryID);
-          requireCurrent(current);
-          const result = await setCollectionMembership([item], id, true, current);
+          if (item !== original) throw new Error('Item target changed');
+          const result = await this.saveMembership(accepted, [item], true, current);
           const summary = membershipMessage('collectionAdd', result, 0, this.#host.language());
           return {
             keepOpen: true,
@@ -456,7 +446,7 @@ export class CollectionMembershipActions {
       if (!source) throw new CollectionWorkflowError('chooseSource');
       const { id, libraryID } = source;
       writable(libraryID);
-      const accepted = new CollectionPin(id);
+      const accepted = CollectionPin.capture(source);
       const sameSource = () => {
         const active = mainActiveCollection(window);
         return active?.id === id && active.libraryID === libraryID && accepted.isCurrent();
@@ -484,13 +474,10 @@ export class CollectionMembershipActions {
         async (candidate, current) => {
           check();
           if (!sameSource()) throw new CollectionWorkflowError('sourceChanged');
-          const destination = chooseCollection(candidate, libraryID).id;
-          if (destination === id) throw new CollectionWorkflowError('chooseCollection');
-          writable(libraryID);
-          const result = await moveCollectionItems(
+          const result = await this.saveMembership(
+            chooseCollection(candidate, libraryID),
             items,
             id,
-            destination,
             () => current() && sameSource(),
           );
           return this.finishMembership('collectionMove', result, missing, locale, current);
@@ -522,8 +509,8 @@ export class CollectionMembershipActions {
         async (candidate, current) => {
           writable(libraryID);
           if (!moving) {
-            const target = chooseCollection(candidate, libraryID);
-            const accepted = new CollectionPin(target.id);
+            const accepted = chooseCollection(candidate, libraryID);
+            const target = accepted.read();
             const excluded = new Set([target.id]);
             const refs = mainCollectionRefs(libraryID);
             let size: number;
@@ -545,8 +532,8 @@ export class CollectionMembershipActions {
               }),
             };
           }
-          const parent = chooseParent(candidate, libraryID);
-          const { name } = moving.read(libraryID);
+          const parent = chooseParent(candidate, libraryID)?.read();
+          const { name } = moving.read();
           await moveCollection(moving.id, parent?.id ?? false, current);
           this.status(`✓ Moved collection ${name}`, current);
         },
@@ -566,11 +553,13 @@ export class CollectionMembershipActions {
       if (!libraryID) throw new CollectionWorkflowError('chooseLibrary');
       writable(libraryID);
       const language = this.#host.language();
-      const askCreation = this.creationDialog(
-        libraryID,
-        `Library ${libraryID} / (root)`,
-        (name, path) => ['Create collection', `Create “${name}” under ${path}?`],
-      );
+      const create = this.creationConfirmation(libraryID, `Library ${libraryID} / (root)`, {
+        confirmation: (name, path) => ['Create collection', `Create “${name}” under ${path}?`],
+        commit: async ({ name, parentID, path }, current) => {
+          await createCollection(libraryID, name, parentID, current);
+          this.status(`✓ Created “${name}” under ${path}`, current);
+        },
+      });
       this.openPicker(
         createCollectionCandidateProvider(libraryID, {
           title: t('picker.chooseCollectionParent', language),
@@ -579,13 +568,7 @@ export class CollectionMembershipActions {
           includeRoot: true,
           preferredID: cursor?.id ?? mainActiveCollection(window)?.id,
         }),
-        async (candidate, current) => {
-          const created = askCreation(candidate, current);
-          if (!created) return { keepOpen: true };
-          const { name, parentID, path } = created;
-          await createCollection(libraryID, name, parentID, current);
-          this.status(`✓ Created “${name}” under ${path}`, current);
-        },
+        create,
       );
     });
   }
@@ -599,26 +582,31 @@ export class CollectionMembershipActions {
   }
 
   /** Both creation paths validate the same parent, library, and intent between native modal calls. */
-  private creationDialog(
+  private creationConfirmation(
     libraryID: number,
     rootPath: string,
-    confirmation: (name: string, path: string) => [string, string],
-    checkTargets?: () => void,
-  ) {
+    plan: {
+      confirmation: (name: string, path: string) => [string, string];
+      checkTargets?: () => void;
+      cancel?: () => PickerConfirmationResult;
+      commit: (
+        created: { name: string; parentID: number | false; path: string },
+        current: () => boolean,
+      ) => Promise<PickerConfirmationResult>;
+    },
+  ): CollectionConfirmation {
     const { window } = this.#host;
     let draft = '';
     return (candidate: PickerItem, current: () => boolean) => {
-      const parent = chooseParent(candidate, libraryID);
-      const accepted = parent && new CollectionPin(parent.id);
-      const parentID: number | false = accepted?.id ?? false;
-      const path = parent?.path ?? rootPath;
+      const accepted = chooseParent(candidate, libraryID);
+      const path = accepted?.read().path ?? rootPath;
       const scopeLibrary = mainCollectionLibrary(window)?.libraryID;
       const check = () => {
-        checkTargets?.();
+        plan.checkTargets?.();
         writable(libraryID);
         if (mainCollectionLibrary(window)?.libraryID !== scopeLibrary)
           throw new CollectionWorkflowError('sourceChanged');
-        if (accepted && accepted.read(libraryID).path !== path)
+        if (accepted && accepted.read().path !== path)
           throw new CollectionWorkflowError('collectionUnavailable');
         requireCurrent(current);
       };
@@ -627,25 +615,26 @@ export class CollectionMembershipActions {
         promptMainCollectionName(window, `New collection · ${path}`, draft),
       );
       requireCurrent(current);
-      if (name === undefined) return;
+      if (name === undefined) return plan.cancel?.() ?? { keepOpen: true };
       check();
       draft = name;
       if (!name) throw new CollectionWorkflowError('nameRequired');
       const confirmed = this.nativeDialog(() =>
-        confirmMainCollectionAction(window, ...confirmation(name, path)),
+        confirmMainCollectionAction(window, ...plan.confirmation(name, path)),
       );
       requireCurrent(current);
-      if (!confirmed) return;
+      if (!confirmed) return plan.cancel?.() ?? { keepOpen: true };
       check();
-      return { name, parentID, path };
+      return plan.commit({ name, parentID: accepted?.id ?? false, path }, current);
     };
   }
 
   private collectionTarget(): () => MainCollectionRef | undefined {
     const { window } = this.#host;
-    return mainTreeFocused(window, 'collections')
-      ? () => mainCursorCollection(window)
-      : () => mainActiveCollection(window);
+    const read = mainTreeFocused(window, 'collections')
+      ? mainCursorCollection
+      : mainActiveCollection;
+    return () => read(window);
   }
 
   private openPicker(
@@ -677,31 +666,37 @@ export class CollectionMembershipActions {
     );
   }
 
+  private saveMembership(
+    target: CollectionPin,
+    items: readonly Zotero.Item[],
+    presentOrSource: boolean | number,
+    current: () => boolean,
+  ): Promise<CollectionBatchOutcome> {
+    requireCurrent(current);
+    target.read();
+    writable(target.libraryID);
+    if (typeof presentOrSource === 'boolean')
+      return setCollectionMembership(items, target.id, presentOrSource, current);
+    if (presentOrSource === target.id) throw new CollectionWorkflowError('chooseCollection');
+    return moveCollectionItems(items, presentOrSource, target.id, current);
+  }
+
   private async applyMembershipMany(
     candidates: readonly PickerItem[],
     { items, missing }: ItemTargetSet,
-    libraryID: number,
-    present: boolean,
     locale: AppLanguage,
+    apply: (candidate: PickerItem, current: () => boolean) => Promise<CollectionBatchOutcome>,
     current: () => boolean,
   ): Promise<PickerConfirmationResult> {
-    // Pin every destination before the first save can yield to native work.
-    const targets = candidates.map((candidate) => {
-      const id = candidateID(candidate);
-      return id === undefined ? undefined : new CollectionPin(id);
-    });
     let updated = 0;
-    let skipped = missing * targets.length;
+    let skipped = missing * candidates.length;
     let failed = 0;
     let incomplete = missing > 0;
     let cacheWarning = false;
-    for (const target of targets) {
+    for (const candidate of candidates) {
       if (!current()) return;
       try {
-        if (!target) throw new CollectionWorkflowError('collectionUnavailable');
-        target.read(libraryID);
-        writable(libraryID);
-        const result = await setCollectionMembership(items, target.id, present, current);
+        const result = await apply(candidate, current);
         const unavailable = (result.unavailable ?? 0) + (result.missingData ?? 0);
         updated += result.done;
         skipped += unavailable + (result.unchanged ?? 0);
@@ -724,13 +719,11 @@ export class CollectionMembershipActions {
     }
     if (!current()) return;
     const summary = t('workflow.collections.multiMembershipSummary', locale)
-      .replace('{collections}', String(targets.length))
+      .replace('{collections}', String(candidates.length))
       .replace('{updated}', String(updated))
       .replace('{skipped}', String(skipped))
       .replace('{failed}', String(failed));
-    const message = cacheWarning
-      ? `${summary} · ${t('workflow.collections.savedRefreshWarning', locale)}`
-      : summary;
+    const message = withCacheWarning(summary, cacheWarning, locale);
     if (incomplete) return { keepOpen: true, message };
     this.status(`${updated ? '✓' : '→'} ${message}`, current);
   }
@@ -748,17 +741,15 @@ export class CollectionMembershipActions {
   }
 
   private dialogAction(rename: boolean): void {
-    this.start(() => {
+    this.start((alive) => {
       const { window } = this.#host;
       const readTarget = this.collectionTarget();
       const target = readTarget();
       if (!target) throw new CollectionWorkflowError('chooseCollection');
       writable(target.libraryID);
-      const accepted = new CollectionPin(target.id);
+      const accepted = CollectionPin.capture(target);
       const { original } = accepted;
       if (!original) throw new CollectionWorkflowError('collectionUnavailable');
-      const captured = this.#host.captureCurrent();
-      const alive = () => this.isCurrent() && captured();
       const current = () => alive() && accepted.isCurrent();
       const draft = this.#renameDraft;
       const response = this.nativeDialog(() =>
@@ -792,20 +783,16 @@ export class CollectionMembershipActions {
       const saving = next
         ? renameCollection(target.id, next.name, current)
         : deleteCollection(target.id, current);
-      void saving
-        .then(() => {
-          if (next && this.#renameDraft === next) this.#renameDraft = undefined;
-          this.status(
-            next
-              ? `✓ Renamed ${target.path} to “${next.name}”`
-              : `✓ Deleted ${target.path}; all items kept`,
-            alive,
-          );
-        })
-        .catch((error) => {
-          if (alive()) this.failure(error);
-        });
-    });
+      return saving.then(() => {
+        if (next && this.#renameDraft === next) this.#renameDraft = undefined;
+        this.status(
+          next
+            ? `✓ Renamed ${target.path} to “${next.name}”`
+            : `✓ Deleted ${target.path}; all items kept`,
+          alive,
+        );
+      });
+    }, true);
   }
 
   private nativeDialog<T>(invoke: () => T): T {
@@ -821,21 +808,25 @@ export class CollectionMembershipActions {
     return !this.#host.window.closed && this.#host.isCurrent();
   }
 
-  private start(action: () => void): void {
+  private start(action: (current: () => boolean) => void | Promise<void>, capture = false): void {
     if (!this.isCurrent() || this.#inNativeDialog) return;
+    let current = () => this.isCurrent();
+    const fail = (error: unknown) => {
+      if (current()) this.status(`✗ ${this.failureMessage(error)}`, current);
+    };
     try {
-      action();
+      if (capture) {
+        const captured = this.#host.captureCurrent();
+        current = () => this.isCurrent() && captured();
+      }
+      void action(current)?.catch(fail);
     } catch (error) {
-      if (this.isCurrent()) this.failure(error);
+      fail(error);
     }
   }
 
   private status(message: string, current?: () => boolean): void {
     if (current ? current() : this.isCurrent()) this.#host.status(message);
-  }
-
-  private failure(error: unknown): void {
-    this.status(`✗ ${this.failureMessage(error)}`);
   }
 
   private failureMessage(error: unknown): string {

@@ -4317,6 +4317,41 @@ describe('Reader command palette', () => {
   });
 });
 describe('Reader leader timer guards', () => {
+  it.each(['count', 'chord', 'mark'] as const)(
+    'does not complete a %s started in a different split when blur never arrives',
+    (kind) => {
+      const windowCommand = vi.fn();
+      const created = createHistorySession(
+        {},
+        { windowCommand },
+        {
+          'reader-normal:q': 'nextTab',
+          'reader-normal:zq': 'previousTab',
+        },
+      );
+      const { session, reader, pdfWindow } = created;
+      const internal = reader._internalReader!;
+      const secondary = { ...pdfWindow, focus: vi.fn() } as PdfWindow;
+      Reflect.set(internal, '_secondaryView', { _iframeWindow: secondary });
+      created.intervalTasks[0]!();
+      const press = (key: string) => session.focusAndHandle(readerKey(key).event);
+      try {
+        press(kind === 'count' ? '4' : kind === 'mark' ? 'm' : 'z');
+        Reflect.set(internal, '_lastViewPrimary', false);
+        Reflect.set(Services.focus, 'focusedWindow', secondary);
+        press('q');
+        expect(windowCommand).toHaveBeenCalledOnce();
+        expect(windowCommand).toHaveBeenCalledWith(reader._window, 'nextTab', 1);
+        expect(session.marks).toEqual({});
+        press('z');
+        press('q');
+        expect(windowCommand).toHaveBeenLastCalledWith(reader._window, 'previousTab', 1);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
   it('executes only current ambiguous leader transitions', () => {
     vi.useFakeTimers();
     const windowCommand = vi.fn();

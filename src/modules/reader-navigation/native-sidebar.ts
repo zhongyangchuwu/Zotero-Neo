@@ -2,6 +2,7 @@ import {
   readerWindow,
   ReaderSidebarDecoration,
   readerSidebarState,
+  readerOpenSidebarPane,
   readerPageLabels,
   setReaderSidebar,
   closeReaderSidebar,
@@ -10,10 +11,10 @@ import {
   readerOutlineContainer,
   readerSidebarFocusTarget,
   dispatchReaderSidebarKey,
-  readerOutlineMutation,
+  observeReaderSidebar,
   type ReaderOutlineDecoration,
 } from '../../toolkit/reader';
-import { CleanupFailure } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../../core/cleanup';
 import { t } from '../../i18n';
 import type { BindingSnapshot, BindingContext } from '../../core/binding-types';
 import type { ModuleScope } from '../../core/module-host';
@@ -22,7 +23,7 @@ import { compositionOwnsKey } from '../../input/composition';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { keyString } from '../../input/keys';
 import { nativeTokenReservation } from '../../input/shortcut-catalog';
-import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
+import { isDeadObject } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
 import { outlineEntryKind } from './outline-presentation';
@@ -40,8 +41,9 @@ type SectionKind = ReaderSidebarViewModel['kind'];
 const SECTION_KINDS = ['captions', 'marks'] as const satisfies readonly SectionKind[];
 
 interface Section {
+  readonly kind: SectionKind;
+  readonly lifetime: CleanupScope;
   readonly root: HTMLElement;
-  theme?: () => void;
   view?: NativeReactView<ReaderSidebarViewModel>;
   renderKey?: string;
   captions?: readonly ReaderCaptionTarget[];
@@ -53,11 +55,10 @@ interface Attachment {
   readonly decoration: ReaderSidebarDecoration;
   readonly sections: Partial<Record<SectionKind, Section>>;
   readonly fallbacks: Set<HTMLElement>;
-  readonly onInput: () => void;
-  observer?: MutationObserver;
+  readonly lifetime: CleanupScope;
   language?: string;
   labels?: readonly string[];
-  pane: NativePane | null;
+  seenPane: NativePane | null;
   focusRequest?: { pane: SidebarPane; waitingFrom: NativePane | null };
 }
 
@@ -78,12 +79,6 @@ const NATIVE_KEYS = {
 
 function nativePane(pane: SidebarTarget): NativePane {
   return pane === 'marks' || pane === 'captions' ? 'outline' : pane;
-}
-
-function selectedPane(
-  state: { readonly sidebarOpen?: boolean; readonly sidebarView?: NativePane } | undefined,
-): NativePane | null {
-  return (state?.sidebarOpen && state.sidebarView) || null;
 }
 
 function bindingContext(pane: SidebarTarget): BindingContext {
@@ -179,47 +174,34 @@ export class ReaderNativeSidebar {
       decoration: new ReaderSidebarDecoration(),
       sections: {},
       fallbacks: new Set(),
-      pane: null,
-      onInput: () => {
-        if (!this.attachmentCurrent(attachment)) return;
-        this.deactivate();
-        this.#host.onInput();
-      },
+      seenPane: null,
+      lifetime: new CleanupScope(),
     };
     this.#attachment = attachment;
     try {
+      const input = (): void => {
+        if (!this.attachmentCurrent(attachment)) return;
+        this.deactivate();
+        this.#host.onInput();
+      };
       for (const event of ['focusin', 'pointerdown'])
-        document.addEventListener(event, attachment.onInput, true);
-      if (window.MutationObserver && document.body) {
-        const observer = new window.MutationObserver((records) => {
+        attachment.lifetime.addEventListener(document, event, input, true);
+      attachment.lifetime.add(
+        observeReaderSidebar(window, document, (outlineChanged) => {
           if (!this.attachmentCurrent(attachment)) return;
-          if (attachment.language !== this.#host.language() || records.some(readerOutlineMutation))
+          if (outlineChanged || attachment.language !== this.#host.language())
             this.render(attachment);
           else {
             if (attachment.labels !== readerPageLabels(this.#host.reader)) this.refreshMarks();
             this.refreshFocus(attachment);
           }
-        });
-        attachment.observer = observer;
-        observer.observe(
-          document.body,
-          cloneInto(
-            {
-              childList: true,
-              subtree: true,
-              characterData: true,
-              attributes: true,
-              attributeFilter: ['class', 'aria-selected'],
-            },
-            window,
-          ),
-        );
-      }
+        }),
+      );
       this.render(attachment);
     } catch (error) {
       const failure = new CleanupFailure();
       failure.record(error);
-      failure.run(() => this.dispose());
+      if (this.#attachment === attachment) failure.run(() => this.dispose());
       failure.rethrow();
     }
   }
@@ -237,7 +219,8 @@ export class ReaderNativeSidebar {
     this.start();
     const attachment = this.#attachment;
     if (!this.attachmentCurrent(attachment)) return;
-    const pane = selectedPane(readerSidebarState(this.#host.reader));
+    const state = readerSidebarState(this.#host.reader);
+    const pane = readerOpenSidebarPane(state);
     const native = nativePane(group);
     const active = asElement(attachment.document.activeElement);
     if (
@@ -249,8 +232,20 @@ export class ReaderNativeSidebar {
       return;
     }
     this.#local.deactivate();
-    attachment.focusRequest = { pane: group, waitingFrom: pane };
-    setReaderSidebar(this.#host.reader, native);
+    const request = (attachment.focusRequest = {
+      pane: group,
+      waitingFrom: state?.sidebarView ?? null,
+    });
+    try {
+      setReaderSidebar(
+        this.#host.reader,
+        native,
+        () => this.attachmentCurrent(attachment) && attachment.focusRequest === request,
+      );
+    } catch (error) {
+      if (attachment.focusRequest === request) delete attachment.focusRequest;
+      throw error;
+    }
     this.refreshFocus(attachment);
   }
 
@@ -260,7 +255,12 @@ export class ReaderNativeSidebar {
     if (!this.isCurrent() || this.#dispatching || !target) return;
     if (!this.attachmentCurrent()) this.start();
     const attachment = this.#attachment;
-    if (!this.attachmentCurrent(attachment) || target.ownerDocument !== attachment.document) return;
+    if (
+      !this.attachmentCurrent(attachment) ||
+      !target.isConnected ||
+      target.ownerDocument !== attachment.document
+    )
+      return;
     delete attachment.focusRequest;
     this.#host.onInput();
     if (!this.attachmentCurrent(attachment)) return;
@@ -279,17 +279,18 @@ export class ReaderNativeSidebar {
   }
 
   private paneForTarget(
-    { document, sections }: Attachment,
+    attachment: Attachment,
     target: Element,
-    pane = selectedPane(readerSidebarState(this.#host.reader)),
+    pane = readerOpenSidebarPane(readerSidebarState(this.#host.reader)),
   ): SidebarTarget | null {
+    const { document, sections } = attachment;
+    // Synthetic sections are siblings of the Outline list, inside the same native pane.
     if (!pane || target.ownerDocument !== document || !target.isConnected) return null;
     if (pane === 'outline') {
       for (const kind of SECTION_KINDS) {
-        const root = sections[kind]?.root;
-        if (root?.contains(target))
-          return root.parentElement === readerOutlineContainer(document) &&
-            !readerSidebarTargetHidden(target)
+        const section = sections[kind];
+        if (section?.root.contains(target))
+          return this.sectionCurrent(attachment, section) && !readerSidebarTargetHidden(target)
             ? kind
             : null;
       }
@@ -314,7 +315,13 @@ export class ReaderNativeSidebar {
       : null;
     if (focusPane || action === 'prevHeading' || action === 'nextHeading') {
       const pdfWindow = this.#host.activePdfWindow();
-      if (!pdfWindow) return false;
+      if (
+        !pdfWindow ||
+        !this.attachmentCurrent(attachment) ||
+        target !== attachment.document.activeElement ||
+        this.paneForTarget(attachment, target) !== pane
+      )
+        return false;
       if (action === 'prevHeading' || action === 'nextHeading')
         return this.#host.onDocumentAction(action, pdfWindow);
       if (focusPane) this.focus(focusPane, pdfWindow);
@@ -405,6 +412,7 @@ export class ReaderNativeSidebar {
   }
 
   private render(attachment: Attachment): void {
+    if (!this.attachmentCurrent(attachment)) return;
     const { document } = attachment;
     const rows: ReaderOutlineDecoration[] = [];
     let renderedIndex = 0;
@@ -573,11 +581,8 @@ export class ReaderNativeSidebar {
     const failure = new CleanupFailure();
     failure.run(() => this.#local.deactivate());
     if (attachment) {
-      const { document, observer, fallbacks, sections, decoration, onInput } = attachment;
-      if (!isDeadObject(document))
-        for (const event of ['focusin', 'pointerdown'])
-          failure.run(() => document.removeEventListener(event, onInput, true));
-      if (observer && !isDeadObject(observer)) failure.run(() => observer.disconnect());
+      const { fallbacks, sections, decoration, lifetime } = attachment;
+      lifetime.dispose(failure);
       for (const element of fallbacks)
         failure.run(() => {
           if (!isDeadObject(element) && element.getAttribute('tabindex') === '-1')
@@ -594,10 +599,18 @@ export class ReaderNativeSidebar {
     if (!section) return;
     delete sections[kind];
     const failure = new CleanupFailure();
-    failure.run(() => section.view?.dispose());
-    failure.run(() => section.theme?.());
-    if (!isDeadObject(section.root)) failure.run(() => section.root.remove());
+    section.lifetime.dispose(failure);
     failure.rethrow();
+  }
+
+  private sectionCurrent(attachment: Attachment | null, section: Section): boolean {
+    return (
+      this.attachmentCurrent(attachment) &&
+      attachment.sections[section.kind] === section &&
+      !isDeadObject(section.root) &&
+      section.root.isConnected &&
+      section.root.parentElement === readerOutlineContainer(attachment.document)
+    );
   }
 
   private section(kind: SectionKind): Section | null {
@@ -610,13 +623,7 @@ export class ReaderNativeSidebar {
     const { document, sections } = attachment;
     const wrapper = readerOutlineContainer(document);
     const existing = sections[kind];
-    if (
-      existing &&
-      wrapper &&
-      !isDeadObject(existing.root) &&
-      existing.root.parentElement === wrapper
-    )
-      return existing;
+    if (existing && this.sectionCurrent(attachment, existing)) return existing;
     this.releaseSection(sections, kind);
     if (
       !wrapper ||
@@ -626,7 +633,10 @@ export class ReaderNativeSidebar {
       return null;
     if (sections[kind]) return sections[kind];
     const root = document.createElement('section');
-    const section: Section = { root };
+    const section: Section = { kind, root, lifetime: new CleanupScope() };
+    section.lifetime.add(() => {
+      if (!isDeadObject(root)) root.remove();
+    });
     sections[kind] = section;
     root.id = `zv-reader-${kind}`;
     root.className = 'neo-appearance neo-sidebar';
@@ -637,13 +647,9 @@ export class ReaderNativeSidebar {
     }
     const marksRoot = kind === 'captions' ? sections.marks?.root : null;
     wrapper.insertBefore(root, marksRoot?.parentElement === wrapper ? marksRoot : null);
-    const theme = this.#host.themeRoot(root);
-    if (sections[kind] !== section || !this.attachmentCurrent(attachment)) {
-      theme();
-      return null;
-    }
-    section.theme = theme;
-    return section;
+    if (!this.sectionCurrent(attachment, section)) return null;
+    section.lifetime.add(this.#host.themeRoot(root));
+    return this.sectionCurrent(attachment, section) ? section : null;
   }
 
   private renderSection(section: Section, renderKey: string, model: ReaderSidebarViewModel): void {
@@ -651,11 +657,7 @@ export class ReaderNativeSidebar {
     if (!attachment) return;
     const { root } = section;
     const { document } = attachment;
-    const current = (): boolean =>
-      this.attachmentCurrent(attachment) &&
-      attachment.sections[model.kind] === section &&
-      root.isConnected &&
-      root.parentElement === readerOutlineContainer(document);
+    const current = (): boolean => this.sectionCurrent(attachment, section);
     const interactive = (): boolean =>
       current() && this.paneForTarget(attachment, root) === model.kind;
     if (!current()) return;
@@ -675,13 +677,11 @@ export class ReaderNativeSidebar {
         errorText: '',
         onError: (error) => this.#host.log(`reader sidebar view failed: ${String(error)}`),
         dispatch: (command: ReaderSidebarCommand) => {
-          if (interactive()) this.dispatchSection(section, model.kind, command, interactive);
+          if (interactive()) this.dispatchSection(section, command, interactive);
         },
       });
-      if (!current()) {
-        view.dispose();
-        return;
-      }
+      section.lifetime.add(() => view.dispose());
+      if (!current()) return;
       section.view = view;
       void view.ready
         .then(() => {
@@ -730,13 +730,12 @@ export class ReaderNativeSidebar {
 
   private dispatchSection(
     section: Section,
-    kind: SectionKind,
     command: ReaderSidebarCommand,
     current: () => boolean,
   ): void {
     if (!command || typeof command !== 'object') return;
     const { marks, reader, captions } = this.#host;
-    if (kind === 'marks') {
+    if (section.kind === 'marks') {
       if (command.type === 'delete-mark' && typeof command.char === 'string') {
         this.deleteMark(command.char);
         return;
@@ -769,6 +768,7 @@ export class ReaderNativeSidebar {
   private close(): void {
     const attachment = this.#attachment;
     const pdf = this.#host.activePdfWindow();
+    if (!this.attachmentCurrent(attachment)) return;
     this.deactivate();
     closeReaderSidebar(this.#host.reader);
     if (this.attachmentCurrent(attachment) && pdf === this.#host.activePdfWindow()) pdf?.focus();
@@ -786,9 +786,12 @@ export class ReaderNativeSidebar {
   }
 
   private dispatchNativeKey(target: Element, key: string): void {
+    const attachment = this.#attachment;
     this.#dispatching = true;
     try {
-      dispatchReaderSidebarKey(this.#host.reader, target, key);
+      dispatchReaderSidebarKey(this.#host.reader, target, key, () =>
+        this.attachmentCurrent(attachment),
+      );
     } finally {
       this.#dispatching = false;
     }
@@ -799,13 +802,13 @@ export class ReaderNativeSidebar {
     if (!this.attachmentCurrent(attachment)) return;
     const { document, sections } = attachment;
     const state = readerSidebarState(this.#host.reader);
-    const pane = selectedPane(state);
+    const pane = readerOpenSidebarPane(state);
     const request = attachment.focusRequest;
     const active = asElement(document.activeElement);
     const activePane = active && this.paneForTarget(attachment, active, pane);
     const local = this.#local.context;
-    const paneChanged = attachment.pane && attachment.pane !== pane;
-    attachment.pane = pane;
+    const paneChanged = attachment.seenPane && attachment.seenPane !== pane;
+    attachment.seenPane = pane;
     if (paneChanged || (local && (!activePane || bindingContext(activePane) !== local))) {
       this.#local.deactivate();
       this.#host.onInput();
@@ -813,16 +816,18 @@ export class ReaderNativeSidebar {
     if (!request || attachment.focusRequest !== request || !this.attachmentCurrent(attachment))
       return;
     if (pane !== nativePane(request.pane)) {
-      if (pane !== request.waitingFrom) this.deactivate();
+      if (pane ? pane !== request.waitingFrom : paneChanged) this.deactivate();
       return;
     }
-    // Once the requested pane appears, a later native switch or close retires its request.
+    // Once it has arrived, only the requested pane may keep this focus request.
     request.waitingFrom = pane;
     let target: HTMLElement | null;
     if (request.pane === 'marks') {
-      const root = sections.marks?.root;
-      const details = root?.querySelector<HTMLDetailsElement>('details');
-      if (!details || !root) return;
+      const section = sections.marks;
+      if (!section || !this.sectionCurrent(attachment, section)) return;
+      const { root } = section;
+      const details = root.querySelector<HTMLDetailsElement>('details');
+      if (!details || readerSidebarTargetHidden(root)) return;
       details.open = true;
       target =
         root.querySelector<HTMLElement>('button[data-zv-mark]') ??

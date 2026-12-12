@@ -244,3 +244,39 @@ export function outlineReadingPosition(
   if ((view as EpubOutlineView)._getHrefTarget) return epubOutlinePosition(view, document);
   return domOutlinePosition(view, window, document);
 }
+
+/** The owner poll catches motion that the host reported early or did not report at all. */
+export function captureOutlineMotion(
+  view: NativeReaderViewRuntime,
+  window: Window,
+  document: Document,
+): () => boolean {
+  const pdfWindow = window as NativePdfWindow;
+  const epub = view as EpubOutlineView;
+  if (!pdfWindow.PDFViewerApplication && epub._getHrefTarget) {
+    const start = epub.flow?.startRange?.startContainer;
+    const offset = epub.flow?.startRange?.startOffset;
+    const section = epub.flow?.startSection?.index;
+    return () =>
+      epub.flow?.startRange?.startContainer !== start ||
+      epub.flow?.startRange?.startOffset !== offset ||
+      epub.flow?.startSection?.index !== section;
+  }
+  const viewer = pdfWindow.PDFViewerApplication?.pdfViewer;
+  const scroll = viewer?.container ?? document.scrollingElement;
+  const top = scroll?.scrollTop;
+  const left = scroll?.scrollLeft;
+  const height = scroll?.clientHeight;
+  const width = scroll?.clientWidth;
+  const page = viewer?.currentPageNumber;
+  const pages = viewer?.pagesCount;
+  return () =>
+    pdfWindow.PDFViewerApplication?.pdfViewer !== viewer ||
+    (viewer?.container ?? document.scrollingElement) !== scroll ||
+    scroll?.scrollTop !== top ||
+    scroll?.scrollLeft !== left ||
+    scroll?.clientHeight !== height ||
+    scroll?.clientWidth !== width ||
+    viewer?.currentPageNumber !== page ||
+    viewer?.pagesCount !== pages;
+}

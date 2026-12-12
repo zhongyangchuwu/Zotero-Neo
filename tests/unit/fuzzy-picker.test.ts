@@ -1695,6 +1695,37 @@ describe('Picker owner lifetime', () => {
     picker.close(session);
   });
 
+  it('does not publish a synchronous provider result into a reopened picker', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const old = { id: 1, title: 'Old', search: 'old' };
+    const next = { id: 2, title: 'New', search: 'new' };
+    const pending = deferred<PickerItem[]>();
+    let opened: Promise<void> | undefined;
+    await picker.open(window, session, 'notes', {
+      source: {
+        ...candidateSource([old]),
+        filterItems: (_items, query) => {
+          if (query) {
+            picker.close(session);
+            opened = picker.open(window, session, 'notes', {
+              source: { ...candidateSource([]), load: () => pending.promise },
+            });
+          }
+          return [old];
+        },
+      },
+    });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = 'old';
+    input.emit('input');
+    expect(session.picker.filtered).toEqual([]);
+    pending.resolve([next]);
+    await opened;
+    expect(pickerModel(session).previewTitle).toBe('New');
+    picker.close(session);
+  });
+
   it('never swaps in a lookalike returned by a projection between Enter and commit', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
     const picker = createFuzzyPicker();
@@ -2349,6 +2380,39 @@ describe('configurable picker contexts', () => {
     expect(session.picker.open).toBe(true);
     picker.close(session);
   });
+
+  it.each(['local', 'native'] as const)(
+    'drops a delayed confirmation across a %s result replacement without a focus event',
+    async (kind) => {
+      vi.useFakeTimers();
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const bindings = resolveBindings(JSON.stringify({ 'picker-list:<Enter>x': 'uiNext' }));
+      const picker = createFuzzyPicker({ bindings: () => bindings });
+      const alpha = { id: 1, title: 'Alpha', search: 'alpha' };
+      const beta = { id: 2, title: 'Beta', search: 'beta' };
+      const source = candidateSource([alpha, beta]);
+      if (kind === 'native') source.query = async (text) => (text ? [beta] : [alpha, beta]);
+      const confirm = vi.fn();
+      await picker.open(window, session, 'notes', { source, confirm });
+      vi.advanceTimersByTime(30);
+      session.picker.results!.focus();
+      const enter = () =>
+        picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
+      enter();
+      const input = session.picker.input as HTMLInputElement & EmittingElement;
+      input.value = 'beta';
+      input.emit('input');
+      await Promise.resolve();
+      expect(pickerModel(session).previewTitle).toBe('Beta');
+      vi.advanceTimersByTime(800);
+      await session.picker.queue;
+      expect(confirm).not.toHaveBeenCalled();
+      enter();
+      vi.advanceTimersByTime(800);
+      await session.picker.queue;
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(beta, false);
+    },
+  );
 
   it('preserves shifted confirmation across an exact-prefix wait and leaves failed semantic confirmation open', async () => {
     vi.useFakeTimers();
@@ -3514,15 +3578,15 @@ describe('picker superseded context repairs', () => {
       activateSourceButton(picker, window, session);
       activateSourceButton(picker, window, session);
       expect(session.picker.filtered).toEqual([]);
-      expect(session.picker.pendingSelectionID).toBe('B');
+      expect(session.picker.load.selectedID).toBe('B');
       stale.resolve([alpha]);
       await stale.promise;
-      expect(session.picker.pendingSelectionID).toBe('B');
+      expect(session.picker.load.selectedID).toBe('B');
       expect(pickerModel(session).loading).toBe(true);
       latest.resolve(retained ? [alpha, beta] : [alpha]);
       await latest.promise;
       expect(session.picker.filtered[session.picker.selected]?.id).toBe(retained ? 'B' : 'A');
-      expect(session.picker.pendingSelectionID).toBeUndefined();
+      expect(session.picker.load.selectedID).toBeUndefined();
       picker.close(session);
     },
   );

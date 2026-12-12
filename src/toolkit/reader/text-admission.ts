@@ -20,6 +20,22 @@ export interface ReaderTextAdmission {
   readonly accepts: (location: ReaderTextSourceLocation) => boolean;
 }
 
+export type ReaderSelectionEndpointsMatch = (latest: Selection | null) => boolean;
+
+/** Fence a derived result against changes to the DOM selection's endpoints. */
+export function captureReaderSelectionEndpoints(
+  selection: Selection,
+): ReaderSelectionEndpointsMatch {
+  const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } = selection;
+  return (latest: Selection | null) =>
+    !!latest &&
+    latest.anchorNode === anchorNode &&
+    latest.anchorOffset === anchorOffset &&
+    latest.focusNode === focusNode &&
+    latest.focusOffset === focusOffset &&
+    latest.rangeCount === rangeCount;
+}
+
 interface Admission extends ReaderTextAdmission {
   readonly id: string;
   readonly document: Document;
@@ -35,6 +51,8 @@ interface SelectFilter {
   invalid: boolean;
 }
 const selectFilters = new WeakMap<Window, SelectFilter>();
+const filterCurrent = (window: Window, filter: SelectFilter) =>
+  !filter.invalid && filter.admission.current() && selectFilters.get(window) === filter;
 const ATTRIBUTE = 'data-zv-text-excluded';
 let nextAdmission = 0;
 
@@ -147,31 +165,17 @@ export async function validateReaderSelection(window: Window): Promise<boolean> 
     filter.releaseStyle();
     return false;
   };
-  if (filter.invalid || admissions.get(window) !== admission || !admission.current())
-    return invalidate();
+  if (!filterCurrent(window, filter)) return invalidate();
   const selection = window.getSelection();
-  const endpoints = selection && [
-    selection.anchorNode,
-    selection.anchorOffset,
-    selection.focusNode,
-    selection.focusOffset,
-  ];
+  const endpointsMatch = selection && captureReaderSelectionEndpoints(selection);
   let valid = false;
   try {
     valid = await admission.validate();
   } catch {
     // Missing or changed source geometry cannot authorize a filtered write.
   }
-  if (!valid || !admission.current() || selectFilters.get(window) !== filter) return invalidate();
-  const latest = window.getSelection();
-  return (
-    !!endpoints &&
-    !!latest &&
-    endpoints[0] === latest.anchorNode &&
-    endpoints[1] === latest.anchorOffset &&
-    endpoints[2] === latest.focusNode &&
-    endpoints[3] === latest.focusOffset
-  );
+  if (!valid || !filterCurrent(window, filter)) return invalidate();
+  return endpointsMatch?.(window.getSelection()) ?? false;
 }
 
 /** Keep a stale filtered intent distinguishable from a gesture that started unfiltered. */
@@ -247,7 +251,7 @@ export function readerTextNodeAllowed(window: Window, text: Text, bounds?: DOMRe
   if (!admission?.current()) return true;
   const allowed = markReaderTextNode(window, admission, text, bounds);
   const filter = selectFilters.get(window);
-  return allowed || filter?.invalid === true || filter?.admission !== admission;
+  return allowed || filter?.admission !== admission || !filterCurrent(window, filter);
 }
 
 /** Walk only selected text, including partial nodes and element-boundary endpoints. */
@@ -269,9 +273,7 @@ export function* readerRangeTextNodes(range: Range, document: Document): Iterabl
 /** Fence derived geometry against a replacement body-selection gesture. */
 export function captureReaderSelectionFilter(window: Window): () => boolean {
   const filter = selectFilters.get(window);
-  return () =>
-    (!filter || (!filter.invalid && filter.admission.current())) &&
-    selectFilters.get(window) === filter;
+  return () => (filter ? filterCurrent(window, filter) : !selectFilters.has(window));
 }
 
 /** Split at excluded source text: DOM Range itself still contains user-select:none descendants in Gecko. */
@@ -279,7 +281,7 @@ export function readerSelectedTextRanges(window: Window, selection: Selection): 
   const result: Range[] = [];
   const filter = selectFilters.get(window);
   const separatePages = filter && !readerReadingMode(window);
-  if (filter && (filter.invalid || !filter.admission.current())) return result;
+  if (filter && !filterCurrent(window, filter)) return result;
   for (let i = 0; i < selection.rangeCount; i++) {
     const selected = selection.getRangeAt(i);
     if (!filter) {
@@ -315,10 +317,7 @@ export function readerSelectedTextRanges(window: Window, selection: Selection): 
       run.setEnd(node, end);
     }
   }
-  return !filter ||
-    (!filter.invalid && filter.admission.current() && selectFilters.get(window) === filter)
-    ? result
-    : [];
+  return !filter || filterCurrent(window, filter) ? result : [];
 }
 
 /** Preserve text-layer line boundaries without reserializing the unfiltered Gecko Selection. */
@@ -351,7 +350,5 @@ export function readerSelectionText(window: Window, selection: Selection): strin
   const filter = selectFilters.get(window);
   if (!filter) return selection.toString();
   const text = readerSelectedTextRanges(window, selection).map(readerTextRangeText).join(' ');
-  return !filter.invalid && filter.admission.current() && selectFilters.get(window) === filter
-    ? text
-    : '';
+  return filterCurrent(window, filter) ? text : '';
 }

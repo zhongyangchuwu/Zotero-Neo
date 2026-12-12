@@ -63,6 +63,13 @@ function workflowHarness(language: AppLanguage = 'en') {
     Object.assign(collection, { id, name, parentID });
     collections.set(id, collection);
   }
+  const replaceCollection = (id: number) => {
+    const collection = collections.get(id)!;
+    collections.set(
+      id,
+      Object.assign(Object.create(Object.getPrototypeOf(collection)), collection),
+    );
+  };
   const makeItem = (id: number, memberships: number[]) => {
     const direct = new Set(memberships);
     return {
@@ -280,6 +287,7 @@ function workflowHarness(language: AppLanguage = 'en') {
     second,
     items,
     collections,
+    replaceCollection,
     library,
     libraries,
     scopeSelection,
@@ -547,6 +555,25 @@ describe('collection workflows', () => {
     expect(pickerModel(h.session).status).toContain('Could not complete the action for “Paper 2”');
   });
 
+  it('does not write to a same-ID item that replaces the displayed candidate', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.addItems());
+    const addToCollection = vi.fn();
+    h.items.set(
+      2,
+      Object.assign(Object.create(Object.getPrototypeOf(h.second)), h.second, {
+        addToCollection,
+      }),
+    );
+
+    await h.confirm(2);
+
+    expect(addToCollection).not.toHaveBeenCalled();
+    expect(h.second.getCollections()).toEqual([11]);
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(h.session.picker.open).toBe(true);
+  });
+
   it('does not add a different native item returned for the selected item ID', async () => {
     const h = workflowHarness();
     await h.start(() => h.actions.addItems());
@@ -577,6 +604,37 @@ describe('collection workflows', () => {
     expect(h.collections.size).toBe(3);
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not write to a same-ID collection that replaces the displayed destination', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.add(h.request));
+    h.replaceCollection(20);
+
+    await h.confirm(20);
+
+    expect(h.first.getCollections()).toEqual([10]);
+    expect(h.transaction).not.toHaveBeenCalled();
+    expect(pickerModel(h.session).status).toContain('This collection is no longer available');
+  });
+
+  it('does not transfer a marked destination to a replacement on partial-batch refresh', async () => {
+    const h = workflowHarness();
+    await h.start(() => h.actions.add(h.request));
+    vi.mocked(h.first.save).mockImplementationOnce(async () => {
+      h.replaceCollection(20);
+      return true;
+    });
+    await h.mark(11);
+    await h.mark(20);
+
+    await h.confirm(11);
+    expect(h.session.picker.open).toBe(true);
+    await vi.waitFor(() => expect(pickerModel(h.session).loading).toBe(false));
+    await h.confirm(11);
+
+    expect(h.first.getCollections()).toEqual([10, 11]);
+    expect(h.transaction).toHaveBeenCalledTimes(2);
   });
 
   it('does not add an item when its window closes while native item data is loading', async () => {
@@ -1041,20 +1099,15 @@ describe('collection workflows', () => {
     'does not create under a replacement parent installed by the native %s',
     async (stage) => {
       const h = workflowHarness();
-      const replaceParent = () => {
-        const parent = h.collections.get(20)!;
-        const replacement = Object.assign(Object.create(Object.getPrototypeOf(parent)), parent);
-        h.collections.set(20, replacement);
-      };
       if (stage === 'prompt') {
         h.prompt.mockImplementationOnce((_window, _title, _label, value) => {
           value.value = 'Wrong parent';
-          replaceParent();
+          h.replaceCollection(20);
           return true;
         });
       } else {
         h.nativeConfirm.mockImplementationOnce(() => {
-          replaceParent();
+          h.replaceCollection(20);
           return true;
         });
       }

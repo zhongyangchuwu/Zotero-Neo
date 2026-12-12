@@ -4,7 +4,6 @@ import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
   DEFAULT_PREFIX_BINDINGS,
-  bindingsForMode,
   compileBindings,
   migrateBindingOverrides,
   parseBindingKey,
@@ -19,9 +18,10 @@ import {
   tokenPrefix,
 } from '../../src/input/key-sequence';
 
-function strictPrefixPairs(bindings: BindingSnapshot): string[] {
+function strictPrefixPairs(bindings: BindingSnapshot, mode?: BindingContext): string[] {
   const pairs: string[] = [];
   for (const exact of bindings.entries) {
+    if (mode && exact.mode !== mode) continue;
     for (const longer of bindings.entries) {
       if (
         exact.mode === longer.mode &&
@@ -53,17 +53,13 @@ describe('0.1.0 default keymap freeze', () => {
   it('contains no exact default binding that is also a longer-command prefix', () => {
     expect(strictPrefixPairs(DEFAULT_BINDING_SNAPSHOT)).toEqual([]);
 
-    const mainSelect = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
-    expect(strictPrefixPairs(mainSelect)).toEqual([]);
+    expect(strictPrefixPairs(DEFAULT_BINDING_SNAPSHOT, 'main-select')).toEqual([]);
   });
 
   it('keeps non-Normal mode keymaps exact with no sibling-mode inheritance', () => {
-    const mainVisual = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
-    const readerVisual = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'reader-select');
-
-    expect(press('main-select', ':', mainVisual)).toMatchObject({ kind: 'pass' });
-    expect(press('main-select', 'd', mainVisual)).toMatchObject({ kind: 'pass' });
-    expect(press('reader-select', ':', readerVisual)).toMatchObject({ kind: 'pass' });
+    expect(press('main-select', ':')).toMatchObject({ kind: 'pass' });
+    expect(press('main-select', 'd')).toMatchObject({ kind: 'pass' });
+    expect(press('reader-select', ':')).toMatchObject({ kind: 'pass' });
   });
 
   it('keeps Main native View search actions under the shared Space Find group', () => {
@@ -73,7 +69,7 @@ describe('0.1.0 default keymap freeze', () => {
   });
 
   it('keeps Reader Find available without dispatching the former references shortcut', () => {
-    const bindings = bindingsForMode(resolveBindings(''), 'reader-normal');
+    const bindings = resolveBindings('');
     const leader = press('reader-normal', '<Space>', bindings);
     expect(leader.kind).toBe('pending');
     const find = advanceInput({ ...leader.state, bindings, allowCountPrefix: true }, token('f'));
@@ -189,12 +185,11 @@ describe('0.1.0 default keymap freeze', () => {
     });
     expect(press('main-normal', '<Space>')).toMatchObject({ kind: 'pending' });
 
-    const visualBindings = bindingsForMode(DEFAULT_BINDING_SNAPSHOT, 'main-select');
-    expect(press('main-select', 's', visualBindings)).toMatchObject({
+    expect(press('main-select', 's')).toMatchObject({
       kind: 'execute',
       action: 'mainSelectFinish',
     });
-    expect(visualBindings.bindings['main-select:<Space>ia']).toBeUndefined();
+    expect(DEFAULT_BINDING_SNAPSHOT.bindings['main-select:<Space>ia']).toBeUndefined();
   });
 
   it('does not confuse named keys with printable prefixes', () => {

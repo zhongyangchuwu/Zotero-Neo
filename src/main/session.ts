@@ -1,5 +1,4 @@
 import { CleanupScope } from '../core/cleanup';
-import { InputRuntime } from '../input/runtime';
 import type { MainWindow } from '../core/contracts';
 import { mainStartupFocus, type PreferencePresenceReader } from '../core/preferences';
 import type { PreferenceStore } from '../core/preference-store';
@@ -11,7 +10,7 @@ import type { WorksetsModule } from '../modules/worksets';
 import type { LibraryModule } from '../modules/library';
 import type { NotesModule } from '../modules/notes';
 import type { WorkspaceModule } from '../modules/workspace';
-import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
+import { GuidedInput } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
 import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { MainNoticeReactModel } from './notice-react-model';
@@ -48,8 +47,7 @@ export class MainWindowSession {
   statusTimer: number | undefined;
   readonly focusOwnership: MainFocusOwnership;
   activePanel: MainPanel = 'items';
-  readonly input: InputRuntime;
-  readonly prefixGuide: PrefixGuideRuntime;
+  readonly input: GuidedInput;
   readonly jumpHistory = new NavigationHistoryState();
   navigationCoordinator: NavigationCoordinator | null = null;
   picker = new PickerRuntime();
@@ -74,8 +72,7 @@ export class MainWindowSession {
         modules,
       );
       this.cleanup.add(() => this.settings.close());
-      this.input = new InputRuntime(window);
-      this.prefixGuide = new PrefixGuideRuntime(window);
+      this.input = new GuidedInput(window);
       this.focusOwnership = new MainFocusOwnership(
         window,
         this,
@@ -97,7 +94,6 @@ export class MainWindowSession {
       (doc.body ?? doc.documentElement).append(this.status);
       this.cleanup.add(this.theme.add(this.status));
       this.cleanup.add(() => this.input.dispose());
-      this.cleanup.add(() => this.prefixGuide.dispose());
       this.cleanup.add(() => {
         const timer = this.statusTimer;
         this.statusTimer = undefined;

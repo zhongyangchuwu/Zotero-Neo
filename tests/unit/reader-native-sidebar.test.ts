@@ -470,6 +470,20 @@ describe('native Reader sidebar consumers', () => {
     test.sidebar.dispose();
   });
 
+  it('does not leave listeners or sidebar chrome when registration retires the sidebar', () => {
+    const test = harness();
+    const add = test.document.addEventListener;
+    vi.spyOn(test.document, 'addEventListener').mockImplementation((name, callback) => {
+      if (name === 'focusin') test.sidebar.dispose();
+      return add(name, callback);
+    });
+    test.sidebar.start();
+    expect(test.listeners.focusin).toEqual([]);
+    expect(test.listeners.pointerdown ?? []).toEqual([]);
+    expect(test.styleCount()).toBe(0);
+    expect(test.document.querySelector('#zv-reader-captions')).toBeNull();
+  });
+
   it('disposes a theme acquired while its own section is retiring', () => {
     const cleanup = vi.fn();
     const test = harness(undefined, {
@@ -491,6 +505,21 @@ describe('native Reader sidebar consumers', () => {
       test.deferPaneChange();
       test.sidebar.focus('annotations', test.pdf);
       expect(test.document.activeElement).toBe(test.outline);
+      test.completePaneChange();
+      expect(test.document.activeElement).toBe(test.annotation);
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('waits for a requested pane when opening first exposes the last native pane', () => {
+    const test = harness();
+    try {
+      test.deferPaneChange();
+      test.sidebar.focus('annotations', test.pdf);
+      expect(test.state.sidebarOpen).toBe(true);
+      expect(test.state.sidebarView).toBe('outline');
+      expect(test.document.activeElement).toBeNull();
       test.completePaneChange();
       expect(test.document.activeElement).toBe(test.annotation);
     } finally {
@@ -537,6 +566,27 @@ describe('native Reader sidebar consumers', () => {
       test.sidebar.focus('annotations', test.pdf);
       expect(test.key('q').preventDefault).not.toHaveBeenCalled();
       expect(test.nativeNavigate).toHaveBeenCalledOnce();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('does not send a follow-up native key to the Outline that lost ownership during activation', () => {
+    const test = harness(resolveBindings(JSON.stringify({ 'reader-outline:q': 'uiConfirm' })));
+    try {
+      test.sidebar.focus('outline', test.pdf);
+      const row = test.outline.querySelector('.active')!;
+      row.className = 'item';
+      test.nativeNavigate.mockImplementationOnce(() => {
+        row.className = 'item active';
+        test.sidebar.focus('annotations', test.pdf);
+      });
+
+      test.key('q');
+      expect(test.document.activeElement).toBe(test.annotation);
+      expect(test.outline.dispatchEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ key: 'ArrowDown' }),
+      );
     } finally {
       test.sidebar.dispose();
     }

@@ -68,14 +68,15 @@ export function writableCollection(
 }
 
 export function writableCollectionItem(item: Zotero.Item, libraryID: number): boolean {
-  return (
-    !!item.id &&
-    item.libraryID === libraryID &&
-    Zotero.Items.get(item.id) === item &&
-    !item.deleted &&
-    item.isTopLevelItem() &&
-    item.isEditable()
-  );
+  return ownsItem(item.id, libraryID, item) && editableItem(item);
+}
+
+function ownsItem(id: number | Zotero.Item, libraryID: number, item: Zotero.Item): boolean {
+  return !!id && item.id === id && item.libraryID === libraryID && Zotero.Items.get(id) === item;
+}
+
+function editableItem(item: Zotero.Item): boolean {
+  return !item.deleted && item.isTopLevelItem() && item.isEditable();
 }
 
 /** Zotero accepts includeTrashed; the bundled SDK declaration omits the optional argument. */
@@ -122,6 +123,14 @@ export async function applyCollectionMembership(
 
   checkScope(target);
   const result: CollectionBatchOutcome = { done: 0 };
+  const transactionOptions = {
+    reportCommittedError: true,
+    onCommittedError: () => {
+      result.cacheWarning = true;
+    },
+    onRecoveryError: (error: unknown) =>
+      reportDiagnosticError(logger, 'Collection rollback state restoration failed', error),
+  };
   const unique = new Map<number | Zotero.Item, Zotero.Item>();
   for (const item of items) {
     const key = item.id || item;
@@ -131,83 +140,80 @@ export async function applyCollectionMembership(
   for (const [id, item] of unique) {
     let invalid: 'scope' | 'item' | undefined;
     try {
-      const outcome = await executeCollectionTransaction(
-        async (mutation) => {
-          let destination = target;
-          const sameItem = () =>
-            item.id === id && item.libraryID === libraryID && Zotero.Items.get(id) === item;
-          function validate(itemMayHaveChanged = false): void {
-            invalid = 'scope';
-            checkScope(destination);
-            invalid = undefined;
-            if (itemMayHaveChanged && !(writableCollectionItem(item, libraryID) && sameItem())) {
-              invalid = 'item';
-              throw new Error('Item target changed');
-            }
+      const outcome = await executeCollectionTransaction(async (mutation) => {
+        let destination = target;
+        const sameItem = () => ownsItem(id, libraryID, item);
+        function validate(itemMayHaveChanged = false): void {
+          invalid = 'scope';
+          checkScope(destination);
+          invalid = undefined;
+          if (itemMayHaveChanged && !(sameItem() && editableItem(item))) {
+            invalid = 'item';
+            throw new Error('Item target changed');
           }
-          validate();
-          if (!(writableCollectionItem(item, libraryID) && sameItem()))
-            return 'unavailable' as const;
-          if (!destination) {
-            const collection = await creation!.createTarget(mutation, () => validate(true));
-            destination = { id: collection.id, collection };
-            validate(true);
-          }
-          const before = allCollectionIDs(item);
-          if (sourceID !== undefined) {
-            if (!before.includes(sourceID)) return 'missingData' as const;
-            if (sourceID === destination.id) return 'unchanged' as const;
-          }
-          const changeDestination = before.includes(destination.id) !== present;
-          if (!changeDestination && sourceID === undefined) {
-            if (!target) throw new Error('New collection already contains the item');
-            return 'unchanged' as const;
-          }
+        }
+        validate();
+        if (!(sameItem() && editableItem(item))) return 'unavailable' as const;
+        if (!destination) {
+          const collection = await creation!.createTarget(mutation, () => validate(true));
+          destination = { id: collection.id, collection };
+          validate(true);
+        }
+        const { id: destinationID } = destination;
+        const before = allCollectionIDs(item);
+        if (sourceID !== undefined) {
+          if (!before.includes(sourceID)) return 'missingData' as const;
+          if (sourceID === destinationID) return 'unchanged' as const;
+        }
+        const changeDestination = before.includes(destinationID) !== present;
+        if (!changeDestination && sourceID === undefined) {
+          if (!target) throw new Error('New collection already contains the item');
+          return 'unchanged' as const;
+        }
 
-          const wasClean = !item.hasChanged();
-          const changed: number[] = [];
-          mutation.restore(async () => {
-            if (!sameItem()) return;
-            const current = allCollectionIDs(item);
-            // Reload staged native data only if it won't discard another membership change.
-            const untouched = wasClean ? before.filter((id) => !changed.includes(id)) : undefined;
-            const remaining = untouched && current.filter((id) => !changed.includes(id));
-            const reload =
-              untouched &&
-              !item.deleted &&
-              remaining?.length === untouched.length &&
-              remaining.every((id, i) => id === untouched[i]);
-            try {
-              for (const id of changed) {
-                if (!sameItem()) break;
-                const wasPresent = before.includes(id);
-                if (current.includes(id) !== wasPresent) changeMembership(item, id, wasPresent);
-              }
-            } finally {
-              if (reload && sameItem()) await item.reload(['primaryData', 'collections'], true);
+        const wasClean = !item.hasChanged();
+        const changed: number[] = [];
+        mutation.restore(async () => {
+          if (!changed.length || !sameItem()) return;
+          const current = allCollectionIDs(item);
+          // Reload staged native data only if it won't discard another membership change.
+          const untouched = wasClean ? before.filter((id) => !changed.includes(id)) : undefined;
+          const remaining = untouched && current.filter((id) => !changed.includes(id));
+          const reload =
+            untouched &&
+            !item.deleted &&
+            remaining?.length === untouched.length &&
+            remaining.every((id, i) => id === untouched[i]);
+          try {
+            for (const id of changed) {
+              if (!sameItem()) break;
+              const wasPresent = before.includes(id);
+              if (current.includes(id) !== wasPresent) changeMembership(item, id, wasPresent);
             }
-          });
-
-          function change(id: number, keep: boolean): void {
-            validate(true);
-            mutation.assertActive();
-            changed.push(id);
-            changeMembership(item, id, keep);
+          } finally {
+            if (reload && sameItem()) await item.reload(['primaryData', 'collections'], true);
           }
-          if (changeDestination) change(destination.id, present);
-          if (sourceID !== undefined) change(sourceID, false);
-          await mutation.save(item, () => validate(true));
-          return destination;
-        },
-        {
-          reportCommittedError: true,
-          onCommittedError: () => {
-            result.cacheWarning = true;
-          },
-          onRecoveryError: (error) =>
-            reportDiagnosticError(logger, 'Collection rollback state restoration failed', error),
-        },
-      );
+        });
+
+        function change(id: number, keep: boolean): void {
+          validate(true);
+          mutation.assertActive();
+          changed.push(id);
+          changeMembership(item, id, keep);
+        }
+        if (changeDestination) change(destinationID, present);
+        if (sourceID !== undefined) change(sourceID, false);
+        await mutation.save(item, () => {
+          validate(true);
+          const staged = allCollectionIDs(item);
+          if (
+            staged.includes(destinationID) !== present ||
+            (sourceID !== undefined && staged.includes(sourceID))
+          )
+            throw new Error('Collection membership changed');
+        });
+        return destination;
+      }, transactionOptions);
       if (typeof outcome === 'string') result[outcome] = (result[outcome] ?? 0) + 1;
       else {
         result.done++;

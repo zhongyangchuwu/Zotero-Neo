@@ -15,7 +15,9 @@ import {
 } from './selection-pages';
 import {
   activateReaderTextFilter,
+  captureReaderSelectionEndpoints,
   captureReaderTextAdmission,
+  type ReaderSelectionEndpointsMatch,
   type ReaderTextAdmission,
   type ReaderTextSourceLocation,
 } from './text-admission';
@@ -94,19 +96,10 @@ interface SelectionView {
   getClientRectForPopup(position: ReaderSelectionPart['position']): readonly number[];
 }
 
-interface RangeSource {
+interface RangeSource extends NativeRange {
   readonly index: number;
   readonly range: NativeRange;
-  readonly position: NativeRange['position'];
   readonly rects: NativeRange['position']['rects'];
-  readonly pageIndex: number;
-  readonly anchorOffset: number;
-  readonly headOffset: number;
-  readonly anchor?: boolean;
-  readonly head?: boolean;
-  readonly collapsed?: boolean;
-  readonly text: string;
-  readonly sortIndex: string;
   readonly page: PdfTextPage | undefined;
   readonly chars: readonly PdfChar[] | undefined;
   body?: ReaderSelectionPage;
@@ -116,7 +109,8 @@ interface SelectionCapture {
   readonly intent: Gesture;
   readonly raw: NativeRanges;
   readonly sources: ReadonlyMap<number, RangeSource>;
-  parts: readonly ReaderSelectionPart[] | null;
+  readonly admission: ReaderTextAdmission | undefined;
+  readonly parts: readonly ReaderSelectionPart[] | null;
   saved?: NativeProposal | null;
 }
 interface PopupPublication {
@@ -124,10 +118,6 @@ interface PopupPublication {
   readonly proposal?: TaggedProposal;
   readonly fallback?: SelectionPopup;
 }
-type DomSelectionFence = Pick<
-  Selection,
-  'anchorNode' | 'focusNode' | 'anchorOffset' | 'focusOffset' | 'rangeCount'
->;
 interface ClassifiedLayout {
   readonly admission: ReaderTextAdmission;
   readonly glyphs: WeakMap<readonly PdfChar[], Map<number, boolean>>;
@@ -135,9 +125,10 @@ interface ClassifiedLayout {
 }
 interface Gesture {
   readonly pointerId: number;
+  readonly startedAt: number;
   baseline?: NativeRanges;
   layout?: ClassifiedLayout;
-  end?: 'pending' | DomSelectionFence | null;
+  end?: 'pending' | ReaderSelectionEndpointsMatch | null;
   contextMenu?: boolean;
   selection?: SelectionCapture;
 }
@@ -146,7 +137,6 @@ interface TaggedProposal {
   readonly manager: NativeAnnotationManager;
   readonly selection: SelectionCapture;
   readonly original: NativeProposal;
-  readonly part: ReaderSelectionPart;
   readonly position: object;
   commit(
     proposal: TaggedProposal,
@@ -216,7 +206,7 @@ export function readerHasNativeBodyGesture(window: PdfWindow): boolean {
   return gestures.get(window)?.hasGesture() ?? false;
 }
 
-function installMethod(object: object, key: string, owner: Window, callback: object): () => void {
+function installMethod(object: object, key: string, owner: Window, callback: object) {
   const previous = Object.getOwnPropertyDescriptor(object, key);
   // Gecko Xrays hide function-valued properties on the cloned holder.
   const { callback: exported } = nativeObjectIdentity(cloneIntoWithFunctions({ callback }, owner));
@@ -240,7 +230,7 @@ function installMethod(object: object, key: string, owner: Window, callback: obj
     }
     throw error;
   }
-  return restore;
+  return { method, restore };
 }
 
 const managers = new WeakMap<NativeAnnotationManager, { count: number; restore: () => void }>();
@@ -250,11 +240,16 @@ function leasePopupCommit(manager: NativeAnnotationManager, owner: Window): () =
   let lease = managers.get(manager);
   if (!lease) {
     const save = manager.addAnnotation.bind(manager);
-    const restore = installMethod(manager, 'addAnnotation', owner, (annotation: NativeProposal) => {
-      const record = proposalRecord(annotation);
-      if (record === undefined) return save(annotation);
-      return record?.manager === manager ? record.commit(record, annotation, save) : null;
-    });
+    const { restore } = installMethod(
+      manager,
+      'addAnnotation',
+      owner,
+      (annotation: NativeProposal) => {
+        const record = proposalRecord(annotation);
+        if (record === undefined) return save(annotation);
+        return record?.manager === manager ? record.commit(record, annotation, save) : null;
+      },
+    );
     managers.set(manager, (lease = { count: 0, restore }));
   }
   const acquired = lease;
@@ -296,20 +291,21 @@ function projectSelection(
   const pages: ReaderSelectionPage[] = [];
   let changed = false;
   for (const source of sources.values()) {
-    const { pageIndex, page } = source;
+    const { pageIndex, page, chars: pageChars } = source;
     if (source.collapsed) continue;
     const from = Math.min(source.anchorOffset, source.headOffset);
     const to = Math.max(source.anchorOffset, source.headOffset);
     if (
       !page ||
+      !pageChars ||
       !Number.isInteger(from) ||
       !Number.isInteger(to) ||
       from < 0 ||
-      to > page.chars.length ||
+      to > pageChars.length ||
       from === to
     )
       return null;
-    const chars = nativeObjectIdentity(page.chars);
+    const chars = nativeObjectIdentity(pageChars);
     let byOffset = layout.glyphs.get(chars);
     if (!byOffset) layout.glyphs.set(chars, (byOffset = new Map()));
     const cache = byOffset;
@@ -323,78 +319,67 @@ function projectSelection(
     };
     let denied = from;
     while (denied < to && accepted(denied)) denied += 1;
+    let { rects, text, sortIndex } = source;
     if (denied === to) {
-      const original = source.rects;
-      let rects = original;
-      for (const rect of original) {
-        if (hasPositiveArea(rect)) continue;
-        rects = Array.from(original).filter(hasPositiveArea);
+      if (!rects.every(hasPositiveArea)) {
+        rects = rects.filter(hasPositiveArea);
         changed = true;
-        break;
       }
-      if (!rects.length) {
-        changed = true;
-        continue;
-      }
-      source.body = {
-        pageIndex,
-        rects,
-        text: source.text,
-        sortIndex: source.sortIndex,
-        pageLabel: view._getPageLabel(pageIndex, true),
+    } else {
+      changed = true;
+      const fragments: number[][] = [];
+      let rect: number[] | undefined;
+      let first = -1;
+      const pieces: string[] = [];
+      let gap = false;
+      const endRun = () => {
+        if (rect) fragments.push(rect);
+        rect = undefined;
       };
-      pages.push(source.body);
+      for (let offset = from; offset < to; offset += 1) {
+        const char = chars[offset]!;
+        const inline = char.inlineRect;
+        if (
+          offset === denied ||
+          (offset > denied && !accepted(offset)) ||
+          !hasPositiveArea(inline)
+        ) {
+          gap = true;
+          endRun();
+          continue;
+        }
+        if (first < 0) first = offset;
+        if (!char.ignorable) {
+          if (gap && pieces.length && pieces.at(-1) !== ' ') pieces.push(' ');
+          gap = false;
+          pieces.push(char.c);
+          if (char.spaceAfter || char.lineBreakAfter || char.paragraphBreakAfter) pieces.push(' ');
+        }
+        if (!rect) rect = [...inline];
+        else {
+          rect[0] = Math.min(rect[0]!, inline[0]!);
+          rect[1] = Math.min(rect[1]!, inline[1]!);
+          rect[2] = Math.max(rect[2]!, inline[2]!);
+          rect[3] = Math.max(rect[3]!, inline[3]!);
+        }
+        if (char.lineBreakAfter || char.paragraphBreakAfter) endRun();
+      }
+      endRun();
+      if (first < 0) continue;
+      const top = Math.max(0, Math.floor(page.viewBox[3]! - page.viewBox[1]! - fragments[0]![3]!));
+      rects = fragments;
+      text = pieces.join('').trim();
+      sortIndex = `${String(pageIndex).slice(0, 5).padStart(5, '0')}|${String(first).slice(0, 6).padStart(6, '0')}|${String(top).slice(0, 5).padStart(5, '0')}`;
+    }
+    if (!rects.length) {
+      changed = true;
       continue;
     }
-    changed = true;
-
-    const fragments: number[][] = [];
-    let rect: number[] | undefined;
-    let first = -1;
-    const text: string[] = [];
-    let gap = false;
-    const endRun = () => {
-      if (rect) fragments.push(rect);
-      rect = undefined;
-    };
-    for (let offset = from; offset < to; offset += 1) {
-      const char = page.chars[offset]!;
-      if (offset === denied || (offset > denied && !accepted(offset))) {
-        gap = true;
-        endRun();
-        continue;
-      }
-      const inline = char.inlineRect;
-      if (!hasPositiveArea(inline)) {
-        gap = true;
-        endRun();
-        continue;
-      }
-      if (first < 0) first = offset;
-      if (!char.ignorable) {
-        if (gap && text.length && text.at(-1) !== ' ') text.push(' ');
-        gap = false;
-        text.push(char.c);
-        if (char.spaceAfter || char.lineBreakAfter || char.paragraphBreakAfter) text.push(' ');
-      }
-      if (!rect) rect = [...inline];
-      else {
-        rect[0] = Math.min(rect[0]!, inline[0]!);
-        rect[1] = Math.min(rect[1]!, inline[1]!);
-        rect[2] = Math.max(rect[2]!, inline[2]!);
-        rect[3] = Math.max(rect[3]!, inline[3]!);
-      }
-      if (char.lineBreakAfter || char.paragraphBreakAfter) endRun();
-    }
-    endRun();
-    if (first < 0) continue;
-    const firstRect = fragments[0]!;
-    const top = Math.max(0, Math.floor(page.viewBox[3]! - page.viewBox[1]! - firstRect[3]!));
     source.body = {
       pageIndex,
-      rects: fragments,
-      text: text.join('').trim(),
-      sortIndex: `${String(pageIndex).slice(0, 5).padStart(5, '0')}|${String(first).slice(0, 6).padStart(6, '0')}|${String(top).slice(0, 5).padStart(5, '0')}`,
+      rects,
+      text,
+      sortIndex,
       pageLabel: view._getPageLabel(pageIndex, true),
     };
     pages.push(source.body);
@@ -467,12 +452,13 @@ function mountNativeBodySelection(
   const popupSelector = `.${primary ? 'primary' : 'secondary'}-view .selection-popup`;
   const originalRender = view._render;
   const nativeProposal = view._getAnnotationFromSelectionRanges;
-  const setPopup = view._onSetSelectionPopup.bind(view);
+  const setPopup = view._onSetSelectionPopup;
   const onAdd = view._onAddAnnotation.bind(view);
   const paintMethods = new Map<PagePaint, () => void>();
   const emptyPaint = nativeObjectIdentity(cloneInto<NativeRanges>([], owner));
   let gesture: Gesture | undefined;
   let popup: PopupPublication = {};
+  let popupMethod: object | undefined;
   let publishing: PopupPublication | undefined;
   let render: SelectionCapture | null | undefined;
   let painting = false;
@@ -511,11 +497,21 @@ function mountNativeBodySelection(
     currentReaderPresentation(window) === presentation &&
     gestures.get(window) === lease;
   const restorable = () => attached() && (gestures.get(window) ?? lease) === lease;
+  const canPublish = () => {
+    if (!restorable()) return false;
+    const method = view._onSetSelectionPopup;
+    return (
+      typeof method === 'function' &&
+      nativeObjectIdentity(method) ===
+        (scope.disposed ? nativeObjectIdentity(setPopup) : popupMethod)
+    );
+  };
   const nativePopup = () => {
     const shown = internal._state?.[key];
     return shown ? nativeObjectIdentity(shown) : undefined;
   };
   const publish = (next: PopupPublication) => {
+    if (!canPublish()) return;
     if (
       next.shown === popup.shown &&
       next.proposal === popup.proposal &&
@@ -530,20 +526,16 @@ function mountNativeBodySelection(
       do {
         publishing = popup;
         try {
-          setPopup(publishing.shown);
+          setPopup.call(view, publishing.shown);
         } catch (error) {
           (failure ??= new CleanupFailure()).record(error);
         }
-        const { proposal, fallback, shown } = publishing;
-        if (
-          popup === publishing &&
-          proposal &&
-          shown !== fallback &&
-          restorable() &&
-          (!live() || !rawMatches(proposal.selection))
-        )
-          retire(false, undefined, proposal.selection.intent);
-      } while (popup !== publishing && restorable() && nativePopup() === publishing.shown);
+        const selection = publishing.proposal?.selection;
+        if (popup === publishing && selection && canPublish()) {
+          if (!live() || !rawMatches(selection)) retire(false, undefined, selection.intent);
+          else if (publishing.shown !== publishing.fallback) refresh(false);
+        }
+      } while (popup !== publishing && canPublish() && nativePopup() === publishing.shown);
       failure?.rethrow();
     } finally {
       publishing = undefined;
@@ -551,6 +543,7 @@ function mountNativeBodySelection(
   };
   const ownsPopup = (target: EventTarget | null) =>
     !!popup.proposal &&
+    canPublish() &&
     !!popup.shown &&
     nativePopup() === popup.shown &&
     !!targetElement(target)?.closest(popupSelector);
@@ -574,14 +567,7 @@ function mountNativeBodySelection(
       if (intent.contextMenu || ownsPopup(ownerDocument.activeElement)) intent.end = null;
       return intent.end === null;
     }
-    return (
-      !!expected &&
-      actual.anchorNode === expected.anchorNode &&
-      actual.focusNode === expected.focusNode &&
-      actual.anchorOffset === expected.anchorOffset &&
-      actual.focusOffset === expected.focusOffset &&
-      actual.rangeCount === expected.rangeCount
-    );
+    return !!expected && expected(actual);
   };
 
   const sourceMatches = (source: RangeSource, range: NativeRange | undefined) =>
@@ -589,6 +575,7 @@ function mountNativeBodySelection(
     range.position === source.position &&
     range.position.rects === source.rects &&
     range.position.pageIndex === source.pageIndex &&
+    range.pageIndex === source.pageIndex &&
     range.anchorOffset === source.anchorOffset &&
     range.headOffset === source.headOffset &&
     range.anchor === source.anchor &&
@@ -609,24 +596,31 @@ function mountNativeBodySelection(
     if (layout) layout.releaseStyle = undefined;
     release?.();
   };
+  const projectedParts = (selection: SelectionCapture | null | undefined) =>
+    selection &&
+    gesture === selection.intent &&
+    gesture.selection === selection &&
+    gesture.layout?.admission === selection.admission
+      ? selection.parts
+      : null;
   const retire = (
     repaint: boolean,
     keep?: 'gesture' | 'popup',
     intent: Gesture | null | undefined = gesture,
   ) => {
     const selection = intent?.selection;
-    const projected = selection?.parts;
     const layout = intent?.layout;
+    const projected = selection?.admission === layout?.admission && selection?.parts;
     if (gesture === intent && keep !== 'gesture') gesture = undefined;
     if (intent) intent.layout = undefined;
-    if (selection) selection.parts = null;
+    // Revoking the layout also revokes every projection derived from it.
     cleanup(() => releaseStyle(layout));
     cleanup(() => {
       const { shown, fallback, proposal } = popup;
       if (
         !proposal ||
         (intent && proposal.selection.intent !== intent) ||
-        !restorable() ||
+        !canPublish() ||
         (publishing !== popup && nativePopup() !== shown)
       )
         return;
@@ -664,7 +658,7 @@ function mountNativeBodySelection(
       if (gesture !== intent || !attached()) return null;
       if (old && rawMatches(old)) return intent.selection === old ? old : null;
       const raw = view._selectionRanges;
-      if ((intent.end !== undefined && intent.end !== 'pending') || old?.raw === raw) {
+      if (intent.end !== undefined || old?.raw === raw) {
         retire(repaint);
         return null;
       }
@@ -680,33 +674,29 @@ function mountNativeBodySelection(
       const sources = new Map<number, RangeSource>();
       for (let index = 0; index < raw.length; index += 1) {
         const range = raw[index]!;
-        const { position, anchorOffset, headOffset, anchor, head, collapsed, text, sortIndex } =
-          range;
-        const { pageIndex, rects } = position;
+        const { pageIndex, rects } = range.position;
         const page = view._pdfPages[pageIndex];
         sources.set(pageIndex, {
+          ...range,
           index,
           range,
-          position,
           rects,
           pageIndex,
-          anchorOffset,
-          headOffset,
-          anchor,
-          head,
-          collapsed,
-          text,
-          sortIndex,
           page,
           chars: page?.chars,
         });
       }
-      const selection: SelectionCapture = { intent, raw, sources, parts: null };
       if (sources.size !== raw.length) {
         retire(repaint);
         return null;
       }
-      if (layout) selection.parts = projectSelection(view, sources, layout);
+      const selection: SelectionCapture = {
+        intent,
+        raw,
+        sources,
+        admission: layout?.admission,
+        parts: layout ? projectSelection(view, sources, layout) : null,
+      };
       if (
         (layout && !layout.admission.current()) ||
         !live() ||
@@ -744,8 +734,11 @@ function mountNativeBodySelection(
     },
   };
 
-  const patch = (object: object, method: string, callback: object) =>
-    scope.add(installMethod(object, method, owner, callback));
+  const patch = (object: object, key: string, callback: object) => {
+    const { method, restore } = installMethod(object, key, owner, callback);
+    scope.add(restore);
+    return method;
+  };
   const listen = (type: string, callback: EventListener, target: EventTarget = window) =>
     scope.addEventListener(
       target,
@@ -784,10 +777,11 @@ function mountNativeBodySelection(
       if (paintMethods.has(page)) continue;
       const paint = page._pushSelection;
       if (typeof paint !== 'function') throw new Error('Native PDF page has no selection painter');
-      const restore = installMethod(page, '_pushSelection', owner, (items: unknown[]) => {
+      const { restore } = installMethod(page, '_pushSelection', owner, (items: unknown[]) => {
         if (painting) return paint.call(page, items);
         const selection = render === undefined ? refresh(false) : render;
-        if (!selection?.parts) return paint.call(page, items);
+        const parts = projectedParts(selection);
+        if (!selection || !parts) return paint.call(page, items);
         const { raw, intent } = selection;
         const source = selection.sources.get(page.pageIndex);
         if (
@@ -825,7 +819,7 @@ function mountNativeBodySelection(
           valid =
             attached() &&
             gesture === intent &&
-            !!selection.parts &&
+            projectedParts(selection) === parts &&
             view._selectionRanges === projected &&
             (!source || sourceMatches(source, raw[source.index]));
         } finally {
@@ -843,7 +837,8 @@ function mountNativeBodySelection(
   };
 
   const commit: TaggedProposal['commit'] = (proposal, annotation, save, select) => {
-    const { selection, original, part, position } = proposal;
+    const { selection, original, position } = proposal;
+    const part = selection.parts?.[0] ?? original;
     const { id, type, color } = annotation;
     if (painting || publishing || id || (type !== 'highlight' && type !== 'underline')) return null;
     const matchesPayload = () => {
@@ -862,7 +857,10 @@ function mountNativeBodySelection(
       rawMatches(selection) &&
       matchesPayload() &&
       (save
-        ? popup.proposal === proposal && !!popup.shown && nativePopup() === popup.shown
+        ? canPublish() &&
+          popup.proposal === proposal &&
+          !!popup.shown &&
+          nativePopup() === popup.shown
         : gesture === selection.intent && selection.intent.selection === selection);
     if (!authorized()) return null;
     if (selection.saved !== undefined)
@@ -873,19 +871,18 @@ function mountNativeBodySelection(
     refresh();
     if (!authorized()) return null;
     const publication = popup;
-    const layout = selection.intent.layout;
-    const fallback = save ? publication.shown === publication.fallback : !layout;
-    const parts = fallback ? [original] : selection.parts;
+    const fallback = save ? publication.shown === publication.fallback : !selection.intent.layout;
+    const parts = fallback ? [original] : projectedParts(selection);
     if (!parts) return null;
     const dispatch = save ?? onAdd;
     for (const part of parts) {
       if (!attached()) break;
       const request = cloneInto({ ...part, type, color }, owner);
       if (
-        (!fallback && !layout?.admission.current()) ||
+        (!fallback && !selection.admission?.current()) ||
         (save && popup !== publication) ||
         !authorized() ||
-        (!fallback && (selection.parts !== parts || selection.intent.layout !== layout)) ||
+        (!fallback && projectedParts(selection) !== parts) ||
         annotation.id ||
         annotation.type !== type ||
         annotation.color !== color
@@ -938,7 +935,7 @@ function mountNativeBodySelection(
       if (scope.disposed || !attached()) return null;
       const selection =
         !painting && nativeObjectIdentity(raw) === view._selectionRanges ? refresh() : null;
-      const parts = selection?.parts;
+      const parts = projectedParts(selection);
       const position = selection?.raw[0]?.position;
       const original = nativeProposal.call(view, raw, type, color);
       if (!original || typeof original !== 'object') return original;
@@ -959,7 +956,7 @@ function mountNativeBodySelection(
         typeof original.sortIndex !== 'string' ||
         positionToken(original) !== nativeObjectIdentity(position) ||
         refresh(false) !== selection ||
-        selection.parts !== parts
+        projectedParts(selection) !== parts
       )
         return original;
       const rawProposal = cloneInto(original, owner);
@@ -968,7 +965,6 @@ function mountNativeBodySelection(
       tagProposal(annotation, {
         manager,
         selection,
-        part,
         original: rawProposal,
         position: positionToken(annotation)!,
         commit,
@@ -976,8 +972,8 @@ function mountNativeBodySelection(
       return annotation;
     },
   );
-  patch(view, '_onSetSelectionPopup', (requested?: SelectionPopup) => {
-    if (scope.disposed || !attached()) return;
+  popupMethod = patch(view, '_onSetSelectionPopup', (requested?: SelectionPopup) => {
+    if (scope.disposed || !canPublish()) return;
     const record = proposalRecord(requested?.annotation);
     if (record === null) return;
     if (!record || !requested)
@@ -991,8 +987,14 @@ function mountNativeBodySelection(
     const previous = popup;
     const previousNative = nativePopup();
     const selection = refresh(false);
-    if (!live() || popup !== previous || nativePopup() !== previousNative) return;
-    const parts = selection && selection === record.selection ? selection.parts : null;
+    const unchanged = () =>
+      canPublish() &&
+      live() &&
+      popup === previous &&
+      nativePopup() === previousNative &&
+      rawMatches(record.selection);
+    if (!unchanged()) return;
+    const parts = selection === record.selection ? projectedParts(selection) : null;
     if (!parts) {
       if (
         popup.proposal === record &&
@@ -1004,25 +1006,27 @@ function mountNativeBodySelection(
       }
       return;
     }
-    if (
-      positionToken(requested.annotation) !== record.position ||
-      !matchesPart(requested.annotation, record.part, true)
-    )
-      return;
+    const matches = () =>
+      positionToken(requested.annotation) === record.position &&
+      matchesPart(requested.annotation, record.selection.parts?.[0] ?? record.original, true);
+    if (!matches()) return;
     const fallback = nativeObjectIdentity(
       cloneInto({ ...requested, annotation: record.original }, owner),
     );
     const part = parts[0];
     if (!part) return publish({ fallback, proposal: record });
     const { pageIndex, rects } = part.position;
-    const rect = view.getClientRectForPopup(cloneInto({ pageIndex, rects }, owner));
+    let rect: readonly number[] | undefined;
+    try {
+      rect = view.getClientRectForPopup(cloneInto({ pageIndex, rects }, owner));
+    } catch (error) {
+      warn(error);
+    }
     if (
       refresh(false) !== selection ||
-      selection?.parts !== parts ||
-      popup !== previous ||
-      nativePopup() !== previousNative ||
-      positionToken(requested.annotation) !== record.position ||
-      !matchesPart(requested.annotation, record.part, true)
+      projectedParts(selection) !== parts ||
+      !unchanged() ||
+      !matches()
     )
       return;
     if (!Array.isArray(rect) || !hasPositiveArea(rect)) return publish({ shown: fallback });
@@ -1034,7 +1038,8 @@ function mountNativeBodySelection(
       writable: true,
       value: requested.annotation,
     });
-    publish({ shown, fallback, proposal: record });
+    if (unchanged() && projectedParts(selection) === parts && matches())
+      publish({ shown, fallback, proposal: record });
   });
   patch(view, '_onAddAnnotation', (annotation: NativeProposal, select?: boolean) => {
     if (scope.disposed || !attached()) return null;
@@ -1056,7 +1061,7 @@ function mountNativeBodySelection(
       refresh();
     }
     if (pointer.button !== 0) return;
-    const intent: Gesture = { pointerId: pointer.pointerId };
+    const intent: Gesture = { pointerId: pointer.pointerId, startedAt: pointer.timeStamp };
     gesture = intent;
     let mayExtend = false;
     try {
@@ -1115,40 +1120,46 @@ function mountNativeBodySelection(
       if (!intent.layout) release();
     }
   });
-  listen('pointerup', (event) => {
-    const intent = gesture;
+  const isGesturePointer = (pointer: PointerEvent) =>
+    gesture &&
+    pointer.isPrimary !== false &&
+    gesture.pointerId === pointer.pointerId &&
+    pointer.timeStamp >= gesture.startedAt
+      ? gesture
+      : undefined;
+  listen('pointermove', (event) => {
     const pointer = event as PointerEvent;
+    const intent = isGesturePointer(pointer);
+    // A mouse move with no primary button cannot extend an unreleased drag.
     if (
-      !intent ||
-      pointer.isPrimary === false ||
-      intent.end !== undefined ||
-      intent.pointerId !== pointer.pointerId ||
-      pointer.button !== 0
+      intent &&
+      intent.end === undefined &&
+      pointer.pointerType === 'mouse' &&
+      !(pointer.buttons & 1)
     )
-      return;
+      retire(true);
+  });
+  listen('pointerup', (event) => {
+    const pointer = event as PointerEvent;
+    const intent = isGesturePointer(pointer);
+    if (!intent || intent.end !== undefined || pointer.button !== 0) return;
+    // The host finalizes DOM endpoints on pointerup, but its PDF ranges are already selected.
+    const selection = refresh();
+    if (gesture !== intent || intent.end !== undefined) return;
+    if (!selection) return retire(true);
     intent.end = 'pending';
     releaseStyle(intent.layout);
-    refresh();
-    // Native pointerup can publish or save before it finalizes the DOM endpoints.
     later(intent, () => {
       if (intent.end !== 'pending') return;
-      const selection = refresh();
-      if (gesture !== intent) return;
-      if (!selection) return retire(true);
+      if (refresh() !== selection || gesture !== intent) return;
       const dom = domRange();
-      const end = dom && {
-        anchorNode: dom.anchorNode,
-        focusNode: dom.focusNode,
-        anchorOffset: dom.anchorOffset,
-        focusOffset: dom.focusOffset,
-        rangeCount: dom.rangeCount,
-      };
-      if (live() && gesture === intent && rawMatches(selection)) intent.end = end;
+      if (live() && gesture === intent && rawMatches(selection))
+        intent.end = dom && captureReaderSelectionEndpoints(dom);
       else if (gesture === intent) retire(false);
     });
   });
   listen('pointercancel', (event) => {
-    if (gesture?.pointerId === (event as PointerEvent).pointerId) retire(true);
+    if (isGesturePointer(event as PointerEvent)) retire(true);
   });
   listen(
     'selectionchange',
@@ -1210,8 +1221,8 @@ function mountNativeBodySelection(
     )
       return;
     const selection = refresh();
-    if (!selection?.parts) return;
-    const { parts } = selection;
+    const parts = projectedParts(selection);
+    if (!selection || !parts) return;
     const normalize = (text: string) => text.normalize('NFC').replace(/\s+/gu, ' ').trim();
     const text = normalize(parts.map((part) => part.text).join(' '));
     // Keep native rich formats only if its earlier capture listener serialized the same part.

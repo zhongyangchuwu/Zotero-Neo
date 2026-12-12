@@ -125,6 +125,25 @@ describe('configured local binding lifecycle', () => {
     }
   });
 
+  it.each(['document', 'focus', 'close'])(
+    'drops a delayed confirmation on silent %s change',
+    (boundary) => {
+      const host = harness({ 'picker-list:x': 'uiConfirm', 'picker-list:xy': 'uiNext' });
+      const view = { closed: false, document: { activeElement: {} } };
+      const confirm = () => host.event('x', { view: view as unknown as Window });
+      host.handle(confirm());
+      if (boundary === 'focus') view.document.activeElement = {};
+      if (boundary === 'document') view.document = { ...view.document };
+      if (boundary === 'close') view.closed = true;
+      host.expire();
+      expect(host.confirmedWith()).toBeNull();
+      const next = host.event('x', { view: { ...view, closed: false } as unknown as Window });
+      host.handle(next);
+      host.expire();
+      expect(host.confirmedWith()).toBe(next);
+    },
+  );
+
   it('cannot confirm after reading the same bindings synchronously retires the surface', () => {
     const bindings = compileBindings({ 'picker-list:x': 'uiConfirm', 'picker-list:xy': 'uiNext' });
     let expire: (() => void) | undefined;

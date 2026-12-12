@@ -73,10 +73,16 @@ export class LocalBindingRuntime {
     if (decision.kind === 'pass') return false;
     if (decision.kind === 'execute') return this.#host.execute(decision.action, event);
     if (decision.kind === 'pending') {
+      // A picker or sidebar can lose focus without receiving focusout.
+      const { view } = event;
+      const document = view?.document;
+      const focus = document?.activeElement;
       this.#runtime.schedule(decision, decision.timeoutMs, (resolved) => {
         if (
           resolved.kind === 'execute' &&
           sameBindings(bindings, this.#host.bindings()) &&
+          (!view ||
+            (!view.closed && view.document === document && document?.activeElement === focus)) &&
           this.#active === active
         ) {
           this.#host.execute(resolved.action, event);

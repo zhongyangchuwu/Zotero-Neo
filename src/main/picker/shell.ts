@@ -11,7 +11,13 @@ import { compositionOwnsKey, isCommittedInput } from '../../input/composition';
 import type { MainWindowSession } from '../session';
 import { MainNavigation } from '../navigation';
 import type { PickerItem, PickerScope } from './model';
-import type { PickerCloseReason, PickerOpenOptions, PickerPane, PickerProvider } from './types';
+import type {
+  PickerCloseReason,
+  PickerContinuation,
+  PickerOpenOptions,
+  PickerPane,
+  PickerProvider,
+} from './types';
 import { fuzzyMatchScore } from '../../ui/fuzzy';
 import { itemRowCells, pickerTitleMatches } from './item-row';
 import { mountNativeReactView } from '../../platform/native-ui';
@@ -140,14 +146,12 @@ export class FuzzyPicker {
       this.trace(`picker open scope=${scope}`);
       if (!current()) return;
       const provider = options.source;
-      const panes = options.layout?.panes ?? 2;
+      const panes = picker.panes;
       const initialPane = provider.initialFocusPane ?? 'search';
       const openPane = panes === 1 && initialPane === 'preview' ? 'search' : initialPane;
-      picker.panes = panes;
       picker.marked = options.multiSelect ? new Map() : null;
       picker.provider = provider;
       picker.focusPane = openPane;
-      picker.loadingText = provider.loadingText || this.text('loading');
       const doc = window.document;
       const initialFocus = capturePickerFocus(doc);
       picker.previousElement = initialFocus?.element ?? doc.activeElement;
@@ -194,7 +198,7 @@ export class FuzzyPicker {
           if (this.close(session, 'cancel')) this.#inspectWorkset?.(session);
         },
         isCurrent: current,
-        loadingText: picker.loadingText,
+        loadingText: provider.loadingText || this.text('loading'),
         errorText: this.text('openFailed'),
         onError: (error) => this.failure('picker React view', error),
       });
@@ -234,6 +238,7 @@ export class FuzzyPicker {
       listen(input, 'input', (event) => {
         if (!isCommittedInput(event, picker.composing) || input.value === picker.committedQuery)
           return;
+        bindings.deactivate();
         picker.committedQuery = input.value;
         this.filter(session, input.value);
       });
@@ -491,31 +496,33 @@ export class FuzzyPicker {
   private filter(
     session: MainWindowSession,
     query: string,
-    selectedID = session.picker.pendingSelectionID ??
-      session.picker.filtered[session.picker.selected]?.id,
+    selectedID = session.picker.selectedID,
   ): void {
     const startedAt = Date.now();
-    const provider = session.picker.provider;
+    const { picker } = session;
+    const { provider, items, load } = picker;
     if (provider?.query) {
-      void this.loadSource(session, selectedID);
+      void this.loadSource(session);
       return;
     }
     if (provider?.filterItems) {
-      const filtered = provider.filterItems(session.picker.items, query).slice(0, 100);
+      const filtered = provider.filterItems(items, query).slice(0, 100);
+      if (picker !== session.picker || picker.committedQuery !== query || picker.load !== load)
+        return;
       this.replaceResults(session, filtered, selectedID);
       this.traceSlowFilter(session, query, filtered.length, startedAt);
       return;
     }
     const needle = query.trim();
-    let matches = session.picker.items.length;
+    let matches = items.length;
     let filtered: PickerItem[];
     if (!needle) {
-      filtered = session.picker.items.slice(0, 100);
+      filtered = items.slice(0, 100);
     } else {
       const ranked: Array<{ item: PickerItem; score: number }> = [];
       const lowerNeedle = needle.toLowerCase();
       matches = 0;
-      for (const item of session.picker.items) {
+      for (const item of items) {
         let score = fuzzyMatchScore(item.search, needle);
         if (item.searchAliases) {
           for (const alias of item.searchAliases) {
@@ -548,8 +555,9 @@ export class FuzzyPicker {
   private replaceResults(
     session: MainWindowSession,
     filtered: PickerItem[],
-    selectedID = session.picker.filtered[session.picker.selected]?.id,
+    selectedID: PickerItem['id'] | undefined,
   ): void {
+    session.picker.localBindings?.deactivate();
     session.picker.filtered = filtered;
     session.picker.selected = Math.max(
       0,
@@ -567,7 +575,7 @@ export class FuzzyPicker {
   }
 
   private selectRow(session: MainWindowSession, index: number): void {
-    if (session.picker.loadingText || session.picker.loadError) return;
+    if (session.picker.load.phase !== 'ready') return;
     if (index < 0 || index >= session.picker.filtered.length) return;
     if (index === session.picker.selected) return;
     session.picker.selected = index;
@@ -577,7 +585,7 @@ export class FuzzyPicker {
   /** Mark candidates by source identity without coupling them to the current filter or cursor. */
   private toggleMark(session: MainWindowSession, index: number, direction?: -1 | 1): void {
     const picker = session.picker;
-    if (!picker.marked || picker.confirming || picker.loadingText || picker.loadError) return;
+    if (!picker.marked || picker.confirming || picker.load.phase !== 'ready') return;
     const item = picker.filtered[index];
     if (!item) return;
     if (item.selectable !== false && !picker.marked.delete(item.id)) {
@@ -641,9 +649,11 @@ export class FuzzyPicker {
         if (marks.has(row.id)) marked.push(index);
       });
     }
-    const count = picker.loadingText
-      ? picker.loadingText
-      : picker.loadError
+    const loading = picker.load.phase === 'loading';
+    const failed = picker.load.phase === 'failed';
+    const count = loading
+      ? provider?.loadingText || this.text('loading')
+      : failed
         ? '—'
         : (provider?.countText?.(picker.filtered.length, picker.items.length) ??
           `${picker.filtered.length}/${picker.items.length}`);
@@ -662,14 +672,14 @@ export class FuzzyPicker {
       sourceLabel: provider?.alternateSource?.label ?? null,
       sourceDisabled: picker.confirming || picker.composing,
       count: picker.marked?.size ? `${this.markedCount(picker.marked.size)} · ${count}` : count,
-      rows: picker.loadError ? [] : this.projectRows(session),
+      rows: failed ? [] : this.projectRows(session),
       selected: picker.selected,
-      empty:
-        picker.loadingText ||
-        picker.loadError ||
-        provider?.emptyText?.(picker.committedQuery.trim()) ||
-        this.text('empty'),
-      loading: Boolean(picker.loadingText),
+      empty: loading
+        ? count
+        : failed
+          ? this.text('unavailable')
+          : provider?.emptyText?.(picker.committedQuery.trim()) || this.text('empty'),
+      loading,
       previewTitle: item
         ? (preview?.title ?? item.title) || this.text('untitled')
         : this.text('preview'),
@@ -692,13 +702,7 @@ export class FuzzyPicker {
 
   private admitConfirmation(session: MainWindowSession, openInWindow: boolean): void {
     const picker = session.picker;
-    if (
-      !picker.options ||
-      picker.confirming ||
-      picker.composing ||
-      picker.loadingText ||
-      picker.loadError
-    )
+    if (!picker.options || picker.confirming || picker.composing || picker.load.phase !== 'ready')
       return;
     const many = picker.marked?.size ? Array.from(picker.marked.values()) : undefined;
     const candidate = picker.filtered[picker.selected];
@@ -709,7 +713,7 @@ export class FuzzyPicker {
       ? this.markedCount(many.length)
       : candidate?.title || this.text('untitled');
     const current = () => this.isCurrent(session, picker);
-    const queryRevision = picker.queryRevision;
+    const { load } = picker;
     const { confirm, confirmMany, closeBeforeConfirm } = picker.options;
     let released: PickerRuntime | null = null;
     picker.queue = Promise.resolve()
@@ -718,12 +722,8 @@ export class FuzzyPicker {
           this.trace('picker action discarded action=select result');
           return;
         }
-        if (picker.queryRevision !== queryRevision || picker.loadingText || picker.loadError) {
-          this.setOperationStatus(session, this.text('resultUnavailable'));
-          return;
-        }
         const item = many ? undefined : candidate;
-        if (!many && (!item || !picker.filtered.includes(item))) {
+        if (picker.load !== load || (!many && (!item || !picker.filtered.includes(item)))) {
           this.setOperationStatus(session, this.text('resultUnavailable'));
           return;
         }
@@ -759,39 +759,8 @@ export class FuzzyPicker {
         }
         const continuation = await run();
         if (closeBeforeConfirm || !current()) return;
-        if (continuation?.keepOpen) {
-          if (continuation.source) {
-            picker.provider = continuation.source;
-            picker.marked?.clear();
-          }
-          if (continuation.multiSelect !== undefined) {
-            picker.marked = continuation.multiSelect ? (picker.marked ?? new Map()) : null;
-          }
-          if (continuation.query !== undefined && picker.input) {
-            picker.input.value = continuation.query;
-            picker.committedQuery = continuation.query;
-            picker.selected = 0;
-          }
-          if (continuation.source || continuation.query !== undefined) {
-            picker.items = [];
-            picker.filtered = [];
-            picker.selected = 0;
-            picker.pendingSelectionID = undefined;
-            picker.loadingText = picker.provider?.loadingText || this.text('loading');
-          }
-          this.setOperationStatus(session, continuation.message ?? '');
-          let focusOwner = picker.overlay?.ownerDocument.activeElement;
-          while (focusOwner && focusOwner !== picker.overlay) focusOwner = focusOwner.parentElement;
-          if (
-            (continuation.source || continuation.query !== undefined) &&
-            focusOwner === picker.overlay
-          )
-            this.focusPane(session, 'search');
-          // The mutation is complete. A supersedable display refresh must not own admission.
-          if (current()) void this.loadSource(session);
-        } else {
-          this.close(session, 'confirm');
-        }
+        if (continuation?.keepOpen) void this.loadSource(session, continuation);
+        else this.close(session, 'confirm');
       })
       .catch((error) => {
         this.failure(`picker confirm scope=${picker.scope}`, error);
@@ -829,17 +798,9 @@ export class FuzzyPicker {
     const alternate = picker.provider?.alternateSource;
     if (!alternate) return;
     try {
-      const selectedID = picker.pendingSelectionID ?? picker.filtered[picker.selected]?.id;
       const provider = alternate.provider();
       if (!this.isCurrent(session, picker)) return;
-      picker.localBindings?.deactivate();
-      picker.provider = provider;
-      picker.marked?.clear();
-      picker.items = [];
-      picker.filtered = [];
-      picker.selected = 0;
-      picker.status = '';
-      void this.loadSource(session, selectedID);
+      void this.loadSource(session, provider);
     } catch (error) {
       this.failure(`picker switch source scope=${picker.scope}`, error);
       if (this.isCurrent(session, picker))
@@ -849,21 +810,42 @@ export class FuzzyPicker {
 
   private async loadSource(
     session: MainWindowSession,
-    selectedID = session.picker.pendingSelectionID ??
-      session.picker.filtered[session.picker.selected]?.id,
+    next?: PickerContinuation | PickerProvider,
   ): Promise<void> {
     const { picker } = session;
-    const { scope, provider } = picker;
+    const { scope } = picker;
+    const step = next && 'keepOpen' in next ? next : undefined;
+    const source = next && !('keepOpen' in next) ? next : step?.source;
+    const provider = source ?? picker.provider;
     if (!provider) return;
     const loadStartedAt = Date.now();
-    const revision = ++picker.queryRevision;
-    const current = () => revision === picker.queryRevision && this.isCurrent(session, picker);
+    const reset = step && (source || step.query !== undefined);
+    const selectedID = reset ? undefined : picker.selectedID;
+    const load: PickerRuntime['load'] = { phase: 'loading', selectedID };
+    const current = () => picker.load === load && this.isCurrent(session, picker);
+    if (next || picker.load.phase === 'failed') picker.status = step?.message ?? '';
+    picker.load = load;
+    picker.localBindings?.deactivate();
+    if (source) {
+      picker.provider = source;
+      picker.marked?.clear();
+    }
+    if (step?.multiSelect !== undefined)
+      picker.marked = step.multiSelect ? (picker.marked ?? new Map()) : null;
+    if (source || reset) {
+      picker.items = [];
+      picker.filtered = [];
+      picker.selected = 0;
+    }
+    if (step?.query !== undefined && picker.input)
+      picker.input.value = picker.committedQuery = step.query;
     const query = picker.committedQuery;
-    picker.pendingSelectionID = selectedID;
-    if (picker.loadError) picker.status = '';
-    picker.loadError = '';
-    picker.loadingText = provider.loadingText || this.text('loading');
     this.render(session);
+    if (reset && current()) {
+      let focus = picker.overlay?.ownerDocument.activeElement;
+      while (focus && focus !== picker.overlay) focus = focus.parentElement;
+      if (focus === picker.overlay) this.focusPane(session, 'search');
+    }
     try {
       if (!current()) return;
       const items = await (provider.query ? provider.query(query) : provider.load());
@@ -871,7 +853,8 @@ export class FuzzyPicker {
         this.trace(`picker load discarded scope=${scope}`);
         return;
       }
-      picker.loadingText = '';
+      load.phase = 'ready';
+      load.selectedID = undefined;
       picker.items = items;
       if (picker.marked?.size) {
         const marked = picker.marked;
@@ -896,7 +879,6 @@ export class FuzzyPicker {
       } else {
         this.filter(session, picker.committedQuery, selectedID);
       }
-      if (current()) picker.pendingSelectionID = undefined;
       this.trace(
         `picker loaded scope=${scope} items=${items.length} duration=${Date.now() - loadStartedAt}ms`,
       );
@@ -907,8 +889,7 @@ export class FuzzyPicker {
       }
       this.failure(`picker load scope=${scope}`, error);
       if (!current()) return;
-      picker.loadingText = '';
-      picker.loadError = this.text('unavailable');
+      load.phase = 'failed';
       this.setOperationStatus(session, this.text('loadFailed'));
     }
   }

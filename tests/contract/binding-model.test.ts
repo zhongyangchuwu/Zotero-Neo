@@ -15,7 +15,6 @@ import { ACTION_LABELS } from '../../src/input/action-labels';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
-  bindingsForMode,
   compileBindings,
   migrateBindingOverrides,
   resolveBindings,
@@ -257,14 +256,7 @@ it('routes and displays the effective commands of default, current and migrated 
           ...expected.entries,
           ...snapshot.entries,
         ].filter((entry) => entry.mode === mode);
-        // Main supplies a mode-only snapshot; Reader supplies its effective cross-mode snapshot.
-        checkContext(
-          label,
-          mode,
-          readerMode ? snapshot : bindingsForMode(snapshot, mode),
-          rows,
-          paths,
-        );
+        checkContext(label, mode, snapshot, rows, paths);
       }
     } finally {
       reader.dispose();

@@ -5,7 +5,7 @@ import { CleanupScope } from '../../src/core/cleanup';
 import type { BuiltinModuleScope } from '../../src/core/module-runtime';
 import { modulePreferenceKey, type ModuleHostKind } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
-import { bindingsForMode, resolveBindings } from '../../src/input/bindings';
+import { resolveBindings } from '../../src/input/bindings';
 import type { ResolvedInputDecision } from '../../src/input/engine';
 import { guideEntries, isGuidePrefix } from '../../src/input/key-guide';
 import { keyGuideTimeout } from '../../src/input/key-guide-config';
@@ -105,7 +105,7 @@ function compose(raw: string, extensions: boolean): InteractionApp {
     return {
       bindings(mode: typeof MAIN | typeof READER) {
         const source = resolveBindings(preferences.get('bindings', ''));
-        return bindingsForMode((mode === MAIN ? main : reader).filterBindings(source), mode);
+        return (mode === MAIN ? main : reader).filterBindings(source);
       },
       dispatch(mode: BindingContext, action: ActionId, count: number): number {
         handled = 0;
@@ -127,9 +127,13 @@ function compose(raw: string, extensions: boolean): InteractionApp {
 function startupProfile(raw: string, plugins: boolean): number {
   const app = compose(raw, plugins);
   try {
-    const main = app.bindings(MAIN);
-    const reader = app.bindings(READER);
-    return main.entries.length * 1_000 + reader.entries.length;
+    // Exercise each real lazy root. The checksum still counts only the two measured modes.
+    const size = (mode: CommandMode) => {
+      const bindings = app.bindings(mode);
+      assert.ok(bindings.node(mode, [])?.children);
+      return bindings.entries.reduce((total, entry) => total + Number(entry.mode === mode), 0);
+    };
+    return size(MAIN) * 1_000 + size(READER);
   } finally {
     app.dispose();
   }

@@ -7,6 +7,7 @@ import {
 import { t, type AppLanguage } from '../../../i18n';
 import type { PickerItem } from '../../../main/picker/model';
 import type { PickerProvider } from '../../../main/picker/types';
+import { nativeCandidates } from './collections';
 
 const RESULT_LIMIT = 100;
 
@@ -23,8 +24,10 @@ export function createCollectionItemsProvider(
         creator?.lastName ?? (creator as typeof creator & { name?: string })?.name ?? '';
       const year = item.getField('year') ?? '';
       const title = item.getField('title');
-      const assigned = item.getCollections().includes(collection.id);
-      return {
+      const membership = text(
+        item.getCollections().includes(collection.id) ? 'itemAlreadyAssigned' : 'addItem',
+      );
+      const row: PickerItem = {
         id: item.id,
         title: title || text('untitled'),
         search: title || '(untitled)',
@@ -32,9 +35,11 @@ export function createCollectionItemsProvider(
         year,
         citekey: citationKey(item),
         bibliography: { icon: mainItemTypeIcon(item) },
-        meta: text(assigned ? 'itemAlreadyAssigned' : 'addItem'),
-        preview: `${collection.path}\n${text(assigned ? 'itemAlreadyAssigned' : 'addItem')}\n${text('otherMembershipsPreserved')}`,
+        meta: membership,
+        preview: `${collection.path}\n${membership}\n${text('otherMembershipsPreserved')}`,
       };
+      nativeCandidates.set(row, item);
+      return row;
     });
   };
   return {

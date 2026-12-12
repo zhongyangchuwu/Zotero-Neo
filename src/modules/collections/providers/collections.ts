@@ -1,8 +1,11 @@
-import { mainCollectionRefs } from '../../../toolkit/main';
+import { mainCollectionIdentity, mainCollectionRefs } from '../../../toolkit/main';
 import { t, type AppLanguage } from '../../../i18n';
 import { fuzzyMatchScore } from '../../../ui/fuzzy';
 import type { PickerColumn, PickerItem } from '../../../main/picker/model';
 import type { PickerProvider } from '../../../main/picker/types';
+
+/** Picker keeps the actual row; its numeric key alone is not a native identity. */
+export const nativeCandidates = new WeakMap<PickerItem, object>();
 
 interface CollectionCandidateOptions {
   readonly title?: string;
@@ -29,6 +32,7 @@ export function createCollectionCandidateProvider(
   const text = (key: string): string => t(`picker.${key}`, language);
   const library = options.libraryName ?? text('libraryName').replace('{id}', String(libraryID));
   const compact = options.presentation === 'compact';
+  const markedIdentities = options.present === undefined ? undefined : new Map<number, object>();
   return {
     title: options.title ?? `${text('collections')} · ${library}`,
     target: options.target,
@@ -45,60 +49,54 @@ export function createCollectionCandidateProvider(
       for (const ids of memberships ?? []) {
         for (const id of new Set(ids)) coverage.set(id, (coverage.get(id) ?? 0) + 1);
       }
-      const candidates = mainCollectionRefs(libraryID)
-        .filter((collection) => !options.excludeIDs?.has(collection.id))
-        .filter((collection) => options.present !== false || coverage.has(collection.id))
-        .map((collection): PickerItem => {
-          const count = coverage.get(collection.id) ?? 0;
-          if (compact) {
-            const parentPath = collection.parentID
-              ? collection.path.slice(0, -(collection.name.length + ' / '.length))
-              : '';
-            const columns: PickerColumn[] = [
-              { text: collection.name, role: 'primary', weight: 2 },
-              { text: parentPath, role: 'muted', weight: 1 },
-            ];
-            if (badgeTotal !== undefined) {
-              const textValue =
-                badgeTotal > 1
-                  ? `${count}/${badgeTotal}${count === badgeTotal ? ' ✓' : ''}`
-                  : count === 1
-                    ? `✓ ${text('collectionAssigned')}`
-                    : '';
-              columns.push({ text: textValue, role: 'badge', align: 'end' });
-            }
-            return {
-              id: collection.id,
-              title: collection.name,
-              search: collection.path,
-              collectionCandidate: 'collection',
-              icon: 'folder',
-              columns,
-            };
+      const candidates: PickerItem[] = [];
+      for (const { id, name: title, path: search, parentID } of mainCollectionRefs(libraryID)) {
+        if (options.excludeIDs?.has(id) || (options.present === false && !coverage.has(id)))
+          continue;
+        const identity = mainCollectionIdentity(id);
+        const first = markedIdentities?.get(id);
+        // Reloading the source must not transfer an existing mark to a replacement object.
+        if (!identity || (first && first !== identity)) continue;
+        if (!first) markedIdentities?.set(id, identity);
+        const count = coverage.get(id) ?? 0;
+        let row: PickerItem;
+        if (compact) {
+          const parentPath = parentID ? search.slice(0, -(title.length + ' / '.length)) : '';
+          const columns: PickerColumn[] = [
+            { text: title, role: 'primary', weight: 2 },
+            { text: parentPath, role: 'muted', weight: 1 },
+          ];
+          if (badgeTotal !== undefined) {
+            const textValue =
+              badgeTotal > 1
+                ? `${count}/${badgeTotal}${count === badgeTotal ? ' ✓' : ''}`
+                : count === 1
+                  ? `✓ ${text('collectionAssigned')}`
+                  : '';
+            columns.push({ text: textValue, role: 'badge', align: 'end' });
           }
+          row = { id, title, search, collectionCandidate: 'collection', icon: 'folder', columns };
+        } else {
           const membership =
             itemCount !== undefined
               ? `${text('directMembership').replace('{count}', String(count)).replace('{total}', String(itemCount))}${count === itemCount ? ` · ${text('alreadyAssigned')}` : ''}`
               : '';
-          return {
-            id: collection.id,
-            title: collection.name,
-            search: collection.path,
+          row = {
+            id,
+            title,
+            search,
             kind: 'collection',
             collectionCandidate: 'collection',
             meta:
-              [collection.path === collection.name ? '' : collection.path, membership]
-                .filter(Boolean)
-                .join(' · ') || undefined,
-            preview: [
-              collection.path,
-              membership,
-              text('libraryLabel').replace('{library}', () => library),
-            ]
+              [search === title ? '' : search, membership].filter(Boolean).join(' · ') || undefined,
+            preview: [search, membership, text('libraryLabel').replace('{library}', () => library)]
               .filter(Boolean)
               .join('\n'),
           };
-        });
+        }
+        nativeCandidates.set(row, identity);
+        candidates.push(row);
+      }
       if (options.preferredID !== undefined)
         candidates.sort(
           (a, b) => Number(b.id === options.preferredID) - Number(a.id === options.preferredID),

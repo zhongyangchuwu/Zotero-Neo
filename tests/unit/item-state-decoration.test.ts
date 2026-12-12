@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MainWindow } from '../../src/core/contracts';
 import {
-  MainItemStateDecoration,
+  installItemDecoration,
   itemDecorationClasses,
   type MainVisualRange,
   type MainItemDecorationRegistration,
@@ -158,7 +158,6 @@ function decorationHarness(
     appearance: resolveInteractionAppearance(preferences, 'light'),
     observe: () => () => {},
   } as InteractionAppearanceSource;
-  const decoration = new MainItemStateDecoration();
 
   const flush = (): void => {
     const pending = [...timers.values()];
@@ -192,7 +191,6 @@ function decorationHarness(
     styles,
     selection,
     appearance,
-    decoration,
     mutations,
     timers,
     getRow,
@@ -267,7 +265,7 @@ describe('Main item state decoration', () => {
       appearance: host.appearance.appearance,
       observe: () => {
         current = false;
-        replacement.current = host.decoration.addWindow(
+        replacement.current = installItemDecoration(
           host.window,
           () => ({ has: (ref) => ref.itemID === 2, visualRange: () => undefined }),
           host.appearance,
@@ -276,7 +274,7 @@ describe('Main item state decoration', () => {
         return release;
       },
     } as InteractionAppearanceSource;
-    host.decoration.addWindow(
+    installItemDecoration(
       host.window,
       () => null,
       appearance,
@@ -296,14 +294,14 @@ describe('Main item state decoration', () => {
     const root = host.root();
     vi.mocked(root.addEventListener).mockImplementationOnce(() => {
       current = false;
-      replacement.current = host.decoration.addWindow(
+      replacement.current = installItemDecoration(
         host.window,
         () => ({ has: (ref) => ref.itemID === 2, visualRange: () => undefined }),
         host.appearance,
         () => true,
       );
     });
-    host.decoration.addWindow(
+    installItemDecoration(
       host.window,
       () => null,
       host.appearance,
@@ -322,7 +320,7 @@ describe('Main item state decoration', () => {
     const host = decorationHarness([0, 1], { first: 0, last: 1, count: 2 });
     host.selection.add({ libraryID: 1, itemID: 1 });
     let live = true;
-    const registration = host.decoration.addWindow(
+    const registration = installItemDecoration(
       host.window,
       () => (live ? { has: (ref) => host.selection.has(ref), visualRange: host.visual } : null),
       host.appearance,
@@ -332,7 +330,7 @@ describe('Main item state decoration', () => {
     expect(host.root().rows[0]!.classes.has('zotero-neo-selection')).toBe(true);
     live = false;
     host.setFocused(1);
-    host.decoration.refresh(host.window);
+    registration.refresh();
     host.flush();
     expect(host.root().rows[0]!.classes.has('zotero-neo-selection')).toBe(false);
     expect(host.root().rows[0]!.classes.has('zotero-neo-visual')).toBe(false);
@@ -343,7 +341,7 @@ describe('Main item state decoration', () => {
   it('keeps large Visual renders proportional to rendered rows and coalesces relevant mutations', () => {
     const host = decorationHarness([0, 4_999, 9_999], { first: 0, last: 9_999, count: 10_000 });
     host.setFocused(4_999);
-    host.decoration.addWindow(
+    installItemDecoration(
       host.window,
       () => ({ has: (ref) => host.selection.has(ref), visualRange: host.visual }),
       host.appearance,
@@ -372,7 +370,7 @@ describe('Main item state decoration', () => {
   it('rebinds replacement roots and disconnects every observer during cleanup', () => {
     const host = decorationHarness([0, 1], { first: 0, last: 1, count: 2 });
     host.selection.add({ libraryID: 1, itemID: 1 });
-    const registration = host.decoration.addWindow(
+    const registration = installItemDecoration(
       host.window,
       () => ({ has: (ref) => host.selection.has(ref), visualRange: host.visual }),
       host.appearance,
@@ -405,10 +403,38 @@ describe('Main item state decoration', () => {
     expect(host.style.remove).toHaveBeenCalledOnce();
   });
 
+  it('ignores a retired root and replayed render even while the window stays live', () => {
+    const host = decorationHarness([0, 1], undefined);
+    const registration = installItemDecoration(
+      host.window,
+      () => null,
+      host.appearance,
+      () => true,
+    );
+    const late = [...host.timers.values()][0]!;
+    host.flush();
+    const old = host.replaceRoot([1, 2]);
+    const scroll = vi.mocked(old.addEventListener).mock.calls[0]![1] as EventListener;
+    const stale = host.mutations.find((record) => record.target === old)!.callback;
+    host.emit(host.parent, 'childList');
+    host.flush();
+    host.getRow.mockClear();
+    scroll({} as Event);
+    stale([], {} as MutationObserver);
+    late();
+    expect(host.timers.size).toBe(0);
+    expect(host.getRow).not.toHaveBeenCalled();
+    host.setFocused(2);
+    host.emit(host.root(), 'childList');
+    host.flush();
+    expect(host.root().rows[1]!.classes).toContain('zotero-neo-cursor');
+    registration.dispose();
+  });
+
   it('leaves current Selection rows untouched by retired renders, observers and scroll callbacks', () => {
     const host = decorationHarness([0, 1], undefined);
     host.selection.add({ libraryID: 1, itemID: 1 });
-    const oldRegistration = host.decoration.addWindow(
+    const oldRegistration = installItemDecoration(
       host.window,
       () => ({ has: (ref) => host.selection.has(ref), visualRange: host.visual }),
       host.appearance,
@@ -420,7 +446,7 @@ describe('Main item state decoration', () => {
     oldRegistration.dispose();
     const selection = new SelectionStore();
     selection.add({ libraryID: 1, itemID: 2 });
-    const registration = host.decoration.addWindow(
+    const registration = installItemDecoration(
       host.window,
       () => ({ has: (ref) => selection.has(ref), visualRange: host.visual }),
       host.appearance,
@@ -492,7 +518,7 @@ describe('Main item state decoration', () => {
     (boundary) => {
       const host = decorationHarness([0, 1], { first: 0, last: 1, count: 2 });
       host.selection.add({ libraryID: 1, itemID: 1 });
-      const registration = host.decoration.addWindow(
+      const registration = installItemDecoration(
         host.window,
         () => ({ has: (ref) => host.selection.has(ref), visualRange: host.visual }),
         host.appearance,

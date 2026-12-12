@@ -280,19 +280,18 @@ export class ReaderJumpHostAdapter {
           host.Reader !== service
         )
           return false;
-        const captured = target;
-        if (captured) {
+        if (target) {
+          const { id, tab: captured, reader } = target;
           const nativeTabs = tabs._tabs;
-          const tab = nativeTabs?.find((candidate) => candidate.id === captured.id);
-          if (captured.tab ? tab !== captured.tab : nativeTabs && !tab) return false;
-          if (tab && !this.#tabMatches(tab, itemID, captured.reader !== undefined)) return false;
-          if (captured.reader) {
-            if (
-              !this.#readerMatches(captured.reader, owner, captured.id, itemID) ||
-              !this.#registrationMatches(service, captured.id, captured.reader)
-            )
-              return false;
-          }
+          const tab = nativeTabs?.find((candidate) => candidate.id === id);
+          if (captured ? tab !== captured : nativeTabs && !tab) return false;
+          if (tab && !this.#tabMatches(tab, itemID, reader !== undefined)) return false;
+          if (
+            reader &&
+            (!this.#readerMatches(reader, owner, id, itemID) ||
+              !this.#registrationMatches(service, id, reader))
+          )
+            return false;
         }
         return tabs.selectedID === selectedID;
       };
@@ -344,9 +343,7 @@ export class ReaderJumpHostAdapter {
         tabs.select(id, false);
         const reader = await this.#wait(current, deadline, () => {
           const registered = this.#registeredReader(service, id);
-          return registered &&
-            this.#readerMatches(registered, owner, id, itemID) &&
-            tab?.type === 'reader'
+          return this.#readerMatches(registered, owner, id, itemID) && tab?.type === 'reader'
             ? registered
             : null;
         });
@@ -358,16 +355,17 @@ export class ReaderJumpHostAdapter {
       if (!current()) return null;
       if (reader._isReaderInitialized !== true) {
         const init = reader._initPromise;
-        if (!init || !current()) return null;
         if (
+          !init ||
+          !current() ||
           !(await this.#wait(
             current,
             deadline,
             Promise.resolve(init).then(() => true),
-          ))
+          )) ||
+          (reader as ReaderRuntime)._isReaderInitialized !== true
         )
           return null;
-        if ((reader as ReaderRuntime)._isReaderInitialized !== true) return null;
       }
       if (!this.#availableAttachment(itemID, libraryID) || !current()) return null;
       if (selectedID !== id) {
@@ -514,12 +512,13 @@ export class ReaderJumpHostAdapter {
   }
 
   #readerMatches(
-    reader: ReaderRuntime,
+    reader: ReaderRuntime | undefined,
     owner: ReaderWindowRuntime,
     id: string,
     itemID: number,
-  ): boolean {
+  ): reader is ReaderRuntime {
     return (
+      reader !== undefined &&
       reader.tabID === id &&
       reader.itemID === itemID &&
       reader._window === owner &&
@@ -565,41 +564,30 @@ export class ReaderJumpHostAdapter {
     deadline: number,
     source: (() => T | null) | Promise<T>,
   ): Promise<T | null> {
-    const result = Promise.withResolvers<T | null>();
-    let timer: ReaderTimer | undefined;
-    let finished = false;
-    const finish = (value: T | null) => {
-      if (finished) return;
-      finished = true;
+    const { promise, resolve } = Promise.withResolvers<T | null>();
+    let timer: ReaderTimer | null | undefined;
+    const settle = (value: T | null) => {
+      if (timer === null) return;
       clearTimeout(timer);
-      result.resolve(value);
+      timer = null;
+      try {
+        resolve(value !== null && current() ? value : null);
+      } catch {
+        resolve(null);
+      }
     };
     const check = () => {
       try {
-        if (!current()) return finish(null);
-        if (typeof source === 'function') {
-          const value = source();
-          if (value !== null) return finish(current() ? value : null);
-        }
+        if (!current()) return settle(null);
+        const value = typeof source === 'function' ? source() : null;
+        if (value !== null) return settle(value);
         timer = setTimeout(check, Math.min(RESTORE_POLL_MS, Math.max(0, deadline - Date.now())));
       } catch {
-        finish(null);
+        settle(null);
       }
     };
-    if (typeof source !== 'function') {
-      void source.then(
-        (value) => {
-          if (finished) return;
-          try {
-            finish(current() ? value : null);
-          } catch {
-            finish(null);
-          }
-        },
-        () => finish(null),
-      );
-    }
+    if (typeof source !== 'function') void source.then(settle, () => settle(null));
     check();
-    return result.promise;
+    return promise;
   }
 }
