@@ -42,11 +42,18 @@ export interface ExtensionsReactModel {
   readonly footer: string;
 }
 
+export const EXTENSION_BUTTONS = {
+  pluginsInstall: ['canInstall', 'Install extension', '安装扩展'],
+  pluginsUpdateAll: ['canUpdateAll', 'Update all', '全部更新'],
+  pluginsUpdate: ['canUpdate', 'Update', '更新'],
+  pluginsUninstall: ['canUninstall', 'Uninstall', '卸载'],
+} as const;
+
 export type ExtensionsReactCommand =
   | { readonly type: 'stop' }
   | {
       readonly type: 'action';
-      readonly action: 'pluginsInstall' | 'pluginsUpdate' | 'pluginsUpdateAll' | 'pluginsUninstall';
+      readonly action: keyof typeof EXTENSION_BUTTONS;
     }
   | { readonly type: 'inline-submit' }
   | { readonly type: 'inline-dismiss' }

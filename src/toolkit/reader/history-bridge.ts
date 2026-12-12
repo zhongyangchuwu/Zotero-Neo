@@ -124,18 +124,14 @@ export interface ReaderNativeNavigation {
   hasMoved(): boolean | null;
 }
 
-export interface ReaderOwnedNavigation extends ReaderNativeNavigation {
-  readonly attempt: NavigationAttempt;
-}
+type NavigationOwner = NavigationAttempt | (() => boolean);
 
 export interface ReaderOwnedCompletion {
   readonly source: ReaderJumpLocation | null;
   readonly hardDestination: ReaderJumpLocation | null;
   readonly producerCount: number;
   readonly hardPointCount: number;
-  readonly current: boolean;
-  readonly ambiguous: boolean;
-  readonly error: unknown;
+  readonly navigation: ReaderNativeNavigation;
 }
 
 interface ReaderJumpHistoryBridgeDependencies {
@@ -234,47 +230,17 @@ export class ReaderJumpHistoryBridge {
     }
   }
 
-  runOwned<T>(
-    view: ReaderViewHandle,
-    attempt: NavigationAttempt,
-    perform: (navigation: ReaderOwnedNavigation) => T,
-    finish: Finish<T>,
-  ): Promise<NavigationOutcome> {
-    return this.#run(
-      view,
-      attempt.policy,
-      attempt.isCurrent,
-      (scope) => perform(this.#navigation(scope, attempt)),
-      finish,
-    );
-  }
-
-  runDetached<T>(
-    view: ReaderViewHandle,
-    isCurrent: () => boolean,
-    perform: (navigation: ReaderNativeNavigation) => T,
-    finish: Finish<T>,
-  ): Promise<NavigationOutcome> {
-    return this.#run(view, IGNORE, isCurrent, (scope) => perform(this.#navigation(scope)), finish);
-  }
-
   /** No geometry snapshots or completion promises on the ordinary ignored motion path. */
   runIgnoredMotion<T>(
     view: ReaderViewHandle,
-    ownership: NavigationAttempt | (() => boolean),
+    ownership: NavigationOwner,
     perform: (navigation: ReaderNativeNavigation) => T,
   ): NavigationOutcome {
-    const attempt = typeof ownership === 'function' ? undefined : ownership;
-    const scope = this.#scope(
-      view,
-      attempt?.policy ?? IGNORE,
-      typeof ownership === 'function' ? ownership : ownership.isCurrent,
-      false,
-    );
+    const scope = this.#scope(view, ownership, false);
     if (!scope) return STALE;
     try {
       if (!this.#current(scope)) return STALE;
-      const result = this.#owned(scope, () => perform(this.#navigation(scope, attempt)), true);
+      const result = this.#owned(scope, () => perform(this.#navigation(scope)), true);
       this.#observe(result, scope);
       if (!this.#current(scope)) return STALE;
       return scope.failure ? { kind: 'failed', error: scope.failure.error } : { kind: 'unchanged' };
@@ -304,20 +270,15 @@ export class ReaderJumpHistoryBridge {
     return execution;
   }
 
-  #scope(
-    viewHandle: ReaderViewHandle,
-    policy: HistoryDecision,
-    current: () => boolean,
-    wait = true,
-  ): Scope | null {
+  #scope(viewHandle: ReaderViewHandle, ownership: NavigationOwner, wait = true): Scope | null {
     if (this.#disposed) return null;
     const view = viewHandle as ReaderViewRuntime;
     const target = this.#patches.get(view) ?? this.#viewIdentity(view);
     if (!target || this.#disposed || this.#retiring?.(target)) return null;
     const scope: Scope = {
       target,
-      policy,
-      current,
+      policy: typeof ownership === 'function' ? IGNORE : ownership.policy,
+      current: typeof ownership === 'function' ? ownership : ownership.isCurrent,
       interruption: wait ? Promise.withResolvers() : undefined,
       state: 'open',
       source: null,
@@ -387,12 +348,9 @@ export class ReaderJumpHistoryBridge {
     this.#requests.set(key, previous === undefined || previous === scope ? scope : null);
   }
 
-  #navigation(scope: Scope, attempt: NavigationAttempt): ReaderOwnedNavigation;
-  #navigation(scope: Scope, attempt?: NavigationAttempt): ReaderNativeNavigation;
-  #navigation(scope: Scope, attempt?: NavigationAttempt): ReaderNativeNavigation {
+  #navigation(scope: Scope): ReaderNativeNavigation {
     const { view } = scope.target;
     return Object.freeze({
-      ...(attempt ? { attempt } : {}),
       policy: scope.policy,
       isCurrent: () => this.#current(scope),
       capture: () => {
@@ -431,14 +389,14 @@ export class ReaderJumpHistoryBridge {
     });
   }
 
-  async #run<T>(
+  /** A detached Reader has the same view contract, without a history policy or epoch. */
+  async runOwned<T>(
     viewHandle: ReaderViewHandle,
-    policy: HistoryDecision,
-    current: () => boolean,
-    perform: (scope: Scope) => T,
+    ownership: NavigationOwner,
+    perform: (navigation: ReaderNativeNavigation) => T,
     finish: Finish<T>,
   ): Promise<NavigationOutcome> {
-    const scope = this.#scope(viewHandle, policy, current);
+    const scope = this.#scope(viewHandle, ownership);
     if (!scope) return STALE;
     const interruption = scope.interruption!.promise;
     // Retirement can happen during synchronous dispatch, before its first await.
@@ -454,7 +412,8 @@ export class ReaderJumpHistoryBridge {
       if (scope.policy.kind === 'record' && this.#current(scope))
         scope.source = this.#capture(view, scope.origin);
       if (!this.#current(scope)) return this.#close(scope);
-      const started = this.#owned(scope, () => perform(scope), true);
+      const navigation = this.#navigation(scope);
+      const started = this.#owned(scope, () => perform(navigation), true);
       const value = await (isObject(started) ? Promise.race([started, interruption]) : started);
       while (this.#current(scope)) {
         let pending: Promise<unknown> | undefined =
@@ -478,9 +437,7 @@ export class ReaderJumpHistoryBridge {
           hardDestination: scope.hardDestination,
           producerCount: scope.producerCount,
           hardPointCount: scope.hardPointCount,
-          current: true,
-          ambiguous: false,
-          error: undefined,
+          navigation,
         }),
         interruption,
       ]);

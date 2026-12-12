@@ -1,316 +1,348 @@
-// Families containing commands also available without a default shortcut.
-// Keep the Tutor allowlist independent: a new command is unsafe by default.
-const SEARCH = ['openSearch', 'findNext', 'findPrevious'] as const;
-const NAVIGATION = [
-  'scrollDown',
-  'scrollUp',
-  'scrollLeft',
-  'scrollRight',
-  'prevPage',
-  'nextPage',
-  'firstPage',
-  'lastPage',
-  'halfPageDown',
-  'halfPageUp',
-  'fullPageDown',
-  'fullPageUp',
-  'toggleReadingMode',
-  'zoomIn',
-  'zoomOut',
-  'zoomReset',
-  'scrollTop',
-  'scrollCenter',
-  'scrollBottom',
-  'prevAnnotation',
-  'nextAnnotation',
-  'prevHeading',
-  'nextHeading',
-  'prevFigure',
-  'nextFigure',
-  'prevTable',
-  'nextTable',
-  'prevBookmark',
-  'nextBookmark',
-  'clearSearch',
-  'toggleReaderSidebarOutline',
-  'focusReaderOutline',
-  'toggleMarksExplorer',
-  'focusReaderMarks',
-  'focusReaderAnnotations',
-  'focusReaderThumbnails',
-] as const;
-const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
-  'flashText',
-  'openSelectionActions',
-  'extendDown',
-  'extendUp',
-  'extendLeft',
-  'extendRight',
-  'extendTokenBackward',
-  'extendTokenForward',
-  'extendTokenDown',
-  'extendTokenUp',
-  'extendSentenceForward',
-  'extendSentenceBackward',
-  'extendParagraphForward',
-  'extendParagraphBackward',
-  'extendWordForward',
-  'extendWordBackward',
-  'extendLineStart',
-  'extendLineEnd',
-  'copySelection',
-  'searchSelection',
-  'swapVisualEnds',
-  'exitMode',
-] as const);
-const READER_ANNOTATION_SELECT_ACTIONS = Object.freeze([
-  'highlightYellow',
-  'highlightRed',
-  'highlightGreen',
-  'highlightBlue',
-  'highlightPurple',
-  'underlineSelection',
-  'addNote',
-] as const);
-const READER_ANNOTATION_NORMAL_ACTIONS = Object.freeze([
-  'editAnnotation',
-  'deleteAnnotation',
-  'filterYellow',
-  'filterRed',
-  'filterGreen',
-  'filterBlue',
-  'filterPurple',
-  'filterClear',
-  'recolorYellow',
-  'recolorRed',
-  'recolorGreen',
-  'recolorPurple',
-  'yankAnnotation',
-  'yankAnnotationComment',
-] as const);
-const SPLIT_FOCUS_ACTIONS = Object.freeze([
-  'focusReaderSplitLeft',
-  'focusReaderSplitDown',
-  'focusReaderSplitUp',
-  'focusReaderSplitRight',
-] as const);
-const READER_WORKSPACE_ACTIONS = Object.freeze([
-  ...SPLIT_FOCUS_ACTIONS,
-  'toggleReaderSplitHorizontal',
-  'toggleReaderSplitVertical',
-] as const);
-const ITEM_FIND_ACTIONS = Object.freeze(['findAllItems', 'findCollectionItems'] as const);
-const LIBRARY_MAIN_ACTIONS = Object.freeze([
-  ...ITEM_FIND_ACTIONS,
-  ...SEARCH,
-  'mainQuickSearch',
-  'mainAdvancedSearch',
-  'mainTrashItems',
-  'mainRestoreTrashedItems',
-  'mainYankCitekey',
-  'mainAddByIdentifier',
-  'mainOpenPDF',
-  'mainActivate',
-  'mainNavDown',
-  'mainNavUp',
-  'mainNavFirst',
-  'mainNavLast',
-  'mainTreeToggle',
-  'mainTreeOpenOnly',
-  'mainTreeCloseOnly',
-  'mainTreeExpand',
-  'mainTreeCollapse',
-  'mainTreeParent',
-  'mainTreeExpandAll',
-  'mainTreeCollapseAll',
-] as const);
-const TAB_ACTIONS = Object.freeze([
-  'switchTab',
-  'closeCurrentTab',
-  'previousTab',
-  'nextTab',
-] as const);
-const TAG_ITEM_ACTIONS = Object.freeze(['addTag', 'removeTag'] as const);
-const TAG_MAIN_ACTIONS = Object.freeze([
-  ...TAG_ITEM_ACTIONS,
-  'toggleTagFilter',
-  'clearTagFilters',
-] as const);
-const COLLECTION_MEMBERSHIP_ACTIONS = Object.freeze([
-  'addToCollection',
-  'removeFromCollection',
-] as const);
-const COLLECTION_MAIN_ACTIONS = Object.freeze([
-  ...COLLECTION_MEMBERSHIP_ACTIONS,
-  'findCollections',
-  'addItemsToCurrentCollection',
-  'moveToCollection',
-  'moveCollection',
-  'createCollection',
-  'renameCollection',
-  'deleteCollection',
-] as const);
-const WORKSETS_MAIN_ACTIONS = Object.freeze([
-  'manageSelection',
-  'mainToggleSelection',
-  'mainClearSelection',
-  'mainEnterSelect',
-] as const);
-export const WORKSETS_SELECT_ACTIONS = Object.freeze([
-  'mainSelectDown',
-  'mainSelectUp',
-  'mainSelectFirst',
-  'mainSelectLast',
-  'mainSelectSwapEnds',
-  'mainSelectFinish',
-  'mainSelectCancel',
-] as const);
-const READER_PANEL = [
-  'focusReaderOutline',
-  'focusReaderMarks',
-  'focusReaderAnnotations',
-  'focusReaderThumbnails',
-  'prevHeading',
-  'nextHeading',
-  'uiNext',
-  'uiPrevious',
-] as const;
-const NATIVE_LIST = Object.freeze([...READER_PANEL, 'uiCancel'] as const);
-const PICKER_INPUT = Object.freeze([
-  'uiNext',
-  'uiPrevious',
-  'uiFirst',
-  'uiLast',
-  'uiConfirm',
-  'uiCancel',
-  'uiFocusList',
-  'uiPreviewDown',
-  'uiPreviewUp',
-  'uiNextPane',
-  'uiPreviousPane',
-] as const);
+// Rows are in palette order. A command without a key is still available for rebinding.
+// Tutor keeps its own allowlist: new capabilities are unsafe there by default.
+type Command = readonly [action: string, ...shortcuts: string[]];
 
-// Context membership, effective owner and invocation types come from the same ordered rows.
-// A surface command has no module dependency. Tutor intentionally keeps a separate allowlist.
-function main<const Id extends string, const A extends readonly string[]>(
+const SEARCH = [
+  ['openSearch', '/'],
+  ['findNext', 'n'],
+  ['findPrevious', 'N'],
+] as const;
+const HEADINGS = [
+  ['prevHeading', '[s'],
+  ['nextHeading', ']s'],
+] as const;
+const OUTLINE_FOCUS = ['focusReaderOutline', '<Space>ro'] as const;
+const PANEL_FOCUS = [
+  ['focusReaderMarks', '<Space>rm'],
+  ['focusReaderAnnotations', '<Space>ra'],
+  ['focusReaderThumbnails', '<Space>rt'],
+] as const;
+const SPLIT_FOCUS = [
+  ['focusReaderSplitLeft', '<C-h>'],
+  ['focusReaderSplitDown', '<C-j>'],
+  ['focusReaderSplitUp', '<C-k>'],
+  ['focusReaderSplitRight', '<C-l>'],
+] as const;
+const ITEM_FIND = [
+  ['findAllItems', '<Space>ff'],
+  ['findCollectionItems', '<Space>fc'],
+] as const;
+const ITEM_TAGS = [
+  ['addTag', '<Space>ta'],
+  ['removeTag', '<Space>tr'],
+] as const;
+const MEMBERSHIP = [
+  ['addToCollection', '<Space>ca'],
+  ['removeFromCollection', '<Space>cr'],
+] as const;
+const CITEKEY = ['mainYankCitekey', '<Space>yy'] as const;
+const ADD_IDENTIFIER = ['mainAddByIdentifier', '<Space>ai'] as const;
+const READER_PANEL = [
+  OUTLINE_FOCUS,
+  ...PANEL_FOCUS,
+  ...HEADINGS,
+  ['uiNext', 'j'],
+  ['uiPrevious', 'k'],
+] as const;
+const PICKER_NEXT = ['<C-j>', '<C-n>', '<Down>'] as const;
+const PICKER_PREVIOUS = ['<C-k>', '<C-p>', '<Up>'] as const;
+const PICKER_COMMANDS = [
+  ['uiFirst'],
+  ['uiLast'],
+  ['uiConfirm', '<Enter>', '<S-Enter>'],
+  ['uiCancel', '<Esc>'],
+  ['uiFocusList'],
+  ['uiPreviewDown', '<C-d>'],
+  ['uiPreviewUp', '<C-u>'],
+  ['uiNextPane'],
+  ['uiPreviousPane'],
+] as const;
+
+function main<const Id extends string, const A extends readonly Command[]>(
   module: Id,
   actions: A,
   viaOpener?: true,
 ) {
   return { owner: { module, host: 'main' as const, viaOpener }, actions };
 }
-function reader<const Id extends string, const A extends readonly string[]>(
+function reader<const Id extends string, const A extends readonly Command[]>(
   module: Id,
   actions: A,
 ) {
   return { owner: { module, host: 'reader' as const }, actions };
 }
-function surface<const A extends readonly string[]>(...actions: A) {
+function surface<const A extends readonly Command[]>(...actions: A) {
   return { owner: null, actions };
 }
 
 const shared = [
-  surface('openCommandPalette', 'openZoteroBases', 'openNeoSettings', 'openTutor'),
-  main('notes', ['findNotes']),
-  surface('navigateBack', 'navigateForward'),
+  surface(
+    ['openCommandPalette', ':'],
+    ['openZoteroBases', '<Space>ob'],
+    ['openNeoSettings', '<Space>ps'],
+    ['openTutor'],
+  ),
+  main('notes', [['findNotes', '<Space>fn']]),
+  surface(['navigateBack', '<C-o>'], ['navigateForward', '<C-i>']),
 ] as const;
-const extensions = main('extensions', ['managePlugins']);
-const nativeList = reader('reader-navigation', NATIVE_LIST);
+const extensions = main('extensions', [['managePlugins', '<Space>pp']]);
+const tabs = main('workspace', [
+  ['switchTab', '<Space>,'],
+  ['closeCurrentTab', '<Space>q'],
+  ['previousTab', 'H'],
+  ['nextTab', 'L'],
+]);
+const visual = main('worksets', [
+  ['mainSelectDown', 'j'],
+  ['mainSelectUp', 'k'],
+  ['mainSelectFirst', 'gg'],
+  ['mainSelectLast', 'G'],
+  ['mainSelectSwapEnds', 'o'],
+  ['mainSelectFinish', 's'],
+  ['mainSelectCancel', 'v', '<Esc>'],
+]);
+export type WorksetSelectAction = (typeof visual.actions)[number][0];
+const nativeList = reader('reader-navigation', [...READER_PANEL, ['uiCancel', '<Esc>']]);
+
 export const COMMAND_GROUPS = {
   'reader-normal': [
-    reader('reader-navigation', [...NAVIGATION, ...SEARCH]),
-    reader('reader-hints', ['followLink', 'copyTarget']),
-    reader('reader-annotations', READER_ANNOTATION_NORMAL_ACTIONS),
-    reader('reader-selection', ['enterVisual']),
-    reader('workspace', READER_WORKSPACE_ACTIONS),
+    reader('reader-navigation', [
+      ['scrollDown', 'j'],
+      ['scrollUp', 'k'],
+      ['scrollLeft', 'zh'],
+      ['scrollRight', 'zl'],
+      ['prevPage', 'h'],
+      ['nextPage', 'l'],
+      ['firstPage', 'gg'],
+      ['lastPage', 'G'],
+      ['halfPageDown', '<C-d>'],
+      ['halfPageUp', '<C-u>'],
+      ['fullPageDown', '<C-f>'],
+      ['fullPageUp', '<C-b>'],
+      ['toggleReadingMode', '<Space>rr'],
+      ['zoomIn', '+', 'zI'],
+      ['zoomOut', '-', 'zO'],
+      ['zoomReset', '=', 'z0'],
+      ['scrollTop', 'zt'],
+      ['scrollCenter', 'zz'],
+      ['scrollBottom'],
+      ['prevAnnotation', '[a'],
+      ['nextAnnotation', ']a'],
+      ...HEADINGS,
+      ['prevFigure', '[f'],
+      ['nextFigure', ']f'],
+      ['prevTable', '[t'],
+      ['nextTable', ']t'],
+      ['prevBookmark', '[m'],
+      ['nextBookmark', ']m'],
+      ['clearSearch', '<Esc>'],
+      ['toggleReaderSidebarOutline'],
+      OUTLINE_FOCUS,
+      ['toggleMarksExplorer'],
+      ...PANEL_FOCUS,
+      ...SEARCH,
+    ]),
+    reader('reader-hints', [
+      ['followLink', 'f'],
+      ['copyTarget', 'y'],
+    ]),
+    reader('reader-annotations', [
+      ['editAnnotation', '<Enter>', '<Return>'],
+      ['deleteAnnotation', 'dd'],
+      ['filterYellow', 'Zy'],
+      ['filterRed', 'Zr'],
+      ['filterGreen', 'Zg'],
+      ['filterBlue', 'Zb'],
+      ['filterPurple', 'Zp'],
+      ['filterClear', 'Za'],
+      ['recolorYellow', 'zy'],
+      ['recolorRed', 'zr'],
+      ['recolorGreen', 'zg'],
+      ['recolorPurple', 'zp'],
+      ['yankAnnotation'],
+      ['yankAnnotationComment', 'Y'],
+    ]),
+    reader('reader-selection', [['enterVisual', 'v']]),
+    reader('workspace', [
+      ...SPLIT_FOCUS,
+      ['toggleReaderSplitHorizontal', '<Space>-'],
+      ['toggleReaderSplitVertical', '<Space>|'],
+    ]),
     ...shared,
-    main('library', ITEM_FIND_ACTIONS),
-    main('tags', TAG_ITEM_ACTIONS),
-    main('collections', COLLECTION_MEMBERSHIP_ACTIONS),
-    main('workspace', TAB_ACTIONS),
+    main('library', ITEM_FIND),
+    main('tags', ITEM_TAGS),
+    main('collections', MEMBERSHIP),
+    tabs,
     extensions,
     // zb scrolls unless an annotation can be recolored.
-    surface('enterInsert', 'recolorBlue'),
-    main('workspace', ['showInLibrary']),
-    reader('library', ['mainYankCitekey']),
-    main('library', ['mainAddByIdentifier'], true),
+    surface(['enterInsert', 'i'], ['recolorBlue', 'zb']),
+    main('workspace', [['showInLibrary']]),
+    reader('library', [CITEKEY]),
+    main('library', [ADD_IDENTIFIER], true),
   ],
   'reader-select': [
-    reader('reader-selection', READER_SELECTION_SELECT_ACTIONS),
-    reader('reader-annotations', READER_ANNOTATION_SELECT_ACTIONS),
+    reader('reader-selection', [
+      ['flashText', 's'],
+      ['openSelectionActions', 'a', '<Enter>', '<Return>'],
+      ['extendDown'],
+      ['extendUp'],
+      ['extendLeft', 'H'],
+      ['extendRight', 'L'],
+      ['extendTokenBackward', 'h'],
+      ['extendTokenForward', 'l'],
+      ['extendTokenDown', 'j'],
+      ['extendTokenUp', 'k'],
+      ['extendSentenceForward', ')'],
+      ['extendSentenceBackward', '('],
+      ['extendParagraphForward', '}'],
+      ['extendParagraphBackward', '{'],
+      ['extendWordForward', 'w'],
+      ['extendWordBackward', 'b'],
+      ['extendLineStart', '0'],
+      ['extendLineEnd', '$'],
+      ['copySelection', 'y'],
+      ['searchSelection', '#'],
+      ['swapVisualEnds', 'o'],
+      ['exitMode', 'v', '<Esc>'],
+    ]),
+    reader('reader-annotations', [
+      ['highlightYellow', 'zy'],
+      ['highlightRed', 'zr'],
+      ['highlightGreen', 'zg'],
+      ['highlightBlue', 'zb'],
+      ['highlightPurple', 'zp'],
+      ['underlineSelection'],
+      ['addNote', 'za', 'i'],
+    ]),
   ],
   'main-normal': [
     ...shared,
-    main('library', LIBRARY_MAIN_ACTIONS),
-    surface(...SPLIT_FOCUS_ACTIONS),
-    main('workspace', TAB_ACTIONS),
-    main('worksets', WORKSETS_MAIN_ACTIONS),
+    main('library', [
+      ...ITEM_FIND,
+      ...SEARCH,
+      ['mainQuickSearch', '<Space>fq'],
+      ['mainAdvancedSearch', '<Space>fa'],
+      ['mainTrashItems', 'dd', 'x'],
+      ['mainRestoreTrashedItems', 'u'],
+      CITEKEY,
+      ADD_IDENTIFIER,
+      ['mainOpenPDF', 'o'],
+      ['mainActivate', '<Enter>', '<Return>'],
+      ['mainNavDown', 'j'],
+      ['mainNavUp', 'k'],
+      ['mainNavFirst', 'gg'],
+      ['mainNavLast', 'G'],
+      ['mainTreeToggle', 'za'],
+      ['mainTreeOpenOnly', 'zo'],
+      ['mainTreeCloseOnly', 'zc'],
+      ['mainTreeExpand', 'l'],
+      ['mainTreeCollapse', 'h'],
+      ['mainTreeParent', '<BS>'],
+      ['mainTreeExpandAll', 'R'],
+      ['mainTreeCollapseAll', 'M'],
+    ]),
+    surface(...SPLIT_FOCUS),
+    tabs,
+    main('worksets', [
+      ['manageSelection', '<Space>ss'],
+      ['mainToggleSelection', 's'],
+      ['mainClearSelection', '<Space>sc'],
+      ['mainEnterSelect', 'v'],
+    ]),
     extensions,
     surface(
-      'openSettingsSnapshots',
-      'mainFocusTree',
-      'mainFocusLeft',
-      'mainFocusRight',
-      'mainFocusItems',
+      ['openSettingsSnapshots'],
+      ['mainFocusTree', 'e'],
+      ['mainFocusLeft', 'wh'],
+      ['mainFocusRight', 'wl'],
+      ['mainFocusItems', 'ww'],
     ),
-    main('tags', TAG_MAIN_ACTIONS),
-    main('collections', COLLECTION_MAIN_ACTIONS),
-    surface('mainCancelTarget'),
+    main('tags', [
+      ...ITEM_TAGS,
+      ['toggleTagFilter', '<Space>tf'],
+      ['clearTagFilters', '<Space>tc'],
+    ]),
+    main('collections', [
+      ...MEMBERSHIP,
+      ['findCollections'],
+      ['addItemsToCurrentCollection'],
+      ['moveToCollection'],
+      ['moveCollection'],
+      ['createCollection'],
+      ['renameCollection'],
+      ['deleteCollection'],
+    ]),
+    surface(['mainCancelTarget', '<Esc>']),
   ],
-  'main-select': [main('worksets', WORKSETS_SELECT_ACTIONS), main('library', ['mainTrashItems'])],
+  'main-select': [visual, main('library', [['mainTrashItems']])],
   'reader-outline': [
-    reader('reader-navigation', [...READER_PANEL, 'uiParent', 'uiChild', 'uiConfirm', 'uiCancel']),
+    reader('reader-navigation', [
+      ...READER_PANEL,
+      ['uiParent', 'h'],
+      ['uiChild', 'l'],
+      ['uiConfirm'],
+      ['uiCancel', '<Esc>'],
+    ]),
   ],
   'reader-marks': [
     reader('reader-navigation', [
       ...READER_PANEL,
-      'uiFirst',
-      'uiLast',
-      'uiConfirm',
-      'uiCancel',
-      'uiDelete',
-      'uiClear',
+      ['uiFirst', 'gg'],
+      ['uiLast', 'G'],
+      ['uiConfirm', '<Enter>'],
+      ['uiCancel', '<Esc>'],
+      ['uiDelete', 'd'],
+      ['uiClear', 'x'],
     ]),
   ],
   'reader-annotations': [nativeList],
   'reader-thumbnails': [nativeList],
-  'picker-input': [surface(...PICKER_INPUT)],
-  'picker-list': [surface(...PICKER_INPUT, 'uiSearch')],
-  'plugins-input': [surface('uiFocusList')],
+  'picker-input': [
+    surface(['uiNext', ...PICKER_NEXT], ['uiPrevious', ...PICKER_PREVIOUS], ...PICKER_COMMANDS),
+  ],
+  'picker-list': [
+    surface(
+      ['uiNext', ...PICKER_NEXT, 'j'],
+      ['uiPrevious', ...PICKER_PREVIOUS, 'k'],
+      ...PICKER_COMMANDS,
+      ['uiSearch', '/'],
+    ),
+  ],
+  'plugins-input': [surface(['uiFocusList', '<Esc>'])],
   'plugins-list': [
     surface(
-      'uiNext',
-      'uiPrevious',
-      'uiFirst',
-      'uiLast',
-      'uiPageDown',
-      'uiPageUp',
-      'uiCancel',
-      'uiSearch',
-      'pluginsRefresh',
-      'pluginsInstall',
-      'pluginsUpdate',
-      'pluginsUpdateAll',
-      'pluginsUninstall',
-      'pluginsEnable',
-      'pluginsDisable',
-      'pluginsPreferences',
-      'pluginsHomepage',
-      'pluginsReadme',
-      'pluginsGitLog',
+      ['uiNext', 'j', '<Down>'],
+      ['uiPrevious', 'k', '<Up>'],
+      ['uiFirst', 'gg', '<Home>'],
+      ['uiLast', 'G', '<End>'],
+      ['uiPageDown', '<C-d>'],
+      ['uiPageUp', '<C-u>'],
+      ['uiCancel', '<Esc>', 'q'],
+      ['uiSearch', '/'],
+      ['pluginsRefresh', 'r'],
+      ['pluginsInstall', 'i'],
+      ['pluginsUpdate', 'u'],
+      ['pluginsUpdateAll', 'U'],
+      ['pluginsUninstall', 'x'],
+      ['pluginsEnable', 'e'],
+      ['pluginsDisable', 'd'],
+      ['pluginsPreferences', 'p'],
+      ['pluginsHomepage', 'o'],
+      ['pluginsReadme', 'R'],
+      ['pluginsGitLog', 'L'],
     ),
   ],
 } as const;
 
 type Context = keyof typeof COMMAND_GROUPS;
 type Group<C extends Context> = (typeof COMMAND_GROUPS)[C][number];
-export type ActionFor<C extends Context> = Group<C>['actions'][number];
+export type ActionFor<C extends Context> = Group<C>['actions'][number][0];
 export type ActionId = ActionFor<Context>;
 export type CommandOwner = NonNullable<Group<Context>['owner']>;
 export type ReaderAction<Id extends CommandOwner['module']> = Extract<
   Group<'reader-normal' | 'reader-select'>,
   { owner: { host: 'reader'; module: Id } }
->['actions'][number];
+>['actions'][number][0];
 
 const commands = {} as Record<Context, Map<ActionId, CommandOwner | null>>;
 const ordered = {} as Record<Context, readonly ActionId[]>;
@@ -318,7 +350,7 @@ const ids = new Set<ActionId>();
 for (const context of Object.keys(COMMAND_GROUPS) as Context[]) {
   const index = new Map<ActionId, CommandOwner | null>();
   for (const { owner, actions } of COMMAND_GROUPS[context]) {
-    for (const action of actions) {
+    for (const [action] of actions) {
       if (index.has(action)) throw new Error(`Duplicate contribution: ${context}:${action}`);
       index.set(action, owner);
       ids.add(action);
@@ -332,7 +364,7 @@ export const ACTIONS_BY_CONTEXT = Object.freeze(ordered) as {
 };
 export const ACTION_IDS = Object.freeze([...ids]);
 export function actionContribution(context: Context, action: ActionId) {
-  return commands[context]?.get(action) ?? null;
+  return commands[context]?.get(action);
 }
 export function isReaderAction<Id extends CommandOwner['module']>(
   context: 'reader-normal' | 'reader-select',
@@ -346,10 +378,10 @@ export function isReaderAction<Id extends CommandOwner['module']>(
 // Only these operations have identical payloads on Main and Reader. A command
 // with a contextual target never crosses the window boundary as a bare ID.
 const WINDOW_COMMANDS = [
-  ...ITEM_FIND_ACTIONS,
-  ...TAB_ACTIONS,
-  ...extensions.actions,
-  'mainAddByIdentifier',
+  ...ITEM_FIND.map(([id]) => id),
+  ...tabs.actions.map(([id]) => id),
+  ...extensions.actions.map(([id]) => id),
+  ADD_IDENTIFIER[0],
   'openTutor',
   'openNeoSettings',
   'navigateBack',

@@ -8,11 +8,12 @@ export const LANGUAGE_PREFERENCE_KEY = 'language' as const;
 export const TAG_SEPARATOR_PREFERENCE_KEY = 'tags.separator' as const;
 export const DEFAULT_TAG_SEPARATOR = '/' as const;
 
-export type NeoLanguagePreference = '' | 'en' | 'zh-CN';
+export const NEO_LANGUAGES = ['', 'en', 'zh-CN'] as const;
+export type NeoLanguagePreference = (typeof NEO_LANGUAGES)[number];
 
 export function configuredNeoLanguage(preferences: PreferenceReader): NeoLanguagePreference {
   const value = preferences.get(LANGUAGE_PREFERENCE_KEY, '');
-  return value === 'en' || value === 'zh-CN' ? value : '';
+  return NEO_LANGUAGES.find((language) => language === value) ?? '';
 }
 
 export function neoCommandLanguage(
@@ -33,10 +34,11 @@ export function pickerMouseEnabled(preferences: PreferenceReader): boolean {
 }
 
 export const MAIN_STARTUP_FOCUS_PREFERENCE_KEY = 'main.startupFocus' as const;
-export type MainStartupFocus = 'items' | 'quickSearch';
+export const MAIN_STARTUP_FOCUS_VALUES = ['items', 'quickSearch'] as const;
+export type MainStartupFocus = (typeof MAIN_STARTUP_FOCUS_VALUES)[number];
 
 export function isMainStartupFocus(value: unknown): value is MainStartupFocus {
-  return value === 'items' || value === 'quickSearch';
+  return MAIN_STARTUP_FOCUS_VALUES.some((target) => target === value);
 }
 
 export function mainStartupFocus(preferences: PreferenceReader): MainStartupFocus {
@@ -103,8 +105,6 @@ export type ReaderScrollConfig = Readonly<Record<ReaderScrollNumberSetting, numb
   readonly stopOnRelease: boolean;
 };
 
-export type SmoothScrollConfig = Omit<ReaderScrollConfig, 'scrollStep'>;
-
 export function readerVisualEnabled(preferences: PreferenceReader): boolean {
   return preferences.get(READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY, true);
 }
@@ -118,11 +118,10 @@ export function readerDefaultHighlightColor(preferences: PreferenceReader): High
   return HIGHLIGHT_COLORS.find((name) => name === configured) ?? 'yellow';
 }
 
-export function normalizeReaderScrollNumber(
-  setting: ReaderScrollNumberSetting,
+export function normalizeNumberPreference(
+  spec: { readonly defaultValue: number; readonly minimum: number; readonly maximum: number },
   value: number,
 ): number {
-  const spec = READER_SCROLL_NUMBER_SPECS[setting];
   const finite = Number.isFinite(value) ? value : spec.defaultValue;
   return Math.max(spec.minimum, Math.min(spec.maximum, finite));
 }
@@ -132,7 +131,7 @@ export function readerScrollNumber(
   setting: ReaderScrollNumberSetting,
 ): number {
   const spec = READER_SCROLL_NUMBER_SPECS[setting];
-  return normalizeReaderScrollNumber(setting, preferences.get(spec.key, spec.defaultValue));
+  return normalizeNumberPreference(spec, preferences.get(spec.key, spec.defaultValue));
 }
 
 export const KEY_GUIDE_ENABLED_PREFERENCE_KEY = 'keyGuide.enabled' as const;
@@ -163,9 +162,10 @@ interface KeyGuideConfig {
 }
 
 export function normalizeKeyGuideNumber(setting: KeyGuideNumberSetting, value: number): number {
-  const spec = KEY_GUIDE_NUMBER_SPECS[setting];
-  const finite = Number.isFinite(value) ? Math.trunc(value) : spec.defaultValue;
-  return Math.max(spec.minimum, Math.min(spec.maximum, finite));
+  return normalizeNumberPreference(
+    KEY_GUIDE_NUMBER_SPECS[setting],
+    typeof value === 'number' ? Math.trunc(value) : value,
+  );
 }
 
 function keyGuideNumber(preferences: PreferenceReader, setting: KeyGuideNumberSetting): number {
@@ -234,13 +234,6 @@ export function migrateReaderPreferences(
 }
 
 export function readerScrollConfig(preferences: PreferencePresenceReader): ReaderScrollConfig {
-  return {
-    ...smoothScrollConfig(preferences),
-    scrollStep: readerScrollNumber(preferences, 'scrollStep'),
-  };
-}
-
-export function smoothScrollConfig(preferences: PreferencePresenceReader): SmoothScrollConfig {
   const initialSpeed = readerScrollNumber(preferences, 'initialSpeed');
   return {
     mode: scrollModeFromPreferences(preferences),
@@ -250,6 +243,7 @@ export function smoothScrollConfig(preferences: PreferencePresenceReader): Smoot
     acceleration: readerScrollNumber(preferences, 'acceleration'),
     deceleration: readerScrollNumber(preferences, 'deceleration'),
     stopOnRelease: preferences.get(READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY, false),
+    scrollStep: readerScrollNumber(preferences, 'scrollStep'),
   };
 }
 

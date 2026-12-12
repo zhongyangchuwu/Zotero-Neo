@@ -19,6 +19,7 @@ export function createCollectionItemsProvider(
   const query = async (needle: string): Promise<PickerItem[]> => {
     const items = await queryMainCollectionItems(collection.libraryID, needle, RESULT_LIMIT);
     return items.map((item) => {
+      const { id } = item;
       const creator = item.getCreators?.()[0];
       const author =
         creator?.lastName ?? (creator as typeof creator & { name?: string })?.name ?? '';
@@ -28,7 +29,7 @@ export function createCollectionItemsProvider(
         item.getCollections().includes(collection.id) ? 'itemAlreadyAssigned' : 'addItem',
       );
       const row: PickerItem = {
-        id: item.id,
+        id,
         title: title || text('untitled'),
         search: title || '(untitled)',
         author,
@@ -38,7 +39,7 @@ export function createCollectionItemsProvider(
         meta: membership,
         preview: `${collection.path}\n${membership}\n${text('otherMembershipsPreserved')}`,
       };
-      nativeCandidates.set(row, { source, native: item });
+      nativeCandidates.set(row, { id, libraryID: collection.libraryID, source, native: item });
       return row;
     });
   };

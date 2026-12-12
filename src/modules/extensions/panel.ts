@@ -41,8 +41,9 @@ import {
   ZOTERO_NEO_PLUGIN_ID,
   type InstalledPlugin,
 } from './host';
+type SourceEditor = { readonly kind: 'source' };
 type ExtensionPanelInline =
-  | { readonly kind: 'source' }
+  | SourceEditor
   | {
       readonly kind: 'choose';
       readonly candidates: readonly ExtensionCandidate[];
@@ -51,16 +52,25 @@ type ExtensionPanelInline =
   | { readonly kind: 'install'; readonly candidate: ExtensionCandidate }
   | { readonly kind: 'uninstall'; readonly plugin: InstalledPlugin };
 
+type OperationRequest =
+  | Extract<ExtensionPanelInline, { kind: 'install' | 'uninstall' }>
+  | {
+      readonly kind: 'lookup';
+      readonly editor: SourceEditor;
+      readonly source: string | (typeof CURATED_EXTENSIONS)[number];
+    }
+  | { readonly kind: 'enable' | 'disable'; readonly plugin: InstalledPlugin }
+  | { readonly kind: 'update'; readonly targets: InstalledPlugin | InstalledPlugin[] };
+
+type OperationFeedback = string | { readonly notice: string; readonly report: string[] };
+
 interface ExtensionPanelOperation {
+  readonly request: OperationRequest;
   readonly controller: AbortController;
-  // Undefined permits aborting a lookup; null means Stop is unavailable.
+  transport?: ExtensionTransport;
+  // Undefined permits Stop between native downloads; null means Stop is unavailable.
   cancel?: (() => void) | null;
 }
-
-type OperationOutcome =
-  | string
-  | ExtensionPanelInline
-  | { readonly notice: string; readonly report: string[] };
 
 /** One opening. Only the restart receipt belongs to the longer-lived window. */
 class PanelState {
@@ -73,9 +83,8 @@ class PanelState {
   view?: NativeReactView<ExtensionsReactModel>;
   localBindings: LocalBindingRuntime | null = null;
   composing: EventTarget | null = null;
-  load: symbol | string = '';
-  operation: ExtensionPanelOperation | null = null;
-  inline: ExtensionPanelInline | null = null;
+  load: symbol | string = Symbol();
+  workflow: ExtensionPanelInline | ExtensionPanelOperation | null = null;
   notice = '';
   report: string[] = [];
   plugins: InstalledPlugin[] = [];
@@ -83,16 +92,41 @@ class PanelState {
   selected = 0;
   query = '';
 
+  get operation(): ExtensionPanelOperation | null {
+    return this.workflow && 'request' in this.workflow ? this.workflow : null;
+  }
+
+  get inline(): ExtensionPanelInline | null {
+    const workflow = this.workflow;
+    if (workflow && 'request' in workflow)
+      return workflow.request.kind === 'lookup' ? workflow.request.editor : null;
+    return workflow;
+  }
+
+  owns(operation: ExtensionPanelOperation): boolean {
+    return this.frame.current() && this.workflow === operation;
+  }
+
   get busy(): boolean {
     return this.operation !== null;
   }
 
   get ready(): boolean {
-    return !this.busy && !this.inline;
+    return this.workflow === null;
   }
 
   get canChange(): boolean {
     return this.ready && !this.loading;
+  }
+
+  commandStatus(action: PanelAction): 'allowed' | 'refused' | 'unavailable' {
+    if (action === 'pluginsInstall') return this.ready ? 'allowed' : 'unavailable';
+    if (!this.canChange) return 'unavailable';
+    if (action === 'pluginsUpdateAll')
+      return this.plugins.some(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID) ? 'allowed' : 'refused';
+    const plugin = this.plugin;
+    if (!plugin) return 'unavailable';
+    return action === 'pluginsUninstall' && !plugin.canUninstall ? 'refused' : 'allowed';
   }
 
   get stoppable(): ExtensionPanelOperation | null {
@@ -150,11 +184,16 @@ const CURATED_OPTIONS = ([0, 1] as const).map((language) =>
     description: description[language],
   })),
 );
-const ENABLE_FEEDBACK = ['Enabling', 'Enabled', '启用'] as const;
-const DISABLE_FEEDBACK = ['Disabling', 'Disabled', '停用'] as const;
+const CHANGE_FEEDBACK = {
+  install: ['Installing', 'Installed', '安装'],
+  uninstall: ['Uninstalling', 'Uninstalled', '卸载'],
+  enable: ['Enabling', 'Enabled', '启用'],
+  disable: ['Disabling', 'Disabled', '停用'],
+} as const;
 
 type PluginContext = 'plugins-input' | 'plugins-list';
 type InfoLink = Extract<ExtensionsReactCommand, { type: 'link' }>['kind'];
+type PanelAction = Extract<ExtensionsReactCommand, { type: 'action' }>['action'];
 
 interface PluginManagerPanelHost {
   readonly window: MainWindow;
@@ -207,7 +246,6 @@ export class PluginManagerPanel {
         (frame) => new PanelState(frame),
         (state, root) => {
           const { current, overlay, cleanup } = state.frame;
-          state.load = Symbol();
           const bindings = new LocalBindingRuntime({
             bindings: this.#host.bindings,
             execute: (action) => current() && this.dispatchAction(state, action),
@@ -403,12 +441,10 @@ export class PluginManagerPanel {
     uiPageDown: (panel, state) => panel.select(state, state.selected + 8),
     uiPageUp: (panel, state) => panel.select(state, state.selected - 8),
     pluginsRefresh: (panel, state) => void panel.load(state),
-    pluginsInstall: (panel, state) => {
-      if (state.ready) panel.setInline(state, { kind: 'source' });
-    },
-    pluginsUpdate: (panel, state) => panel.checkUpdates(state, false),
-    pluginsUpdateAll: (panel, state) => panel.checkUpdates(state, true),
-    pluginsUninstall: (panel, state) => panel.requestUninstall(state),
+    pluginsInstall: (panel, state) => panel.requestPanelAction(state, 'pluginsInstall'),
+    pluginsUpdate: (panel, state) => panel.requestPanelAction(state, 'pluginsUpdate'),
+    pluginsUpdateAll: (panel, state) => panel.requestPanelAction(state, 'pluginsUpdateAll'),
+    pluginsUninstall: (panel, state) => panel.requestPanelAction(state, 'pluginsUninstall'),
     pluginsEnable: (panel, state) => panel.setEnabled(state, true),
     pluginsDisable: (panel, state) => panel.setEnabled(state, false),
     pluginsPreferences: (panel, state) => panel.openPluginResource(state, 'settings'),
@@ -432,7 +468,7 @@ export class PluginManagerPanel {
     if (state) await this.load(state);
   }
 
-  private async load(state: PanelState, finishOperation = false): Promise<void> {
+  private async load(state: PanelState, operation?: ExtensionPanelOperation): Promise<void> {
     if (!state.frame.current()) return;
     const load = (state.load = Symbol());
     const current = () => state.frame.current() && state.load === load;
@@ -448,11 +484,12 @@ export class PluginManagerPanel {
       failure = this.text('Unable to load plugins.', '无法加载已安装的扩展。');
       reportDiagnosticError(this.#host.logger, 'Plugin manager load failed', error);
     } finally {
-      if (finishOperation) state.operation = null;
+      const released = operation !== undefined && state.workflow === operation;
+      if (released) state.workflow = null;
       if (current()) {
         state.load = failure;
         this.render(state, 'selection');
-      } else if (finishOperation && state.frame.current()) this.render(state);
+      } else if (released && state.frame.current()) this.render(state);
     }
   }
 
@@ -504,17 +541,34 @@ export class PluginManagerPanel {
       state.notice = '';
       state.report = [];
     }
-    state.inline = inline;
+    state.workflow = inline;
     this.render(state, 'selection');
-    if (focus && state.frame.current() && state.inline === inline)
+    if (focus && state.frame.current() && state.workflow === inline)
       (state.sourceInput ?? state.overlay).focus();
   }
 
-  private requestUninstall(state: PanelState): void {
+  private requestPanelAction(state: PanelState, action: PanelAction): void {
+    const status = state.commandStatus(action);
+    if (status === 'unavailable') return;
+    if (action === 'pluginsInstall') return this.setInline(state, { kind: 'source' });
+    if (action === 'pluginsUpdateAll') {
+      if (status === 'allowed')
+        void this.run(state, {
+          kind: 'update',
+          targets: state.plugins.filter(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID),
+        });
+      else
+        this.showNotice(
+          state,
+          this.text('No third-party plugins to update.', '没有可检查更新的第三方扩展。'),
+        );
+      return;
+    }
     const plugin = state.plugin;
-    if (!state.canChange || !plugin) return;
-    if (plugin.canUninstall) this.setInline(state, { kind: 'uninstall', plugin });
-    else
+    if (!plugin) return;
+    if (action === 'pluginsUpdate') void this.run(state, { kind: 'update', targets: plugin });
+    else if (status === 'allowed') this.setInline(state, { kind: 'uninstall', plugin });
+    else {
       this.showNotice(
         state,
         plugin.id === ZOTERO_NEO_PLUGIN_ID
@@ -524,6 +578,7 @@ export class PluginManagerPanel {
             )
           : this.text(`${plugin.name} cannot be uninstalled.`, `无法卸载 ${plugin.name}。`),
       );
+    }
   }
 
   private dismissInline(state: PanelState): void {
@@ -538,24 +593,8 @@ export class PluginManagerPanel {
     if (inline.kind === 'source') {
       const input = state.sourceInput;
       if (!input || state.composing === input) return;
-      const value = index === undefined ? input.value.trim() : '';
-      const entry = CURATED_EXTENSIONS[index ?? 0];
-      if (!value && !entry) return;
-      void this.run(
-        state,
-        inline,
-        this.text('Finding install files…', '正在查找安装文件…'),
-        async (next) => {
-          const { signal } = next();
-          const candidates = value
-            ? await resolveExtensionCandidates(value, signal)
-            : [await resolveCuratedExtension(entry, signal)];
-          if (!candidates.length) return this.text('No XPI files found.', '未找到 XPI 文件。');
-          return candidates.length === 1
-            ? { kind: 'install', candidate: candidates[0] }
-            : { kind: 'choose', candidates, selected: 0 };
-        },
-      );
+      const source = (index === undefined && input.value.trim()) || CURATED_EXTENSIONS[index ?? 0];
+      if (source) void this.run(state, { kind: 'lookup', editor: inline, source });
       return;
     }
     if (inline.kind === 'choose') {
@@ -563,236 +602,260 @@ export class PluginManagerPanel {
       if (candidate) this.setInline(state, { kind: 'install', candidate });
       return;
     }
-    const installing = inline.kind === 'install';
-    const { name } = installing ? inline.candidate : inline.plugin;
-    void this.run(
-      state,
-      inline,
-      installing
-        ? this.text(`Installing ${name}…`, `正在安装 ${name}…`)
-        : this.text(`Uninstalling ${name}…`, `正在卸载 ${name}…`),
-      async (next) => {
-        const transport = next(name);
-        const result = this.recordRestart(
-          await (installing
-            ? installExtension(inline.candidate, transport)
-            : uninstallExtension(inline.plugin.id)),
-        );
-        if (!result)
-          return transport.signal.aborted
-            ? undefined
-            : this.text('Installation cancelled.', '已取消安装。');
-        return installing
-          ? this.text(`Installed ${name}.`, `已安装 ${name}。`)
-          : this.text(`Uninstalled ${name}.`, `已卸载 ${name}。`);
-      },
-      installing ? 'single' : 'locked',
-    );
+    void this.run(state, inline);
   }
 
-  private checkUpdates(state: PanelState, all: boolean): void {
-    if (!state.canChange) return;
-    const selected = all ? undefined : state.plugin;
-    if (!all && !selected) return;
-    const plugins = selected
-      ? [selected]
-      : state.plugins.filter(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID);
-    if (!plugins.length) {
-      this.showNotice(
-        state,
-        this.text('No third-party plugins to update.', '没有可检查更新的第三方扩展。'),
-      );
-      return;
-    }
-    void this.run(
-      state,
-      null,
-      selected
-        ? this.text(`Checking updates for ${selected.name}…`, `正在检查 ${selected.name} 的更新…`)
-        : this.text('Checking plugin updates…', '正在检查扩展更新…'),
-      async (next, signal) => {
-        const tally = all
-          ? {
-              updated: [] as string[],
-              current: [] as string[],
-              skipped: [] as string[],
-              errors: [] as string[],
-              failed: 0,
-            }
-          : null;
-        for (const [index, plugin] of plugins.entries()) {
-          const { name } = plugin;
-          const transport = next(name, all ? `${index + 1}/${plugins.length}` : undefined);
-          if (!transport.isCurrent()) break;
-          try {
-            const result = this.recordRestart(await updateExtension(plugin, transport));
-            if (!state.frame.current()) return;
-            if (!tally) {
-              if (typeof result === 'object' && result)
-                return this.text(`Updated ${name}.`, `已更新 ${name}。`);
-              if (transport.signal.aborted) return;
-              if (result === 'current')
-                return this.text(`No update available for ${name}.`, `${name} 已是最新版本。`);
-              if (result === 'skipped')
-                return this.text(
-                  `${name} has no supported update source.`,
-                  `${name} 没有受支持的更新来源。`,
-                );
-              return this.text('Update cancelled.', '已取消更新。');
-            }
-            if (result) tally[typeof result === 'string' ? result : 'updated'].push(name);
-            else if (!transport.signal.aborted) {
-              tally.failed += 1;
-              tally.errors.push(this.text(`${name}: update cancelled.`, `${name}：已取消更新。`));
-            }
-          } catch (error) {
-            if (!tally) throw error;
-            if (!state.frame.current()) {
-              if (error instanceof ExtensionSourceWriteError) this.recordRestart(error);
-              return;
-            }
-            if (transport.signal.aborted && !(error instanceof ExtensionSourceWriteError)) break;
-            const message = this.operationError(error);
-            if (error instanceof ExtensionSourceWriteError && error.change === 'install') {
-              tally.updated.push(name);
-              tally.errors.push(`${name}: ${message}`);
-            } else {
-              tally.failed += 1;
-              tally.errors.push(
-                this.text(`${name} failed: ${message}`, `${name} 更新失败：${message}`),
-              );
-            }
-          }
-        }
-        if (!tally) return;
-        const { updated, current, skipped, failed, errors } = tally;
-        const report: string[] = [];
-        for (const [names, english, chinese] of [
-          [updated, 'Updated: ', '已更新：'],
-          [current, 'Already up to date: ', '已是最新版本：'],
-          [skipped, 'Skipped (no supported update source): ', '已跳过（没有受支持的更新来源）：'],
-        ] as const) {
-          if (names.length)
-            report.push(this.text(english + names.join(', '), chinese + names.join('、')));
-        }
-        report.push(...errors);
-        const stopped = signal.aborted;
-        return {
-          report,
-          notice: this.text(
-            `${stopped ? 'Update check stopped' : 'Update check finished'}: ${updated.length} updated, ${current.length} current, ${skipped.length} skipped, ${failed} failed.`,
-            `${stopped ? '已停止检查更新' : '更新检查已完成'}：${updated.length} 个已更新，${current.length} 个已是最新版本，${skipped.length} 个已跳过，${failed} 个失败。`,
-          ),
-        };
-      },
-      all ? 'batch' : 'single',
-    );
-  }
-
-  private async run(
+  private async updatePlugins(
     state: PanelState,
-    inline: ExtensionPanelInline | null,
-    notice: string,
-    action: (
-      next: (name?: string, fraction?: string) => ExtensionTransport,
-      signal: AbortSignal,
-    ) => Promise<OperationOutcome | undefined>,
-    cancellation: 'locked' | 'single' | 'batch' = 'single',
-  ): Promise<void> {
-    if (!state.frame.current() || state.busy || state.inline !== inline) return;
+    operation: ExtensionPanelOperation,
+    targets: InstalledPlugin | InstalledPlugin[],
+  ): Promise<OperationFeedback | undefined> {
+    const batch = Array.isArray(targets);
+    const { signal } = operation.controller;
+    const total = batch ? targets.length : 1;
+    const tally = batch
+      ? {
+          updated: [] as string[],
+          current: [] as string[],
+          skipped: [] as string[],
+          errors: [] as string[],
+          failed: 0,
+        }
+      : null;
+    for (let index = 0; index < total && !signal.aborted && state.owns(operation); index++) {
+      const plugin = batch ? targets[index] : targets;
+      const { name } = plugin;
+      const transport = this.transport(
+        state,
+        operation,
+        name,
+        batch ? `${index + 1}/${total}` : undefined,
+      );
+      if (!transport.isCurrent()) break;
+      try {
+        const result = this.recordRestart(await updateExtension(plugin, transport));
+        if (!state.owns(operation)) return;
+        if (!tally) {
+          if (typeof result === 'object' && result)
+            return this.text(`Updated ${name}.`, `已更新 ${name}。`);
+          if (signal.aborted) return;
+          if (result === 'current')
+            return this.text(`No update available for ${name}.`, `${name} 已是最新版本。`);
+          if (result === 'skipped')
+            return this.text(
+              `${name} has no supported update source.`,
+              `${name} 没有受支持的更新来源。`,
+            );
+          return this.text('Update cancelled.', '已取消更新。');
+        }
+        if (result) tally[typeof result === 'string' ? result : 'updated'].push(name);
+        else if (!signal.aborted) {
+          tally.failed++;
+          tally.errors.push(this.text(`${name}: update cancelled.`, `${name}：已取消更新。`));
+        }
+      } catch (error) {
+        if (!tally) throw error;
+        if (!state.owns(operation)) {
+          if (error instanceof ExtensionSourceWriteError) this.recordRestart(error);
+          return;
+        }
+        if (signal.aborted && !(error instanceof ExtensionSourceWriteError)) break;
+        const message = this.operationError(error);
+        if (error instanceof ExtensionSourceWriteError && error.change === 'install') {
+          tally.updated.push(name);
+          tally.errors.push(`${name}: ${message}`);
+        } else {
+          tally.failed++;
+          tally.errors.push(
+            this.text(`${name} failed: ${message}`, `${name} 更新失败：${message}`),
+          );
+        }
+      }
+    }
+    if (!tally || !state.owns(operation)) return;
+    const { updated, current, skipped, failed, errors } = tally;
+    const report: string[] = [];
+    for (const [names, english, chinese] of [
+      [updated, 'Updated: ', '已更新：'],
+      [current, 'Already up to date: ', '已是最新版本：'],
+      [skipped, 'Skipped (no supported update source): ', '已跳过（没有受支持的更新来源）：'],
+    ] as const) {
+      if (names.length)
+        report.push(this.text(english + names.join(', '), chinese + names.join('、')));
+    }
+    report.push(...errors);
+    return {
+      report,
+      notice: this.text(
+        `${signal.aborted ? 'Update check stopped' : 'Update check finished'}: ${updated.length} updated, ${current.length} current, ${skipped.length} skipped, ${failed} failed.`,
+        `${signal.aborted ? '已停止检查更新' : '更新检查已完成'}：${updated.length} 个已更新，${current.length} 个已是最新版本，${skipped.length} 个已跳过，${failed} 个失败。`,
+      ),
+    };
+  }
+
+  private async run(state: PanelState, request: OperationRequest): Promise<void> {
+    const lookup = request.kind === 'lookup';
+    const confirmed = request.kind === 'install' || request.kind === 'uninstall';
+    if (
+      !state.frame.current() ||
+      state.busy ||
+      (lookup
+        ? state.inline !== request.editor
+        : confirmed
+          ? state.inline !== request
+          : !state.canChange)
+    )
+      return;
     const { overlay } = state;
-    const resolving = inline?.kind === 'source';
     const buttonFocused = overlay.ownerDocument.activeElement?.localName === 'button';
     const operation: ExtensionPanelOperation = {
+      request,
       controller: createExtensionAbortController(),
-      cancel: cancellation === 'locked' ? null : undefined,
+      cancel: lookup || request.kind === 'update' || request.kind === 'install' ? undefined : null,
     };
-    // Claim the operation before a render or focus restoration can re-enter the panel.
-    state.operation = operation;
-    if (!resolving) state.inline = null;
-    state.notice = notice;
+    // Claim before render or focus can re-enter the panel.
+    state.workflow = operation;
     state.report = [];
-    const showing = () => state.frame.current() && state.operation === operation;
     const signal = operation.controller.signal;
-    const isCurrent = () => showing() && !signal.aborted;
-    let step: ExtensionTransport | undefined;
-    const next = (name = '', fraction?: string): ExtensionTransport => {
-      const title = fraction ? `${name} (${fraction})` : name;
-      const label = fraction ? `${name}（${fraction}）` : name;
-      const current = () => isCurrent() && step === transport;
-      const transport: ExtensionTransport = {
-        signal,
-        isCurrent: current,
-        progress: (bytes, total) => {
-          if (!name || !current()) return;
-          const count = `${bytes}${total > 0 ? ` / ${total}` : ''}`;
-          this.showNotice(
-            state,
-            this.text(`Downloading ${title}: ${count} bytes`, `正在下载 ${label}：${count} 字节`),
-          );
-        },
-        registerCancel: (cancel) => {
-          if (!current()) {
-            cancel?.();
+    const current = () => state.owns(operation) && !signal.aborted;
+    let finished: OperationFeedback | undefined;
+    try {
+      const notice = this.workingNotice(request);
+      if (!current()) return;
+      state.notice = notice;
+      this.render(state);
+      if (current()) {
+        if (lookup) state.sourceInput?.focus();
+        else if (buttonFocused || confirmed) overlay.focus();
+      }
+      if (!current()) return;
+      switch (request.kind) {
+        case 'lookup': {
+          const candidates =
+            typeof request.source === 'string'
+              ? await resolveExtensionCandidates(request.source, signal)
+              : [await resolveCuratedExtension(request.source, signal)];
+          if (!current()) return;
+          if (candidates.length) {
+            state.notice = '';
+            this.setInline(
+              state,
+              candidates.length === 1
+                ? { kind: 'install', candidate: candidates[0] }
+                : { kind: 'choose', candidates, selected: 0 },
+            );
             return;
           }
-          operation.cancel = cancel ?? (cancellation === 'batch' ? undefined : null);
-          if (!cancel && cancellation === 'single') {
-            // Do not render on the native approval callback's stack.
-            void Promise.resolve().then(() => {
-              if (!showing()) return;
-              const stop = state.view?.getElement('operation-stop');
-              const restoreFocus = stop && overlay.ownerDocument.activeElement === stop;
-              this.render(state);
-              if (
-                restoreFocus &&
-                showing() &&
-                !overlay.contains(overlay.ownerDocument.activeElement)
-              )
-                overlay.focus();
-            });
+          finished = this.text('No XPI files found.', '未找到 XPI 文件。');
+          break;
+        }
+        case 'update':
+          finished = await this.updatePlugins(state, operation, request.targets);
+          break;
+        default: {
+          const [, done, label] = CHANGE_FEEDBACK[request.kind];
+          const { name } = request.kind === 'install' ? request.candidate : request.plugin;
+          if (request.kind === 'install') {
+            const transport = this.transport(state, operation, name);
+            if (!this.recordRestart(await installExtension(request.candidate, transport))) {
+              if (!signal.aborted) finished = this.text('Installation cancelled.', '已取消安装。');
+              break;
+            }
+          } else if (request.kind === 'uninstall') {
+            this.recordRestart(await uninstallExtension(request.plugin.id));
+          } else {
+            await setPluginEnabled(request.plugin.id, request.kind === 'enable');
           }
-        },
-      };
-      if (isCurrent()) {
-        step = transport;
-        if (fraction) {
-          operation.cancel = undefined;
-          this.showNotice(state, this.text(`Checking ${title}…`, `正在检查 ${label}…`));
+          finished = this.text(`${done} ${name}.`, `已${label} ${name}。`);
         }
       }
-      return transport;
-    };
-    let outcome: OperationOutcome | undefined;
-    try {
-      this.render(state);
-      if (isCurrent()) {
-        if (resolving) state.sourceInput?.focus();
-        else if (buttonFocused || inline) overlay.focus();
-      }
-      if (isCurrent()) outcome = await action(next, signal);
     } catch (error) {
       if (!signal.aborted || error instanceof ExtensionSourceWriteError)
-        outcome = this.operationError(error);
+        finished = this.operationError(error);
     } finally {
-      if (showing()) {
-        step = undefined;
+      if (state.owns(operation)) {
+        operation.transport = undefined;
         operation.cancel = null;
-        if (resolving) state.operation = null;
-        if (typeof outcome === 'object' && 'kind' in outcome) {
-          state.notice = '';
-          this.setInline(state, outcome);
+        if (typeof finished === 'string') state.notice = finished;
+        else if (finished) {
+          state.notice = finished.notice;
+          state.report = finished.report;
+        } else if (signal.aborted) state.notice = this.text('Operation stopped.', '操作已停止。');
+        if (lookup) {
+          state.workflow = request.editor;
+          this.render(state);
         } else {
-          if (typeof outcome === 'object') {
-            state.notice = outcome.notice;
-            state.report = outcome.report;
-          } else if (outcome !== undefined) state.notice = outcome;
-          else if (signal.aborted) state.notice = this.text('Operation stopped.', '操作已停止。');
-          if (resolving) this.render(state);
-          else await this.load(state, true);
+          await this.load(state, operation);
         }
       }
     }
+  }
+
+  private workingNotice(request: OperationRequest): string {
+    if (request.kind === 'lookup') return this.text('Finding install files…', '正在查找安装文件…');
+    if (request.kind === 'update') {
+      if (Array.isArray(request.targets))
+        return this.text('Checking plugin updates…', '正在检查扩展更新…');
+      const { name } = request.targets;
+      return this.text(`Checking updates for ${name}…`, `正在检查 ${name} 的更新…`);
+    }
+    const [working, , label] = CHANGE_FEEDBACK[request.kind];
+    const { name } = request.kind === 'install' ? request.candidate : request.plugin;
+    return this.text(`${working} ${name}…`, `正在${label} ${name}…`);
+  }
+
+  private transport(
+    state: PanelState,
+    operation: ExtensionPanelOperation,
+    name: string,
+    fraction?: string,
+  ): ExtensionTransport {
+    const { signal } = operation.controller;
+    const title = fraction ? `${name} (${fraction})` : name;
+    const label = fraction ? `${name}（${fraction}）` : name;
+    const current = () =>
+      state.owns(operation) && !signal.aborted && operation.transport === transport;
+    const transport: ExtensionTransport = {
+      signal,
+      isCurrent: current,
+      progress: (bytes, total) => {
+        if (!current()) return;
+        const count = `${bytes}${total > 0 ? ` / ${total}` : ''}`;
+        this.showNotice(
+          state,
+          this.text(`Downloading ${title}: ${count} bytes`, `正在下载 ${label}：${count} 字节`),
+        );
+      },
+      registerCancel: (cancel) => {
+        if (!current()) {
+          cancel?.();
+          return;
+        }
+        operation.cancel = cancel ?? (fraction ? undefined : null);
+        if (!cancel && !fraction) {
+          // Do not render on the native approval callback's stack.
+          void Promise.resolve().then(() => {
+            if (!state.owns(operation)) return;
+            const { overlay } = state;
+            const stop = state.view?.getElement('operation-stop');
+            const restoreFocus = stop && overlay.ownerDocument.activeElement === stop;
+            this.render(state);
+            if (
+              restoreFocus &&
+              state.owns(operation) &&
+              !overlay.contains(overlay.ownerDocument.activeElement)
+            )
+              overlay.focus();
+          });
+        }
+      },
+    };
+    operation.transport = transport;
+    if (fraction) {
+      operation.cancel = undefined;
+      this.showNotice(state, this.text(`Checking ${title}…`, `正在检查 ${label}…`));
+    }
+    return transport;
   }
 
   private stopOperation(state: PanelState, dismissed = false): void {
@@ -801,24 +864,22 @@ export class PluginManagerPanel {
     const restoreFocus =
       dismissed || state.overlay.ownerDocument.activeElement?.localName === 'button';
     // A lookup cannot mutate the host. Invalidate it now even if it ignores abort.
-    const lookup = state.inline?.kind === 'source';
-    const retained = lookup ? null : operation;
-    const inline = dismissed ? null : state.inline;
+    const request = operation.request;
+    const lookup = request.kind === 'lookup';
+    const retained = lookup ? (dismissed ? null : request.editor) : operation;
     if (dismissed && state.composing === state.sourceInput) state.composing = null;
-    state.operation = retained;
-    state.inline = inline;
-    state.notice = lookup
-      ? this.text('Operation stopped.', '操作已停止。')
-      : this.text('Stopping…', '正在停止…');
+    state.workflow = retained;
     try {
       this.abortOperation(operation);
     } catch (error) {
       reportDiagnosticError(this.#host.logger, 'Plugin manager cancellation failed', error);
     }
-    const current = () =>
-      state.frame.current() && state.operation === retained && state.inline === inline;
+    const current = () => state.frame.current() && state.workflow === retained;
+    const notice = lookup
+      ? this.text('Operation stopped.', '操作已停止。')
+      : this.text('Stopping…', '正在停止…');
     if (!current()) return;
-    this.render(state);
+    this.showNotice(state, notice);
     if (restoreFocus && current()) (state.sourceInput ?? state.overlay).focus();
   }
 
@@ -847,7 +908,8 @@ export class PluginManagerPanel {
     const plugin = state.plugin;
     if (!plugin || !state.canChange) return;
     const { name } = plugin;
-    const [working, done, label] = enabled ? ENABLE_FEEDBACK : DISABLE_FEEDBACK;
+    const kind = enabled ? 'enable' : 'disable';
+    const [, done, label] = CHANGE_FEEDBACK[kind];
     if (plugin.enabled === enabled) {
       this.showNotice(
         state,
@@ -867,16 +929,7 @@ export class PluginManagerPanel {
       );
       return;
     }
-    void this.run(
-      state,
-      null,
-      this.text(`${working} ${name}…`, `正在${label} ${name}…`),
-      async () => {
-        await setPluginEnabled(plugin.id, enabled);
-        return this.text(`${done} ${name}.`, `已${label} ${name}。`);
-      },
-      'locked',
-    );
+    void this.run(state, { kind, plugin });
   }
 
   private openPluginResource(
@@ -994,10 +1047,10 @@ export class PluginManagerPanel {
             : '',
       listStatus: loading ? 'muted' : state.error ? 'error' : 'normal',
       canStop: !!state.stoppable,
-      canInstall: state.ready,
-      canUpdate: state.canChange && !!plugin,
-      canUpdateAll: state.canChange && state.plugins.some(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID),
-      canUninstall: state.canChange && !!plugin?.canUninstall,
+      canInstall: state.commandStatus('pluginsInstall') === 'allowed',
+      canUpdate: state.commandStatus('pluginsUpdate') === 'allowed',
+      canUpdateAll: state.commandStatus('pluginsUpdateAll') === 'allowed',
+      canUninstall: state.commandStatus('pluginsUninstall') === 'allowed',
       needsRestart:
         this.#needsRestart || state.plugins.some(({ pendingRestart }) => pendingRestart),
       inline: inlineModel,

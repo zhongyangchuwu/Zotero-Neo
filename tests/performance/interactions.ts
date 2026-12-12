@@ -98,7 +98,7 @@ function compose(raw: string, extensions: boolean): InteractionApp {
             if (owner?.module !== module.id || owner.host !== scope.kind) continue;
             let contextInvokers = invokers.get(context);
             if (!contextInvokers) invokers.set(context, (contextInvokers = new Map()));
-            for (const action of actions) {
+            for (const [action] of actions) {
               const invoke = lifetime.guard((count: number) => {
                 handled += action.length + count + 1;
               });

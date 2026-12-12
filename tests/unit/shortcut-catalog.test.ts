@@ -44,7 +44,7 @@ describe('unified shortcut catalog consumers', () => {
         const visible = new Set(
           catalog.filter((row) => row.context === context).map((row) => row.action),
         );
-        for (const action of actions)
+        for (const [action] of actions)
           expect(visible.has(action), `${context}:${action}`).toBe(true);
       }
     }

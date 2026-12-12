@@ -80,6 +80,22 @@ describe('Reader Settings', () => {
     page.dispose();
   });
 
+  it('rejects delayed edits from controls retired by a change of scrolling mode', () => {
+    const { page, preferences, set, field } = mount();
+    set('mode', 'trapezoid');
+    set('initialSpeed', '500');
+    set('stop', true);
+    preferences.set(MODE, 'follow');
+    preferences.writes.length = 0;
+    set('initialSpeed', '900');
+    set('stop', false);
+    expect(preferences.writes).toEqual([]);
+    preferences.set(MODE, 'trapezoid');
+    expect(field('initialSpeed')).toMatchObject({ value: 500 });
+    expect(field('stop')).toMatchObject({ value: true });
+    page.dispose();
+  });
+
   it('writes preferences immediately, reports failures, observes external writes and releases observers', () => {
     const { page, preferences, changed, set, field } = mount();
     set('visual', false);

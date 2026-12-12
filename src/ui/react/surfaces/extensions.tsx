@@ -3,6 +3,7 @@ import { createReactView } from '../view';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import { THEME_VARS } from '../../theme';
 import {
+  EXTENSION_BUTTONS,
   EXTENSION_LINKS,
   type ExtensionsReactCommand,
   type ExtensionsReactModel,
@@ -50,28 +51,41 @@ function InlineExtensionAction({
   const installing = inline.kind === 'install';
   const source = inline.kind === 'source';
   const choice = inline.kind === 'choose';
+  const resolving = source && inline.resolving;
   const options = source ? inline.curated : choice ? inline.candidates : null;
   const submit = INLINE_SUBMIT[inline.kind];
-  const controls = (
-    <>
-      {submit && (
-        <button
-          type="button"
-          data-neo-ui-part={submit[0]}
-          disabled={source && inline.resolving}
-          onClick={() => dispatch({ type: 'inline-submit' })}
-        >
-          {text(submit[1], submit[2])}
-        </button>
-      )}
-      <button
-        type="button"
-        data-neo-ui-part="inline-back"
-        onClick={() => dispatch({ type: 'inline-dismiss' })}
-      >
-        {text('Back', '返回')}
-      </button>
-    </>
+
+  const optionButtons = options && (
+    <div
+      className={source ? 'neo-extensions-inline-line' : 'neo-extensions-candidates'}
+      data-neo-ui-part={choice ? 'install-candidates' : undefined}
+    >
+      {source && <span>{text('Curated:', '精选扩展：')}</span>}
+      {options.map((option, index) => {
+        const curated = 'label' in option;
+        const selected = choice && index === inline.selected;
+        return (
+          <button
+            key={curated ? option.label : index}
+            type="button"
+            className={curated ? undefined : 'neo-extensions-candidate'}
+            data-neo-curated-index={curated ? index : undefined}
+            data-neo-candidate-index={curated ? undefined : index}
+            data-neo-ui-part={selected ? 'install-selected' : undefined}
+            aria-pressed={choice ? selected : undefined}
+            disabled={resolving}
+            onClick={() => dispatch({ type: curated ? 'curated' : 'choose', index })}
+          >
+            {curated ? option.label : option.name}
+            {curated
+              ? option.description && (
+                  <span className="neo-extensions-inline-file"> · {option.description}</span>
+                )
+              : option.version && ` · ${option.version}`}
+          </button>
+        );
+      })}
+    </div>
   );
 
   return (
@@ -80,57 +94,8 @@ function InlineExtensionAction({
       data-neo-ui-part="inline"
       aria-label={text('Extension action', '扩展操作')}
     >
-      {source && (
-        <div className="neo-extensions-inline-line">
-          <input
-            className="neo-extensions-input"
-            data-neo-ui-part="install-input"
-            type="text"
-            aria-label={text('Extension install source', '扩展安装来源')}
-            placeholder={text(
-              'GitHub owner/repo, release page, or HTTPS XPI URL',
-              'GitHub owner/repo、发布页或 HTTPS XPI 链接',
-            )}
-            autoComplete="off"
-            spellCheck={false}
-            readOnly={inline.resolving}
-          />
-          {controls}
-        </div>
-      )}
       {choice && <strong>{text('Choose an XPI file', '选择一个 XPI 安装文件')}</strong>}
-      {options && (
-        <div
-          className={source ? 'neo-extensions-inline-line' : 'neo-extensions-candidates'}
-          data-neo-ui-part={choice ? 'install-candidates' : undefined}
-        >
-          {source && <span>{text('Curated:', '精选扩展：')}</span>}
-          {options.map((option, index) => {
-            const curated = 'label' in option;
-            const selected = choice && index === inline.selected;
-            return (
-              <button
-                key={curated ? option.label : index}
-                type="button"
-                className={curated ? undefined : 'neo-extensions-candidate'}
-                data-neo-curated-index={curated ? index : undefined}
-                data-neo-candidate-index={curated ? undefined : index}
-                data-neo-ui-part={selected ? 'install-selected' : undefined}
-                aria-pressed={choice ? selected : undefined}
-                disabled={source && inline.resolving}
-                onClick={() => dispatch({ type: curated ? 'curated' : 'choose', index })}
-              >
-                {curated ? option.label : option.name}
-                {curated
-                  ? option.description && (
-                      <span className="neo-extensions-inline-file"> · {option.description}</span>
-                    )
-                  : option.version && ` · ${option.version}`}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {choice && optionButtons}
       {!source && !choice && (
         <>
           <strong>
@@ -155,17 +120,44 @@ function InlineExtensionAction({
           )}
         </>
       )}
-      {!source && <div className="neo-extensions-actions">{controls}</div>}
+      <div className={source ? 'neo-extensions-inline-line' : 'neo-extensions-actions'}>
+        {source && (
+          <input
+            className="neo-extensions-input"
+            data-neo-ui-part="install-input"
+            type="text"
+            aria-label={text('Extension install source', '扩展安装来源')}
+            placeholder={text(
+              'GitHub owner/repo, release page, or HTTPS XPI URL',
+              'GitHub owner/repo、发布页或 HTTPS XPI 链接',
+            )}
+            autoComplete="off"
+            spellCheck={false}
+            readOnly={resolving}
+          />
+        )}
+        {submit && (
+          <button
+            type="button"
+            data-neo-ui-part={submit[0]}
+            disabled={resolving}
+            onClick={() => dispatch({ type: 'inline-submit' })}
+          >
+            {text(submit[1], submit[2])}
+          </button>
+        )}
+        <button
+          type="button"
+          data-neo-ui-part="inline-back"
+          onClick={() => dispatch({ type: 'inline-dismiss' })}
+        >
+          {text('Back', '返回')}
+        </button>
+      </div>
+      {source && optionButtons}
     </section>
   );
 }
-
-const PANEL_BUTTONS = {
-  pluginsInstall: ['canInstall', 'Install extension', '安装扩展'],
-  pluginsUpdateAll: ['canUpdateAll', 'Update all', '全部更新'],
-  pluginsUpdate: ['canUpdate', 'Update', '更新'],
-  pluginsUninstall: ['canUninstall', 'Uninstall', '卸载'],
-} as const;
 
 function ExtensionsView({
   model,
@@ -178,8 +170,8 @@ function ExtensionsView({
   const { chinese } = model;
   const text = (english: string, localized: string) => (chinese ? localized : english);
   const filterLabel = text('Filter installed plugins', '筛选已安装的扩展');
-  const actionButton = (action: keyof typeof PANEL_BUTTONS) => {
-    const [allowed, english, localized] = PANEL_BUTTONS[action];
+  const actionButton = (action: keyof typeof EXTENSION_BUTTONS) => {
+    const [allowed, english, localized] = EXTENSION_BUTTONS[action];
     return (
       <button
         type="button"

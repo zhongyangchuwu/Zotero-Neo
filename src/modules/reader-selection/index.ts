@@ -1,6 +1,6 @@
 import type { ModuleScope } from '../../core/module-host';
 import type { ReaderSelectionActionDefinition, ReaderSelectionContext } from '../../core/contracts';
-import { CleanupFailure } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../../core/cleanup';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { PdfWindow, ReaderMode, ReaderRuntime } from '../../reader/types';
 import {
@@ -73,21 +73,9 @@ export function createReaderSelectionModule(
   const showStatus = (message: string, duration?: number): void => {
     if (scope.isCurrent()) ports.showStatus(message, duration);
   };
-  // A Reader owns only its latest Find request, including across split changes.
-  type FindRequest = {
-    window: PdfWindow;
-    timer?: ReturnType<typeof setTimeout>;
-    dispose?(): void;
-  };
-  let pendingFind: FindRequest | null = null;
-  const cancelFind = (): void => {
-    const search = pendingFind;
-    if (!search) return;
-    pendingFind = null;
-    clearTimeout(search.timer);
-    search.dispose?.();
-  };
-  scope.add(cancelFind);
+  // One request owns the delay and both native input listeners, even during acquisition.
+  let pendingFind: { window: PdfWindow; request: CleanupScope } | undefined;
+  scope.add(() => pendingFind?.request.dispose());
   scope.add(ports.clearOwner);
   const body = new ReaderBodySelection({
     layout: ports.layout,
@@ -207,29 +195,31 @@ export function createReaderSelectionModule(
     if (!selection || selection.isCollapsed) return;
     const text = normalizeAnnotationText(readerSelectionText(window, selection));
     if (!text || !current()) return;
-    cancelFind();
-    const request: FindRequest = { window };
-    pendingFind = request;
+    const request = new CleanupScope();
+    const previous = pendingFind;
+    pendingFind = { window, request };
+    request.add(() => {
+      if (pendingFind?.request === request) pendingFind = undefined;
+    });
+    previous?.request.dispose();
     try {
-      const search = prepareReaderSelectionSearch(ports.reader, window);
-      if (pendingFind !== request) return search?.dispose();
-      if (!search) return cancelFind();
-      request.dispose = search.dispose;
-      if (!current()) return cancelFind();
+      if (!current() || request.disposed) return request.dispose();
+      const write = prepareReaderSelectionSearch(ports.reader, window, request);
+      if (!write || !current() || request.disposed) return request.dispose();
       leave();
-      if (pendingFind !== request) return;
-      if (!isCurrent(window) || !view()) return cancelFind();
-      request.timer = setTimeout(() => {
-        if (pendingFind !== request) return;
-        pendingFind = null;
+      if (!isCurrent(window) || !view() || request.disposed) return request.dispose();
+      const timer = setTimeout(() => {
         try {
-          if (isCurrent(window) && view()) search.write(text);
+          if (isCurrent(window) && view()) write(text);
+        } catch (error) {
+          ports.debug(`Reader selection Find failed: ${String(error)}`);
         } finally {
-          search.dispose();
+          request.dispose();
         }
       }, 200);
+      request.add(() => clearTimeout(timer));
     } catch (error) {
-      if (pendingFind === request) cancelFind();
+      request.dispose();
       throw error;
     }
   };
@@ -295,7 +285,7 @@ export function createReaderSelectionModule(
     },
     releaseView: (window) => {
       const failure = new CleanupFailure();
-      if (pendingFind?.window === window) failure.run(cancelFind);
+      if (pendingFind?.window === window) pendingFind.request.dispose();
       failure.run(() => range.releaseView(window));
       failure.run(() => body.releaseView(window));
       failure.rethrow();

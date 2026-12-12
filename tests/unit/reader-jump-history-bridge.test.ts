@@ -533,12 +533,13 @@ describe('ReaderJumpHistoryBridge', () => {
       h.view,
       makeAttempt({ kind: 'record', evidence: 'native-hard' }),
       (navigation) => {
-        expect(navigation.attempt.policy.kind).toBe('record');
+        expect(navigation.policy.kind).toBe('record');
         requestPromise = navigation.navigate(payload);
         return requestPromise;
       },
       (_value, owned) => {
         completion = owned;
+        expect(owned.navigation.isCurrent()).toBe(true);
         return hardOutcome(owned);
       },
     );
@@ -557,9 +558,8 @@ describe('ReaderJumpHistoryBridge', () => {
       hardDestination: expectedLocation(target),
       producerCount: 1,
       hardPointCount: 1,
-      current: true,
-      ambiguous: false,
     });
+    expect(completion?.navigation.isCurrent()).toBe(false);
     expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
@@ -1260,6 +1260,7 @@ describe('ReaderJumpHistoryBridge', () => {
     let completion: ReaderOwnedCompletion | undefined;
     const finish = vi.fn((_value: unknown, owned: ReaderOwnedCompletion): NavigationOutcome => {
       completion = owned;
+      expect(owned.navigation.isCurrent()).toBe(true);
       const finalLocation = h.host.captureReader(h.reader, 'reader-tab', h.view);
       return finalLocation?.position
         ? { kind: 'completed', evidence: 'managed-final', destination: finalLocation }
@@ -1289,9 +1290,9 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(finish).toHaveBeenCalledTimes(1);
     expect(completion).toMatchObject({
       producerCount: 2,
-      current: true,
-      ambiguous: false,
+      hardDestination: null,
     });
+    expect(completion?.navigation.isCurrent()).toBe(false);
     expect(outcome).toEqual({
       kind: 'completed',
       evidence: 'managed-final',
@@ -1362,7 +1363,7 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(await unchanged).toEqual({ kind: 'unchanged' });
 
     const target = { pageIndex: 9, top: 90, left: 100 };
-    const moved = h.bridge.runDetached(
+    const moved = h.bridge.runOwned(
       h.view,
       () => true,
       (navigation) => {
@@ -1408,7 +1409,7 @@ describe('ReaderJumpHistoryBridge', () => {
     });
     const capture = vi.spyOn(h.host, 'captureReader');
     let hashResult: unknown = 'not-called';
-    const running = h.bridge.runDetached(
+    const running = h.bridge.runOwned(
       h.view,
       () => true,
       (navigation) => {
@@ -1729,7 +1730,7 @@ describe('ReaderJumpHistoryBridge', () => {
     const finish = vi.fn(
       () => ({ kind: 'completed', evidence: 'settled-change' }) as NavigationOutcome,
     );
-    const running = h.bridge.runDetached(
+    const running = h.bridge.runOwned(
       h.view,
       () => true,
       (navigation) => navigation.waitForView(),
@@ -1752,7 +1753,7 @@ describe('ReaderJumpHistoryBridge', () => {
     const sibling = { _iframeWindow: h.pdfWindow, _pushHistoryPoint: vi.fn() };
     Reflect.set(h.reader._internalReader!, '_secondaryView', sibling);
     h.bridge.sync();
-    const running = h.bridge.runDetached(
+    const running = h.bridge.runOwned(
       h.view,
       () => true,
       (navigation) => navigation.waitForView(),
@@ -1788,7 +1789,7 @@ describe('ReaderJumpHistoryBridge', () => {
   it('settles exact-view waiters after the native view wrapper has been destroyed', async () => {
     const h = harness();
     h.view._scrolling = true;
-    const running = h.bridge.runDetached(
+    const running = h.bridge.runOwned(
       h.view,
       () => true,
       (navigation) => navigation.waitForView(),

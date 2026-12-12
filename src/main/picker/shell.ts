@@ -26,7 +26,25 @@ import { keyString } from '../../input/keys';
 type HandledKey = KeyboardEvent & { _zvPickerHandled?: boolean };
 const H = 'http://www.w3.org/1999/xhtml';
 const PANE_PARTS = { search: 'input', list: 'results', preview: 'preview' } as const;
-const PANES: readonly PickerPane[] = ['search', 'list', 'preview'];
+const PANES = Object.keys(PANE_PARTS) as PickerPane[];
+const SOURCE_NATIVE_KEYS = ['Enter', 'Return', ' ', 'Tab'];
+const RESULT_LIMIT = 100;
+
+function pickerContext(pane: PickerPane | 'source') {
+  return pane === 'search' || pane === 'source' ? 'picker-input' : 'picker-list';
+}
+
+function pickerControl(
+  picker: PickerRuntime,
+  target: EventTarget | null,
+): PickerPane | 'source' | undefined {
+  for (let element = asElement(target); element; element = element.parentElement) {
+    for (const pane of PANES) {
+      if (element === picker[PANE_PARTS[pane]]) return pane;
+    }
+    if (element === picker.sourceButton) return 'source';
+  }
+}
 
 /** Read native focus without retaining a dead content-window wrapper. */
 function capturePickerFocus(document: Document): PickerFocus | null {
@@ -133,7 +151,6 @@ export class FuzzyPicker {
       const initialPane = provider.initialFocusPane ?? 'search';
       const openPane = panes === 1 && initialPane === 'preview' ? 'search' : initialPane;
       picker.marked = options.multiSelect ? new Map() : null;
-      picker.provider = provider;
       picker.focusPane = openPane;
       const doc = window.document;
       const origin = capturePickerFocus(doc);
@@ -165,20 +182,16 @@ export class FuzzyPicker {
         }),
       );
       if (!current()) return;
+      const model = this.#viewModel(picker);
+      if (!current()) return;
       const view = mountNativeReactView<PickerReactModel, PickerReactCommand>({
         surface: 'picker',
         root: modal,
-        model: this.#viewModel(picker),
+        model,
         dispatch: () => {
-          if (
-            !current() ||
-            !this.#mouseEnabled() ||
-            !picker.provider?.target?.workset ||
-            picker.confirming ||
-            picker.composing
-          )
-            return;
-          if (this.close(session, 'cancel')) this.#inspectWorkset?.(session);
+          if (!current() || picker.activationBlocked || !this.#mouseEnabled()) return;
+          if (picker.provider?.target?.workset && current() && this.cancel(session))
+            this.#inspectWorkset?.(session);
         },
         isCurrent: current,
         loadingText: provider.loadingText || this.text('loading'),
@@ -219,15 +232,15 @@ export class FuzzyPicker {
       listen(input, 'compositionend', () => compose(false));
       listen(overlay, 'focusout', () => bindings.deactivate());
       listen(input, 'input', (event) => {
-        if (!isCommittedInput(event, picker.composing) || input.value === picker.committedQuery)
-          return;
-        this.applyQuery(picker, input.value);
+        if (!isCommittedInput(event, picker.composing)) return;
+        const query = input.value;
+        if (query !== picker.committedQuery) this.applyQuery(picker, query);
       });
-      const search = () => this.markFocus(picker, 'search');
-      listen(input, 'focus', search);
-      listen(input, 'click', search);
-      listen(results, 'focus', () => this.markFocus(picker, 'list'));
-      if (preview) listen(preview, 'focus', () => this.markFocus(picker, 'preview'));
+      for (const pane of PANES) {
+        const part = picker[PANE_PARTS[pane]];
+        if (part) listen(part, 'focus', () => this.markFocus(picker, pane));
+      }
+      listen(input, 'click', () => this.markFocus(picker, 'search'));
       const pointer = (event: Event, confirm: boolean) => {
         if (!this.#mouseEnabled() || !isPrimaryMouseEvent(event)) return;
         const target = asElement(event.target);
@@ -243,7 +256,7 @@ export class FuzzyPicker {
         this.focusPane(picker, 'list');
         if (!current() || picker.filtered[index] !== item) return;
         this.selectRow(picker, index);
-        if (confirm && current() && picker.filtered[picker.selected] === item)
+        if (confirm && current() && picker.activeItem === item)
           this.admitConfirmation(session, picker, (event as MouseEvent).shiftKey ?? false);
       };
       listen(results, 'click', (event) => pointer(event, false));
@@ -361,58 +374,33 @@ export class FuzzyPicker {
   onKeyDown(event: HandledKey, _window: MainWindow, session: MainWindowSession): void {
     const { picker } = session;
     if (event._zvPickerHandled || !picker.isCurrent()) return;
-    let target = asElement(event.target);
-    while (
-      target &&
-      target !== picker.input &&
-      target !== picker.results &&
-      target !== picker.preview &&
-      target !== picker.sourceButton
-    )
-      target = target.parentElement;
-    if (!target) {
-      picker.localBindings?.deactivate();
-      return;
-    }
+    const control = pickerControl(picker, event.target);
+    const bindings = picker.localBindings;
+    if (!control) return bindings?.deactivate();
     event._zvPickerHandled = true;
-    if (compositionOwnsKey(event, picker.composing) || event.getModifierState?.('AltGraph')) {
-      picker.localBindings?.deactivate();
-      event.stopPropagation();
-      return;
-    }
-    const sourceButtonFocused = target === picker.sourceButton;
-    if (
-      sourceButtonFocused &&
-      (event.key === 'Enter' || event.key === 'Return' || event.key === ' ' || event.key === 'Tab')
-    ) {
-      picker.localBindings?.deactivate();
-      return;
-    }
+    const composing =
+      compositionOwnsKey(event, picker.composing) || event.getModifierState?.('AltGraph');
+    if (!composing && control === 'source' && SOURCE_NATIVE_KEYS.includes(event.key))
+      return bindings?.deactivate();
+
+    // Native editing may still run, but Main must not also handle the key.
+    event.stopPropagation();
+    if (composing) return bindings?.deactivate();
     if (picker.marked && event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      picker.localBindings?.deactivate();
+      bindings?.deactivate();
       event.preventDefault();
       event.stopImmediatePropagation?.();
-      event.stopPropagation();
       if (!event.repeat) this.toggleMark(picker, picker.selected, event.shiftKey ? -1 : 1);
       return;
     }
-    const context = target === picker.input || sourceButtonFocused ? 'picker-input' : 'picker-list';
+    const context = pickerContext(control);
     const key = keyString(event);
-    if (key && nativeTokenReservation(context, key)) {
-      picker.localBindings?.deactivate();
-      event.stopPropagation();
-      return;
-    }
-    if (!sourceButtonFocused)
-      this.markFocus(
-        picker,
-        target === picker.input ? 'search' : target === picker.results ? 'list' : 'preview',
-      );
-    if (picker.localBindings?.handle(event, context, key)) {
+    if (key && nativeTokenReservation(context, key)) return bindings?.deactivate();
+    if (control !== 'source') this.markFocus(picker, control);
+    if (picker.isCurrent() && bindings?.handle(event, context, key)) {
       event.preventDefault();
       event.stopImmediatePropagation?.();
     }
-    event.stopPropagation();
   }
 
   private execute(
@@ -421,20 +409,16 @@ export class FuzzyPicker {
     session: MainWindowSession,
     picker: PickerRuntime,
   ): boolean {
-    const context = picker.focusPane === 'search' ? 'picker-input' : 'picker-list';
-    if (!isContextAction(context, action)) return false;
+    if (!isContextAction('picker-list', action) && !isContextAction('picker-input', action))
+      return false;
     switch (action) {
       case 'uiNext':
-        this.moveSelection(picker, 1);
-        break;
       case 'uiPrevious':
-        this.moveSelection(picker, -1);
+        this.moveSelection(picker, action === 'uiNext' ? 1 : -1);
         break;
       case 'uiFirst':
-        this.selectRow(picker, 0);
-        break;
       case 'uiLast':
-        this.selectRow(picker, picker.filtered.length - 1);
+        this.selectRow(picker, action === 'uiFirst' ? 0 : picker.filtered.length - 1);
         break;
       case 'uiConfirm':
         if (!event.repeat) this.admitConfirmation(session, picker, event.shiftKey);
@@ -443,7 +427,7 @@ export class FuzzyPicker {
         this.cancel(session);
         break;
       case 'uiSearch':
-        if (this.focusPane(picker, 'search')) picker.input?.select();
+        this.focusSearch(picker);
         break;
       case 'uiFocusList':
         this.focusPane(picker, 'list');
@@ -467,26 +451,29 @@ export class FuzzyPicker {
     return true;
   }
 
-  private applyQuery(picker: PickerRuntime, query: string): void {
+  private applyQuery(picker: PickerRuntime, query: string, replaceInput = false): void {
+    if (replaceInput) this.writeQuery(picker, query);
+    else picker.committedQuery = query;
     picker.localBindings?.deactivate();
-    picker.committedQuery = query;
     if (picker.provider?.query) void this.loadSource(picker);
     else this.filter(picker);
   }
 
+  private writeQuery(picker: PickerRuntime, query: string): void {
+    if (picker.input) picker.input.value = picker.committedQuery = query;
+  }
+
   private filter(picker: PickerRuntime, selectedID = picker.selectedID): void {
-    const { provider, items, load, committedQuery: query } = picker;
+    const { provider, items, filtered: previous, load, committedQuery: query } = picker;
     const startedAt = Date.now();
     const needle = query.trim();
     let matches = items.length;
     let filtered: PickerItem[];
-    if (provider?.query) {
-      filtered = items.slice(0, 100);
-    } else if (provider?.filterItems) {
-      filtered = provider.filterItems(items, query).slice(0, 100);
+    if (!provider?.query && provider?.filterItems) {
+      filtered = provider.filterItems(items, query).slice(0, RESULT_LIMIT);
       matches = filtered.length;
-    } else if (!needle) {
-      filtered = items.slice(0, 100);
+    } else if (provider?.query || !needle) {
+      filtered = items.slice(0, RESULT_LIMIT);
     } else {
       const ranked: Array<{ item: PickerItem; score: number }> = [];
       const lowerNeedle = needle.toLowerCase();
@@ -503,7 +490,7 @@ export class FuzzyPicker {
         }
         if (score === null) continue;
         matches += 1;
-        if (ranked.length === 100 && score <= ranked[99]!.score) continue;
+        if (ranked.length === RESULT_LIMIT && score <= ranked[RESULT_LIMIT - 1]!.score) continue;
         let start = 0;
         let end = ranked.length;
         while (start < end) {
@@ -513,11 +500,18 @@ export class FuzzyPicker {
         }
         // Insert after equal scores to preserve source order, including at the result cap.
         ranked.splice(start, 0, { item, score });
-        if (ranked.length > 100) ranked.pop();
+        if (ranked.length > RESULT_LIMIT) ranked.pop();
       }
       filtered = ranked.map(({ item }) => item);
     }
-    if (picker.load !== load || picker.committedQuery !== query || !picker.isCurrent()) return;
+    // A nested filter can publish newer rows even if it returns to the same query text.
+    if (
+      !picker.isCurrent() ||
+      picker.load !== load ||
+      picker.committedQuery !== query ||
+      picker.filtered !== previous
+    )
+      return;
     picker.localBindings?.deactivate();
     picker.filtered = filtered;
     picker.selected = Math.max(
@@ -595,12 +589,12 @@ export class FuzzyPicker {
 
   readonly #viewModel = (picker: PickerRuntime): PickerReactModel => {
     const { provider } = picker;
-    const item = picker.filtered[picker.selected];
+    const item = picker.activeItem;
     const preview = picker.panes === 2 && item ? provider?.preview(item) : undefined;
     const searching = picker.focusPane === 'search';
     const sourceHelp = searching ? provider?.help?.query : provider?.help?.list;
     const shortcuts = this.shortcutReference(
-      searching ? 'picker-input' : 'picker-list',
+      pickerContext(picker.focusPane),
       picker.panes,
       picker.marked !== null,
       provider?.confirmLabel,
@@ -633,7 +627,7 @@ export class FuzzyPicker {
       worksetHint: workset ? this.worksetHint() : undefined,
       placeholder: provider?.placeholder ?? '',
       sourceLabel: provider?.alternateSource?.label ?? null,
-      sourceDisabled: picker.confirming || picker.composing,
+      sourceDisabled: picker.activationBlocked,
       count: picker.marked?.size ? `${this.markedCount(picker.marked.size)} · ${count}` : count,
       rows: failed ? [] : this.projectRows(picker),
       selected: picker.selected,
@@ -663,34 +657,35 @@ export class FuzzyPicker {
     openInWindow: boolean,
   ): void {
     const { options, provider, load, isCurrent } = picker;
-    if (!options || !provider || picker.confirming || picker.composing || load.phase !== 'ready')
-      return;
+    if (!options || !provider || picker.activationBlocked || load.phase !== 'ready') return;
     // Admission is synchronous: later previews and repeated activation cannot change the targets.
     const many = picker.marked?.size ? Array.from(picker.marked.values()) : undefined;
-    const item = many ? undefined : picker.filtered[picker.selected];
+    const item = many ? undefined : picker.activeItem;
     if (!item && !many) return;
     const title = many ? this.markedCount(many.length) : item?.title || this.text('untitled');
+    const targetIsCurrent = () => {
+      if (!isCurrent()) {
+        this.trace('picker action discarded action=select result');
+        return false;
+      }
+      if (picker.load !== load || (item && !picker.filtered.includes(item))) {
+        this.setOperationStatus(picker, this.text('resultUnavailable'));
+        return false;
+      }
+      return true;
+    };
     const { confirm, confirmMany, closeBeforeConfirm } = options;
     let released: PickerRuntime | null = null;
     picker.queue = Promise.resolve()
       .then(async () => {
-        if (!isCurrent()) {
-          this.trace('picker action discarded action=select result');
-          return;
-        }
-        if (picker.load !== load || (item && !picker.filtered.includes(item))) {
-          this.setOperationStatus(picker, this.text('resultUnavailable'));
-          return;
-        }
+        if (!targetIsCurrent()) return;
         this.trace('picker action start action=select result');
         const refinement = item && provider.refineQuery?.(item);
-        if (!isCurrent()) return;
+        if (!targetIsCurrent()) return;
         if (refinement != null && picker.input) {
-          const input = picker.input;
-          input.value = refinement;
           picker.selected = 0;
-          this.applyQuery(picker, refinement);
-          if (this.focusPane(picker, 'search')) input.select();
+          this.applyQuery(picker, refinement, true);
+          this.focusSearch(picker);
           if (isCurrent()) this.setOperationStatus(picker, '');
           return;
         }
@@ -724,9 +719,8 @@ export class FuzzyPicker {
     this.setOperationStatus(picker, this.text('confirming').replace('{title}', title));
   }
 
-  private cancel(session: MainWindowSession): void {
-    if (session.picker.confirming) return;
-    this.close(session, 'cancel');
+  private cancel(session: MainWindowSession): PickerRuntime | null {
+    return session.picker.confirming ? null : this.close(session, 'cancel');
   }
 
   private setOperationStatus(picker: PickerRuntime, message: string): void {
@@ -736,11 +730,11 @@ export class FuzzyPicker {
 
   private switchSource(picker: PickerRuntime): void {
     const alternate = picker.provider?.alternateSource;
-    if (!alternate || picker.confirming || picker.composing) return;
+    if (!alternate || picker.activationBlocked) return;
     const { load } = picker;
     try {
       const source = alternate.provider();
-      if (picker.load === load) void this.loadSource(picker, { source });
+      if (picker.load === load) void this.loadSource(picker, undefined, source);
     } catch (error) {
       this.failure(`picker switch source scope=${picker.scope}`, error);
       if (picker.load === load && picker.isCurrent())
@@ -750,24 +744,26 @@ export class FuzzyPicker {
 
   private async loadSource(
     picker: PickerRuntime,
-    next?: Partial<PickerContinuation>,
+    next?: PickerContinuation,
+    source = next?.source,
   ): Promise<void> {
-    const { source, query: nextQuery, multiSelect, message } = next ?? {};
+    const { query: nextQuery, multiSelect, message } = next ?? {};
     const { scope } = picker;
     const provider = source ?? picker.provider;
     if (!provider || !picker.isCurrent()) return;
     const loadStartedAt = Date.now();
-    const reset = next?.keepOpen && (source || nextQuery !== undefined);
+    const reset = next && (source || nextQuery !== undefined);
     const selectedID = reset ? undefined : picker.selectedID;
-    const load: PickerRuntime['load'] = { phase: 'loading', selectedID };
+    const load: PickerRuntime['load'] = {
+      phase: 'loading',
+      source: source ?? picker.load.source,
+      selectedID,
+    };
     const current = () => picker.isCurrent() && picker.load === load;
-    if (next || picker.load.phase === 'failed') picker.status = message ?? '';
+    if (next || source || picker.load.phase === 'failed') picker.status = message ?? '';
     picker.load = load;
     picker.localBindings?.deactivate();
-    if (source) {
-      picker.provider = source;
-      picker.marked?.clear();
-    }
+    if (source) picker.marked?.clear();
     if (multiSelect !== undefined)
       picker.marked = multiSelect ? (picker.marked ?? new Map()) : null;
     if (source || reset) {
@@ -775,10 +771,9 @@ export class FuzzyPicker {
       picker.filtered = [];
       picker.selected = 0;
     }
-    if (nextQuery !== undefined && picker.input)
-      picker.input.value = picker.committedQuery = nextQuery;
-    const query = picker.committedQuery;
     try {
+      if (nextQuery !== undefined) this.writeQuery(picker, nextQuery);
+      const query = picker.committedQuery;
       picker.render(this.#viewModel);
       if (
         reset &&
@@ -827,6 +822,10 @@ export class FuzzyPicker {
       load.phase = 'failed';
       this.setOperationStatus(picker, this.text('loadFailed'));
     }
+  }
+
+  private focusSearch(picker: PickerRuntime): void {
+    if (this.focusPane(picker, 'search')) picker.input?.select();
   }
 
   private focusPane(picker: PickerRuntime, pane: PickerPane): boolean {

@@ -7,7 +7,7 @@ import {
   type BuiltinModuleId,
   type OptionalModuleId,
 } from '../core/module-catalog';
-import { setting, settingsAction, SettingsFormPage } from './settings-form';
+import { SettingsFormPage } from './settings-form';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
 
 const MODULE_DESCRIPTIONS: Record<OptionalModuleId, { en: string; 'zh-CN': string }> = {
@@ -51,7 +51,7 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
             id: 'module-actions',
             title: zh ? '启用与停用' : 'Turn features on or off',
             fields: [
-              settingsAction({
+              {
                 kind: 'action',
                 id: 'modules.restore',
                 label: zh ? '恢复功能默认值' : 'Restore feature defaults',
@@ -73,7 +73,7 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
                       'Could not restore module requests. Some requests may already be restored.',
                     );
                 },
-              }),
+              },
             ],
           },
           ...OPTIONAL_MODULES.map(({ id, names }) => {
@@ -84,18 +84,18 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
               title: name,
               description: MODULE_DESCRIPTIONS[id][language],
               fields: [
-                setting({
+                {
                   key: modulePreferenceKey(id),
-                  kind: 'boolean',
+                  kind: 'boolean' as const,
                   id: `modules.request.${id}`,
                   label: zh ? `启用${name}` : `Enable ${name}`,
                   read: (states: ModuleStates) =>
                     state(states)?.requested ?? modules.requested()[id],
-                  note: (states) =>
+                  note: (states: ModuleStates) =>
                     state(states)?.status === 'failed'
                       ? settingsText(language, 'This feature could not start in this window.')
                       : undefined,
-                }),
+                },
               ],
             };
           }),

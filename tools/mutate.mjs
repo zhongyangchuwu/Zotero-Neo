@@ -9,6 +9,46 @@ const worksets = ['unit/selection-store', 'contract/state-machines'];
 const comments = ['unit/reader-annotations'];
 const probes = [
   [
+    'reader/session',
+    ['unit/reader-controller'],
+    [
+      [
+        'unowned-page-retry',
+        'if (!presentation) return null;',
+        'if (!presentation) { perform(); return null; }',
+      ],
+      [
+        'transferred-page-count',
+        'reader.itemID === itemID &&\n          canFilterReaderBody(reader)',
+        'canFilterReaderBody(reader)',
+      ],
+    ],
+  ],
+  [
+    'toolkit/reader/navigation',
+    ['unit/reader-controller'],
+    [
+      [
+        'retired-page-count',
+        'index < Math.abs(direction) && navigation.isCurrent()',
+        'index < Math.abs(direction)',
+      ],
+    ],
+  ],
+  [
+    'core/actions',
+    ['unit/shortcut-catalog', 'unit/keymap-freeze', 'unit/module-manifest-runtime'],
+    [
+      ['unbound-figure', "['nextFigure', ']f']", "['nextFigure']"],
+      ['hidden-member-key', "['addToCollection', '<Space>ca']", "['addToCollection']"],
+      [
+        'no-opener-identifier',
+        "main('library', [ADD_IDENTIFIER], true)",
+        "main('library', [ADD_IDENTIFIER])",
+      ],
+    ],
+  ],
+  [
     'modules/reader-navigation/marks',
     ['unit/reader-marks'],
     [['replay-stale-extra', 'readExtra(item) === next &&', '']],
@@ -67,6 +107,7 @@ const probes = [
     'core/module-runtime',
     ['unit/module-manifest-runtime', 'unit/reader-navigation-module'],
     [
+      ['foreign-context-command', 'return contribution === null;', 'return true;'],
       ['published-failed-module', "this.#host.status(id) === 'enabled'", '!!this.#host.status(id)'],
       [
         'wrong-command-window',
@@ -189,7 +230,22 @@ const probes = [
         '!ports.copyText(text, current)',
         '(ports.copyText(text, current), false)',
       ],
-      ['reentrant-find-leak', 'if (pendingFind !== request) return search?.dispose();', ''],
+      [
+        'reentrant-find-leak',
+        'if (!write || !current() || request.disposed)',
+        'if (!write || !current())',
+      ],
+      ['retired-by-cleanup', 'if (!current() || request.disposed) return request.dispose();', ''],
+    ],
+  ],
+  [
+    'toolkit/reader/navigation',
+    ['unit/reader-selection-search'],
+    [
+      ['silent-find-close', '!expected.popupOpen ||', ''],
+      ['silent-find-change', "(expected.query ?? '') !== query ||", ''],
+      ['silent-pane-replacement', 'view._iframeWindow !== window ||', ''],
+      ['find-new-attachment', 'reader.itemID !== itemID ||', ''],
     ],
   ],
   [
@@ -272,11 +328,7 @@ const probes = [
         'const popupOwner = nativeObjectIdentity(internal);',
         'const popupOwner = {};',
       ],
-      [
-        'displaced-native-popup',
-        'while (write.next?.canPublish() && nativePopup() === write.active.shown)',
-        'while (write.next?.canPublish())',
-      ],
+      ['displaced-native-popup', 'nativePopup() !== active.shown ||', ''],
     ],
   ],
   [
@@ -286,7 +338,7 @@ const probes = [
       ['changed-install-source', 'source !== admitted.source', 'false'],
       ['changed-install-version', 'addon.version !== admitted.version ||', ''],
       ['changed-install-id', 'addon?.id !== admitted.id ||', ''],
-      ['replaced-upgrade', 'existing !== target ||', ''],
+      ['replaced-upgrade', 'existing !== origin.target ||', ''],
     ],
   ],
   [
@@ -389,6 +441,16 @@ const probes = [
       ['wrong-offer-owner', '!isExpectedUpdateOwner(offeredBy, options.id)', 'false'],
       ['wrong-check-owner', '!isExpectedUpdateOwner(reportedBy, options.id)', 'false'],
       ['substituted-update', '} else if (update === null) {', '} else {'],
+      [
+        'expired-upgrade-permission',
+        'assertPluginCanUpgrade(manager, addon);\n    assertPluginInstallEnabled(manager);',
+        'assertPluginInstallEnabled(manager);',
+      ],
+      [
+        'redirected-update-offer',
+        "options.requireHTTPS && !httpsURL(install.sourceURI?.spec ?? '', options)",
+        'false',
+      ],
     ],
   ],
   [
@@ -420,11 +482,17 @@ const probes = [
     'modules/collections/actions',
     ['unit/collection-workflows'],
     [
-      ['retained-collection-row', 'nativeCandidates.get(row)?.source !== step.source', 'false'],
+      ['retained-collection-row', 'choice.source !== active.source', 'false'],
+      ['double-submit', 'if (submitting || this.#inNativeDialog)', 'if (this.#inNativeDialog)'],
+      [
+        'transfer-accepted-membership',
+        'return () => this.#host.isCurrent() && ownsView();',
+        'return () => this.#host.isCurrent();',
+      ],
       [
         'wrong-creation-library',
-        'return plan.commit({ name, parentID: accepted?.id ?? false, path }, currentScope);',
-        'return plan.commit({ name, parentID: accepted?.id ?? false, path }, current);',
+        'const currentScope = () => inScope(accepted);',
+        'const currentScope = accepted;',
       ],
     ],
   ],
@@ -440,6 +508,16 @@ const probes = [
       ['retired-source-deletion', 'if (removals.has(clearSource))', 'if (true)'],
       ['skip-new-uninstall', 'if (--older === 0) break;', ''],
     ],
+  ],
+  [
+    'main/settings-form',
+    ['unit/settings-reader'],
+    [['retired-settings-edit', 'field.visible && !field.visible(this.read())', 'false']],
+  ],
+  [
+    'main/settings-appearance',
+    ['unit/settings-appearance'],
+    [['external-color-lost', 'if (previous[mode][key] !== theme[mode][key])', 'if (false)']],
   ],
 ];
 

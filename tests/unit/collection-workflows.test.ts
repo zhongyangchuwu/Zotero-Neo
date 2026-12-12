@@ -8,6 +8,7 @@ import { createCollectionsModule } from '../../src/modules/collections';
 import type { MainNavigation } from '../../src/main/navigation';
 import { FuzzyPicker } from '../../src/main/picker';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
+import { captureMainLibrary } from '../../src/toolkit/main';
 import { createPickerHarness, pickerKey } from './feature-panel-harness';
 import { pickerModel } from './native-picker-host';
 
@@ -195,7 +196,9 @@ function workflowHarness(language: AppLanguage = 'en') {
   const captureCurrent = () => {
     const owner = session.picker;
     const { open } = owner;
-    return () => session.window === window && session.picker === owner && owner.open === open;
+    const ownsView = captureMainLibrary(window);
+    return () =>
+      ownsView() && session.window === window && session.picker === owner && owner.open === open;
   };
   const actions = host.activate('collections', (scope) =>
     createCollectionsModule(scope, {
@@ -222,6 +225,7 @@ function workflowHarness(language: AppLanguage = 'en') {
           session.window === window &&
           session.picker.open &&
           session.picker === owner &&
+          owner.ownsView?.() === true &&
           session.picker.scope === 'collections';
         void opening;
         return () => {
@@ -1048,6 +1052,59 @@ describe('collection workflows', () => {
       expect(h.transaction).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each(['picker closes', 'collection view is replaced'] as const)(
+    'settles an admitted membership on the exact host when the %s',
+    async (change) => {
+      const h = workflowHarness();
+      const entered = Promise.withResolvers<void>();
+      const saving = Promise.withResolvers<void>();
+      vi.mocked(h.first.save).mockImplementationOnce(async () => {
+        entered.resolve();
+        await saving.promise;
+        return true;
+      });
+      await h.start(() => h.actions.add(h.request));
+      const confirmation = h.confirm(20);
+      await entered.promise;
+
+      if (change === 'picker closes') {
+        h.picker.close(h.session);
+      } else {
+        const pane = Reflect.get(h.window, 'ZoteroPane');
+        Reflect.set(pane, 'collectionsView', { ...pane.collectionsView });
+      }
+      saving.resolve();
+      await confirmation;
+
+      expect(h.first.getCollections()).toEqual(change === 'picker closes' ? [10, 20] : [10]);
+      expect(h.status).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not admit a retained marked submission while a single membership save is pending', async () => {
+    const h = workflowHarness();
+    const entered = Promise.withResolvers<void>();
+    const saving = Promise.withResolvers<void>();
+    vi.mocked(h.first.save).mockImplementationOnce(async () => {
+      entered.resolve();
+      await saving.promise;
+      return true;
+    });
+    await h.start(() => h.actions.add(h.request));
+    const { confirmMany } = h.session.picker.options!;
+    const retained = h.session.picker.filtered.find(({ id }) => id === 11)!;
+    const confirmation = h.confirm(20);
+    await entered.promise;
+    const rejected = expect(confirmMany!([retained], false)).rejects.toThrow();
+    saving.resolve();
+
+    await confirmation;
+    await rejected;
+
+    expect(h.first.getCollections()).toEqual([10, 20]);
+    expect(h.transaction).toHaveBeenCalledTimes(1);
+  });
 
   it('retains ownership of an open picker when another request finds it busy', async () => {
     const h = workflowHarness();

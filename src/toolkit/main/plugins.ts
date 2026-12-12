@@ -375,14 +375,19 @@ type InstallPhase =
   | 'retired'
   | { id: string; version: string; source: string };
 
+type InstallOrigin =
+  | { readonly kind: 'install'; readonly checkedURL?: string }
+  | { readonly kind: 'url-upgrade'; readonly checkedURL?: string; readonly target: AddonLike }
+  | { readonly kind: 'native-update'; readonly target: AddonLike };
+
 async function runPluginInstall(
   manager: AddonManagerLike,
   install: InstallLike,
   options: MainPluginInstallOptions,
-  mode: 'install' | 'url-upgrade' | 'native-update',
-  secureURL?: string,
-  target?: AddonLike,
+  origin: InstallOrigin,
 ): Promise<MainPluginInstallResult | null> {
+  const nativeUpdate = origin.kind === 'native-update';
+  const checkedURL = nativeUpdate ? undefined : origin.checkedURL;
   const { promise, resolve, reject } = Promise.withResolvers<MainPluginInstallResult | null>();
   let state: InstallPhase = 'acquired';
   // Only these phases own a cancellation callback. Transition before notifying the panel.
@@ -426,7 +431,7 @@ async function runPluginInstall(
     if (state === 'retired') return;
     finish(
       install.error ? installFailure(manager, install.error) : operationError(error),
-      mode !== 'native-update' &&
+      !nativeUpdate &&
         (install.state === manager.STATE_AVAILABLE || install.state === manager.STATE_DOWNLOADED),
     );
   };
@@ -454,7 +459,7 @@ async function runPluginInstall(
       )
         throw new MainPluginError('invalid-package', PACKAGE_VALIDATION_MESSAGE);
       const { id, version } = addon;
-      if (mode !== 'native-update' && id === NEO_ID)
+      if (!nativeUpdate && id === NEO_ID)
         throw new MainPluginError(
           'protected',
           'Zotero Neo cannot be installed or upgraded from a URL',
@@ -468,9 +473,9 @@ async function runPluginInstall(
         throw new MainPluginError('identity', PACKAGE_VALIDATION_MESSAGE);
       assertPluginNotBlocked(addon);
       assertPluginCompatible(addon);
-      if (!admitted && (secureURL !== undefined || options.requireHTTPS)) {
+      if (!admitted && (checkedURL !== undefined || options.requireHTTPS)) {
         const url = httpsURL(source, options);
-        if (!url || (options.parseHTTPSURL && secureURL !== undefined && url.href !== secureURL))
+        if (!url || (options.parseHTTPSURL && checkedURL !== undefined && url.href !== checkedURL))
           throw new MainPluginError(
             'insecure-source',
             'Package source differs from the approved HTTPS URL',
@@ -478,12 +483,12 @@ async function runPluginInstall(
       }
 
       const existing = native.existingAddon;
-      if (mode === 'install' && existing)
+      if (origin.kind === 'install' && existing)
         throw new MainPluginError('already-installed', 'Plugin is already installed');
-      if (mode === 'url-upgrade') {
+      if (origin.kind === 'url-upgrade') {
         if (
           !existing ||
-          existing !== target ||
+          existing !== origin.target ||
           existing.id !== id ||
           existing.type !== 'extension' ||
           !existing.version
@@ -492,7 +497,7 @@ async function runPluginInstall(
         assertPluginCanUpgrade(manager, existing);
         if (compareMainPluginVersions(version, existing.version) <= 0)
           throw new MainPluginError('not-newer', 'Downloaded plugin version is not newer');
-      } else if (mode === 'native-update' && existing && existing !== target) {
+      } else if (nativeUpdate && existing && existing !== origin.target) {
         throw new MainPluginError('identity', PACKAGE_VALIDATION_MESSAGE);
       }
       if (!admitted) {
@@ -563,7 +568,7 @@ async function runPluginInstall(
     if (state === 'retired') return;
     if (!current || state === 'cancelled' || state === 'cancel-failed') {
       // No install() call was admitted, so there may never be a terminal event.
-      finish(null, mode !== 'native-update' && (state === 'acquired' || state === 'pending'));
+      finish(null, !nativeUpdate && (state === 'acquired' || state === 'pending'));
       return;
     }
     if (install.state === manager.STATE_DOWNLOADED) {
@@ -579,7 +584,7 @@ async function runPluginInstall(
   };
   if (options.isCurrent?.() === false) {
     // getInstallForURL created this handle for us; findUpdates may share one.
-    if (mode !== 'native-update') cancelNative();
+    if (!nativeUpdate) cancelNative();
     return null;
   }
   try {
@@ -632,6 +637,9 @@ export async function installMainPlugin(
     } else if (existing) {
       throw new MainPluginError('already-installed', 'Plugin is already installed');
     }
+    const origin: InstallOrigin = existing
+      ? { kind: 'url-upgrade', checkedURL: secureURL, target: existing }
+      : { kind: 'install', checkedURL: secureURL };
     if (options.isCurrent?.() === false) return null;
     const install = await manager.getInstallForURL(
       options.parseHTTPSURL && secureURL ? secureURL : url,
@@ -639,14 +647,7 @@ export async function installMainPlugin(
     );
     if (!install)
       throw new MainPluginError('unavailable', 'AddonManager could not create the install');
-    return await runPluginInstall(
-      manager,
-      install,
-      options,
-      options.upgrade ? 'url-upgrade' : 'install',
-      secureURL,
-      existing ?? undefined,
-    );
+    return await runPluginInstall(manager, install, options, origin);
   } catch (error) {
     throw operationError(error);
   }
@@ -778,12 +779,17 @@ export async function updateMainPlugin(
     const install = await promise;
     if (!install) return missingSource ? 'no-source' : 'no-update';
     if (options.isCurrent?.() === false) return null;
+    if ((await manager.getAddonByID(options.id)) !== addon)
+      throw new MainPluginError('identity', 'The extension changed during the update check');
+    if (options.isCurrent?.() === false) return null;
+    assertPluginCanUpgrade(manager, addon);
     assertPluginInstallEnabled(manager);
     if (options.requireHTTPS && !httpsURL(install.sourceURI?.spec ?? '', options))
       throw new MainPluginError('insecure-source', 'Plugin update source must use HTTPS');
-    if ((await manager.getAddonByID(options.id)) !== addon)
-      throw new MainPluginError('identity', 'The extension changed during the update check');
-    return await runPluginInstall(manager, install, options, 'native-update', undefined, addon);
+    return await runPluginInstall(manager, install, options, {
+      kind: 'native-update',
+      target: addon,
+    });
   } catch (error) {
     throw operationError(error);
   }

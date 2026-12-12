@@ -25,11 +25,21 @@ export class PickerRuntime {
   view: NativeReactView<PickerReactModel> | null = null;
   status = '';
   #projection = 0;
-  load: { phase: 'loading' | 'ready' | 'failed'; selectedID?: PickerItem['id'] } = {
+  load: {
+    phase: 'loading' | 'ready' | 'failed';
+    source?: PickerProvider;
+    selectedID?: PickerItem['id'];
+  } = {
     phase: 'loading',
   };
+  get provider(): PickerProvider | null {
+    return this.load.source ?? this.options?.source ?? null;
+  }
+  get activeItem(): PickerItem | undefined {
+    return this.filtered[this.selected];
+  }
   get selectedID() {
-    return this.load.phase === 'ready' ? this.filtered[this.selected]?.id : this.load.selectedID;
+    return this.load.phase === 'ready' ? this.activeItem?.id : this.load.selectedID;
   }
   overlay: HTMLElement | null = null;
   input: HTMLInputElement | null = null;
@@ -38,6 +48,9 @@ export class PickerRuntime {
   queue: Promise<void> | null = null;
   get confirming(): boolean {
     return this.queue !== null;
+  }
+  get activationBlocked(): boolean {
+    return this.confirming || this.composing;
   }
   sourceButton: HTMLButtonElement | null = null;
   results: HTMLElement | null = null;
@@ -51,7 +64,6 @@ export class PickerRuntime {
   /** IDs survive filtering; the snapshots support providers whose queries return only visible rows. */
   marked: Map<PickerItem['id'], PickerItem> | null = null;
   focusPane: PickerPane = 'search';
-  provider: PickerProvider | null = null;
   localBindings: LocalBindingRuntime | null = null;
   origin: PickerFocus | null = null;
 

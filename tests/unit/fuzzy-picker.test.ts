@@ -1761,6 +1761,74 @@ describe('Picker owner lifetime', () => {
     picker.close(session);
   });
 
+  it('keeps the newest results when a provider synchronously revisits the same query', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const older = { id: 1, title: 'Uncommitted result', search: 'alpha' };
+    const newer = { id: 2, title: 'Latest result', search: 'alpha' };
+    let first = true;
+    const confirm = vi.fn();
+    await picker.open(window, session, 'notes', {
+      source: {
+        ...candidateSource([]),
+        filterItems: (_, query) => {
+          if (query !== 'alpha') return [];
+          if (!first) return [newer];
+          first = false;
+          const input = session.picker.input as HTMLInputElement & EmittingElement;
+          input.value = 'beta';
+          input.emit('input');
+          input.value = 'alpha';
+          input.emit('input');
+          return [older];
+        },
+      },
+      confirm,
+    });
+
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = 'alpha';
+    input.emit('input');
+    expect(pickerModel(session).previewTitle).toBe(newer.title);
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    await session.picker.queue;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(newer, false);
+  });
+
+  it('does not confirm when a provider replaces the active result while refining it', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const old = { id: 7, title: 'Old', search: 'old' };
+    const next = { id: 7, title: 'Next', search: 'next' };
+    const confirm = vi.fn();
+    await picker.open(window, session, 'notes', {
+      source: {
+        ...candidateSource([old, next]),
+        filterItems: (_, query) => [query ? next : old],
+        refineQuery: (item) => {
+          if (item === old) {
+            const input = session.picker.input as HTMLInputElement & EmittingElement;
+            input.value = 'next';
+            input.emit('input');
+          }
+          return null;
+        },
+      },
+      confirm,
+    });
+
+    const input = session.picker.input!;
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    await session.picker.queue;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(pickerModel(session).previewTitle).toBe(next.title);
+    picker.onKeyDown(pickerKey('Enter', input), window, session);
+    await session.picker.queue;
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(next, false);
+  });
+
   it('never swaps in a lookalike returned by a projection between Enter and commit', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
     const picker = createFuzzyPicker();
