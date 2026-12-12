@@ -37,7 +37,7 @@ import type { InputTimerHost } from '../input/runtime';
 import type { KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
 import { shortcutsForAction } from '../input/shortcut-catalog';
-import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
+import type { BindingSnapshot, BindingContext, KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
 import {
   ACTIONS_BY_CONTEXT,
@@ -185,10 +185,6 @@ export class ReaderSession {
   readonly #navigationHost: ReaderNavigationHost;
   readonly #workspace: ReaderWorkspaceModule | null;
   readonly #annotationNavigation = new ReaderAnnotationNavigationState();
-  #tutorBindingCache: {
-    readonly source: BindingSnapshot;
-    readonly allowed: BindingSnapshot;
-  } | null = null;
   readonly #modules: BuiltinModuleScope<'reader'>;
   readonly #library: ReaderLibraryModule | null;
   readonly #hints: ReaderHintsModule | null;
@@ -230,6 +226,9 @@ export class ReaderSession {
       isCurrent: () => !this.#scope.disposed,
       mainOwner: () => (tutor ? null : this.ownerWindow),
       mainOpener: () => (tutor ? null : (readerMainWindow(reader) ?? null)),
+      accepts: tutor
+        ? (context, action) => context !== 'reader-marks' && isTutorAction(action)
+        : undefined,
     });
     try {
       this.#library = tutor
@@ -626,33 +625,26 @@ export class ReaderSession {
         admission,
         capture,
         start: (attempt) => {
-          if (!isCurrent() || !attempt.isCurrent())
-            return { kind: 'immediate', outcome: { kind: 'stale' } };
-          if (attempt.policy.kind === 'ignore' && admission === 'motion') {
-            const outcome = this.#jumpHistoryBridge.runIgnoredMotion(view, attempt, perform);
-            return { kind: 'immediate', outcome };
-          }
-          const attemptCurrent = (): boolean => isCurrent() && attempt.isCurrent();
+          if (!attempt.isCurrent()) return { kind: 'stale' };
+          if (attempt.policy.kind === 'ignore' && admission === 'motion')
+            return this.#jumpHistoryBridge.runIgnoredMotion(view, attempt, perform);
           let navigation: ReaderOwnedNavigation | null = null;
-          return {
-            kind: 'deferred',
-            settled: this.#jumpHistoryBridge.runOwned(
-              view,
-              attempt,
-              (owned) => {
-                navigation = owned;
-                return perform(owned);
-              },
-              (value, completion) =>
-                this.finishReaderNavigation(
-                  value,
-                  completion,
-                  attempt.policy,
-                  navigation,
-                  attemptCurrent,
-                ),
-            ),
-          };
+          return this.#jumpHistoryBridge.runOwned(
+            view,
+            attempt,
+            (owned) => {
+              navigation = owned;
+              return perform(owned);
+            },
+            (value, completion) =>
+              this.finishReaderNavigation(
+                value,
+                completion,
+                attempt.policy,
+                navigation,
+                attempt.isCurrent,
+              ),
+          );
         },
       };
       return port.execute(Object.freeze({ ...intent, isCurrent }), operation);
@@ -662,7 +654,6 @@ export class ReaderSession {
       const outcome = this.#jumpHistoryBridge.runIgnoredMotion(view, isCurrent, perform);
       return {
         isCurrent,
-        pending: false,
         result: { ...outcome, recorded: false },
       };
     }
@@ -679,7 +670,6 @@ export class ReaderSession {
     );
     return {
       isCurrent,
-      pending: true,
       result: settled.then((outcome): NavigationResult => ({ ...outcome, recorded: false })),
     };
   }
@@ -744,7 +734,7 @@ export class ReaderSession {
       (navigation) => perform(() => isCurrent() && navigation.isCurrent()),
     );
     if (!execution) return false;
-    const result = execution.pending ? await execution.result : execution.result;
+    const result = await execution.result;
     return result.kind === 'completed' && isCurrent();
   }
 
@@ -1570,15 +1560,7 @@ export class ReaderSession {
   }
 
   private availableBindings(): BindingSnapshot {
-    const bindings = this.#modules.filterBindings(this.#dependencies.bindings());
-    if (!this.#dependencies.tutor) return bindings;
-    const cached = this.#tutorBindingCache;
-    if (cached?.source === bindings) return cached.allowed;
-    const allowed = new BindingSnapshot(
-      bindings.entries.filter(({ action }) => isTutorAction(action)),
-    );
-    this.#tutorBindingCache = { source: bindings, allowed };
-    return allowed;
+    return this.#modules.filterBindings(this.#dependencies.bindings());
   }
 
   private inputBindings(): BindingSnapshot {

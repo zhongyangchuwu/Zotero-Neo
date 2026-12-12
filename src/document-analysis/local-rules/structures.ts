@@ -48,19 +48,14 @@ function pageLike(page: LocalFigurePage, rect: LocalRuleRect): boolean {
 /** Painted proximity is mandatory geometry, independent of optional semantic joins. */
 function paintedComponents(page: LocalFigurePage, layout: PageTextLayout, context: RuleContext) {
   const { unit, barrierLines, captions } = layout;
+  const { pageIndex, trace } = context;
   const seen = new Set<string>();
   const rects = page.graphics
     .filter((rect) => {
       if (!valid(rect) || !intersects(page.viewBox, rect) || pageLike(page, rect)) return false;
       // A caption-spanning envelope could swallow the caption and join independent marks.
       if (captions.some((caption) => intersects(caption.rect, rect))) {
-        context.observe?.({
-          pageIndex: page.pageIndex,
-          ruleId: 'paintedComponents',
-          outcome: 'rejected',
-          reason: 'caption-spanning-envelope',
-          rect,
-        });
+        trace?.('paintedComponents', 'rejected', 'caption-spanning-envelope', rect);
         return false;
       }
       const key = rect.join(',');
@@ -91,13 +86,7 @@ function paintedComponents(page: LocalFigurePage, layout: PageTextLayout, contex
               !intersects(line.rect, other),
           )
         ) {
-          context.observe?.({
-            pageIndex: page.pageIndex,
-            ruleId: 'paintedComponents',
-            outcome: 'rejected',
-            reason: 'prose-barrier',
-            rect: hull,
-          });
+          trace?.('paintedComponents', 'rejected', 'prose-barrier', hull);
           continue;
         }
       }
@@ -115,16 +104,11 @@ function paintedComponents(page: LocalFigurePage, layout: PageTextLayout, contex
     members,
     rect: bounds(members),
   })).sort((a, b) => readingOrder(a.rect, b.rect));
-  if (context.observe)
+  if (trace)
     groups.forEach((group, index) =>
-      context.observe?.({
-        pageIndex: page.pageIndex,
-        ruleId: 'paintedComponents',
-        outcome: 'candidate',
-        reason: 'painted-component',
-        candidateIds: [`component:${page.pageIndex}:${index}`],
-        rect: group.rect,
-      }),
+      trace('paintedComponents', 'candidate', 'painted-component', group.rect, [
+        `component:${pageIndex}:${index}`,
+      ]),
     );
   return { rects, groups };
 }
@@ -207,14 +191,9 @@ export function graphicsFromPage(
     const members = authored[index]!;
     if (!members.size) return graphic;
     const rect = boundsOf(members, (line) => line.rect, graphic.rect);
-    context.observe?.({
-      pageIndex: context.pageIndex,
-      ruleId: 'graphicLabels',
-      outcome: 'accepted',
-      reason: 'assembled-algorithm-membership',
-      candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-      rect,
-    });
+    context.trace?.('graphicLabels', 'accepted', 'assembled-algorithm-membership', rect, [
+      `graphic:${context.pageIndex}:${graphic.index}`,
+    ]);
     return {
       ...graphic,
       rect,

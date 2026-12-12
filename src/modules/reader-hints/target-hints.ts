@@ -11,6 +11,13 @@ import {
   type ReaderTimer,
 } from '../../toolkit/reader';
 import {
+  mountOverlayRoot,
+  overlayViewport,
+  removeOverlayRoot,
+  type OverlayRoot,
+  type OverlayViewport,
+} from '../../ui/reader-overlay';
+import {
   PDF_HINT_BADGE_STYLE,
   PDF_HINT_PROMPT_STYLE,
   PDF_LINK_CUE_STYLE,
@@ -46,16 +53,16 @@ interface HintLabels<Value> {
   buffer: string;
 }
 
+interface HintOverlay<Value> extends OverlayRoot {
+  readonly refresh: () => void;
+  labels?: HintLabels<Value>;
+  frame?: { id?: number };
+  timer?: ReaderTimer;
+}
+
 interface HintEntry<Value> {
   source: Pick<HintSource, 'window'> & Partial<HintSource>;
-  overlay?: {
-    readonly root: HTMLElement;
-    readonly refresh: () => void;
-    labels?: HintLabels<Value>;
-    untheme?: () => void;
-    frame?: { id?: number };
-    timer?: ReaderTimer;
-  };
+  overlay?: HintOverlay<Value>;
 }
 interface HintBox {
   readonly left: number;
@@ -265,7 +272,7 @@ export class ReaderTargetHints<Value> {
         const rect = readerPositionClientRect(view, position);
         if (!this.#current('cue', entry)) return;
         if (!rect) throw new Error('invalid destination rectangle');
-        const size = viewport(source);
+        const size = overlayViewport(window, document);
         if (this.#current('cue', entry)) positionCue(cue, rect, size);
       };
       const overlay = this.#mount('cue', entry, cue, refresh, admitted);
@@ -312,7 +319,7 @@ export class ReaderTargetHints<Value> {
     root: HTMLElement,
     refresh: () => void,
     admitted?: () => boolean,
-  ): HintEntry<Value>['overlay'] {
+  ): HintOverlay<Value> | undefined {
     const current = () => {
       if (admitted && !admitted()) this.#retire(layer, entry);
       return this.#current(layer, entry);
@@ -322,19 +329,10 @@ export class ReaderTargetHints<Value> {
     if (!body) throw new Error('PDF hint root unavailable');
     root.className = 'neo-appearance neo-hints';
     if (!current()) return;
-    const overlay: NonNullable<HintEntry<Value>['overlay']> = { root, refresh };
+    const overlay: HintOverlay<Value> = { root, refresh };
     entry.overlay = overlay;
-    try {
-      body.appendChild(root);
-    } finally {
-      // The native append may complete only after synchronous retirement has already removed it.
-      if (entry.overlay !== overlay && !isDeadObject(root)) root.remove();
-    }
-    if (!current() || entry.overlay !== overlay) return;
-    const untheme = this.#host.themeRoot(root);
-    if (entry.overlay === overlay) overlay.untheme = untheme;
-    else untheme();
-    if (current() && entry.overlay === overlay) return overlay;
+    const owns = () => entry.overlay === overlay;
+    if (mountOverlayRoot(overlay, body, this.#host, owns, current)) return overlay;
   }
 
   #live(layer: Layer, entry: HintEntry<Value>): boolean {
@@ -373,14 +371,13 @@ export class ReaderTargetHints<Value> {
     const { overlay, source } = entry;
     delete entry.overlay;
     if (!overlay) return;
-    const { root, timer, frame, untheme } = overlay;
+    const { timer, frame } = overlay;
     const frameID = frame?.id;
     const failure = new CleanupFailure();
     if (timer !== undefined) failure.run(() => clearTimeout(timer));
     if (frameID !== undefined && !isDeadObject(source.window))
       failure.run(() => source.window.cancelAnimationFrame(frameID));
-    if (untheme) failure.run(untheme);
-    if (!isDeadObject(root)) failure.run(() => root.remove());
+    removeOverlayRoot(overlay, failure);
     failure.rethrow();
   }
 
@@ -462,7 +459,7 @@ export class ReaderTargetHints<Value> {
     { badges, prompt, buffer }: HintLabels<Value>,
     initial = false,
   ): void {
-    const [width, height] = viewport(source);
+    const { width, height } = overlayViewport(source.window, source.document);
     if (!this.#current(kind, entry)) return;
     const groups = new Map<
       string | HintBadge<Value>,
@@ -526,18 +523,7 @@ export class ReaderTargetHints<Value> {
   }
 }
 
-function viewport({ window, document }: HintSource): readonly [number, number] {
-  return [
-    window.innerWidth || document.documentElement.clientWidth,
-    window.innerHeight || document.documentElement.clientHeight,
-  ];
-}
-
-function positionCue(
-  cue: HTMLElement,
-  rect: HintRect,
-  [width, height]: readonly [number, number],
-): void {
+function positionCue(cue: HTMLElement, rect: HintRect, { width, height }: OverlayViewport): void {
   const left = rect[0]!;
   const top = rect[1]!;
   const right = rect[2]!;

@@ -1,5 +1,14 @@
 import { CleanupFailure } from '../../core/cleanup';
 import {
+  appendOverlayNode,
+  mountOverlayRoot,
+  overlayViewport,
+  removeOverlayNode,
+  removeOverlayRoot,
+  type OverlayRoot,
+  type OverlayViewport,
+} from '../../ui/reader-overlay';
+import {
   PDF_FLASH_HINT_STYLE,
   PDF_FLASH_INPUT_STYLE,
   PDF_FLASH_PROMPT_STYLE,
@@ -71,11 +80,6 @@ interface FlashTarget extends FlashSelectionTarget {
   readonly element: HTMLElement;
 }
 
-interface FlashViewport {
-  readonly width: number;
-  readonly height: number;
-}
-
 interface ReaderFlashHost {
   readonly isCurrent: (pdfWindow: PdfWindow) => boolean;
   readonly captureView: (pdfWindow: PdfWindow) => () => boolean;
@@ -90,7 +94,7 @@ interface ReaderFlashHost {
   readonly debug: (message: string) => void;
 }
 
-interface FlashInvocation {
+interface FlashInvocation extends OverlayRoot {
   readonly window: PdfWindow;
   readonly document: Document;
   readonly current: () => boolean;
@@ -98,12 +102,10 @@ interface FlashInvocation {
   readonly intent: FlashIntent;
   readonly index: FlashTextIndex;
   readonly selection: DirectedTokenSelection | null;
-  readonly root: HTMLElement;
   readonly input: HTMLInputElement;
   readonly prompt: HTMLElement;
   readonly listen: EventListener;
   readonly labels: Map<Pointer, string>;
-  untheme?: () => void;
   composing: boolean;
   labelBuffer: string;
   targets: FlashTarget[];
@@ -279,7 +281,7 @@ export class ReaderFlash {
       this.#liveWindow(pdfWindow) && captured() && pdfWindow.document === document;
     try {
       if (!this.#at(generation, current)) return;
-      const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow));
+      const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow, document));
       if (!this.#at(generation, current)) return;
       if (!index.text) {
         this.#host.showStatus(t('reader.flash.noText', this.#host.language()), 1200);
@@ -356,13 +358,7 @@ export class ReaderFlash {
       const letter = key.toUpperCase();
       if (/^[A-Z]$/.test(letter)) prefix = letter;
     }
-    let match: FlashTarget | undefined;
-    if (prefix)
-      for (const target of targets) {
-        if (!target.label.startsWith(prefix)) continue;
-        match = target;
-        break;
-      }
+    const match = prefix ? targets.find(({ label }) => label.startsWith(prefix)) : undefined;
     if (escape || enter || labelBuffer || match) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -407,16 +403,15 @@ export class ReaderFlash {
     const flash = this.#active;
     this.#active = null;
     if (!flash) return;
-    const { input, root, listen, targets, untheme } = flash;
+    const { input, listen, targets } = flash;
     const failure = new CleanupFailure();
     this.#clearTargets(targets, failure);
     for (const type of INPUT_EVENTS)
       failure.run(() => {
         if (!isDeadObject(input)) input.removeEventListener(type, listen);
       });
-    failure.run(() => this.#remove(input));
-    failure.run(() => untheme?.());
-    failure.run(() => this.#remove(root));
+    failure.run(() => removeOverlayNode(input));
+    removeOverlayRoot(flash, failure);
     failure.rethrow();
   }
 
@@ -455,33 +450,10 @@ export class ReaderFlash {
     failure.rethrow();
   }
 
-  #remove(element: HTMLElement): void {
-    if (!isDeadObject(element)) element.remove();
-  }
-
-  /** A reentrant release can run before an attachment returns; undo that late attachment too. */
-  #append(parent: HTMLElement, element: HTMLElement, current: () => boolean): boolean {
-    if (!current()) return false;
-    let mounted: boolean;
-    try {
-      parent.appendChild(element);
-    } finally {
-      mounted = current();
-      if (!mounted) this.#remove(element);
-    }
-    return mounted;
-  }
-
   #mount(flash: FlashInvocation, body: HTMLElement): void {
-    const { input, root, listen } = flash;
+    const { input, listen } = flash;
     const current = (): boolean => this.#isCurrent(flash);
-    if (!this.#append(body, root, current)) return;
-    const untheme = this.#host.themeRoot(root);
-    if (!current()) {
-      untheme();
-      return;
-    }
-    flash.untheme = untheme;
+    if (!mountOverlayRoot(flash, body, this.#host, () => this.#active === flash, current)) return;
     for (const type of INPUT_EVENTS) {
       if (!current()) return;
       try {
@@ -557,7 +529,7 @@ export class ReaderFlash {
       element.style.left = `${rect.left}px`;
       element.style.top = `${rect.top}px`;
       targets.push({ start: match.pointer, end: match.end, label, element });
-      if (!this.#append(flash.root, element, current)) break;
+      if (!appendOverlayNode(flash.root, element, current)) break;
     }
   }
 
@@ -625,7 +597,7 @@ export class ReaderFlash {
   }
 
   #clearTargets(targets: readonly FlashTarget[], failure: CleanupFailure): void {
-    for (const { element } of targets) failure.run(() => this.#remove(element));
+    for (const { element } of targets) failure.run(() => removeOverlayNode(element));
   }
 
   /** Gecko may clear the PDF's directed selection when its query input receives focus. */
@@ -652,8 +624,8 @@ export class ReaderFlash {
       setTextSelection(selection, anchor, focus);
   }
 
-  #visibleSegments(pdfWindow: PdfWindow): FlashTextSegment[] {
-    const viewport = this.#viewport(pdfWindow);
+  #visibleSegments(pdfWindow: PdfWindow, document: Document): FlashTextSegment[] {
+    const viewport = overlayViewport(pdfWindow, document);
     const segments: FlashTextSegment[] = [];
     for (const span of readerTextSpans(pdfWindow)) {
       if (this.#rectVisible(viewport, span.rect)) segments.push(span);
@@ -666,7 +638,7 @@ export class ReaderFlash {
     matches: readonly FlashMatch[],
   ): FlashCandidate[] {
     const measure = textGeometry(document, 'glyph');
-    const viewport = this.#viewport(window);
+    const viewport = overlayViewport(window, document);
     const selection = window.getSelection();
     const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
     const origin = focus && measure(focus.textNode, focus.offset);
@@ -689,14 +661,7 @@ export class ReaderFlash {
     return (centerX - x) ** 2 + (centerY - y) ** 2;
   }
 
-  #viewport(pdfWindow: PdfWindow): FlashViewport {
-    return {
-      width: pdfWindow.innerWidth || pdfWindow.document.documentElement.clientWidth,
-      height: pdfWindow.innerHeight || pdfWindow.document.documentElement.clientHeight,
-    };
-  }
-
-  #rectVisible({ width, height }: FlashViewport, rect: FlashRect): boolean {
+  #rectVisible({ width, height }: OverlayViewport, rect: FlashRect): boolean {
     return rect.right >= 0 && rect.bottom >= 0 && rect.left <= width && rect.top <= height;
   }
 }

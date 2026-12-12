@@ -117,15 +117,10 @@ function destinationPosition(payload: ViewPayload, current: TestPosition): TestP
 function makeAttempt(
   policy: HistoryDecision,
   isCurrent: () => boolean = () => true,
-  id = 1,
+  epoch = 1,
 ): NavigationAttempt {
   return {
-    token: {
-      id,
-      epoch: 0,
-      cause: { kind: 'action', action: 'followLink' },
-      surface: 'reader',
-    },
+    epoch,
     policy,
     isCurrent,
   };

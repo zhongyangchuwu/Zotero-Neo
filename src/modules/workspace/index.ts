@@ -29,7 +29,7 @@ export interface WorkspaceModuleHost {
 
 export interface WorkspaceModule {
   switchTab(surface: NavigationSurface): boolean;
-  closeTab(surface: NavigationSurface): boolean;
+  closeTab(): boolean;
   cycleTab(direction: -1 | 1, surface: NavigationSurface): boolean;
   showInLibrary(targets: ItemTargetSet<'reader'>): boolean;
 }
@@ -40,8 +40,7 @@ export function createWorkspaceModule(
   ports: WorkspaceModuleHost,
 ): WorkspaceModule {
   const run = scope.latest();
-  const contexts = ['main-normal', 'reader-normal'] as const;
-  const switchTab = scope.bind<NavigationSurface>(contexts, 'switchTab', (surface) =>
+  const switchTab = scope.guard((surface: NavigationSurface) =>
     run((isCurrent, onClose) =>
       ports.choose({
         source: createTabsProvider(ports.window, ports.language()),
@@ -58,59 +57,40 @@ export function createWorkspaceModule(
       }),
     ),
   );
-  const closeTab = scope.bind<void>(contexts, 'closeCurrentTab', () =>
-    run(() => {
-      ports.closeTab();
-    }),
-  );
-  const cycle = (direction: -1 | 1) => {
+  const closeTab = scope.guard(() => run(() => ports.closeTab()));
+  const cycleTab = scope.guard((direction: -1 | 1, surface: NavigationSurface) => {
     const action = direction === -1 ? 'previousTab' : 'nextTab';
-    return scope.bind<NavigationSurface>(contexts, action, (surface) =>
-      run((current) => {
-        ports.navigate(action, surface, () => ports.cycleTab(direction), current);
-      }),
-    );
-  };
-  const previous = cycle(-1);
-  const next = cycle(1);
-
-  const showInLibrary = scope.bind<ItemTargetSet<'reader'>>(
-    'reader-normal',
-    'showInLibrary',
-    (targets) =>
-      run((isCurrent) => {
-        const language = ports.language();
-        if (targets.missing || targets.total !== 1 || targets.items.length !== 1) {
-          ports.status(t('status.showInLibraryUnavailable', language));
+    run((current) => ports.navigate(action, surface, () => ports.cycleTab(direction), current));
+  });
+  const showInLibrary = scope.guard((targets: ItemTargetSet<'reader'>) =>
+    run((isCurrent) => {
+      const language = ports.language();
+      if (targets.missing || targets.total !== 1 || targets.items.length !== 1) {
+        ports.status(t('status.showInLibraryUnavailable', language));
+        return;
+      }
+      const failed = (error: unknown) => {
+        ports.logger.debug(`show in library failed: ${String(error)}`);
+        if (isCurrent()) ports.status(t('status.showInLibraryFailed', language));
+      };
+      try {
+        const pending = ports.selectInLibrary(targets.items[0]!.id, isCurrent);
+        if (!pending) {
+          if (isCurrent()) ports.status(t('status.showInLibraryHostUnavailable', language));
           return;
         }
-        const failed = (error: unknown) => {
-          ports.logger.debug(`show in library failed: ${String(error)}`);
-          if (isCurrent()) ports.status(t('status.showInLibraryFailed', language));
-        };
-        try {
-          const pending = ports.selectInLibrary(targets.items[0]!.id, isCurrent);
-          if (!pending) {
-            if (isCurrent()) ports.status(t('status.showInLibraryHostUnavailable', language));
-            return;
-          }
-          void pending
-            .then((result) => {
-              if (!isCurrent()) return;
-              if (result.kind === 'completed')
-                ports.status(t('status.showInLibraryComplete', language));
-              else if (result.kind === 'failed') failed(result.error);
-            })
-            .catch(failed);
-        } catch (error) {
-          failed(error);
-        }
-      }),
+        void pending
+          .then((result) => {
+            if (!isCurrent()) return;
+            if (result.kind === 'completed')
+              ports.status(t('status.showInLibraryComplete', language));
+            else if (result.kind === 'failed') failed(result.error);
+          })
+          .catch(failed);
+      } catch (error) {
+        failed(error);
+      }
+    }),
   );
-  return {
-    switchTab,
-    closeTab: () => closeTab(),
-    cycleTab: (direction, surface) => (direction === -1 ? previous : next)(surface),
-    showInLibrary,
-  };
+  return { switchTab, closeTab, cycleTab, showInLibrary };
 }

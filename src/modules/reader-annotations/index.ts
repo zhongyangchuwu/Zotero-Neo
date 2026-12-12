@@ -29,12 +29,7 @@ import {
   type ReaderRuntime,
 } from '../../reader/types';
 import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../../toolkit/reader';
-import {
-  READER_ANNOTATION_NORMAL_ACTIONS,
-  READER_ANNOTATION_SELECT_ACTIONS,
-  type ReaderAction,
-  unhandledAction,
-} from '../../core/actions';
+import { type ReaderAction, unhandledAction } from '../../core/actions';
 type ReaderAnnotationAction = ReaderAction<'reader-annotations'>;
 
 export interface ReaderAnnotationsModulePorts {
@@ -502,66 +497,57 @@ export function createReaderAnnotationsModule(
     requestCommentFocus(window, key);
     return true;
   };
-  const execute = scope.bindGroup(
-    [
-      ['reader-normal', READER_ANNOTATION_NORMAL_ACTIONS],
-      ['reader-select', READER_ANNOTATION_SELECT_ACTIONS],
-    ],
-    (action, window: PdfWindow) => {
-      if (!capturePresentation(window)()) return;
-      switch (action) {
-        case 'editAnnotation':
-          if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
-          return;
-        case 'deleteAnnotation':
-          void deleteAnnotation(window);
-          return;
-        case 'recolorYellow':
-        case 'recolorRed':
-        case 'recolorGreen':
-        case 'recolorPurple':
-          void recolor(window, ACTION_COLOR[action]);
-          return;
-        case 'highlightYellow':
-        case 'highlightRed':
-        case 'highlightGreen':
-        case 'highlightBlue':
-        case 'highlightPurple':
-          void highlight(window, ACTION_COLOR[action]);
-          return;
-        case 'underlineSelection':
-          void highlight(window, ports.defaultHighlightColor(), false, 'underline');
-          return;
-        case 'addNote':
-          void highlight(window, ports.defaultHighlightColor(), true);
-          return;
-        case 'yankAnnotation':
-        case 'yankAnnotationComment':
-          copyAnnotation(window, action === 'yankAnnotationComment');
-          return;
-        case 'filterYellow':
-        case 'filterRed':
-        case 'filterGreen':
-        case 'filterBlue':
-        case 'filterPurple':
-        case 'filterClear': {
-          const color = action === 'filterClear' ? null : ACTION_COLOR[action];
-          if (!setAnnotationColorFilter(ports.reader, color ? [color] : [])) {
-            statusText('reader.annotation.filterUnavailable', 2000);
-            return;
-          }
-          filter = color;
-          statusText(
-            color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared',
-            1200,
-          );
+  const execute = scope.guard((action: ReaderAnnotationAction, window: PdfWindow) => {
+    if (!capturePresentation(window)()) return;
+    switch (action) {
+      case 'editAnnotation':
+        if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
+        return;
+      case 'deleteAnnotation':
+        void deleteAnnotation(window);
+        return;
+      case 'recolorYellow':
+      case 'recolorRed':
+      case 'recolorGreen':
+      case 'recolorPurple':
+        void recolor(window, ACTION_COLOR[action]);
+        return;
+      case 'highlightYellow':
+      case 'highlightRed':
+      case 'highlightGreen':
+      case 'highlightBlue':
+      case 'highlightPurple':
+        void highlight(window, ACTION_COLOR[action]);
+        return;
+      case 'underlineSelection':
+        void highlight(window, ports.defaultHighlightColor(), false, 'underline');
+        return;
+      case 'addNote':
+        void highlight(window, ports.defaultHighlightColor(), true);
+        return;
+      case 'yankAnnotation':
+      case 'yankAnnotationComment':
+        copyAnnotation(window, action === 'yankAnnotationComment');
+        return;
+      case 'filterYellow':
+      case 'filterRed':
+      case 'filterGreen':
+      case 'filterBlue':
+      case 'filterPurple':
+      case 'filterClear': {
+        const color = action === 'filterClear' ? null : ACTION_COLOR[action];
+        if (!setAnnotationColorFilter(ports.reader, color ? [color] : [])) {
+          statusText('reader.annotation.filterUnavailable', 2000);
           return;
         }
-        default:
-          return unhandledAction(action);
+        filter = color;
+        statusText(color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared', 1200);
+        return;
       }
-    },
-  );
+      default:
+        return unhandledAction(action);
+    }
+  });
   return {
     filterColor: () => filter,
     executeAction: execute,

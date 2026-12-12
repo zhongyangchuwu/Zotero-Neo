@@ -1,5 +1,4 @@
-import { COMMAND_GROUPS, type ActionId, type CommandOwner } from './actions';
-import type { BindingContext } from './binding-types';
+import { COMMAND_GROUPS, type CommandOwner } from './actions';
 
 export type ModuleHostKind = CommandOwner['host'];
 type ModulesByHost = {
@@ -24,23 +23,15 @@ const names = {
 interface Descriptor {
   readonly id: BuiltinModuleId;
   readonly hosts: ModuleHostKind[];
-  readonly contributions: {
-    host: ModuleHostKind;
-    context: BindingContext;
-    actions: readonly ActionId[];
-    viaOpener?: true;
-  }[];
 }
 
 export const BUILTIN_MODULES = {} as Record<BuiltinModuleId, Descriptor>;
-for (const id of Object.keys(names) as BuiltinModuleId[])
-  BUILTIN_MODULES[id] = { id, hosts: [], contributions: [] };
-for (const context of Object.keys(COMMAND_GROUPS) as BindingContext[]) {
-  for (const { owner, actions } of COMMAND_GROUPS[context]) {
+for (const id of Object.keys(names) as BuiltinModuleId[]) BUILTIN_MODULES[id] = { id, hosts: [] };
+for (const groups of Object.values(COMMAND_GROUPS)) {
+  for (const { owner } of groups) {
     if (!owner) continue;
-    const { hosts, contributions } = BUILTIN_MODULES[owner.module];
+    const { hosts } = BUILTIN_MODULES[owner.module];
     if (!hosts.includes(owner.host)) hosts.push(owner.host);
-    contributions.push({ context, ...owner, actions });
   }
 }
 

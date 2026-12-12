@@ -185,11 +185,10 @@ export function createTagModule(scope: ModuleScope, host: TagModuleHost): TagMod
     );
   }
 
-  const contexts = ['main-normal', 'reader-normal'] as const;
   return {
-    add: scope.bind<ItemTargetSet>(contexts, 'addTag', (targets) => edit(targets, true)),
-    remove: scope.bind<ItemTargetSet>(contexts, 'removeTag', (targets) => edit(targets, false)),
-    toggleFilter: scope.bind<void>('main-normal', 'toggleTagFilter', toggleFilter),
-    clearFilters: scope.bind<void>('main-normal', 'clearTagFilters', clearFilters),
+    add: scope.guard((targets: ItemTargetSet) => edit(targets, true)),
+    remove: scope.guard((targets: ItemTargetSet) => edit(targets, false)),
+    toggleFilter: scope.guard(toggleFilter),
+    clearFilters: scope.guard(clearFilters),
   };
 }

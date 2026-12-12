@@ -12,6 +12,7 @@ import type {
 import type { SettingsReactCommand, SettingsReactModel } from '../../../main/settings-react-model';
 import { AppearancePage, APPEARANCE_REACT_CSS } from './settings-appearance';
 import { KeybindingsPage, KEYBINDINGS_REACT_CSS } from './settings-keybindings';
+import { pressedChoice } from './settings-controls';
 
 type Dispatch = (command: SettingsFormCommand) => void;
 
@@ -25,11 +26,10 @@ function EditableField({
   const [draft, setDraft] = React.useState<string | null>(null);
   const value = String(field.value);
   const number = field.kind === 'number' ? field : undefined;
-  React.useEffect(() => {
-    if (!number) setDraft(null);
-  }, [field.kind, value]);
-  const commit = (next: string) => {
-    if (!number || next !== value) write(next);
+  // Focus is not an edit: another window can change the preference before blur.
+  const commit = () => {
+    if (draft === null) return;
+    if (draft !== value) write(draft);
     setDraft(null);
   };
   return (
@@ -40,17 +40,14 @@ function EditableField({
       max={number?.maximum}
       step={number?.step}
       value={draft ?? value}
-      onFocus={(event) => {
-        if (number) setDraft(event.currentTarget.value);
-      }}
       onChange={(event) => setDraft(event.currentTarget.value)}
-      onBlur={(event) => commit(event.currentTarget.value)}
+      onBlur={commit}
       onKeyDown={(event) => {
         if (event.key !== 'Enter' || compositionOwnsKey(event.nativeEvent, false)) return;
         if (number) event.currentTarget.blur();
         else {
           event.preventDefault();
-          commit(event.currentTarget.value);
+          commit();
         }
       }}
     />
@@ -80,16 +77,9 @@ function FormControl({
     case 'choice':
       return buttons ? (
         <div className="neo-reader-actions">
-          {field.options.map(({ value, label }) => (
-            <button
-              type="button"
-              key={value}
-              aria-pressed={field.value === value}
-              onClick={() => write(value)}
-            >
-              {label}
-            </button>
-          ))}
+          {field.options.map(({ value, label }) =>
+            pressedChoice(value, field.value, label, () => write(value)),
+          )}
         </div>
       ) : (
         <select

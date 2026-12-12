@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_IDS, isContextAction } from '../../src/core/actions';
+import { ACTION_IDS, COMMAND_GROUPS, isContextAction } from '../../src/core/actions';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
@@ -16,7 +16,6 @@ import {
 } from '../../src/input/shortcut-catalog';
 import { guideEntries } from '../../src/input/key-guide';
 import { inspectShortcut } from '../../src/input/binding-editor';
-import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 
 const EMPTY_BINDINGS = compileBindings({});
 
@@ -40,8 +39,8 @@ describe('unified shortcut catalog consumers', () => {
     for (const { mode, action } of DEFAULT_BINDING_SNAPSHOT.entries) {
       expect(isContextAction(mode, action)).toBe(true);
     }
-    for (const module of Object.values(BUILTIN_MODULES)) {
-      for (const { context, actions } of module.contributions) {
+    for (const context of BINDING_CONTEXTS) {
+      for (const { actions } of COMMAND_GROUPS[context]) {
         const visible = new Set(
           catalog.filter((row) => row.context === context).map((row) => row.action),
         );

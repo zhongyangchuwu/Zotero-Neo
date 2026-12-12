@@ -1,11 +1,11 @@
-import { WORKSETS_SELECT_ACTIONS } from '../../core/actions';
+import type { WORKSETS_SELECT_ACTIONS } from '../../core/actions';
 import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import type { ItemRef } from '../../core/item-ref';
 import type { ModuleScope } from '../../core/module-host';
 import type { AppLanguage } from '../../i18n';
-import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
+import type { MainSelectionSource } from '../../main/action-targets';
 import type { MainItemDecorationProjection } from '../../main/item-state-decoration';
 import type { InteractionAppearanceSource } from '../../main/interaction-appearance';
 import type { NavigationExecution } from '../../core/navigation';
@@ -32,36 +32,15 @@ const motions = {
   mainSelectLast: 'last',
 } as const;
 
-export interface WorksetsModule {
-  readonly selection: MainSelectionSource;
-  readonly marks: MainItemDecorationProjection;
-  readonly isVisual: boolean;
-  readonly isPanelOpen: boolean;
-  currentTarget(): MainCurrentTarget | null;
-  refresh(): void;
-  setStatusVisible(visible: boolean): void;
-  captureVisualCancel(): Cleanup | undefined;
-  leave(): void;
-  closePanel(): void;
-  handlePanelKey(event: KeyboardEvent): void;
-  manageSelection(): boolean;
-  toggleCurrentTarget(shouldDebounce: boolean): boolean;
-  clearSelection(): boolean;
-  enter(): boolean;
-  executeVisual(action: VisualAction, count: number, shouldDebounce?: boolean): boolean;
-  cancel(): boolean;
-}
+export type WorksetsModule = ReturnType<typeof createWorksetsModule>;
 
 /** Owns one Main window's workset, Visual interaction and inspector lifetime. */
-export function createWorksetsModule(
-  scope: ModuleScope,
-  ports: WorksetsModuleHost,
-): WorksetsModule {
+export function createWorksetsModule(scope: ModuleScope, ports: WorksetsModuleHost) {
   const store = new SelectionStore();
   scope.add(ports.refreshItemDecorations);
   scope.add(() => store.clear());
   const visual = createItemSelect(scope, ports, store);
-  const panel = createSelectionPanel(ports, store, () => scope.isCurrent());
+  const panel = createSelectionPanel(ports, store, scope.isCurrent);
   scope.add(() => panel.close(false));
   const selection: MainSelectionSource = Object.freeze({
     get size() {
@@ -74,24 +53,12 @@ export function createWorksetsModule(
     has: (ref: ItemRef) => scope.isCurrent() && store.has(ref),
     visualRange: () => (scope.isCurrent() ? visual.visualRange() : undefined),
   });
-  const manageSelection = scope.bind<void>('main-normal', 'manageSelection', () => {
+  const manageSelection = scope.guard(() => {
     visual.cancel();
     ports.prepareSelectionPanel();
     if (scope.isCurrent()) panel.open();
   });
-  const toggleCurrentTarget = scope.bind(
-    'main-normal',
-    'mainToggleSelection',
-    visual.toggleCurrentTarget,
-  );
-  const clearSelection = scope.bind<void>(
-    'main-normal',
-    'mainClearSelection',
-    visual.clearSelection,
-  );
-  const enter = scope.bind<void>('main-normal', 'mainEnterSelect', visual.enter);
-  const executeVisual = scope.bindGroup(
-    [['main-select', WORKSETS_SELECT_ACTIONS]],
+  const executeVisual = scope.guard(
     (action: VisualAction, count: number, shouldDebounce?: boolean) => {
       switch (action) {
         case 'mainSelectSwapEnds':
@@ -127,9 +94,9 @@ export function createWorksetsModule(
     closePanel: () => panel.close(),
     handlePanelKey: panel.handleKey,
     manageSelection,
-    toggleCurrentTarget,
-    clearSelection,
-    enter,
+    toggleCurrentTarget: scope.guard(visual.toggleCurrentTarget),
+    clearSelection: scope.guard(visual.clearSelection),
+    enter: scope.guard(visual.enter),
     executeVisual,
     cancel: () => executeVisual('mainSelectCancel', 0),
   };

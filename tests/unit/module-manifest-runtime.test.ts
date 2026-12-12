@@ -68,7 +68,7 @@ describe('module runtime lifecycle', () => {
     const owner = {};
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
     expect(main.state('library').status).toBe('pending');
-    main.activate('library', (scope) => scope.bind('main-normal', 'openSearch', () => {}));
+    main.activate('library', (scope) => scope.guard(() => {}));
     expect(main.available('main-normal', 'openSearch')).toBe(true);
     for (const state of runtime.inspect(owner).filter(({ id }) => !isOptionalModule(id))) {
       expect(state).toMatchObject({
@@ -88,18 +88,20 @@ describe('module runtime lifecycle', () => {
     const cleanup = vi.fn();
     const failed = vi.fn((scope: ModuleScope) => {
       scope.add(cleanup);
-      scope.bind('main-normal', 'addTag', () => {});
+      scope.guard(() => {});
       throw new Error('broken tags');
     });
     expect(first.activate('tags', failed)).toBeNull();
     expect(cleanup).toHaveBeenCalledOnce();
-    expect(first.host.actionOwner('main-normal', 'addTag')).toBeUndefined();
+    expect(
+      first
+        .filterBindings(DEFAULT_BINDING_SNAPSHOT)
+        .entries.some(({ action }) => action === 'addTag'),
+    ).toBe(false);
     expect(first.state('tags').status).toBe('failed');
     expect(first.activate('tags', failed)).toBeNull();
     expect(failed).toHaveBeenCalledOnce();
-    expect(
-      second.activate('tags', (scope) => scope.bind('main-normal', 'addTag', () => {})),
-    ).not.toBeNull();
+    expect(second.activate('tags', (scope) => scope.guard(() => {}))).not.toBeNull();
     expect(second.available('main-normal', 'addTag')).toBe(true);
     expect(first.available('main-normal', 'addTag')).toBe(false);
     first.dispose();
@@ -120,10 +122,7 @@ describe('module runtime lifecycle', () => {
       mainOwner: () => owner,
       mainOpener: () => receiver,
     });
-    other.activate('library', (scope) => {
-      scope.bind('reader-normal', 'findAllItems', () => {});
-      return scope.bind('reader-normal', 'mainAddByIdentifier', () => {});
-    });
+    other.activate('library', (scope) => scope.guard(() => {}));
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
     const projected = () =>
@@ -138,7 +137,7 @@ describe('module runtime lifecycle', () => {
     receiver = opener;
     expect(projected().length).toBeGreaterThan(0);
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
-    main.activate('library', (scope) => scope.bind('reader-normal', 'findAllItems', () => {}));
+    main.activate('library', (scope) => scope.guard(() => {}));
     expect(reader.available('reader-normal', 'findAllItems')).toBe(true);
     expect(reader.available('reader-normal', 'mainYankCitekey')).toBe(false);
     main.dispose();
@@ -148,5 +147,37 @@ describe('module runtime lifecycle', () => {
     expect(projected()).toEqual([]);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(false);
     other.dispose();
+  });
+
+  it('publishes a whole family once and never leaks it to another receiver', () => {
+    const { runtime } = setup();
+    const owner = {};
+    const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
+    const reader = runtime.createScope({
+      kind: 'reader',
+      identity: {},
+      isCurrent: () => true,
+      mainOwner: () => owner,
+      mainOpener: () => null,
+    });
+    const tagCommands = () =>
+      reader
+        .filterBindings(DEFAULT_BINDING_SNAPSHOT)
+        .entries.filter(
+          ({ mode, action }) =>
+            mode === 'reader-normal' && (action === 'addTag' || action === 'removeTag'),
+        )
+        .map(({ action }) => action);
+    let pending: string[] | undefined;
+    main.activate('tags', (scope) => {
+      pending = tagCommands();
+      return scope.guard(() => {});
+    });
+    expect(pending).toEqual([]);
+    expect(new Set(tagCommands())).toEqual(new Set(['addTag', 'removeTag']));
+    expect(reader.available('reader-select', 'addTag')).toBe(false);
+    main.dispose();
+    expect(tagCommands()).toEqual([]);
+    reader.dispose();
   });
 });

@@ -15,6 +15,7 @@ import type {
   AppearancePageCommand,
   AppearancePageModel,
 } from '../../../main/settings-appearance-model';
+import { pressedChoice } from './settings-controls';
 
 const MODE_LABELS = { light: 'Light', dark: 'Dark' } as const;
 const PREVIEW_ROLES = [
@@ -32,24 +33,6 @@ const PRESET_LABELS: Record<AppearancePreset, SettingsMessage> = {
   terminal: 'Terminal',
   modern: 'Modern',
 };
-
-function choices<T extends string | number>(
-  values: readonly T[],
-  current: T,
-  select: (value: T) => void,
-  label: (value: T) => string,
-) {
-  return values.map((value) => (
-    <button
-      type="button"
-      key={value}
-      aria-pressed={current === value}
-      onClick={() => select(value)}
-    >
-      {label(value)}
-    </button>
-  ));
-}
 
 export function AppearancePage({
   model,
@@ -104,20 +87,21 @@ export function AppearancePage({
           <section className="appearance-controls">
             <div>
               <span>{t('Marker width (px)')} </span>
-              {choices(
-                INTERACTION_MARKER_WIDTHS,
-                model.markerWidth,
-                (value) => dispatch({ type: 'marker-width', value }),
-                (width) => `${width}px`,
+              {INTERACTION_MARKER_WIDTHS.map((value) =>
+                pressedChoice(value, model.markerWidth, `${value}px`, () =>
+                  dispatch({ type: 'marker-width', value }),
+                ),
               )}
             </div>
             <div>
               <span>{t('Status style')} </span>
-              {choices(
-                INTERACTION_STATUS_STYLES,
-                model.statusStyle,
-                (value) => dispatch({ type: 'status-style', value }),
-                (style) => t(style === 'neutral' ? 'Neutral' : 'Tinted'),
+              {INTERACTION_STATUS_STYLES.map((value) =>
+                pressedChoice(
+                  value,
+                  model.statusStyle,
+                  t(value === 'neutral' ? 'Neutral' : 'Tinted'),
+                  () => dispatch({ type: 'status-style', value }),
+                ),
               )}
             </div>
           </section>
@@ -217,11 +201,10 @@ export function AppearancePage({
               />
             </label>
             <div className="appearance-modes">
-              {choices(
-                INTERACTION_PALETTE_MODES,
-                editor.mode,
-                (value) => dispatch({ type: 'mode', value }),
-                (mode) => t(MODE_LABELS[mode]),
+              {INTERACTION_PALETTE_MODES.map((value) =>
+                pressedChoice(value, editor.mode, t(MODE_LABELS[value]), () =>
+                  dispatch({ type: 'mode', value }),
+                ),
               )}
             </div>
             <div className="appearance-fields">

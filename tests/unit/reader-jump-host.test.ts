@@ -932,15 +932,12 @@ describe('duplicate PDF shared-history roundtrip', () => {
           start: () => {
             fixture.select(destinationID);
             return {
-              kind: 'immediate',
-              outcome: {
-                kind: 'completed',
-                evidence: 'settled-change',
-                destination:
-                  destination === 'note'
-                    ? { kind: 'tab', tabID: destinationID }
-                    : fixture.adapter.captureJumpLocation(destinationID, 90)!,
-              },
+              kind: 'completed',
+              evidence: 'settled-change',
+              destination:
+                destination === 'note'
+                  ? { kind: 'tab', tabID: destinationID }
+                  : fixture.adapter.captureJumpLocation(destinationID, 90)!,
             };
           },
         },
@@ -951,7 +948,6 @@ describe('duplicate PDF shared-history roundtrip', () => {
           fixture.ownerWindow,
           session,
           direction < 0 ? 'navigateBack' : 'navigateForward',
-          'reader',
         );
         await vi.advanceTimersByTimeAsync(100);
         expect(await execution.result).toMatchObject({ kind: 'completed', recorded: false });

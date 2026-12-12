@@ -993,6 +993,23 @@ describe('Reader Flash lifecycle', () => {
     expect(activations[0]?.target.start.offset).toBe(6);
   });
 
+  it('removes a late badge appended after a newer query rendered in the same Flash', () => {
+    const created = createFlashWindow([{ value: 'first target', left: 20, top: 20 }]);
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    const [root] = created.bodyChildren;
+    const append = root!.appendChild.bind(root);
+    vi.spyOn(root!, 'appendChild').mockImplementationOnce((badge) => {
+      setFlashQuery(created.bodyChildren, 'target');
+      return append(badge);
+    });
+
+    setFlashQuery(created.bodyChildren, 'first');
+    expect(flashHints(created.bodyChildren)).toHaveLength(1);
+    flash.handleKey(flashKey('Enter'), created.pdfWindow);
+    expect(activations[0]?.target.start.offset).toBe(6);
+  });
+
   it('does not confirm a newer query when Enter consumption reenters input', () => {
     const created = createFlashWindow([{ value: 'first target', left: 20, top: 20 }]);
     const { flash, activations } = createFlash();

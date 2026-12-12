@@ -1,6 +1,5 @@
 import type { ModuleScope } from '../../core/module-host';
 import {
-  READER_WORKSPACE_ACTIONS,
   focusDirectionForAction,
   type FocusDirection,
   type ReaderAction,
@@ -29,17 +28,14 @@ export function createReaderWorkspaceModule(
     if (!scope.isCurrent() || !ports.isViewCurrent(window)) return false;
     return ports.focusDirection(direction);
   };
-  const invoke = scope.bindGroup(
-    [['reader-normal', READER_WORKSPACE_ACTIONS]],
-    (action, window: PdfWindow) => {
-      if (action === 'toggleReaderSplitHorizontal') ports.toggleSplit('horizontal');
-      else if (action === 'toggleReaderSplitVertical') ports.toggleSplit('vertical');
-      else {
-        const direction = focusDirectionForAction(action);
-        if (direction) focusDirection(direction, window);
-      }
-    },
-  );
+  const invoke = scope.guard((action: ReaderAction<'workspace'>, window: PdfWindow) => {
+    if (action === 'toggleReaderSplitHorizontal') ports.toggleSplit('horizontal');
+    else if (action === 'toggleReaderSplitVertical') ports.toggleSplit('vertical');
+    else {
+      const direction = focusDirectionForAction(action);
+      if (direction) focusDirection(direction, window);
+    }
+  });
 
   return {
     executeAction: (action, window) => {

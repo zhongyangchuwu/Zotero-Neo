@@ -30,24 +30,9 @@ type TestNavigate = (isCurrent: () => boolean) => boolean | void | Promise<boole
 
 function completionFor(navigate: TestNavigate, isCurrent: () => boolean): NavigationCompletion {
   const result = navigate(isCurrent);
-  if (result instanceof Promise) {
-    return {
-      kind: 'deferred',
-      settled: result.then(
-        (value): NavigationOutcome =>
-          value === false
-            ? { kind: 'unavailable' }
-            : { kind: 'completed', evidence: 'settled-change' },
-      ),
-    };
-  }
-  return {
-    kind: 'immediate',
-    outcome:
-      result === false
-        ? { kind: 'unavailable' }
-        : { kind: 'completed', evidence: 'settled-change' },
-  };
+  const finish = (value: boolean | void): NavigationOutcome =>
+    value === false ? { kind: 'unavailable' } : { kind: 'completed', evidence: 'settled-change' };
+  return result instanceof Promise ? result.then(finish) : finish(result);
 }
 
 function navigate(
@@ -79,9 +64,7 @@ function queuedJump(
   session = h.session,
 ) {
   const execution = navigate(h, callback, 'serial-navigation', window, session);
-  const result = execution.pending
-    ? execution.result.then((outcome) => outcome.kind === 'completed')
-    : Promise.resolve(execution.result.kind === 'completed');
+  const result = Promise.resolve(execution.result).then((outcome) => outcome.kind === 'completed');
   return { result, isCurrent: execution.isCurrent };
 }
 
@@ -96,12 +79,9 @@ function traversal(
     window,
     session,
     direction < 0 ? 'navigateBack' : 'navigateForward',
-    'main',
     count,
   );
-  return execution.pending
-    ? execution.result.then((outcome) => outcome.kind === 'completed')
-    : Promise.resolve(execution.result.kind === 'completed');
+  return Promise.resolve(execution.result).then((outcome) => outcome.kind === 'completed');
 }
 
 function selectLibrary(
@@ -121,9 +101,7 @@ function selectLibrary(
     intent,
     h.history.librarySelection(itemID, host, options),
   );
-  const result = execution.pending
-    ? execution.result.then((outcome) => outcome.kind === 'completed')
-    : Promise.resolve(execution.result.kind === 'completed');
+  const result = Promise.resolve(execution.result).then((outcome) => outcome.kind === 'completed');
   return { result, isCurrent: execution.isCurrent };
 }
 
@@ -194,10 +172,7 @@ function recordManagedJump(
     {
       dispatch: 'inline',
       capture: () => source,
-      start: () => ({
-        kind: 'immediate',
-        outcome: { kind: 'completed', evidence: 'managed-final', destination },
-      }),
+      start: () => ({ kind: 'completed', evidence: 'managed-final', destination }),
     },
   );
 }
@@ -1506,10 +1481,7 @@ describe('Main jump history', () => {
       { kind: 'action', action: 'switchTab', surface: 'main' },
       {
         dispatch: 'inline',
-        start: () => ({
-          kind: 'immediate',
-          outcome: { kind: 'completed', evidence: 'settled-change' },
-        }),
+        start: () => ({ kind: 'completed', evidence: 'settled-change' }),
       },
     );
     expect(confirmation.result).toMatchObject({ kind: 'completed', recorded: false });

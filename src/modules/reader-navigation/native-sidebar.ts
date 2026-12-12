@@ -88,7 +88,7 @@ function bindingContext(pane: SidebarTarget): BindingContext {
 }
 
 export interface ReaderNativeSidebarHost {
-  readonly scope: Pick<ModuleScope, 'claimContext' | 'isCurrent'>;
+  readonly scope: Pick<ModuleScope, 'isCurrent'>;
   readonly reader: ReaderRuntime;
   readonly marks: ReaderMarks | null;
   readonly captions: ReaderCaptionTargets;
@@ -128,9 +128,6 @@ export class ReaderNativeSidebar {
 
   constructor(host: ReaderNativeSidebarHost) {
     this.#host = host;
-    for (const pane of Object.values(SIDEBAR_FOCUS_PANE)) {
-      if (pane !== 'marks' || host.marks) host.scope.claimContext(bindingContext(pane));
-    }
     this.#local = new LocalBindingRuntime({
       bindings: host.bindings,
       execute: (action, event) => this.executeLocal(action, event),

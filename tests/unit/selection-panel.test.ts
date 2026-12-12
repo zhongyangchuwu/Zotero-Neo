@@ -137,7 +137,6 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
   const navigation = vi.fn(
     (itemID: number, isCurrent: () => boolean): NavigationExecution => ({
       isCurrent,
-      pending: true,
       result: Promise.resolve(selectItem(itemID)).then((selected) =>
         selected === false
           ? {
@@ -306,7 +305,7 @@ describe('Selection Panel', () => {
     const footer = (bridge.models.at(-1) as SelectionPanelReactModel).footer;
 
     const execution = h.navigation.mock.results[0]?.value;
-    if (!execution || !execution.pending) throw new Error('Expected a pending reveal');
+    if (!execution || !('then' in execution.result)) throw new Error('Expected a pending reveal');
     finishSelection(false);
     await execution.result;
     expect(h.panel.isOpen).toBe(true);

@@ -25,7 +25,14 @@ export type LocalRuleObserver = (event: LocalRuleDiagnostic) => void;
 export interface RuleContext {
   readonly pageIndex: number;
   readonly profile: LocalRuleProfile;
-  readonly observe?: LocalRuleObserver;
+  readonly trace?: (
+    ruleId: string,
+    outcome: LocalRuleDiagnostic['outcome'],
+    reason: string,
+    rect?: LocalRuleRect,
+    candidateIds?: readonly string[],
+    captionId?: string,
+  ) => void;
 }
 
 export interface LocalFigureText {

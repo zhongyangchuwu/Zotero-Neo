@@ -2554,7 +2554,8 @@ describe('Reader per-view owner retirement', () => {
     executeReaderAction(created.session, 'firstPage', created.pdfWindow);
     expect(nativeNavigate).toHaveBeenCalledOnce();
     const navigation = execute.mock.results[0]?.value;
-    if (!navigation?.pending) throw new Error('Expected pending native navigation');
+    if (!navigation || !('then' in navigation.result))
+      throw new Error('Expected pending native navigation');
     executeReaderAction(created.session, 'enterVisual', created.pdfWindow);
     executeReaderAction(created.session, 'openSelectionActions', created.pdfWindow);
     const overlay = created.bodyChildren.find(
@@ -2597,13 +2598,12 @@ function navigationHistoryPort() {
     onError: vi.fn(),
     onTraversalCommitted: vi.fn(),
   });
-  const navigation = coordinator.port();
   const port: NavigationPort = {
     execute: (intent, operation) => {
       intents.push(intent);
-      return navigation.execute(intent, operation);
+      return coordinator.execute(intent, operation);
     },
-    observeNativeHard: (receipt) => navigation.observeNativeHard(receipt),
+    observeNativeHard: (receipt) => coordinator.observeNativeHard(receipt),
   };
   return { history, intents, port };
 }

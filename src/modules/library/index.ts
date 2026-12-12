@@ -70,7 +70,7 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
   const status = (message: string, milliseconds?: number) => {
     if (scope.isCurrent()) ports.status(message, milliseconds);
   };
-  const isCurrent = () => scope.isCurrent();
+  const { isCurrent } = scope;
   const navigation = new LibraryNavigation({
     window: ports.window,
     logger: ports.logger,
@@ -91,12 +91,8 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
         { ...cause, surface: 'main' },
         {
           dispatch: 'inline',
-          start: () => ({
-            kind: 'immediate',
-            outcome: move()
-              ? { kind: 'completed', evidence: 'settled-change' }
-              : { kind: 'unchanged' },
-          }),
+          start: () =>
+            move() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
         },
       );
     },
@@ -132,31 +128,27 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
         status('✗ Unable to open Advanced Search');
       });
   };
-  const contexts = ['main-normal', 'reader-normal'] as const;
-  const bindFind = (kind: 'all' | 'collection') => {
+  const findItems = scope.guard((kind: 'all' | 'collection', surface: NavigationSurface) => {
     const action = kind === 'all' ? 'findAllItems' : 'findCollectionItems';
-    return scope.bind<NavigationSurface>(contexts, action, (surface) =>
-      choose((isCurrent, onClose) =>
-        ports.choose(kind, {
-          source: createItemsProvider(ports.window, kind, ports.language()),
-          onClose,
-          confirm: async (candidate) => {
-            if (!isCurrent()) return;
-            const result = await ports.selectItem(Number(candidate.id), {
-              kind: 'action',
-              action,
-              surface,
-              isCurrent,
-            });
-            if (result.kind === 'failed') throw result.error;
-            if (result.kind === 'unavailable') throw new Error('Library selection is unavailable');
-          },
-        }),
-      ),
+    choose((isCurrent, onClose) =>
+      ports.choose(kind, {
+        source: createItemsProvider(ports.window, kind, ports.language()),
+        onClose,
+        confirm: async (candidate) => {
+          if (!isCurrent()) return;
+          const result = await ports.selectItem(Number(candidate.id), {
+            kind: 'action',
+            action,
+            surface,
+            isCurrent,
+          });
+          if (result.kind === 'failed') throw result.error;
+          if (result.kind === 'unavailable') throw new Error('Library selection is unavailable');
+        },
+      }),
     );
-  };
-  const find = { all: bindFind('all'), collection: bindFind('collection') };
-  const identifier = scope.bind<void>(contexts, 'mainAddByIdentifier', () => {
+  });
+  const identifier = scope.guard(() => {
     ports.prepareIdentifierLookup();
     if (!scope.isCurrent()) return;
     try {
@@ -167,7 +159,7 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
       status(t('status.identifierLookupFailed', ports.language()));
     }
   });
-  const yank: YankCitekeys = scope.bind('main-normal', 'mainYankCitekey', (targets) =>
+  const yank: YankCitekeys = scope.guard((targets: ItemTargetSet<'main'>) =>
     status(batchStatus('citekeys', copyCitekeys(targets, ports.logger), ports.language())),
   );
   const open = (item: Zotero.Item | null, action: 'mainOpenPDF' | 'mainActivate') => {
@@ -177,21 +169,15 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
         : { kind: 'action', action, surface: 'main' },
       {
         dispatch: 'serial-navigation',
-        start: (attempt) => ({
-          kind: 'deferred',
-          settled: navigation
-            .openPDF(item, () => scope.isCurrent() && attempt.isCurrent(), ports.language())
-            .then((opened) =>
-              opened ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
-            ),
-        }),
+        start: async (attempt) =>
+          (await navigation.openPDF(item, attempt.isCurrent, ports.language()))
+            ? { kind: 'completed', evidence: 'settled-change' }
+            : { kind: 'unchanged' },
       },
     );
   };
-  const openItem = scope.bind<Zotero.Item | null>('main-normal', 'mainOpenPDF', (item) =>
-    open(item, 'mainOpenPDF'),
-  );
-  const activate = scope.bind<Zotero.Item | null>('main-normal', 'mainActivate', (item) => {
+  const openItem = scope.guard((item: Zotero.Item | null) => open(item, 'mainOpenPDF'));
+  const activate = scope.guard((item: Zotero.Item | null) => {
     if (ports.panel() === 'collections')
       execute({ kind: 'action', action: 'mainActivate', surface: 'main' }, ports.scopeActivation());
     else open(item, 'mainActivate');
@@ -203,7 +189,6 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
         if (trashed && scope.isCurrent()) request.afterTrash?.();
       });
   };
-  const trashItems = scope.bind(['main-normal', 'main-select'], 'mainTrashItems', trash);
   const motion =
     (action: Exclude<MainPanelNavigationAction, 'mainOpenPDF'>, direction: MotionDirection) =>
     (count: number, repeat: boolean) => {
@@ -213,17 +198,14 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
         {
           dispatch: 'inline',
           admission: step ? 'motion' : undefined,
-          start: () => ({
-            kind: 'immediate',
-            outcome: navigation.navigate(direction, count, step && repeat)
+          start: () =>
+            navigation.navigate(direction, count, step && repeat)
               ? { kind: 'completed', evidence: 'settled-change' }
               : { kind: 'unchanged' },
-          }),
         },
       );
     };
-  // Commands that need no captured target use their binding ID directly. The table
-  // both declares the contribution and runs it; there is no second controller switch.
+  // Commands without captured targets run directly by binding ID.
   const commands = {
     openSearch: () => search(),
     findNext: () => search(1),
@@ -244,10 +226,8 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
     mainTreeExpandAll: () => navigation.expandAll(),
     mainTreeCollapseAll: () => navigation.collapseAll(),
   };
-  type Command = keyof typeof commands;
-  const dispatch = scope.bindGroup(
-    [['main-normal', Object.keys(commands) as Command[]]],
-    (action: Command, count: number, repeat: boolean) => commands[action](count, repeat),
+  const dispatch = scope.guard((action: keyof typeof commands, count: number, repeat: boolean) =>
+    commands[action](count, repeat),
   );
   return {
     get isLocalFindOpen() {
@@ -260,11 +240,11 @@ export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost
       if (scope.isCurrent()) localFind.close();
     },
     dispatch,
-    findItems: (kind: 'all' | 'collection', surface: NavigationSurface) => find[kind](surface),
+    findItems,
     addByIdentifier: identifier,
     yankCitekeys: yank,
     openItem,
     activate,
-    trash: trashItems,
+    trash: scope.guard(trash),
   };
 }

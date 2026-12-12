@@ -29,6 +29,7 @@ import { SettingsAppearance, type SettingsAppearanceState } from './settings-app
 import { SettingsInteraction } from './settings-interaction';
 import { settingsLanguage, settingsText, type SettingsLanguage } from './settings-i18n';
 import { SettingsKeybindings } from './settings-keybindings';
+import { SETTINGS_RECORD_NEXT, SETTINGS_RECORDER_SCOPE } from './settings-keybindings-model';
 import { SettingsModules } from './settings-modules';
 import { SettingsReader } from './settings-reader';
 import type {
@@ -238,9 +239,9 @@ export class SettingsCenter {
     const target = asElement(event.target);
     const active = panel.ownerDocument.activeElement;
     // One literal keystroke belongs to the focused recorder, before modal navigation.
-    if (target === active && target?.matches('[data-neo-ui-record-next]')) return;
+    if (target === active && target?.matches(`[${SETTINGS_RECORD_NEXT}]`)) return;
     if (key === 'Escape') {
-      if (target?.closest('[data-neo-ui-key-scope="recorder"]')) return;
+      if (target?.closest(`[data-neo-ui-key-scope="${SETTINGS_RECORDER_SCOPE}"]`)) return;
       event.preventDefault();
       event.stopPropagation();
       if (workspace.current()) this.close();

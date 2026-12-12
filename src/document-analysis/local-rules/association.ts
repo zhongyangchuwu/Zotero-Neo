@@ -17,7 +17,6 @@ import { sameColumn } from './text';
 import type {
   Caption,
   Graphic,
-  LocalRuleDiagnostic,
   LocalRuleRect,
   LocalRuleRegion,
   PageTextLayout,
@@ -34,24 +33,7 @@ function proposeBand(
   const { captions, barrierLines, unit, leading } = layout;
   const { maxDistanceLines, minWidthEm, minHeightEm } = context.profile.association;
   const distanceLimit = leading * maxDistanceLines;
-  const { pageIndex, observe } = context;
-  const report =
-    observe &&
-    ((
-      outcome: LocalRuleDiagnostic['outcome'],
-      reason: string,
-      candidateIds: readonly string[],
-      rect?: LocalRuleRect,
-    ) =>
-      context.observe?.({
-        pageIndex,
-        ruleId: 'captionAssociation',
-        outcome,
-        reason,
-        captionId,
-        candidateIds,
-        ...(rect ? { rect } : {}),
-      }));
+  const { pageIndex, trace } = context;
   const above: Graphic[] = [],
     below: Graphic[] = [];
   for (const graphic of graphics) {
@@ -80,7 +62,14 @@ function proposeBand(
       )
     )
       continue;
-    report?.('candidate', 'aligned-body', [`graphic:${pageIndex}:${graphic.index}`], r);
+    trace?.(
+      'captionAssociation',
+      'candidate',
+      'aligned-body',
+      r,
+      [`graphic:${pageIndex}:${graphic.index}`],
+      captionId,
+    );
     const passage = corridor(caption.rect, r);
     if (
       barrierLines.some(
@@ -90,7 +79,14 @@ function proposeBand(
           overlapY(line.rect, r) > height(line.rect) * 0.5,
       )
     ) {
-      report?.('rejected', 'prose-barrier', [`graphic:${pageIndex}:${graphic.index}`], r);
+      trace?.(
+        'captionAssociation',
+        'rejected',
+        'prose-barrier',
+        r,
+        [`graphic:${pageIndex}:${graphic.index}`],
+        captionId,
+      );
       continue;
     }
     if (
@@ -99,7 +95,14 @@ function proposeBand(
           other !== caption && (intersects(other.rect, passage) || intersects(other.rect, r)),
       )
     ) {
-      report?.('rejected', 'caption-barrier', [`graphic:${pageIndex}:${graphic.index}`], passage);
+      trace?.(
+        'captionAssociation',
+        'rejected',
+        'caption-barrier',
+        passage,
+        [`graphic:${pageIndex}:${graphic.index}`],
+        captionId,
+      );
       continue;
     }
     direction.push(graphic);
@@ -125,32 +128,34 @@ function proposeBand(
       ) {
         bands.push(connected);
         if (connected.length > 1)
-          context.observe?.({
-            pageIndex: context.pageIndex,
-            ruleId: 'compoundPanels',
-            outcome: 'accepted',
-            reason: 'unobstructed-panel-band',
+          trace?.(
+            'compoundPanels',
+            'accepted',
+            'unobstructed-panel-band',
+            band,
+            connected.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
             captionId,
-            candidateIds: connected.map(
-              (graphic) => `graphic:${context.pageIndex}:${graphic.index}`,
-            ),
-            rect: band,
-          });
+          );
       } else
-        report?.(
+        trace?.(
+          'captionAssociation',
           'rejected',
           nearby ? 'prose-or-caption-barrier' : 'outside-association-distance',
-          connected.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
           band,
+          connected.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
+          captionId,
         );
     }
   }
   // Both directions, or disconnected nearby bands, are competing hypotheses. Do not guess.
   if (bands.length === 1) return [...bands[0]!].sort((a, b) => a.index - b.index);
-  report?.(
+  trace?.(
+    'captionAssociation',
     bands.length > 1 ? 'ambiguous' : 'rejected',
     bands.length > 1 ? 'competing-bands' : 'missing-uncontested-band',
+    undefined,
     bands.flatMap((band) => band.map((graphic) => `graphic:${pageIndex}:${graphic.index}`)),
+    captionId,
   );
   return [];
 }
@@ -185,15 +190,14 @@ function bodyEvidence(
     const expanded = union(rect, line.rect);
     const barrier = expansionBarrier(rect, expanded, layout, graphic.labels);
     if (barrier) {
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'captionAssociation',
-        outcome: 'rejected',
-        reason: `label-expansion-${barrier}`,
+      context.trace?.(
+        'captionAssociation',
+        'rejected',
+        `label-expansion-${barrier}`,
+        expanded,
+        [`graphic:${context.pageIndex}:${graphic.index}`],
         captionId,
-        candidateIds: [`graphic:${context.pageIndex}:${graphic.index}`],
-        rect: expanded,
-      });
+      );
       continue;
     }
     rect = expanded;
@@ -208,13 +212,13 @@ export function pageFigureRegions(
   context: RuleContext,
 ): LocalRuleRegion[] {
   const { captions } = layout;
-  const { pageIndex, observe } = context;
+  const { pageIndex, trace } = context;
   if (!captions.length) return [];
   const ids = captions.map((_, index) => `local:${pageIndex}:caption:${index}`);
   const owners = new Map<Graphic, number>();
   const claims = new Map<Graphic, number>();
   // Only tracing needs provisional label evidence in every round, in event order.
-  const traced: BodyEvidence[][] | undefined = observe ? [] : undefined;
+  const traced: BodyEvidence[][] | undefined = trace ? [] : undefined;
   let proposals: readonly (readonly Graphic[])[];
   for (let round = 0; ; round++) {
     claims.clear();
@@ -230,7 +234,7 @@ export function pageFigureRegions(
       for (const graphic of proposal) claims.set(graphic, (claims.get(graphic) ?? 0) + 1);
       return proposal;
     });
-    if (round === captions.length || (!observe && captions.length === 1)) break;
+    if (round === captions.length || (!trace && captions.length === 1)) break;
     // Reserve only uncontested bands: two equally supported claims must remain ambiguous.
     const before = owners.size;
     proposals.forEach((proposal, index) => {
@@ -250,28 +254,27 @@ export function pageFigureRegions(
         : undefined;
     regions.push(region(id, pageIndex, 'caption', caption.rect, caption.text, object));
     if (conflict) {
-      context.observe?.({
-        pageIndex,
-        ruleId: 'ownership',
-        outcome: 'ambiguous',
-        reason: 'shared-body-ownership',
-        captionId: id,
-        candidateIds: proposed.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
-      });
+      trace?.(
+        'ownership',
+        'ambiguous',
+        'shared-body-ownership',
+        undefined,
+        proposed.map((graphic) => `graphic:${pageIndex}:${graphic.index}`),
+        id,
+      );
       return;
     }
     proposed.forEach((graphic, bodyIndex) => {
       const { rect, text } =
         traced?.[index]?.[bodyIndex] ?? bodyEvidence(graphic, caption, id, layout, context);
-      context.observe?.({
-        pageIndex,
-        ruleId: 'captionAssociation',
-        outcome: 'accepted',
-        reason: 'uncontested-body',
-        captionId: id,
-        candidateIds: [`graphic:${pageIndex}:${graphic.index}`],
+      trace?.(
+        'captionAssociation',
+        'accepted',
+        'uncontested-body',
         rect,
-      });
+        [`graphic:${pageIndex}:${graphic.index}`],
+        id,
+      );
       regions.push(
         region(
           `local:${pageIndex}:body:${graphic.index}`,

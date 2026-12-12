@@ -14,10 +14,12 @@ import type { Line, LocalFigureText, LocalRuleRect, TextRow } from './types';
 
 /** Character weighting prevents a handful of headings or plot ticks setting the body scale. */
 export function textScale(text: readonly LocalFigureText[], fallback: number): number {
-  const samples = text
-    .filter((t) => Number.isFinite(t.fontSize) && t.fontSize > 0)
-    .map((t) => ({ size: t.fontSize, weight: Math.max(1, t.text.trim().length) }))
-    .sort((a, b) => a.size - b.size);
+  const samples: { size: number; weight: number }[] = [];
+  for (const chunk of text) {
+    if (!Number.isFinite(chunk.fontSize) || chunk.fontSize <= 0) continue;
+    samples.push({ size: chunk.fontSize, weight: Math.max(1, chunk.text.trim().length) });
+  }
+  samples.sort((a, b) => a.size - b.size);
   const half = samples.reduce((sum, t) => sum + t.weight, 0) / 2;
   let weight = 0;
   for (const sample of samples) {
@@ -29,32 +31,37 @@ export function textScale(text: readonly LocalFigureText[], fallback: number): n
 
 /** Aligned prose starts and sibling caption leads reveal gutters narrower than a cell-gap cutoff. */
 function columnBoundaries(rows: readonly TextRow[], unit: number): number[] {
-  const alignments: { x: number; count: number; rows: Set<number>; bottom: number; top: number }[] =
-    [];
+  const alignments: {
+    x: number;
+    count: number;
+    rows: number;
+    lastRow: number;
+    bottom: number;
+    top: number;
+  }[] = [];
   const captionGutters: number[] = [];
   rows.forEach((row, rowIndex) => {
-    const leads = row.chunks.filter((chunk) => documentCaptionIdentity(chunk.text));
-    if (leads.length > 1) {
-      for (const lead of leads.slice(1)) {
-        const previous = row.chunks[row.chunks.indexOf(lead) - 1];
-        if (
-          previous &&
-          lead.rect[0] - leads[0]!.rect[0] >= unit * 6 &&
-          lead.rect[0] - previous.rect[2] > unit * 0.75
-        )
-          captionGutters.push(lead.rect[0]);
-      }
-    }
+    let firstCaptionX: number | undefined;
     row.chunks.forEach((chunk, index) => {
-      if (chunk.text.trim().length < 16 || width(chunk.rect) < unit * 6) return;
       const previous = row.chunks[index - 1];
+      if (documentCaptionIdentity(chunk.text)) {
+        if (firstCaptionX === undefined) firstCaptionX = chunk.rect[0];
+        else if (
+          previous &&
+          chunk.rect[0] - firstCaptionX >= unit * 6 &&
+          chunk.rect[0] - previous.rect[2] > unit * 0.75
+        )
+          captionGutters.push(chunk.rect[0]);
+      }
+      if (chunk.text.trim().length < 16 || width(chunk.rect) < unit * 6) return;
       if (previous && chunk.rect[0] - previous.rect[2] < unit * 0.75) return;
       let alignment = alignments.find((group) => Math.abs(group.x - chunk.rect[0]) <= unit * 0.6);
       if (!alignment) {
         alignment = {
           x: chunk.rect[0],
           count: 0,
-          rows: new Set(),
+          rows: 0,
+          lastRow: -1,
           bottom: chunk.rect[1],
           top: chunk.rect[3],
         };
@@ -62,14 +69,17 @@ function columnBoundaries(rows: readonly TextRow[], unit: number): number[] {
       }
       alignment.x = (alignment.x * alignment.count + chunk.rect[0]) / (alignment.count + 1);
       alignment.count++;
-      alignment.rows.add(rowIndex);
+      if (alignment.lastRow !== rowIndex) {
+        alignment.rows++;
+        alignment.lastRow = rowIndex;
+      }
       alignment.bottom = Math.min(alignment.bottom, chunk.rect[1]);
       alignment.top = Math.max(alignment.top, chunk.rect[3]);
     });
   });
   const starts: number[] = [];
   for (const alignment of alignments.sort((a, b) => a.x - b.x)) {
-    if (alignment.rows.size < 3 || alignment.top - alignment.bottom < unit * 2) continue;
+    if (alignment.rows < 3 || alignment.top - alignment.bottom < unit * 2) continue;
     // Nearby indents and hanging caption text belong to the same column.
     if (!starts.length || alignment.x - starts[starts.length - 1]! >= unit * 12)
       starts.push(alignment.x);
@@ -87,6 +97,62 @@ function compatibleTypography(a: LocalFigureText, b: LocalFigureText): boolean {
 /** A PDF stream may put the parenthesized panel lead in its own text chunk. */
 export function panelCaptionLead(text: string): boolean {
   return /^\s*\([a-z]\)(?:\s|$)/iu.test(text);
+}
+
+function appendTrack(
+  lines: Line[],
+  chunks: readonly LocalFigureText[],
+  boundaries: readonly number[],
+  unit: number,
+  cellGap: number,
+): void {
+  let first = 0;
+  let content = '';
+  let prefix = '';
+  let start: 'caption' | 'panel' | undefined;
+  const emit = (end: number): void => {
+    const parts = first === 0 && end === chunks.length ? chunks : chunks.slice(first, end);
+    lines.push({
+      rect: boundsOf(parts, (part) => part.rect),
+      text: content.replace(/\s+/gu, ' ').trim(),
+      fontSize: textScale(parts, unit),
+      chunks: parts,
+    });
+  };
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index]!;
+    const previous = index > first ? chunks[index - 1] : undefined;
+    if (previous) {
+      const gap = chunk.rect[0] - previous.rect[2];
+      const columnGap =
+        gap > unit * 0.75 &&
+        boundaries.some(
+          (x) => x > previous.rect[2] + unit * 0.5 && x <= chunk.rect[0] + unit * 0.6,
+        );
+      const captionRestart =
+        start === 'caption' && gap > unit * 0.75 && documentCaptionIdentity(chunk.text);
+      const panelRestart =
+        start === 'panel' &&
+        gap > unit * 0.12 &&
+        chunk.rect[0] - chunks[first]!.rect[0] >= unit * 6 &&
+        Math.abs(chunk.fontSize - chunks[first]!.fontSize) <= unit * 0.08 &&
+        panelCaptionLead(chunk.text);
+      if (gap > cellGap || previous.hasEOL || columnGap || captionRestart || panelRestart) {
+        emit(index);
+        first = index;
+        content = '';
+        prefix = '';
+        start = undefined;
+      } else if (gap > unit * 0.12) content += ' ';
+    }
+    content += chunk.text;
+    if (!start && prefix.length < 40) {
+      prefix += (prefix ? ' ' : '') + chunk.text;
+      if (documentCaptionIdentity(prefix)) start = 'caption';
+      else if (panelCaptionLead(prefix)) start = 'panel';
+    }
+  }
+  emit(chunks.length);
 }
 
 /** Build visual rows, then split column/cell gaps instead of trusting PDF content-stream order. */
@@ -129,7 +195,6 @@ export function textLines(
     row.chunks.sort((a, b) => a.rect[0] - b.rect[0] || a.text.localeCompare(b.text));
   const boundaries = columnBoundaries(rows, unit);
   const lines: Line[] = [];
-  const runs: LocalFigureText[][] = [];
   for (const row of rows) {
     const tracks: LocalFigureText[][] = [];
     for (const chunk of row.chunks) {
@@ -165,61 +230,7 @@ export function textLines(
       if (best) best.push(chunk);
       else tracks.push([chunk]);
     }
-    runs.push(...tracks);
-  }
-  for (const chunks of runs) {
-    let parts: LocalFigureText[] = [];
-    let prefix = '';
-    let captionStart = false;
-    let panelStart = false;
-    const flush = (): void => {
-      if (!parts.length) return;
-      let content = '';
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i]!;
-        const previous = parts[i - 1];
-        const space = previous && part.rect[0] - previous.rect[2] > unit * 0.12;
-        content += (space ? ' ' : '') + part.text;
-      }
-      lines.push({
-        rect: boundsOf(parts, (part) => part.rect),
-        text: content.replace(/\s+/gu, ' ').trim(),
-        fontSize: textScale(parts, unit),
-        chunks: parts,
-      });
-      parts = [];
-      prefix = '';
-      captionStart = false;
-      panelStart = false;
-    };
-    for (const chunk of chunks) {
-      const previous = parts[parts.length - 1];
-      if (previous) {
-        const gap = chunk.rect[0] - previous.rect[2];
-        const columnGap =
-          gap > unit * 0.75 &&
-          boundaries.some(
-            (x) => x > previous.rect[2] + unit * 0.5 && x <= chunk.rect[0] + unit * 0.6,
-          );
-        const captionRestart =
-          captionStart && gap > unit * 0.75 && documentCaptionIdentity(chunk.text);
-        const panelRestart =
-          panelStart &&
-          gap > unit * 0.12 &&
-          chunk.rect[0] - parts[0]!.rect[0] >= unit * 6 &&
-          Math.abs(chunk.fontSize - parts[0]!.fontSize) <= unit * 0.08 &&
-          panelCaptionLead(chunk.text);
-        if (gap > cellGap || previous.hasEOL || columnGap || captionRestart || panelRestart)
-          flush();
-      }
-      parts.push(chunk);
-      if (!captionStart && !panelStart && prefix.length < 40) {
-        prefix += (prefix ? ' ' : '') + chunk.text;
-        captionStart = documentCaptionIdentity(prefix) !== null;
-        panelStart = panelCaptionLead(prefix);
-      }
-    }
-    flush();
+    for (const track of tracks) appendTrack(lines, track, boundaries, unit, cellGap);
   }
   return lines.sort((a, b) => readingOrder(a.rect, b.rect) || a.text.localeCompare(b.text));
 }

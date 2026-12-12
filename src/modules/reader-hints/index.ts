@@ -42,7 +42,7 @@ export function createReaderHintsModule(
 ): ReaderHintsModule {
   const hints = new ReaderTargetHints<ReaderCopyTarget | IdentifierTarget>({
     ...ports,
-    isCurrent: () => scope.isCurrent(),
+    isCurrent: scope.isCurrent,
     choose: (target, source, current) => {
       if (target.kind === 'native' || target.kind === 'text')
         followReaderLink(ports, hints, source, target, current);
@@ -52,10 +52,10 @@ export function createReaderHintsModule(
   scope.add(() => hints.close());
   return {
     targets: hints,
-    followLink: scope.bind<PdfWindow>('reader-normal', 'followLink', (window) =>
+    followLink: scope.guard((window: PdfWindow) =>
       hints.open('follow', window, (view) => identifierHintTargets(view, window)),
     ),
-    copyTarget: scope.bind<PdfWindow>('reader-normal', 'copyTarget', (window) =>
+    copyTarget: scope.guard((window: PdfWindow) =>
       hints.open('copy', window, (view) =>
         readerCopyTargets(ports.reader, view, window, ports.text),
       ),

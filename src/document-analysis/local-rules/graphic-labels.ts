@@ -36,6 +36,7 @@ export function graphicTextLabels(
   const { enabled, maxFontSizeEm, maxGapEm } = context.profile.rules.graphicLabels;
   if (!enabled) return boxes.map(() => new Set<Line>());
   const { lines, captions, captionLines, barriers, barrierLines, unit, leading } = layout;
+  const { pageIndex, trace } = context;
   const labels = algorithmPanelLabels(boxes, layout, maxFontSizeEm, maxGapEm);
   const owned = new Set<Line>();
   for (const members of labels) for (const line of members) owned.add(line);
@@ -79,14 +80,9 @@ export function graphicTextLabels(
           gapY(r, line.rect) <= leading &&
           overlapX(r, line.rect) >= Math.min(width(r), width(line.rect)) * 0.5;
         if (!beside && !aboveBelow) return;
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'graphicLabels',
-          outcome: 'candidate',
-          reason: 'adjacent-text',
-          candidateIds: [`component:${context.pageIndex}:${index}`],
-          rect: line.rect,
-        });
+        trace?.('graphicLabels', 'candidate', 'adjacent-text', line.rect, [
+          `component:${pageIndex}:${index}`,
+        ]);
         const passage = corridor(r, line.rect);
         if (
           captions.some(
@@ -96,14 +92,9 @@ export function graphicTextLabels(
             (other) => other !== line && !panelLabels.has(other) && intersects(other.rect, passage),
           )
         ) {
-          context.observe?.({
-            pageIndex: context.pageIndex,
-            ruleId: 'graphicLabels',
-            outcome: 'rejected',
-            reason: 'prose-or-caption-barrier',
-            candidateIds: [`component:${context.pageIndex}:${index}`],
-            rect: passage,
-          });
+          trace?.('graphicLabels', 'rejected', 'prose-or-caption-barrier', passage, [
+            `component:${pageIndex}:${index}`,
+          ]);
           return;
         }
         if (
@@ -118,16 +109,13 @@ export function graphicTextLabels(
       candidates.sort((a, b) => a.distance - b.distance || a.index - b.index);
       if (!candidates.length) continue;
       if (candidates[1] && candidates[1].distance === candidates[0]!.distance) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'graphicLabels',
-          outcome: 'ambiguous',
-          reason: 'competing-components',
-          candidateIds: candidates.map(
-            (candidate) => `component:${context.pageIndex}:${candidate.index}`,
-          ),
-          rect: line.rect,
-        });
+        trace?.(
+          'graphicLabels',
+          'ambiguous',
+          'competing-components',
+          line.rect,
+          candidates.map((candidate) => `component:${pageIndex}:${candidate.index}`),
+        );
         continue;
       }
       const owner = candidates[0]!.index;
@@ -166,17 +154,12 @@ export function graphicTextLabels(
       last = line;
     }
   }
-  if (context.observe)
+  if (trace)
     labels.forEach((members, index) => {
       for (const line of members)
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'graphicLabels',
-          outcome: 'accepted',
-          reason: 'proved-label-membership',
-          candidateIds: [`component:${context.pageIndex}:${index}`],
-          rect: line.rect,
-        });
+        trace('graphicLabels', 'accepted', 'proved-label-membership', line.rect, [
+          `component:${pageIndex}:${index}`,
+        ]);
     });
   return labels;
 }
@@ -194,6 +177,7 @@ export function nativeGraphicLabelLinks(
   const { enabled, maxFontSizeEm } = context.profile.rules.graphicLabels;
   if (!enabled) return [];
   const { unit, leading } = layout;
+  const { pageIndex, trace } = context;
   const minWidth = unit * context.profile.association.minWidthEm;
   const minHeight = unit * context.profile.association.minHeightEm;
   const links: ComponentLink[] = [];
@@ -222,14 +206,9 @@ export function nativeGraphicLabelLinks(
       const enclosure = union(parent, small);
       const barrier = expansionBarrier(parent, enclosure, layout, labels[index]!);
       if (barrier) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'graphicLabels',
-          outcome: 'rejected',
-          reason: barrier,
-          candidateIds: [`component:${context.pageIndex}:${index}`],
-          rect: enclosure,
-        });
+        trace?.('graphicLabels', 'rejected', barrier, enclosure, [
+          `component:${pageIndex}:${index}`,
+        ]);
         continue;
       }
       const distance = gapX(parent, small) + gapY(parent, small);
@@ -241,31 +220,17 @@ export function nativeGraphicLabelLinks(
     }
     if (owner < 0) continue;
     if (competing >= 0) {
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'graphicLabels',
-        outcome: 'ambiguous',
-        reason: 'competing-components',
-        candidateIds: [
-          `component:${context.pageIndex}:${owner}`,
-          `component:${context.pageIndex}:${competing}`,
-        ],
-        rect: small,
-      });
+      trace?.('graphicLabels', 'ambiguous', 'competing-components', small, [
+        `component:${pageIndex}:${owner}`,
+        `component:${pageIndex}:${competing}`,
+      ]);
       continue;
     }
     links.push({ from: owner, to: child });
-    context.observe?.({
-      pageIndex: context.pageIndex,
-      ruleId: 'graphicLabels',
-      outcome: 'accepted',
-      reason: 'native-glyph-membership',
-      candidateIds: [
-        `component:${context.pageIndex}:${owner}`,
-        `component:${context.pageIndex}:${child}`,
-      ],
-      rect: small,
-    });
+    trace?.('graphicLabels', 'accepted', 'native-glyph-membership', small, [
+      `component:${pageIndex}:${owner}`,
+      `component:${pageIndex}:${child}`,
+    ]);
   }
   return links;
 }

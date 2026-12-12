@@ -85,13 +85,13 @@ export function compoundPanelBands(
       connected.length === 1 ? connected[0]!.members : connected.flatMap((row) => row.members);
     bands.push(members);
     if (members.length > 1)
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'compoundPanels',
-        outcome: 'candidate',
-        reason: 'connected-panel-band',
-        candidateIds: members.map((graphic) => `graphic:${context.pageIndex}:${graphic.index}`),
-      });
+      context.trace?.(
+        'compoundPanels',
+        'candidate',
+        'connected-panel-band',
+        undefined,
+        members.map((graphic) => `graphic:${context.pageIndex}:${graphic.index}`),
+      );
   }
   return bands;
 }

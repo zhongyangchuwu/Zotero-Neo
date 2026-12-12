@@ -6,7 +6,6 @@ import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
 import { resolveHistoryPolicy } from '../../src/navigation/history-policy';
 import type {
-  NavigationCompletion,
   NavigationIntent,
   NavigationLocation,
   NavigationOutcome,
@@ -65,10 +64,6 @@ function createCoordinator(initial: NavigationLocation = tab('A')) {
       sessionCurrent = value;
     },
   };
-}
-
-function immediate(outcome: NavigationOutcome): NavigationCompletion {
-  return { kind: 'immediate', outcome };
 }
 
 describe('navigation history policy', () => {
@@ -132,6 +127,99 @@ describe('navigation history policy', () => {
 });
 
 describe('NavigationCoordinator', () => {
+  it('drops a stale owner probe even when the nested jump finishes before the probe returns', () => {
+    const h = createCoordinator();
+    let armed = false;
+    const old = h.coordinator.execute(
+      {
+        ...actionIntent('previousTab'),
+        isCurrent: () => {
+          if (armed) {
+            armed = false;
+            h.coordinator.execute(actionIntent('nextTab'), {
+              dispatch: 'inline',
+              start: () => ({
+                kind: 'completed',
+                evidence: 'settled-change',
+                destination: tab('new'),
+              }),
+            });
+          }
+          return true;
+        },
+      },
+      {
+        dispatch: 'inline',
+        start: () => {
+          armed = true;
+          return { kind: 'completed', evidence: 'settled-change', destination: tab('retired') };
+        },
+      },
+    );
+    expect(old.result).toEqual({ kind: 'stale', recorded: false });
+    expect(h.history.locations).toEqual([tab('A'), tab('new')]);
+  });
+
+  it('does not append a native receipt if its owner probe admits a newer receipt', () => {
+    const h = createCoordinator();
+    const source = reader('pdf', 1);
+    const newer = reader('pdf', 3);
+    h.coordinator.observeNativeHard({
+      source,
+      destination: reader('pdf', 2),
+      isCurrent() {
+        h.coordinator.observeNativeHard({ source, destination: newer, isCurrent: () => true });
+        return true;
+      },
+    });
+    expect(h.history.locations).toEqual([source, newer]);
+  });
+
+  it('releases a waiting Back when a dropped Reader completion is superseded', async () => {
+    const h = createCoordinator();
+    const lost = Promise.withResolvers<NavigationOutcome>();
+    const old = h.coordinator.execute(actionIntent('nextTab'), {
+      dispatch: 'inline',
+      start: () => lost.promise,
+    });
+    const blocked = h.coordinator.traverse('navigateBack', () => ({ kind: 'unavailable' }));
+    await Promise.resolve();
+    h.coordinator.execute(actionIntent('previousTab'), {
+      dispatch: 'inline',
+      start: () => ({ kind: 'completed', evidence: 'settled-change', destination: tab('B') }),
+    });
+    const back = h.coordinator.traverse('navigateBack', () => ({
+      kind: 'completed',
+      evidence: 'managed-final',
+      targetIndex: 0,
+    }));
+    const turn = new Promise<string>((resolve) => setTimeout(() => resolve('still blocked'), 0));
+    expect(await Promise.race([back.result, turn])).toMatchObject({ kind: 'completed' });
+    expect(await blocked.result).toMatchObject({ kind: 'stale' });
+    lost.resolve({ kind: 'completed', evidence: 'settled-change', destination: tab('retired') });
+    expect(await old.result).toMatchObject({ kind: 'stale' });
+    expect(h.history.locations).toEqual([tab('A'), tab('B')]);
+    expect(h.history.index).toBe(0);
+  });
+
+  it('treats scope order as immaterial without equating a missing scope with a duplicate', () => {
+    const h = createCoordinator();
+    const source: NavigationLocation = {
+      kind: 'library',
+      tabID: 'library',
+      scopeIDs: ['C1', 'C2'],
+      tags: [],
+      quickSearchText: '',
+      advancedSearch: false,
+      panel: 'items',
+    };
+    expect(h.history.append(source, { ...source, scopeIDs: ['C2', 'C1'] })).toBe(false);
+    const malformed = { ...source, scopeIDs: ['C1', 'C1'] };
+    expect(h.history.append(malformed, source)).toBe(true);
+    expect(h.history.append(source, malformed)).toBe(true);
+    expect(h.history.locations).toEqual([malformed, source, malformed]);
+  });
+
   it('records collection confirmation and native tree Enter, but ignores tree motion, expansion and mutation', () => {
     const source: NavigationLocation = {
       kind: 'library',
@@ -170,7 +258,7 @@ describe('NavigationCoordinator', () => {
           dispatch: 'inline',
           start: () => {
             h.setCurrent(destination);
-            return immediate({ kind: 'completed', evidence: 'settled-change' });
+            return { kind: 'completed', evidence: 'settled-change' };
           },
         },
       );
@@ -194,10 +282,10 @@ describe('NavigationCoordinator', () => {
         dispatch: 'inline',
         start: () => {
           h.setCurrent(destination);
-          return immediate({ kind: 'completed', evidence: 'settled-change' });
+          return { kind: 'completed', evidence: 'settled-change' };
         },
       });
-      expect(execution.pending).toBe(false);
+      expect('then' in execution.result).toBe(false);
       expect(execution.result).toMatchObject({ kind: 'completed', recorded: true });
       expect(h.history.locations).toEqual([source, destination]);
     }
@@ -209,19 +297,19 @@ describe('NavigationCoordinator', () => {
       dispatch: 'inline',
       start: () => {
         h.setCurrent(tab('B'));
-        return immediate({ kind: 'completed', evidence: 'settled-change' });
+        return { kind: 'completed', evidence: 'settled-change' };
       },
     });
     const second = h.coordinator.execute(actionIntent('nextTab'), {
       dispatch: 'inline',
       start: () => {
         h.setCurrent(tab('C'));
-        return immediate({ kind: 'completed', evidence: 'settled-change' });
+        return { kind: 'completed', evidence: 'settled-change' };
       },
     });
 
-    expect(first.pending).toBe(false);
-    expect(second.pending).toBe(false);
+    expect('then' in first.result).toBe(false);
+    expect('then' in second.result).toBe(false);
     expect(first.result).toMatchObject({ kind: 'completed', recorded: true });
     expect(second.result).toMatchObject({ kind: 'completed', recorded: true });
     expect(h.history.locations).toEqual([tab('A'), tab('B'), tab('C')]);
@@ -240,20 +328,17 @@ describe('NavigationCoordinator', () => {
       dispatch: 'inline',
       start: () => {
         h.setCurrent(tab('B'));
-        return { kind: 'deferred', settled };
+        return settled;
       },
     });
     let traversalStarted = false;
-    const back = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+    const back = h.coordinator.traverse('navigateBack', (attempt) => {
       expect(attempt.policy).toEqual({ kind: 'traverse' });
       traversalStarted = true;
       h.setCurrent(tab('A'));
-      return {
-        kind: 'immediate',
-        outcome: { kind: 'completed', evidence: 'managed-final', targetIndex: 0 },
-      };
+      return { kind: 'completed', evidence: 'managed-final', targetIndex: 0 };
     });
-    expect(jump.pending).toBe(true);
+    expect('then' in jump.result).toBe(true);
     await Promise.resolve();
     expect(traversalStarted).toBe(false);
     complete({ kind: 'completed', evidence: 'settled-change' });
@@ -271,12 +356,12 @@ describe('NavigationCoordinator', () => {
       admission: 'motion',
       start: (attempt) => {
         policy = attempt.policy.kind;
-        return immediate({ kind: 'completed', evidence: 'settled-change' });
+        return { kind: 'completed', evidence: 'settled-change' };
       },
     });
 
     expect(policy).toBe('ignore');
-    expect(execution.pending).toBe(false);
+    expect('then' in execution.result).toBe(false);
     expect(execution.result).toMatchObject({ kind: 'completed', recorded: false });
     expect(h.captures).toEqual([]);
     expect(h.history.revision).toBe(0);
@@ -292,16 +377,13 @@ describe('NavigationCoordinator', () => {
       dispatch: 'serial-navigation',
       start: () => {
         announceStart();
-        return {
-          kind: 'deferred',
-          settled: firstCompletion,
-        };
+        return firstCompletion;
       },
     });
     await started;
     const noOp = h.coordinator.execute(actionIntent('nextTab'), {
       dispatch: 'inline',
-      start: () => immediate({ kind: 'unavailable' }),
+      start: () => ({ kind: 'unavailable' }),
     });
     finishFirst({ kind: 'completed', evidence: 'settled-change', destination: tab('B') });
 
@@ -320,10 +402,7 @@ describe('NavigationCoordinator', () => {
       dispatch: 'serial-navigation',
       start: () => {
         announceStart();
-        return {
-          kind: 'deferred',
-          settled: firstCompletion,
-        };
+        return firstCompletion;
       },
     });
     await started;
@@ -331,7 +410,7 @@ describe('NavigationCoordinator', () => {
       dispatch: 'serial-navigation',
       start: () => {
         h.setCurrent(tab('C'));
-        return immediate({ kind: 'completed', evidence: 'settled-change', destination: tab('C') });
+        return { kind: 'completed', evidence: 'settled-change', destination: tab('C') };
       },
     });
     h.setCurrent(tab('B'));
@@ -355,32 +434,26 @@ describe('NavigationCoordinator', () => {
         dispatch: 'inline',
         capture: () => tab('B'),
         start: (attempt) => {
-          readerEpoch = attempt.token.epoch;
-          return {
-            kind: 'deferred',
-            settled: readerCompletion,
-          };
+          readerEpoch = attempt.epoch;
+          return readerCompletion;
         },
       },
     );
     const traversalIndexes: number[] = [];
     const traversalEpochs: number[] = [];
     const back: StartNavigationTraversal = () => ({
-      kind: 'immediate',
-      outcome: {
-        kind: 'completed',
-        evidence: 'managed-final',
-        targetIndex: h.history.index - 1,
-      },
+      kind: 'completed',
+      evidence: 'managed-final',
+      targetIndex: h.history.index - 1,
     });
-    const firstBack = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+    const firstBack = h.coordinator.traverse('navigateBack', (attempt) => {
       traversalIndexes.push(h.history.index);
-      traversalEpochs.push(attempt.token.epoch);
+      traversalEpochs.push(attempt.epoch);
       return back(attempt);
     });
-    const secondBack = h.coordinator.traverse('navigateBack', 'main', (attempt) => {
+    const secondBack = h.coordinator.traverse('navigateBack', (attempt) => {
       traversalIndexes.push(h.history.index);
-      traversalEpochs.push(attempt.token.epoch);
+      traversalEpochs.push(attempt.epoch);
       return back(attempt);
     });
     h.setCurrent(tab('C'));
@@ -404,7 +477,7 @@ describe('NavigationCoordinator', () => {
       {
         dispatch: 'inline',
         capture: () => source,
-        start: () => immediate({ kind: 'completed', evidence: 'settled-change', destination }),
+        start: () => ({ kind: 'completed', evidence: 'settled-change', destination }),
       },
     );
     expect(search.result).toMatchObject({ kind: 'completed', recorded: false });
@@ -427,10 +500,7 @@ describe('NavigationCoordinator', () => {
     const { promise: settled, resolve: finish } = Promise.withResolvers<NavigationOutcome>();
     const execution = h.coordinator.execute(actionIntent('previousTab'), {
       dispatch: 'inline',
-      start: () => ({
-        kind: 'deferred',
-        settled,
-      }),
+      start: () => settled,
     });
     h.setSessionCurrent(false);
     finish({ kind: 'completed', evidence: 'settled-change', destination: tab('B') });
@@ -443,7 +513,7 @@ describe('NavigationCoordinator', () => {
     const h = createCoordinator(tab('A'));
     const failed = h.coordinator.execute(actionIntent('previousTab'), {
       dispatch: 'serial-navigation',
-      start: () => ({ kind: 'deferred', settled: Promise.reject(new Error('host failed')) }),
+      start: () => Promise.reject(new Error('host failed')),
     });
     expect(await failed.result).toMatchObject({ kind: 'failed', recorded: false });
 
@@ -451,7 +521,7 @@ describe('NavigationCoordinator', () => {
       dispatch: 'serial-navigation',
       start: () => {
         h.setCurrent(tab('B'));
-        return immediate({ kind: 'completed', evidence: 'settled-change' });
+        return { kind: 'completed', evidence: 'settled-change' };
       },
     });
     expect(await next.result).toMatchObject({ kind: 'completed', recorded: true });

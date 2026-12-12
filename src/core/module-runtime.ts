@@ -39,6 +39,8 @@ type ModuleScopeOptions = {
       readonly mainOwner: () => object | null;
       /** Only a contribution explicitly admitted through its standalone Reader's opener. */
       readonly mainOpener: () => object | null;
+      /** A restricted Reader only projects commands supported by its local capabilities. */
+      readonly accepts?: (context: BindingContext, action: ActionId) => boolean;
     }
 );
 
@@ -161,7 +163,7 @@ type Receivers = {
 
 /** Base-owned attachment state; modules still receive only their existing named ports. */
 export class BuiltinModuleScope<Kind extends ModuleHostKind> {
-  readonly host: ModuleHost;
+  readonly #host: ModuleHost;
   readonly #runtime: BuiltinModuleRuntime;
   readonly #options: ModuleScopeOptions;
   #bindingCache:
@@ -178,7 +180,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   ) {
     this.#runtime = runtime;
     this.#options = options;
-    this.host = new ModuleHost(runtime.logger, options.isCurrent);
+    this.#host = new ModuleHost(runtime.logger, options.isCurrent);
   }
 
   get kind(): ModuleHostKind {
@@ -190,7 +192,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   }
 
   isCurrent(): boolean {
-    return this.host.isCurrent();
+    return this.#host.isCurrent();
   }
   mainOwner(): object | null {
     const options = this.#options;
@@ -201,24 +203,27 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     const status =
       isOptionalModule(id) && !this.#runtime.applied[id]
         ? 'disabled'
-        : (this.host.status(id) ?? 'pending');
+        : (this.#host.status(id) ?? 'pending');
     return { host: this.kind, status };
   }
 
   enabled(id: BuiltinModuleId): boolean {
-    return this.isCurrent() && this.host.status(id) === 'enabled';
+    return this.isCurrent() && this.#host.status(id) === 'enabled';
   }
 
   /** Startup attempts each applied module once. The host owns reservation, publication and rollback. */
-  activate<Api>(id: BuiltinModuleId<Kind>, create: (scope: ModuleScope) => Api): Api | null {
+  activate<Api extends object>(
+    id: BuiltinModuleId<Kind>,
+    create: (scope: ModuleScope) => Api,
+  ): Api | null {
     if (
       !this.isCurrent() ||
-      this.host.status(id) ||
+      this.#host.status(id) ||
       (isOptionalModule(id) && !this.#runtime.applied[id])
     )
       return null;
     try {
-      return this.host.activate(id, create);
+      return this.#host.activate(id, create);
     } catch (error) {
       reportDiagnosticError(
         this.#runtime.logger,
@@ -236,11 +241,13 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   }
 
   #available(context: BindingContext, action: ActionId, receivers?: Receivers): boolean {
+    const options = this.#options;
+    if (options.kind === 'reader' && options.accepts && !options.accepts(context, action))
+      return false;
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
     const contribution = actionContribution(context, action);
     if (!contribution) return isContextAction(context, action);
-    const options = this.#options;
     let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
     if (contribution.host !== options.kind) {
       if (options.kind !== 'reader' || contribution.host !== 'main') return false;
@@ -250,10 +257,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
           contribution.viaOpener ? options.mainOpener() : options.mainOwner(),
         );
     }
-    return (
-      !!scope?.enabled(contribution.module) &&
-      scope.host.actionOwner(context, action) === contribution.module
-    );
+    return scope?.enabled(contribution.module) ?? false;
   }
 
   /** Rebuilds only when bindings or actual host availability change, before input prefix matching. */
@@ -283,10 +287,10 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   }
 
   dispose(): void {
-    if (this.host.disposed) return;
+    if (this.#host.disposed) return;
     try {
       this.#bindingCache = null;
-      this.host.dispose();
+      this.#host.dispose();
     } finally {
       this.#runtime.remove(this);
     }

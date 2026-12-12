@@ -51,16 +51,14 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
             id: 'module-actions',
             title: zh ? '启用与停用' : 'Turn features on or off',
             fields: [
-              settingsAction(
-                {
-                  kind: 'action',
-                  id: 'modules.restore',
-                  label: zh ? '恢复功能默认值' : 'Restore feature defaults',
-                  description: zh
-                    ? '只重置本页的功能开关，立即保存。'
-                    : 'Resets only the feature switches on this page and saves immediately.',
-                },
-                () => {
+              settingsAction({
+                kind: 'action',
+                id: 'modules.restore',
+                label: zh ? '恢复功能默认值' : 'Restore feature defaults',
+                description: zh
+                  ? '只重置本页的功能开关，立即保存。'
+                  : 'Resets only the feature switches on this page and saves immediately.',
+                run: () => {
                   let failed = false;
                   for (const { id } of OPTIONAL_MODULES) {
                     try {
@@ -75,7 +73,7 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
                       'Could not restore module requests. Some requests may already be restored.',
                     );
                 },
-              ),
+              }),
             ],
           },
           ...OPTIONAL_MODULES.map(({ id, names }) => {
@@ -86,21 +84,18 @@ export class SettingsModules extends SettingsFormPage<ModuleStates> {
               title: name,
               description: MODULE_DESCRIPTIONS[id][language],
               fields: [
-                setting(
-                  modulePreferenceKey(id),
-                  {
-                    kind: 'boolean',
-                    id: `modules.request.${id}`,
-                    label: zh ? `启用${name}` : `Enable ${name}`,
-                  },
-                  (states: ModuleStates) => state(states)?.requested ?? modules.requested()[id],
-                  {
-                    note: (states) =>
-                      state(states)?.status === 'failed'
-                        ? settingsText(language, 'This feature could not start in this window.')
-                        : undefined,
-                  },
-                ),
+                setting({
+                  key: modulePreferenceKey(id),
+                  kind: 'boolean',
+                  id: `modules.request.${id}`,
+                  label: zh ? `启用${name}` : `Enable ${name}`,
+                  read: (states: ModuleStates) =>
+                    state(states)?.requested ?? modules.requested()[id],
+                  note: (states) =>
+                    state(states)?.status === 'failed'
+                      ? settingsText(language, 'This feature could not start in this window.')
+                      : undefined,
+                }),
               ],
             };
           }),

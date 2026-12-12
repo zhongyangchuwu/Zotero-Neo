@@ -7,6 +7,10 @@ import type {
   ShortcutCatalogEntry,
 } from '../input/shortcut-catalog';
 
+// The modal reads these during native capture, before React handles recorder keydown.
+export const SETTINGS_RECORD_NEXT = 'data-neo-ui-record-next';
+export const SETTINGS_RECORDER_SCOPE = 'recorder';
+
 export interface KeybindingsPageModel {
   readonly labels: Readonly<Record<string, string>>;
   readonly contexts: readonly { value: BindingContext; label: string }[];

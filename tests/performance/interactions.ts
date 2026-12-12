@@ -1,6 +1,10 @@
 import { strict as assert } from 'node:assert';
-import type { ActionId } from '../../src/core/actions';
-import type { BindingContext, BindingSnapshot } from '../../src/core/binding-types';
+import { COMMAND_GROUPS, type ActionId } from '../../src/core/actions';
+import {
+  BINDING_CONTEXTS,
+  type BindingContext,
+  type BindingSnapshot,
+} from '../../src/core/binding-types';
 import { CleanupScope } from '../../src/core/cleanup';
 import type { BuiltinModuleScope } from '../../src/core/module-runtime';
 import { modulePreferenceKey, type ModuleHostKind } from '../../src/core/module-catalog';
@@ -86,20 +90,22 @@ function compose(raw: string, extensions: boolean): InteractionApp {
     for (const scope of scopes) {
       for (const module of Object.values(BUILTIN_MODULES)) {
         if (!module.hosts.includes(scope.kind)) continue;
-        // Register the real catalog's contributions; native action bodies stop at the host boundary.
-        scope.activate(module.id, (lifetime) => {
-          for (const { host, context, actions } of module.contributions) {
-            if (host !== scope.kind) continue;
+        const lifetime = scope.activate(module.id, (owner) => owner);
+        if (!lifetime) continue;
+        // Same invocations as production; native action bodies stop at the host boundary.
+        for (const context of BINDING_CONTEXTS) {
+          for (const { owner, actions } of COMMAND_GROUPS[context]) {
+            if (owner?.module !== module.id || owner.host !== scope.kind) continue;
             let contextInvokers = invokers.get(context);
             if (!contextInvokers) invokers.set(context, (contextInvokers = new Map()));
             for (const action of actions) {
-              const invoke = lifetime.bind<number>(context, action, (count) => {
+              const invoke = lifetime.guard((count: number) => {
                 handled += action.length + count + 1;
               });
               contextInvokers.set(action, invoke);
             }
           }
-        });
+        }
       }
     }
     return {

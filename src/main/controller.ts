@@ -212,7 +212,7 @@ class MainWindowController implements MainWindowControllerApi {
             { kind: 'action', action: 'findCollections', surface: 'main' },
             this.#navigationExecutor.collectionSelection(window, session, collectionID),
           );
-          const result = execution.pending ? await execution.result : execution.result;
+          const result = await execution.result;
           if (result.kind === 'failed') throw result.error;
           if (result.kind !== 'completed' && result.kind !== 'unchanged')
             throw new Error('Collection navigation is no longer available');
@@ -261,7 +261,7 @@ class MainWindowController implements MainWindowControllerApi {
         selectItem: async (itemID, intent) => {
           const execution = select(itemID, intent);
           if (!execution) throw new Error('Library item selection is unavailable');
-          return execution.pending ? await execution.result : execution.result;
+          return execution.result;
         },
         executeNavigation: (intent, operation) =>
           this.#navigationExecutor.execute(window, session, intent, operation),
@@ -281,7 +281,7 @@ class MainWindowController implements MainWindowControllerApi {
             afterSelection,
           );
           if (!execution) throw new Error('Library item selection is unavailable');
-          return execution.pending ? await execution.result : execution.result;
+          return execution.result;
         },
       }),
     );
@@ -310,7 +310,7 @@ class MainWindowController implements MainWindowControllerApi {
             isCurrent,
           });
           if (!execution) return null;
-          return execution.pending ? execution.result : Promise.resolve(execution.result);
+          return Promise.resolve(execution.result);
         },
       }),
     );
@@ -609,10 +609,8 @@ class MainWindowController implements MainWindowControllerApi {
   ): void {
     this.#navigationExecutor.execute(window, session, intent, {
       dispatch: 'inline',
-      start: () => ({
-        kind: 'immediate',
-        outcome: move() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
-      }),
+      start: () =>
+        move() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
     });
   }
   private readerSession(owner: MainWindow | null): MainWindowSession | undefined {
@@ -643,13 +641,13 @@ class MainWindowController implements MainWindowControllerApi {
         modules?.library?.findItems(command === 'findAllItems' ? 'all' : 'collection', source);
         break;
       case 'managePlugins':
-        modules?.extensions?.open(source === 'main' ? 'main-normal' : 'reader-normal');
+        modules?.extensions?.open();
         break;
       case 'switchTab':
         modules?.workspace?.switchTab(source);
         break;
       case 'closeCurrentTab':
-        modules?.workspace?.closeTab(source);
+        modules?.workspace?.closeTab();
         break;
       case 'nextTab':
       case 'previousTab':
@@ -658,7 +656,7 @@ class MainWindowController implements MainWindowControllerApi {
       case 'navigateBack':
       case 'navigateForward':
         if (source === 'main' && modules?.worksets?.isVisual) modules.worksets.cancel();
-        this.#navigationExecutor.traverse(window, session, command, source, count);
+        this.#navigationExecutor.traverse(window, session, command, count);
         break;
       case 'openNeoSettings':
         this.openSettings(window);

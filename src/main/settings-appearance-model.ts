@@ -1,12 +1,13 @@
 import type { AppearancePreset } from '../core/appearance-preferences';
 import type {
+  INTERACTION_PALETTE_MODES,
   InteractionPalette8,
   InteractionStatusColors,
   InteractionStatusStyle,
 } from './interaction-appearance';
 import type { SettingsLanguage } from './settings-i18n';
 
-export type AppearancePaletteMode = 'light' | 'dark';
+export type AppearancePaletteMode = (typeof INTERACTION_PALETTE_MODES)[number];
 export type AppearanceColor = keyof InteractionPalette8;
 interface AppearanceThemeModel {
   id: string;

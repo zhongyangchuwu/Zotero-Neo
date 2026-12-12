@@ -116,13 +116,12 @@ export function tableTextGroups(
       return stable.some((column) => column.rows.has(row) && --needed <= 0);
     });
     if (stable.length < minColumns || supported.length < minRows) {
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'unruledTables',
-        outcome: 'rejected',
-        reason: stable.length < minColumns ? 'missing-stable-columns' : 'missing-repeated-rows',
-        rect: caption.rect,
-      });
+      context.trace?.(
+        'unruledTables',
+        'rejected',
+        stable.length < minColumns ? 'missing-stable-columns' : 'missing-repeated-rows',
+        caption.rect,
+      );
     }
     const chains: (typeof rows)[] = [];
     for (const row of supported) {
@@ -147,26 +146,14 @@ export function tableTextGroups(
             ),
         )
       ) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'unruledTables',
-          outcome: 'rejected',
-          reason: 'prose-or-caption-barrier',
-          rect: passage,
-        });
+        context.trace?.('unruledTables', 'rejected', 'prose-or-caption-barrier', passage);
         chains.push([row]);
       } else chain.push(row);
     }
     for (const chain of chains) {
       if (chain.length < minRows) continue;
       let rect = boundsOf(chain, (row) => row.rect);
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'unruledTables',
-        outcome: 'candidate',
-        reason: 'repeated-cell-grid',
-        rect,
-      });
+      context.trace?.('unruledTables', 'candidate', 'repeated-cell-grid', rect);
       const passage = corridor(caption.rect, rect);
       if (
         gapY(caption.rect, rect) > leading * 6 ||
@@ -222,22 +209,10 @@ export function tableTextGroups(
             (intersects(line.rect, rect) || intersects(line.rect, bodyPassage)),
         )
       ) {
-        context.observe?.({
-          pageIndex: context.pageIndex,
-          ruleId: 'unruledTables',
-          outcome: 'rejected',
-          reason: 'prose-barrier',
-          rect,
-        });
+        context.trace?.('unruledTables', 'rejected', 'prose-barrier', rect);
         continue;
       }
-      context.observe?.({
-        pageIndex: context.pageIndex,
-        ruleId: 'unruledTables',
-        outcome: 'accepted',
-        reason: 'caption-bounded-cells',
-        rect,
-      });
+      context.trace?.('unruledTables', 'accepted', 'caption-bounded-cells', rect);
       groups.push({ rect: boundsOf(labels, (line) => line.rect, rect), labels });
     }
   }

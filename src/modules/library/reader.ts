@@ -15,13 +15,9 @@ export function createReaderLibraryModule(
   ports: { status(message: string): void; language(): KeyGuideLanguage; logger: Logger },
 ): ReaderLibraryModule {
   return {
-    yankCitekeys: scope.bind<ItemTargetSet<'reader'>>(
-      'reader-normal',
-      'mainYankCitekey',
-      (targets) => {
-        const result = copyCitekeys(targets, ports.logger);
-        if (scope.isCurrent()) ports.status(batchStatus('citekeys', result, ports.language()));
-      },
-    ),
+    yankCitekeys: scope.guard((targets: ItemTargetSet<'reader'>) => {
+      const result = copyCitekeys(targets, ports.logger);
+      if (scope.isCurrent()) ports.status(batchStatus('citekeys', result, ports.language()));
+    }),
   };
 }

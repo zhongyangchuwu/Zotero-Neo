@@ -5,9 +5,11 @@ import { compositionOwnsKey } from '../../../input/composition';
 import { serializeBindingToken } from '../../../input/key-sequence';
 import { recordableKey } from '../../../input/keys';
 import type { ShortcutCatalogEntry } from '../../../input/shortcut-catalog';
-import type {
-  KeybindingsPageCommand,
-  KeybindingsPageModel,
+import {
+  SETTINGS_RECORD_NEXT as RECORD_NEXT,
+  SETTINGS_RECORDER_SCOPE,
+  type KeybindingsPageCommand,
+  type KeybindingsPageModel,
 } from '../../../main/settings-keybindings-model';
 
 interface KeybindingsPageProps {
@@ -16,9 +18,6 @@ interface KeybindingsPageProps {
 }
 
 type ShortcutEdit = NonNullable<KeybindingsPageModel['edit']>;
-
-// The modal reads this during native capture, before React's keydown handler.
-const RECORD_NEXT = 'data-neo-ui-record-next';
 
 function ShortcutRecorder({
   edit,
@@ -86,7 +85,7 @@ function ShortcutRecorder({
   return (
     <div
       className="kb-recorder"
-      data-neo-ui-key-scope="recorder"
+      data-neo-ui-key-scope={SETTINGS_RECORDER_SCOPE}
       onKeyDown={keyDown}
       onCompositionStart={() => {
         composing.current = true;

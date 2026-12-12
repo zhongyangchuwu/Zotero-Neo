@@ -39,9 +39,7 @@ const NAVIGATION = [
   'focusReaderAnnotations',
   'focusReaderThumbnails',
 ] as const;
-export const READER_NAVIGATION_ACTIONS = Object.freeze([...NAVIGATION, ...SEARCH] as const);
-export const READER_SELECTION_NORMAL_ACTIONS = Object.freeze(['enterVisual'] as const);
-export const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
+const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
   'flashText',
   'openSelectionActions',
   'extendDown',
@@ -65,7 +63,7 @@ export const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
   'swapVisualEnds',
   'exitMode',
 ] as const);
-export const READER_ANNOTATION_SELECT_ACTIONS = Object.freeze([
+const READER_ANNOTATION_SELECT_ACTIONS = Object.freeze([
   'highlightYellow',
   'highlightRed',
   'highlightGreen',
@@ -74,7 +72,7 @@ export const READER_ANNOTATION_SELECT_ACTIONS = Object.freeze([
   'underlineSelection',
   'addNote',
 ] as const);
-export const READER_ANNOTATION_NORMAL_ACTIONS = Object.freeze([
+const READER_ANNOTATION_NORMAL_ACTIONS = Object.freeze([
   'editAnnotation',
   'deleteAnnotation',
   'filterYellow',
@@ -96,7 +94,7 @@ const SPLIT_FOCUS_ACTIONS = Object.freeze([
   'focusReaderSplitUp',
   'focusReaderSplitRight',
 ] as const);
-export const READER_WORKSPACE_ACTIONS = Object.freeze([
+const READER_WORKSPACE_ACTIONS = Object.freeze([
   ...SPLIT_FOCUS_ACTIONS,
   'toggleReaderSplitHorizontal',
   'toggleReaderSplitVertical',
@@ -220,10 +218,10 @@ const extensions = main('extensions', ['managePlugins']);
 const nativeList = reader('reader-navigation', NATIVE_LIST);
 export const COMMAND_GROUPS = {
   'reader-normal': [
-    reader('reader-navigation', READER_NAVIGATION_ACTIONS),
+    reader('reader-navigation', [...NAVIGATION, ...SEARCH]),
     reader('reader-hints', ['followLink', 'copyTarget']),
     reader('reader-annotations', READER_ANNOTATION_NORMAL_ACTIONS),
-    reader('reader-selection', READER_SELECTION_NORMAL_ACTIONS),
+    reader('reader-selection', ['enterVisual']),
     reader('workspace', READER_WORKSPACE_ACTIONS),
     ...shared,
     main('library', ITEM_FIND_ACTIONS),

@@ -9,6 +9,68 @@ const worksets = ['unit/selection-store', 'contract/state-machines'];
 const comments = ['unit/reader-annotations'];
 const probes = [
   [
+    'ui/reader-overlay',
+    ['unit/flash', 'unit/reader-hints-module'],
+    [['late-overlay', 'if (!attached) removeOverlayNode(node);', '']],
+  ],
+  [
+    'document-analysis/local-rules/ruled-tables',
+    ['unit/local-rule-behavior'],
+    [['one-baseline-table', 'cellCount < 2', 'levels.size < 2']],
+  ],
+  [
+    'main/picker/runtime',
+    ['unit/fuzzy-picker'],
+    [
+      [
+        'superseded-projection',
+        'revision !== this.#projection || !this.isCurrent()',
+        '!this.isCurrent()',
+      ],
+    ],
+  ],
+  [
+    'ui/react/surfaces/settings.tsx',
+    ['unit/settings-reader'],
+    [
+      [
+        'erased-number-draft',
+        'const commit = () => {',
+        'React.useEffect(() => setDraft(null), [value]); const commit = () => {',
+      ],
+      [
+        'focus-as-edit',
+        'value={draft ?? value}',
+        'value={draft ?? value} onFocus={(event) => setDraft(event.currentTarget.value)}',
+      ],
+    ],
+  ],
+  [
+    'core/module-host',
+    ['unit/module-host'],
+    [
+      ['unfinished-module', '!this.ready || !this.isCurrent()', '!this.isCurrent()'],
+      [
+        'reentered-owner',
+        'this.#ownerIsCurrent() && !this.#cleanup.disposed',
+        'this.#ownerIsCurrent()',
+      ],
+      ['resurrected-module', 'this.#modules.get(id) === scope', 'true'],
+    ],
+  ],
+  [
+    'core/module-runtime',
+    ['unit/module-manifest-runtime', 'unit/reader-navigation-module'],
+    [
+      ['published-failed-module', "this.#host.status(id) === 'enabled'", '!!this.#host.status(id)'],
+      [
+        'wrong-command-window',
+        'receivers.opener : receivers.owner',
+        'receivers.owner : receivers.opener',
+      ],
+    ],
+  ],
+  [
     'navigation/history',
     navigation,
     [
@@ -19,6 +81,7 @@ const probes = [
       ['wrong-pane', 'left.position?.primary === right.position?.primary', 'true'],
       ['wrong-panel', 'left.panel === right.panel', 'true'],
       ['wrong-filter', 'sameStrings(left.tags, right.tags)', 'true'],
+      ['duplicate-filter', 'remaining.delete(value)', 'remaining.has(value)'],
     ],
   ],
   [
@@ -27,7 +90,13 @@ const probes = [
     [
       ['expired-jump', 'this.#history.revision === epoch', 'true'],
       ['lost-owner', 'ownerIsCurrent()', 'true'],
-      ['stale-receipt', '!receipt.isCurrent()', 'false'],
+      ['stale-receipt', '() => receipt.isCurrent()', 'alwaysCurrent'],
+      ['reentrant-admission', 'ownerIsCurrent() && this.#live(epoch)', 'ownerIsCurrent()'],
+      [
+        'lost-inline-barrier',
+        'this.#inline?.resolve();\n    this.#inline = undefined;',
+        'this.#inline = undefined;',
+      ],
       ['failed-traversal', "if (outcome.kind === 'completed')", 'if (true)'],
     ],
   ],
@@ -290,7 +359,13 @@ const requested = new Set(process.argv.slice(2));
 const cases = probes.flatMap(([source, files, mutations]) =>
   mutations
     .filter(([id]) => !requested.size || requested.has(id))
-    .map(([id, from, to]) => ({ id, file: `src/${source}.ts`, files, from, to })),
+    .map(([id, from, to]) => ({
+      id,
+      file: `src/${source}${source.endsWith('.tsx') ? '' : '.ts'}`,
+      files,
+      from,
+      to,
+    })),
 );
 if (requested.size && cases.length !== requested.size) throw new Error('Unknown mutation ID');
 

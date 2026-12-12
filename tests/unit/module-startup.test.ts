@@ -64,7 +64,7 @@ describe('application module startup flags', () => {
     });
     expect(reader.activate('reader-hints', vi.fn())).toBeNull();
     expect(reader.available('reader-normal', 'followLink')).toBe(false);
-    main.activate('extensions', (scope) => scope.bind('main-normal', 'managePlugins', () => {}));
+    main.activate('extensions', (scope) => scope.guard(() => {}));
     expect(main.available('main-normal', 'managePlugins')).toBe(true);
     const inspected = reloaded.inspect(owner);
     expect(
