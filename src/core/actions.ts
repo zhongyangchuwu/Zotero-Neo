@@ -295,6 +295,23 @@ type Context = keyof typeof ACTIONS_BY_CONTEXT;
 export type ActionFor<C extends Context> = (typeof ACTIONS_BY_CONTEXT)[C][number];
 export type ActionId = ActionFor<Context>;
 
+// Only these operations have identical payloads on Main and Reader. A command
+// with a contextual target never crosses the window boundary as a bare ID.
+const WINDOW_COMMANDS = [
+  ...ITEM_FIND_ACTIONS,
+  ...TAB_ACTIONS,
+  ...EXTENSIONS_SURFACE_ACTIONS,
+  'mainAddByIdentifier',
+  'openTutor',
+  'openNeoSettings',
+  'navigateBack',
+  'navigateForward',
+] as const satisfies readonly (ActionFor<'main-normal'> & ActionFor<'reader-normal'>)[];
+export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
+export function isWindowCommand(action: ActionId): action is WindowCommand {
+  return (WINDOW_COMMANDS as readonly ActionId[]).includes(action);
+}
+
 export function isContextAction<C extends Context>(
   context: C,
   action: unknown,

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { visiblePdfTextChunks } from '../../src/toolkit/reader';
-import { identifierHintTargets } from '../../src/modules/reader-hints/identifier-targets';
-import type { PdfWindow, ReaderViewRuntime } from '../../src/toolkit/reader';
+import {
+  identifierHintTargets,
+  readerCopyTargets,
+} from '../../src/modules/reader-hints/identifier-targets';
+import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../../src/toolkit/reader';
 
 interface TextSpec {
   readonly text: string;
@@ -243,7 +246,7 @@ describe('visible PDF identifier text chunks', () => {
       _pdfPages: { 0: { overlays: [overlay] } },
       getClientRectForPopup: (position: typeof overlay.position) => position.rects[0],
     } as unknown as ReaderViewRuntime;
-    const targets = identifierHintTargets(view, window as PdfWindow, 'follow');
+    const targets = identifierHintTargets(view, window as PdfWindow);
     expect(targets.map(({ value }) => value)).toEqual([{ kind: 'native', overlay }]);
   });
 
@@ -256,10 +259,8 @@ describe('visible PDF identifier text chunks', () => {
       _pdfPages: {},
       getClientRectForPopup: () => null,
     } as unknown as ReaderViewRuntime;
-    const targets = identifierHintTargets(view, window as PdfWindow, 'copy');
-    expect(targets.map(({ value }) => (value.kind === 'text' ? value.match.value : null))).toEqual([
-      '10.1234/foo',
-    ]);
+    const targets = readerCopyTargets({} as ReaderRuntime, view, window as PdfWindow, (key) => key);
+    expect(targets.map(({ value }) => value)).toEqual([{ kind: 'doi', text: '10.1234/foo' }]);
   });
 
   it('filters hidden, disconnected, invalid, and off-viewport spans', () => {
@@ -318,15 +319,21 @@ describe('identifier targets in retained native PDF frames', () => {
     return { ...host, view };
   }
 
+  function discover({ view, window }: ReturnType<typeof retainedView>, intent: 'copy' | 'follow') {
+    return intent === 'copy'
+      ? readerCopyTargets({} as ReaderRuntime, view, window as PdfWindow, (key) => key)
+      : identifierHintTargets(view, window as PdfWindow);
+  }
+
   it.each(['copy', 'follow'] as const)(
     'omits text and scanned-PDF native-link targets from a hidden retained frame for %s',
     (intent) => {
       const h = retainedView();
-      expect(
-        identifierHintTargets(h.view, h.window as PdfWindow, intent).map(({ value }) => value.kind),
-      ).toEqual(['text', 'native']);
+      expect(discover(h, intent).map(({ value }) => value.kind)).toEqual(
+        intent === 'copy' ? ['doi', 'http'] : ['text', 'native'],
+      );
       h.frame.style.visibility = 'hidden';
-      expect(identifierHintTargets(h.view, h.window as PdfWindow, intent)).toEqual([]);
+      expect(discover(h, intent)).toEqual([]);
     },
   );
 
@@ -334,7 +341,7 @@ describe('identifier targets in retained native PDF frames', () => {
     'rejects admitted text and native-link targets when their iframe becomes hidden before %s confirmation',
     (intent) => {
       const h = retainedView();
-      const targets = identifierHintTargets(h.view, h.window as PdfWindow, intent);
+      const targets = discover(h, intent);
       h.frame.style.visibility = 'hidden';
       expect(targets.map((target) => target.currentRect())).toEqual([null, null]);
     },

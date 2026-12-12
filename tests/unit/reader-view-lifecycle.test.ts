@@ -468,6 +468,48 @@ describe('ReaderViewLifecycle', () => {
     expect(onPointerDown).toHaveBeenCalledOnce();
   });
 
+  it('releases a deactivated body selection on the next sync after a host bridge failure', () => {
+    const view = fakePdfWindow();
+    const release = vi.fn();
+    const bridgeFailure = new Error('bridge sync failed after deactivation');
+    let current: (() => boolean) | undefined;
+    let fail = false;
+    const lifecycle = new ReaderViewLifecycle({
+      reader: {
+        _internalReader: { _primaryView: { _iframeWindow: view.pdfWindow } },
+      } as ReaderRuntime,
+      timerWindow: view.pdfWindow,
+      onKeyDown: vi.fn(),
+      onKeyUp: vi.fn(),
+      onPointerDown: vi.fn(),
+      onBlur: vi.fn(),
+      onSelectionChange: vi.fn(),
+      onScroll: vi.fn(),
+      onResize: vi.fn(),
+      attachBodySelection: (_window, guard) => {
+        current = guard;
+        return release;
+      },
+      releaseView: vi.fn(),
+      syncHostBridge: () => {
+        if (!fail) return;
+        lifecycle.setBodySelectionActive(false);
+        throw bridgeFailure;
+      },
+    });
+    lifecycle.sync();
+    lifecycle.setBodySelectionActive(true);
+    expect(current?.()).toBe(true);
+    fail = true;
+    expect(() => lifecycle.sync()).toThrow(bridgeFailure);
+    expect(current?.()).toBe(false);
+    fail = false;
+    lifecycle.sync();
+    expect(release).toHaveBeenCalledOnce();
+    lifecycle.dispose();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it('rejects callbacks from a replaced event bus and an earlier body-selection activation', () => {
     const view = fakePdfWindow();
     const guards: Array<() => boolean> = [];

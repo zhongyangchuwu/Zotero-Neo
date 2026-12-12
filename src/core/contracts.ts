@@ -1,4 +1,4 @@
-import type { ActionId } from './actions';
+import type { ActionId, WindowCommand } from './actions';
 import type { BindingSnapshot, BindingContext } from './binding-types';
 import type { ItemTargetSet } from './item-target';
 import type { Logger } from './logging';
@@ -56,25 +56,15 @@ export interface ReaderSelectionApi {
   registerSelectionAction(action: ReaderSelectionActionDefinition): () => void;
 }
 
-/** Concrete Main-window capabilities Reader can invoke without semantic Action redispatch. */
+/** Window-only commands and typed requests with explicit Reader-owned targets. */
 export interface ReaderMainOperations {
-  openAddByIdentifier(ownerWindow: MainWindow | null): void;
-  openAllItemsPicker(ownerWindow: MainWindow | null): void;
-  openCollectionItemsPicker(ownerWindow: MainWindow | null): void;
-  openNotesPicker(ownerWindow: MainWindow | null): void;
-  openPluginManager(ownerWindow: MainWindow | null): void;
+  windowCommand(owner: MainWindow | null, command: WindowCommand, count: number): void;
+  openNotesPicker(owner: MainWindow | null, itemID: number | undefined): void;
   openZoteroBasesFromReader(
     ownerWindow: MainWindow | null,
     showStatus: (message: string) => void,
   ): void;
-  openSettingsFromReader(ownerWindow: MainWindow | null): void;
-  openTutorFromReader(ownerWindow: MainWindow | null): void;
-  navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void;
-  navigateForwardFromReader(ownerWindow: MainWindow | null, count: number): void;
   navigationForReader(ownerWindow: MainWindow | null): NavigationPort | null;
-  openTabPicker(ownerWindow: MainWindow | null): void;
-  closeReaderTab(ownerWindow: MainWindow | null): void;
-  cycleReaderTab(ownerWindow: MainWindow | null, direction: -1 | 1): void;
   showReaderItemInLibrary(ownerWindow: MainWindow | null, targets: ItemTargetSet<'reader'>): void;
   openReaderTagPicker(
     ownerWindow: MainWindow | null,

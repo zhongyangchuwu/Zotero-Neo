@@ -249,6 +249,52 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     expect(foreign).toHaveBeenCalledWith(event);
   });
 
+  it('retires queued keys on a replaced document even when the native view and window are reused', () => {
+    const h = createRetirementHarness();
+    h.bridge.sync();
+    const previous = h.primary._onKeyDown!;
+    const event = { key: 'j' } as KeyboardEvent;
+    Reflect.set(h.primary._iframeWindow!, 'document', {});
+
+    expect(previous(event)).toBe('native');
+    h.bridge.sync();
+    expect(previous(event)).toBe('native');
+    expect(h.primary._onKeyDown?.(event)).toBeUndefined();
+    expect(h.nativeEditableFocused).toHaveBeenCalledOnce();
+    expect(h.nativeKeys).toEqual([
+      { view: h.primary, event },
+      { view: h.primary, event },
+    ]);
+
+    h.bridge.dispose();
+    expect(h.primary._onKeyDown).toBe(h.nativeKeyDown);
+  });
+
+  it('retires one patch owner without disabling an overlapping owner', () => {
+    const h = createRetirementHarness();
+    const otherPolicy = vi.fn(() => true);
+    const other = new ReaderHostKeyBridge({
+      reader: { _internalReader: h.internal } as unknown as ReaderRuntime,
+      nativeEditableFocused: otherPolicy,
+      consumesKey: () => false,
+      debug: vi.fn(),
+    });
+    h.bridge.sync();
+    const lower = h.primary._onKeyDown!;
+    other.sync();
+    const upper = h.primary._onKeyDown!;
+    h.bridge.dispose();
+
+    const event = { key: 'j' } as KeyboardEvent;
+    expect(lower(event)).toBe('native');
+    expect(upper(event)).toBeUndefined();
+    expect(h.primary._onKeyDown).toBe(upper);
+    expect(otherPolicy).toHaveBeenCalledOnce();
+    other.dispose();
+    expect(upper(event)).toBe('native');
+    expect(h.nativeEditableFocused).not.toHaveBeenCalled();
+  });
+
   it('restores a late setter commit when installation reenters disposal', () => {
     const h = createRetirementHarness();
     let callback: ReaderViewRuntime['_onKeyDown'] = h.nativeKeyDown;

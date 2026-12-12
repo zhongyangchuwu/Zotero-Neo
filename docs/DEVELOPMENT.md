@@ -272,10 +272,9 @@ Reader 目标发现与交互由以下功能负责，上述 Toolkit 提供宿主�
 | 负责方 | 职责 |
 | --- | --- |
 | `src/identifiers/` | 纯 DOI、arXiv 和 HTTP(S) 识别，保留原始偏移。 |
-| `src/modules/reader-hints/identifier-targets.ts` | 合并文本识别与原生链接，将复制内容和跟随目的地分开。 |
-| `src/modules/reader-hints/copy-targets.ts` | 将 Excerpt/Comment 作为独立角色，按批注分组，省略空角色；不与标识符去重合并。 |
-| `src/modules/reader-hints/copy-hints.ts`、`link-hints.ts` | 在精确活跃视图接纳复制/跟随；链接保留原生目的地与历史语义，导航当前性同时受模块作用域约束。 |
-| `src/modules/reader-hints/target-hints.ts` | 管理临时提示、字母输入、分组布局、防碰撞与清理；保留可见提示状态，使旧视图确认仍能进入取消路径。 |
+| `src/modules/reader-hints/identifier-targets.ts` | 合并文本识别与原生链接，区分复制内容和跟随目的地。按批注分组显示摘录和评论，省略空字段，不与标识符去重。 |
+| `src/modules/reader-hints/target-hints.ts` | 同一个视图负责提示、按键、布局和目的地标记。确认时核对窗口、文档和 PDF 视图；旧文档的按键不能选中新提示。 |
+| `src/modules/reader-hints/link-hints.ts` | 把捕获的目的地交给原生导航，保留历史语义。失效后的回执不能改变新视图。 |
 
 Zotero 10.0.6 的标识符工具提供 DOI/arXiv 匹配与清理基线，不决定 Reader 扫描策略。Reader 增加 HTTP(S)，保留每次可见出现和 arXiv `vN` 版本，只扫描当前视图可见同行片段，不猜跨行拼接或使用 OCR。批注目标遵守 Zotero 可见性/过滤状态，并要求支持的当前视图几何。摘录里的 DOI 仍是独立复制意图。裸 DOI/arXiv 跟随时构造解析 URL；HTTP(S) 字面量保留原始路径、查询、fragment 与大小写。
 

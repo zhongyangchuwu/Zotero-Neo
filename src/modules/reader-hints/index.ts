@@ -1,26 +1,35 @@
 import type { ModuleHost } from '../../core/module-host';
-import type { PdfWindow } from '../../reader/types';
-import { ReaderCopyHints } from './copy-hints';
-import { ReaderLinkHints, type ReaderLinkHintsHost } from './link-hints';
+import type { Logger } from '../../core/logging';
+import type { NavigationExecution, NavigationIntent } from '../../core/navigation';
+import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../../reader/types';
+import type { ReaderNativeNavigation } from '../../toolkit/reader';
+import {
+  identifierHintTargets,
+  readerCopyTargets,
+  type IdentifierTarget,
+  type ReaderCopyTarget,
+} from './identifier-targets';
+import { followReaderLink } from './link-hints';
+import { ReaderTargetHints } from './target-hints';
 
-export interface ReaderHintsModuleHost extends Omit<ReaderLinkHintsHost, 'isCurrent'> {
+export interface ReaderHintsModuleHost extends Logger {
+  readonly reader: ReaderRuntime;
+  readonly viewForWindow: (window: PdfWindow) => ReaderViewRuntime | null;
+  readonly themeRoot: (root: HTMLElement) => () => void;
+  readonly showStatus: (message: string, duration?: number) => void;
+  readonly text: (key: string) => string;
   readonly copyText: (text: string) => void;
+  readonly executeNavigation: (
+    window: PdfWindow,
+    intent: NavigationIntent,
+    perform: (navigation: ReaderNativeNavigation) => unknown,
+  ) => NavigationExecution | null;
 }
 
 export interface ReaderHintsModule {
-  readonly copy: Pick<
-    ReaderCopyHints,
-    'hasHints' | 'ownsView' | 'handleKey' | 'onViewportChange' | 'releaseView' | 'close'
-  >;
-  readonly links: Pick<
-    ReaderLinkHints,
-    | 'hasHints'
-    | 'ownsView'
-    | 'handleKey'
-    | 'onViewportChange'
-    | 'releaseView'
-    | 'cancelHints'
-    | 'close'
+  readonly targets: Pick<
+    ReaderTargetHints<ReaderCopyTarget | IdentifierTarget>,
+    'ownsView' | 'handleKey' | 'onViewportChange' | 'close' | 'hasHints'
   >;
   copyTarget(window: PdfWindow): boolean;
   followLink(window: PdfWindow): boolean;
@@ -32,30 +41,25 @@ export function createReaderHintsModule(
   ports: ReaderHintsModuleHost,
 ): ReaderHintsModule {
   return host.activate('reader-hints', (scope) => {
-    const scoped = {
+    const hints = new ReaderTargetHints<ReaderCopyTarget | IdentifierTarget>({
       ...ports,
       isCurrent: () => scope.isCurrent(),
-      viewForWindow: (window: PdfWindow) =>
-        scope.isCurrent() ? ports.viewForWindow(window) : null,
-      showStatus: (message: string, duration?: number) => {
-        if (scope.isCurrent()) ports.showStatus(message, duration);
+      choose: (target, source, current) => {
+        if (target.kind === 'native' || target.kind === 'text')
+          followReaderLink(ports, hints, source, target, current);
+        else ports.copyText(target.text);
       },
-      copyText: (text: string) => {
-        if (scope.isCurrent()) ports.copyText(text);
-      },
-    };
-    const links = new ReaderLinkHints(scoped);
-    scope.add(() => links.close());
-    const copy = new ReaderCopyHints(scoped);
-    scope.add(() => copy.close());
+    });
+    scope.add(() => hints.close());
     return {
-      copy,
-      links,
+      targets: hints,
       followLink: scope.bind<PdfWindow>('reader-normal', 'followLink', (window) =>
-        links.open(window),
+        hints.open('follow', window, (view) => identifierHintTargets(view, window)),
       ),
       copyTarget: scope.bind<PdfWindow>('reader-normal', 'copyTarget', (window) =>
-        copy.open(window),
+        hints.open('copy', window, (view) =>
+          readerCopyTargets(ports.reader, view, window, ports.text),
+        ),
       ),
     };
   });
