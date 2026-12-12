@@ -4,8 +4,7 @@ import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
 import { reportDiagnosticError } from './core/logging';
 import { isNewNeoInstallation } from './toolkit/main';
-import type { BuiltinModuleRuntime } from './core/module-runtime';
-import { createBuiltinModuleRuntime } from './modules/runtime';
+import { BuiltinModuleRuntime } from './core/module-runtime';
 import {
   migrateInteractionPreferences,
   migrateReaderPreferences,
@@ -64,7 +63,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
-    this.#modules = createBuiltinModuleRuntime(
+    this.#modules = new BuiltinModuleRuntime(
       this.#preferences,
       this.#logger,
       moduleStartupFlags(this.#preferences),

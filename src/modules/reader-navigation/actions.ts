@@ -1,6 +1,6 @@
 import type { ModuleScope } from '../../core/module-host';
 import { t } from '../../i18n';
-import { READER_NAVIGATION_ACTIONS, unhandledAction, type ActionId } from '../../core/actions';
+import { READER_NAVIGATION_ACTIONS, unhandledAction, type ReaderAction } from '../../core/actions';
 import type {
   NavigationExecution,
   NavigationIntent,
@@ -18,10 +18,7 @@ import type { ReaderMarks } from './marks';
 import { SIDEBAR_FOCUS_PANE, type ReaderNativeSidebar } from './native-sidebar';
 import { smoothScrollSpec } from './smooth-scroll';
 
-export type ReaderNavigationAction = (typeof READER_NAVIGATION_ACTIONS)[number];
-export function isReaderNavigationAction(action: ActionId): action is ReaderNavigationAction {
-  return (READER_NAVIGATION_ACTIONS as readonly ActionId[]).includes(action);
-}
+export type ReaderNavigationAction = ReaderAction<'reader-navigation'>;
 
 export interface ReaderNavigationActionPorts {
   readonly executeNavigation: (

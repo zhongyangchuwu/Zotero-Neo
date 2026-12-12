@@ -16,7 +16,7 @@ import {
 } from '../../src/input/shortcut-catalog';
 import { guideEntries } from '../../src/input/key-guide';
 import { inspectShortcut } from '../../src/input/binding-editor';
-import { BUILTIN_MODULES } from '../../src/modules';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 
 const EMPTY_BINDINGS = compileBindings({});
 

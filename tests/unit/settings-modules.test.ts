@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { MainWindow } from '../../src/core/contracts';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import { modulePreferenceKey } from '../../src/core/module-catalog';
 import type { PreferenceStore } from '../../src/core/preference-store';
-import { OPTIONAL_MODULES } from '../../src/modules';
+import { OPTIONAL_MODULES } from '../../src/core/module-catalog';
 import type { OptionalModuleId } from '../../src/core/module-catalog';
 import { SettingsModules } from '../../src/main/settings-modules';
 import { mountSettingsReactView } from '../../src/ui/react/surfaces/settings';
@@ -62,7 +62,7 @@ class Preferences implements PreferenceStore {
 
 function mount(initial: Record<string, boolean | number | string> = {}, owner = {} as MainWindow) {
   const preferences = new Preferences(initial);
-  const modules = createBuiltinModuleRuntime(
+  const modules = new BuiltinModuleRuntime(
     preferences,
     { debug: () => {}, diagnostic: () => {} },
     appliedModuleFlags(preferences),
@@ -210,7 +210,7 @@ describe('headless module settings', () => {
   it('cleans up earlier subscriptions if construction fails', () => {
     const preferences = new Preferences();
     preferences.failObserveKey = modulePreferenceKey('extensions');
-    const modules = createBuiltinModuleRuntime(
+    const modules = new BuiltinModuleRuntime(
       preferences,
       { debug: () => {}, diagnostic: () => {} },
       appliedModuleFlags(preferences),

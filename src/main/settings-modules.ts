@@ -3,10 +3,10 @@ import type { PreferenceStore } from '../core/preference-store';
 import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import {
   modulePreferenceKey,
+  OPTIONAL_MODULES,
   type BuiltinModuleId,
   type OptionalModuleId,
 } from '../core/module-catalog';
-import { OPTIONAL_MODULES } from '../modules';
 import { setting, settingsAction, SettingsFormPage } from './settings-form';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
 

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import { modulePreferenceKey } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
-import { BUILTIN_MODULES } from '../../src/modules';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import { isOptionalModule } from '../../src/core/module-catalog';
 import { moduleStartupFlags } from '../../src/platform/module-startup';
 
@@ -41,13 +41,9 @@ describe('application module startup flags', () => {
     );
     const preferences = { get } as PreferenceReader;
     const logger = { debug: vi.fn(), diagnostic: vi.fn() };
-    const first = createBuiltinModuleRuntime(preferences, logger, moduleStartupFlags(preferences));
+    const first = new BuiltinModuleRuntime(preferences, logger, moduleStartupFlags(preferences));
     values.set(modulePreferenceKey('reader-hints'), true);
-    const reloaded = createBuiltinModuleRuntime(
-      preferences,
-      logger,
-      moduleStartupFlags(preferences),
-    );
+    const reloaded = new BuiltinModuleRuntime(preferences, logger, moduleStartupFlags(preferences));
     expect(first.applied).toEqual({
       'reader-hints': false,
       extensions: true,
@@ -80,7 +76,7 @@ describe('application module startup flags', () => {
     main.dispose();
     reader.dispose();
     vi.stubGlobal('Zotero', {});
-    const restarted = createBuiltinModuleRuntime(
+    const restarted = new BuiltinModuleRuntime(
       preferences,
       logger,
       moduleStartupFlags(preferences),

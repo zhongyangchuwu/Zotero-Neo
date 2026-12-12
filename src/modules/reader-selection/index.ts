@@ -20,9 +20,10 @@ import { selectionClipboardText } from './selection-text';
 import {
   READER_SELECTION_NORMAL_ACTIONS,
   READER_SELECTION_SELECT_ACTIONS,
+  type ReaderAction,
   unhandledAction,
 } from '../../core/actions';
-import type { ReaderSelectionAction } from './actions';
+type ReaderSelectionAction = ReaderAction<'reader-selection'>;
 
 export interface ReaderSelectionModulePorts {
   readonly reader: ReaderRuntime;

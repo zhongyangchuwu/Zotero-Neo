@@ -1,7 +1,6 @@
 # 模块拆分与基座能力设计
 
-代码按可组合能力划分内部模块；当前共有 13 个模块，其中 10 个核心模块固定启用，3 个可选增强，完整目录见下文的模块所有权表。
-`reader-hints`（链接与复制提示）、`extensions`（扩展管理面板）和 `references`（引用增强）是三项可选增强，均默认开启。运行时所有权见[架构](ARCHITECTURE.md)；可选项配置见[模块设置](../SETTINGS_GUIDE.md#开关可选功能)，Reader 操作见[Reader 指南](../READER_GUIDE.md)。
+九个核心模块固定启用。`reader-hints`（链接与复制提示）和 `extensions`（扩展管理面板）默认开启，可在[模块设置](../SETTINGS_GUIDE.md#开关可选功能)中关闭。运行时所有权见[架构](ARCHITECTURE.md)。
 
 ## 范围与取舍
 
@@ -39,7 +38,7 @@ Neo 的交互基座负责模式、按键、目标选择、跳转历史及接入 
 - `settings-snapshots` 在 Main 提供设置快照入口；应用服务统一编排 Zotero／Neo 内置模板与本机审核插件模板、单插件／合并文件、差异预览和逐项回执。恢复前可复用导出保留当前设置，但恢复本身不保存文件。托管层按明确选择的可见附件发布单插件配置；JSON 可自动发布，age 禁止自动更新，均不自动恢复远端设置。窗口模块只持有本次展示和轮询窗口租约；语义文件与原生边界见[开发指南](../DEVELOPMENT.md#配置迁移格式与加密边界)。
 - `src/modules/workspace/`：MainWindow 拥有标签页候选、切换、循环、关闭及 Reader/Note 的 Show in Library；ReaderSession 拥有分屏切换与方向焦点。共享历史、原生标签页重扫、精确视图发现及通用面板焦点仍在基座；方向焦点实际成功才消费按键，不接管笔记普通文字输入。
 
-`src/modules/index.ts` 提供按 ID 索引的静态清单与精确动作归属；`src/core/module-runtime.ts` 管理实际宿主实例、失败状态和结构能力过滤。核心模块固定启用，旧核心偏好 `extensions.zotero-neo.modules.<core>.enabled=false` 被忽略；`reader-hints` 和 `extensions` 受模块偏好控制。
+`src/core/actions.ts` 声明动作及接收请求的宿主，`src/core/module-catalog.ts` 从声明汇总模块目录。`src/core/module-runtime.ts` 只接纳已应用并在对应实例上成功挂载的贡献；旧核心偏好 `extensions.zotero-neo.modules.<core>.enabled=false` 不会关闭核心功能。
 
 保存的可选模块请求需真正重启 Zotero 后才应用；Neo 重载沿用本进程已应用快照。旧启动快照缺少某个可选字段时，该进程将对应已应用值视为关闭；规范默认值见[设置参考](../SETTINGS_GUIDE.md#开关可选功能)。Settings 在已保存请求与当前已应用值不同时显示待重启状态。现有绑定、行为偏好与公共插件接口保持原义。
 
@@ -61,7 +60,7 @@ AT 菜单分发先对整批目标执行一次，再逐项执行；Neo 委托 AT 
 
 ## 模块目录与所有权
 
-下表列出 13 个内置模块的能力、实现来源和实例边界；其中 10 个核心模块固定启用，3 个可选增强按设置请求启用。保留模块沿用现有命令标识。
+下表按命令目录列出模块及其实例范围。设置快照由 Main 处理，不单独注册模块。
 
 | 模块 ID | 用户功能与业务状态 | 当前实现来源 | 实例范围及依赖 |
 | --- | --- | --- | --- |
@@ -72,14 +71,12 @@ AT 菜单分发先对整批目标执行一次，再逐项执行；Neo 委托 AT 
 | `reader-navigation` | 页面、滚动、缩放、平移、PDF 搜索、批注位置遍历、Outline、标题/图表导航、原生侧栏增强和命名 marks。marks 数据及持久化策略归本模块。 | `src/modules/reader-navigation/` | 已按 ReaderSession 接入，调用与异步结果绑定精确 ReaderView。结构分析仍按需进行，不在启动时分析全部 PDF；输入、CurrentTarget 与共享历史留在 Surface/基座，分屏与方向焦点归 Workspace。 |
 | `reader-selection` | Reader Select、DOM 范围与 motions、Flash、复制/搜索所选文本、Selection Actions 展示及公共选择接口。 | `src/modules/reader-selection/` | 按 ReaderSession 接入；范围和界面绑定精确 ReaderView/Document。批注动作由宿主注入，外部动作由应用级注册表保留；复制和搜索不依赖导航或批注模块。 |
 | `reader-annotations` | 原生批注创建、删除、改色、颜色过滤、聚焦可写批注的原生评论框；向 Select 提供高亮、下划线、Add note 等动作。 | `src/modules/reader-annotations/`、`src/operations/delete-annotation.ts` | 已按 ReaderSession 接入，评论目标绑定精确视图；Select 贡献具名注入，原生批注操作本身不依赖选择模块。 |
-| `settings-snapshots` | 按插件模板审核、JSON／age 文件导出、可见附件托管、无写入预览、路径映射及确认后逐项恢复。 | `src/modules/settings-snapshots/`、`src/settings-snapshots/`、对应 platform 与 Main Toolkit 边界 | 应用持有服务、动态已审核适配器目录、托管发布和 codec；MainWindow 持有精确展示与调度租约。没有 Reader、同步账户或其他可选模块硬依赖，不接管 Zotero 同步。 |
 | `reader-hints` | 可选增强“链接与复制提示”：批注 Excerpt/Comment、DOI/arXiv/URL 等可见目标的复制，以及 PDF 链接/标识符跟随。 | `src/modules/reader-hints/` | 已按 ReaderSession 接入，保留精确 ReaderView 与单次提示交互。不依赖 `reader-annotations`：仍可读取 Zotero 已有批注。 |
-| `references` | 可选引用增强：在 PDF 中跳转到参考文献和识别到的引用位置，反向查看引用上下文；用户明确查询免费学术来源，或查找／添加本地条目。 | `src/modules/references/`、`src/references/`、`src/operations/references.ts`、`src/toolkit/reader/references.ts`、`src/platform/reference-credentials.ts` | ReaderSession / 精确 ReaderView；`openReferences` 属于 Reader Normal。元数据查询与本地分析分离。 |
 | `notes` | Note 选择器及选择后的打开编排。 | `src/modules/notes/` | 已按 MainWindow 接入，Main/Reader 可查找笔记并沿用共享历史；文字编辑由 Zotero 原生编辑器处理。 |
 | `workspace` | 标签页查找/切换/关闭、Reader 分屏创建与关闭、分屏焦点切换、Show in Library 等跨 Surface 定位。 | `src/modules/workspace/` | 已按 MainWindow / ReaderSession 接入，使用基座导航端口与唯一 Back/Forward 历史；不依赖 Library 或 Reader 导航模块。通用面板方向焦点仍由基座负责。 |
 | `extensions` | 可选扩展管理面板：筛选、详情、刷新、允许的启停、安装、更新、设置及链接。 | `src/modules/extensions/`；`src/toolkit/main/plugins.ts` | 按 MainWindow 接入，Main/Reader/Note 进入实际所属窗口的独立面板。原生安装经明确确认，退休界面不接收晚到结果；不管理 Neo 内部模块。 |
 
-`references` 使用本地分析和用户明确发起的来源查询，不调用 AI。Toolkit 只把 PDF 原生全文数据投影为无宿主句柄的快照；只有来源版本匹配时才用 SDT 补充，编号参考文献提取不完整时保留 `partial` 状态。文库查询在本地进行；添加只在用户明确操作后执行，精确重复项保留原样，已有同名但身份不明确时不自动选定。详细 Reader 与来源边界见[架构](ARCHITECTURE.md)和[开发指南](../DEVELOPMENT.md#宿主能力-toolkit)。
+引用位置和本地文本分析不在命令目录中注册独立模块。
 
 ### 跨模块协作规则
 
@@ -99,12 +96,12 @@ AT 菜单分发先对整批目标执行一次，再逐项执行；Neo 委托 AT 
 | --- | --- | --- |
 | 模块组合与生命周期 | 静态清单按模块 ID 描述宿主和动作贡献，不声明依赖图。组合根注入具名能力，为实际宿主创建独立模块作用域；激活失败保留状态，并将原始错误写入诊断。 | 动态包加载、版本求解、远程代码、模块市场、任意 `require(serviceName)`。 |
 | 输入与焦点仲裁 | 复用 `src/input/` 的归一化、count/sequence、精确 BindingContext 与本地绑定 runtime。Surface 输入宿主协调 IME、原生输入和局部交互；笔记与批注评论使用 Zotero 原生输入，方向焦点仍可切换可用窗格。 | 为笔记编辑或评论输入新增 Neo 模式，或让各模块独立 patch Reader 按键。 |
-| 命令、绑定与可用性 | `src/input/actions.ts` 与现有默认绑定保持唯一。核心贡献固定参与结构能力过滤；只有可选增强可以按已应用请求关闭，再按上下文过滤后提供给匹配器、Prefix Guide、Palette 和提示。 | 新的动作 ID 体系、跨上下文继承、无实现的可执行菜单项、关闭增强后仍吞键。 |
+| 命令、绑定与可用性 | `src/core/actions.ts` 规定动作和所属上下文，`src/input/bindings.ts` 定义默认键和偏好迁移。匹配、Prefix Guide、Palette 和提示使用筛选后的绑定。 | 新的动作 ID 体系、跨上下文继承、无实现的可执行菜单项、关闭增强后仍吞键。 |
 | 上下文与目标 | Main/Reader/Note 解析器产生显式目标；保留 `ItemTargetSet` 及原生 `Zotero.Item`，携带来源和当前性证据。跨异步边界的交互快照使用稳定身份，写入前重新验证。 | 全局可变 ActiveSurface、全局 Selection、把原生条目再包装成另一套数据模型。 |
 | 宿主能力与订阅 | Toolkit 提供具名的 Main、Note、Reader 能力，管理私有接缝、原生订阅、窗口/视图发现及释放。共享桥接由一个所有者按实际消费者安装。 | 每个模块单独 patch 同一个 PdfView，或把 `_tabs`、原生 tree、PDF/editor 私有对象交给业务代码。 |
 | Picker 与共享 UI 原语 | 共享现有 Picker 的搜索、排序、渲染、预览、IME、焦点、取消及 stale-work 隔离；模块注入候选和确认语义。主题、局部绑定和必要的纯展示辅助按现有模式复用。 | 把 Selection Panel、Plugin Manager、Reader overlay 合并为一个通用面板框架；给候选 provider 增加领域写入。 |
 | 导航与历史 | 保留每个 MainWindow 唯一的历史栈、协调器和 `NavigationPort`。模块请求具体导航并提供完成证据，录制/恢复策略仍由现有导航所有者维护。 | 每个模块各存一份 Back/Forward，或把 marks 数据并入全局导航历史。 |
-| 配置与管理入口 | 同一偏好存储、迁移、Settings、i18n、主题和 logger。Settings 为三个可选增强提供开关；核心分区固定启用。 | 第二套设置应用、把行为/存储偏好误当模块开关、把内部模块放进 Plugin Manager，或给共享 Picker 增加开关。 |
+| 配置与管理入口 | 同一偏好存储、迁移、Settings、i18n、主题和 logger。设置只提供两个可选增强的开关。 | 第二套设置应用、把行为/存储偏好误当模块开关、把内部模块放进 Plugin Manager，或给共享 Picker 增加开关。 |
 | 明确的领域写操作 | `src/operations/` 中的具体操作消费显式条目或 ID；动作所有者负责目标、基数、确认、反馈。公共原生模型/API 可以直接使用。 | 自动扫描全库、通用 CRUD/ORM、统一“尽力成功”的错误吞噬，或用 `saveTx()` 嵌套现有事务。 |
 | 现有公共入口 | 保留 `Zotero.Neo.openSettings` 和 Reader selection API。Selection API 门面稳定，注册定义由领域注册表保留并返回原有 disposer；当前选择无效或实例不可用时 `getSelection()` 返回 `null`，不执行其回调。 | 新的通用第三方模块 SDK；不能因内部目录迁移删除现有选择动作扩展接口。 |
 
@@ -233,10 +230,9 @@ Settings 的模块区域只管理三项可选增强。核心分区始终开启�
 src/
   addon.ts                 组合根与现有公共 API
   modules/
-    index.ts               静态职责/可选清单与动作贡献索引
     <module-id>/           业务动作、状态、候选编排和专用 UI
-  core/                    生命周期、偏好、少量共享契约
-  input/                   唯一动作目录、默认绑定、输入引擎与运行时
+  core/                    命令目录、模块归属、生命周期、偏好、共享契约
+  input/                   默认绑定、偏好迁移、输入引擎与运行时
   main/                    MainWindow / Main / Note 宿主与输入协调
   reader/                  ReaderSession / ReaderView 宿主与输入协调
   navigation/              唯一共享导航协调与历史

@@ -30,8 +30,8 @@ import { guideEntries, isGuidePrefix } from '../../src/input/key-guide';
 import { keyGuideTimeout } from '../../src/input/key-guide-config';
 import { serializeBindingTokens } from '../../src/input/key-sequence';
 import { keyString } from '../../src/input/keys';
-import { BUILTIN_MODULES } from '../../src/modules';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 
 const current = {
   'main-normal:<Space>f': 'openSearch',
@@ -217,7 +217,7 @@ it('routes and displays the effective commands of default, current and migrated 
   ];
   for (const { label, raw, overrides, enabled } of profiles) {
     const flags: ModuleFlags = { extensions: enabled, 'reader-hints': enabled };
-    const runtime = createBuiltinModuleRuntime(
+    const runtime = new BuiltinModuleRuntime(
       { get: <T extends string | number | boolean>(_key: string, fallback: T): T => fallback },
       { debug() {}, diagnostic() {} },
       flags,

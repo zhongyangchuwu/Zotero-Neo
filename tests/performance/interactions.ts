@@ -16,9 +16,9 @@ import { FuzzyPicker } from '../../src/main/picker';
 import type { PickerItem } from '../../src/main/picker/model';
 import { PickerRuntime } from '../../src/main/picker/runtime';
 import type { MainWindowSession } from '../../src/main/session';
-import { BUILTIN_MODULES } from '../../src/modules';
+import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import { createItemsProvider } from '../../src/modules/library/items-provider';
-import { createBuiltinModuleRuntime } from '../../src/modules/runtime';
+import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import { moduleStartupFlags } from '../../src/platform/module-startup';
 import type { NativeReactLibrary, NativeUIRuntime } from '../../src/platform/native-ui-contracts';
 import { registerNativeUIResources } from '../../src/platform/native-ui';
@@ -70,7 +70,7 @@ function compose(raw: string, extensions: boolean): InteractionApp {
     },
   };
   try {
-    const runtime = createBuiltinModuleRuntime(preferences, LOG, moduleStartupFlags(preferences));
+    const runtime = new BuiltinModuleRuntime(preferences, LOG, moduleStartupFlags(preferences));
     const owner = {};
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
     const reader = runtime.createScope({
