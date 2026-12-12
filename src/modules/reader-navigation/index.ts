@@ -45,6 +45,7 @@ export interface ReaderNavigationModule {
   readonly smooth: ReaderSmoothScroller;
   readonly marks: ReaderMarks | null;
   readonly sidebar: ReaderNativeSidebar;
+  readonly captionJumpPending: boolean;
   executeAction(action: ReaderNavigationAction, window: PdfWindow, count: number): boolean;
   setMark(window: PdfWindow, key: string): Promise<void>;
   jumpMark(window: PdfWindow, key: string): Promise<boolean>;
@@ -155,7 +156,6 @@ export function createReaderNavigationModule(
       navigation,
       marks,
       sidebar,
-      captions,
       ports.actions,
       ports.sidebar.language,
     );
@@ -186,6 +186,9 @@ export function createReaderNavigationModule(
       smooth,
       marks,
       sidebar,
+      get captionJumpPending() {
+        return navigation.captionJumpPending;
+      },
       executeAction,
       startSmooth,
       setMark: (window, key) =>

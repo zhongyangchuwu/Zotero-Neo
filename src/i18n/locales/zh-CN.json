@@ -453,6 +453,7 @@
   "reader.sidebar.captionsUnavailable": "暂时无法读取图表。可重试，或改用查找和缩略图。",
   "reader.navigation.noFigures": "未识别到带编号的图题。可搜索 Figure 或“图”，也可浏览缩略图。",
   "reader.navigation.noTables": "未识别到带编号的表题。可搜索 Table 或“表”，也可浏览缩略图。",
+  "reader.navigation.jumpCancelled": "已取消图表跳转，仍在原处。",
   "reader.navigation.page": "第 {page} 页",
   "confirm.trashItems": "将 {target}移至 Zotero 回收站？你可以通过 Zotero 撤销恢复。",
   "confirm.readerAnnotationDelete": "永久删除{target}？此操作无法撤销。",

@@ -45,6 +45,8 @@ describe('Reader navigation module lifetime', () => {
     const ports = minimalPorts();
     const module = createReaderNavigationModule(host, {
       ...ports,
+      sidebar: { ...ports.sidebar, language: () => 'en' },
+      showStatus: vi.fn(),
       layout: {
         figures: () => {
           started.resolve();
@@ -64,7 +66,6 @@ describe('Reader navigation module lifetime', () => {
       actions: {
         ...ports.actions,
         invocationCurrent: () => () => true,
-        captionsLoading: vi.fn(),
       },
     });
     expect(module.executeAction('nextFigure', {} as PdfWindow, 1)).toBe(true);

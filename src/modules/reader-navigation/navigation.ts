@@ -24,10 +24,16 @@ interface ReaderNavigationDependencies {
 export class ReaderNavigation {
   readonly #dependencies: ReaderNavigationDependencies;
   readonly #host: ReaderNavigationHost;
+  #captionLookup: (() => boolean) | null = null;
 
   constructor(dependencies: ReaderNavigationDependencies) {
     this.#dependencies = dependencies;
     this.#host = dependencies.host;
+  }
+
+  /** Only the initiating view can cancel a lookup, and only before native navigation starts. */
+  get captionJumpPending(): boolean {
+    return this.#captionLookup?.() ?? false;
   }
 
   /** Uses authored, resolved Outline locations and the exact view's native history producer. */
@@ -41,11 +47,25 @@ export class ReaderNavigation {
       this.#dependencies.showStatus('✗ Outline navigation unavailable', 2000);
       return false;
     }
-    const outline = await this.#host.prepareOutline(pdfWindow, isCurrent);
-    if (!outline) return false;
-    // Printed heading correction is native; captions belong to the loaded local PDF.
-    if (category === 'heading') await this.#dependencies.captions.loadHeadings();
-    const captions = category === 'heading' ? [] : await this.#dependencies.captions.load();
+    let outline;
+    let captions: readonly ReaderCaptionTarget[] = [];
+    if (category !== 'heading') {
+      this.#captionLookup = isCurrent;
+      if (this.#dependencies.captions.state !== 'ready')
+        this.#dependencies.showStatus(
+          `→ ${t('reader.sidebar.captionsLoading', this.#dependencies.language())}`,
+          3000,
+        );
+    }
+    try {
+      outline = await this.#host.prepareOutline(pdfWindow, isCurrent);
+      if (!outline) return false;
+      // Printed heading correction is native; captions belong to the loaded local PDF.
+      if (category === 'heading') await this.#dependencies.captions.loadHeadings();
+      else captions = await this.#dependencies.captions.load();
+    } finally {
+      if (this.#captionLookup === isCurrent) this.#captionLookup = null;
+    }
     if (!outline.isCurrent()) return false;
     const entries: {
       entry: ReaderNativeOutlineEntry;

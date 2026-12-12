@@ -34,6 +34,7 @@ import { zoteroItem } from '../platform/zotero-items';
 import { compositionOwnsKey } from '../input/composition';
 import { advanceInput } from '../input/engine';
 import { InputRuntime, type InputTimerHost } from '../input/runtime';
+import { isGuidePrefix } from '../input/key-guide';
 import { keyGuideTimeout } from '../input/key-guide-config';
 import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
@@ -450,11 +451,6 @@ export class ReaderSession {
               filterColor: () => this.#annotations?.filterColor() ?? null,
               rememberAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
               invocationCurrent: (window) => this.invocationCurrent(window),
-              captionsLoading: () =>
-                this.showStatus(
-                  `→ ${t('reader.sidebar.captionsLoading', this.keyGuideLanguage())}`,
-                  3000,
-                ),
               showStatus: (message, duration) => this.showStatus(message, duration),
               debug: (message) => dependencies.host.logger.debug(message),
             },
@@ -530,6 +526,11 @@ export class ReaderSession {
           this.#annotations?.cancelCommentFocus(pdfWindow);
           this.#interactionRevision += 1;
           this.#navigationModule?.smooth.stop(true);
+          if (this.#dependencies.tutor && this.input.keyBuffer.length) {
+            this.input.reset();
+            this.#prefixGuide.clear();
+            this.updateIndicator();
+          }
           this.#selection?.flash.onBlur(pdfWindow, event);
           if (this.#hints?.links.ownsView(pdfWindow)) this.#hints?.links.cancelHints();
           this.#hints?.copy.releaseView(pdfWindow);
@@ -1061,6 +1062,10 @@ export class ReaderSession {
     const actions = selection?.actions;
     if (!this.#nativeInput.ownsInput && actions?.isOpen && actions.handleKey(event, pdfWindow))
       return;
+    // Capture before retiring the invocation. A modifier alone is not yet the Back command.
+    const captionJumpPending = this.#navigationModule?.captionJumpPending;
+    const key = keyString(event);
+    if (captionJumpPending && !key) return;
     this.#interactionRevision += 1;
     if (this.#nativeInput.handleKey(event, pdfWindow)) return;
     const flash = selection?.flash;
@@ -1087,7 +1092,7 @@ export class ReaderSession {
       event.stopImmediatePropagation();
       this.refreshKeyGuide();
       this.updateIndicator();
-      if (this.input.keyBuffer.length) {
+      if (this.input.keyBuffer.length && !this.waitingForTutorChoice()) {
         this.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () => {
           this.#prefixGuide.clear();
           this.updateIndicator();
@@ -1095,7 +1100,6 @@ export class ReaderSession {
       }
       return;
     }
-    const key = keyString(event);
     if (!key) return;
     const bindings = this.inputBindings();
     if (this.handleMarkChord(event, key, pdfWindow, bindings)) return;
@@ -1130,6 +1134,10 @@ export class ReaderSession {
       }
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (captionJumpPending && decision.action === 'navigateBack') {
+        this.showStatus(`→ ${t('reader.navigation.jumpCancelled', this.keyGuideLanguage())}`);
+        return;
+      }
       if (
         !hadCount &&
         (!this.#dependencies.tutor || isTutorAction(decision.action)) &&
@@ -1144,6 +1152,7 @@ export class ReaderSession {
     this.refreshKeyGuide();
     this.updateIndicator();
     if (decision.kind === 'count') return;
+    if (decision.timeoutAction === null && this.waitingForTutorChoice()) return;
     const current = this.invocationCurrent(pdfWindow);
     this.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
       if (this.#scope.disposed) return;
@@ -1522,6 +1531,14 @@ export class ReaderSession {
     if (mode !== 'visual') this.clearNativeSelection();
     if (mode !== 'visual') selection?.range.leave();
     this.updateIndicator();
+  }
+
+  /** Let a learner read the displayed choices without a countdown. */
+  private waitingForTutorChoice(): boolean {
+    return (
+      !!this.#dependencies.tutor &&
+      isGuidePrefix(this.availableBindings(), readerBindingMode(this.mode), this.input.keyBuffer)
+    );
   }
 
   private refreshKeyGuide(): void {

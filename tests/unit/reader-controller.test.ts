@@ -5273,6 +5273,39 @@ describe('reader split shortcuts', () => {
 });
 
 describe('Reader category history execution', () => {
+  it.each(['f', 't'])('cancels a pending ]%s before consuming older Back history', async (key) => {
+    const navigateBackFromReader = vi.fn();
+    const created = createUnstartedHistorySession({}, { navigateBackFromReader });
+    const { view } = attachNativeReaderHistory(created);
+    const state = { outline: null as ReaderNativeOutlineEntry[] | null };
+    Reflect.set(created.reader._internalReader!, '_state', state);
+    const loading = Promise.withResolvers<void>();
+    const navigate = vi.fn();
+    Reflect.set(view, 'setSidebarView', () => loading.promise);
+    Reflect.set(view, 'navigate', navigate);
+    try {
+      created.session.start();
+      for (const k of [']', key]) created.session.focusAndHandle(readerKey(k).event);
+      await settleReaderMicrotasks();
+      created.session.focusAndHandle(controlKey('Control').event);
+      created.session.focusAndHandle(controlKey('o').event);
+      expect(navigateBackFromReader).not.toHaveBeenCalled();
+      state.outline = [
+        {
+          title: key === 'f' ? 'Figure 1: Workflow' : 'Table 1: Results',
+          location: { position: { pageIndex: 1, rects: [[0, 792, 0, 792]] } },
+        },
+      ];
+      loading.resolve();
+      await settleReaderMicrotasks();
+      expect(navigate).not.toHaveBeenCalled();
+      created.session.focusAndHandle(controlKey('o').event);
+      expect(navigateBackFromReader).toHaveBeenCalledExactlyOnceWith(created.reader._window, 1);
+    } finally {
+      created.session.dispose();
+    }
+  });
+
   it('executes a first-use figure command through the live native loader and keeps its native hard history observation', async () => {
     const execution = navigationHistoryPort();
     const observeNativeHard = vi.fn((receipt: Parameters<NavigationPort['observeNativeHard']>[0]) =>

@@ -510,7 +510,7 @@ export class ReaderNativeSidebar {
       this.#captionLanguage === language
     )
       return;
-    const open = root.querySelector<HTMLDetailsElement>('details')?.open ?? false;
+    const open = root.querySelector<HTMLDetailsElement>('details')?.open ?? true;
     const active = asElement(document.activeElement);
     const focusOwned = !!active && root.contains(active);
     const focusedIndex = active?.closest<HTMLElement>('button[data-zv-caption]')?.dataset.zvCaption;

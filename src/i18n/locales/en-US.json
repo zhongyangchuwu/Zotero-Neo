@@ -453,6 +453,7 @@
   "reader.sidebar.captionsUnavailable": "Could not read captions. Retry or use Find or page thumbnails.",
   "reader.navigation.noFigures": "No numbered figure captions found. Search for “Figure” or browse page thumbnails.",
   "reader.navigation.noTables": "No numbered table captions found. Search for “Table” or browse page thumbnails.",
+  "reader.navigation.jumpCancelled": "Figure or table jump cancelled. Still at your reading position.",
   "reader.navigation.page": "Page {page}",
   "confirm.trashItems": "Move {target} to Zotero Trash? You can restore it with Zotero Undo.",
   "confirm.readerAnnotationDelete": "Delete {target} permanently? This cannot be undone.",

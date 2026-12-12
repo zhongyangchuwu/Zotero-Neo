@@ -435,15 +435,17 @@ function harness(
 }
 
 describe('native Reader sidebar consumers', () => {
-  it('does not scan when the outline or caption group opens', () => {
+  it('exposes the caption search on first open without scanning or reversing a manual collapse', () => {
     const test = harness();
     try {
       test.sidebar.focus('outline', test.pdf);
       test.sidebar.refreshCaptions();
       const details = test.document.querySelector('#zv-reader-captions details');
-      expect(details).not.toBeNull();
-      details!.open = true;
+      expect(details?.open).toBe(true);
+      details!.open = false;
       details!.emitToggle();
+      test.sidebar.focus('outline', test.pdf);
+      expect(test.document.querySelector('#zv-reader-captions details')?.open).toBe(false);
       expect(test.figures).not.toHaveBeenCalled();
     } finally {
       test.sidebar.dispose();

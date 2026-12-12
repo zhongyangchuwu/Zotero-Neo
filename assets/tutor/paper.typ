@@ -134,7 +134,7 @@
   We examine what readers report doing after the abstract, which sections they find difficult and what a survey can tell us about one reader’s path through a paper.
 ][
   #margin[读完摘要，你先看哪里？][
-    点一下正文，按 #key("]")，等提示出现。没看清就等它消失，再按一次。
+    点一下正文，按 #key("]")，等提示出现。慢慢看，想收起提示可以按 #key("Esc")。
 
     找到“下一个图”（next figure），按提示里的字母，看看其他读者怎么选。
   ]

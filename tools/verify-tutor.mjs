@@ -111,7 +111,14 @@ async function exercise(expectedProfile, expectedData) {
       route.push(page());
     }
     await key(']');
-    await delay(550);
+    const guide = () =>
+      [pdf().document, reader()._primaryView._iframe.ownerDocument]
+        .map((doc) => doc.querySelector('.neo-key-guide')?.innerText)
+        .find(Boolean);
+    await until(() => /下一个图|next figure/i.test(guide() ?? ''), 'Missing first figure hint');
+    // A novice may need longer than the normal Reader's five-second timeout.
+    await delay(5200);
+    check(/下一个图|next figure/i.test(guide() ?? ''), 'Tutor dismissed the guide while reading');
     await go('f', 3);
     await go(']f', 4);
     await go('[f', 3);
