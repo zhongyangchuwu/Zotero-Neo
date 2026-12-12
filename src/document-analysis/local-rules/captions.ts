@@ -1,5 +1,5 @@
 import { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity';
-import { bounds, centerX, centerY, contains, height, overlapX, valid, width } from './geometry';
+import { boundsOf, centerX, centerY, contains, height, overlapX, valid, width } from './geometry';
 import { lineLeading, proseLine, sameColumn } from './text';
 import type { Caption, Line, LocalRuleRect } from './types';
 
@@ -8,19 +8,24 @@ export function captionsFromLines(
   unit: number,
   leading: number,
   graphics: readonly LocalRuleRect[],
-): Caption[] {
+): { captions: Caption[]; captionLines: ReadonlySet<Line> } {
   const seeds = new Map<Line, DocumentCaptionIdentity>();
   for (const line of lines) {
     const identity = documentCaptionIdentity(line.text);
     if (identity) seeds.set(line, identity);
   }
+  if (!seeds.size) return { captions: [], captionLines: new Set<Line>() };
   const proseLeading = lineLeading(
     lines.filter((line) => !seeds.has(line)),
     unit,
   );
-  const separators = graphics.filter(
-    (r) => valid(r) && height(r) <= unit * 0.3 && width(r) >= unit * 6,
-  );
+  const separators: LocalRuleRect[] = [];
+  const enclosures: LocalRuleRect[] = [];
+  for (const rect of graphics) {
+    if (!valid(rect)) continue;
+    if (height(rect) <= unit * 0.3 && width(rect) >= unit * 6) separators.push(rect);
+    if (width(rect) >= unit * 3 && height(rect) >= unit * 2) enclosures.push(rect);
+  }
   const sameParagraphBaseline = (previous: Line, next: Line, allowIndent = false): boolean => {
     const indent = previous.rect[0] - next.rect[0];
     if (
@@ -38,13 +43,7 @@ export function captionsFromLines(
       // Native ascent/descent boxes can overlap even on distinct paragraph baselines.
       gap >= -unit * 0.25 &&
       gap <= Math.min(unit * 0.65, proseLeading - height(previous.rect) + unit * 0.25) &&
-      !graphics.some(
-        (r) =>
-          valid(r) &&
-          width(r) >= unit * 3 &&
-          height(r) >= unit * 2 &&
-          contains(r, previous.rect) !== contains(r, next.rect),
-      )
+      !enclosures.some((rect) => contains(rect, previous.rect) !== contains(rect, next.rect))
     );
   };
   const used = new Set<Line>();
@@ -89,16 +88,7 @@ export function captionsFromLines(
       // that typography boundary and can swallow the paragraph after an otherwise valid caption.
       if (Math.abs(line.fontSize - seed.fontSize) > Math.min(unit, seed.fontSize) * 0.08) continue;
       // A nearby diagram's labels are not caption continuation, even at the same font size.
-      if (
-        graphics.some(
-          (r) =>
-            valid(r) &&
-            width(r) >= unit * 3 &&
-            height(r) >= unit * 2 &&
-            contains(r, line.rect) &&
-            !contains(r, seed.rect),
-        )
-      )
+      if (enclosures.some((rect) => contains(rect, line.rect) && !contains(rect, seed.rect)))
         continue;
       // Caption wrapping cannot cross a table's top rule into its header/cells.
       if (
@@ -123,22 +113,20 @@ export function captionsFromLines(
     }
     captions.push({
       identity,
-      lines: parts,
-      rect: bounds(parts.map((p) => p.rect)),
+      rect: boundsOf(parts, (line) => line.rect),
       text: parts.map((p) => p.text).join('\n'),
     });
   }
-  return captions;
+  return { captions, captionLines: used };
 }
 
 /** Long prose and aligned paragraph rows are barriers, not labels inside a plot. */
 export function bodyLines(
   lines: readonly Line[],
-  captions: readonly Caption[],
+  captionLines: ReadonlySet<Line>,
   unit: number,
   leading: number,
 ): Set<Line> {
-  const captionLines = new Set(captions.flatMap((c) => c.lines));
   const prose = lines.filter(
     (l) =>
       !captionLines.has(l) &&

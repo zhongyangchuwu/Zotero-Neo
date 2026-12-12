@@ -1,4 +1,4 @@
-import { bounds, gapY, height, overlapY, readingOrder } from './geometry';
+import { boundsOf, connectedComponents, gapY, height, overlapY, readingOrder } from './geometry';
 import { sameColumn } from './text';
 import type { Graphic, LocalRuleRect, RuleContext } from './types';
 
@@ -19,25 +19,14 @@ export function compoundPanelBands(
 
   // Compare complete horizontal rows, not a wide row against each narrow tile of its next row.
   // A native path may cover several subplots while the adjacent row has separate operators.
-  const rows: PanelRow[] = [];
-  const rowRemaining = new Set(direction);
-  for (const seed of direction) {
-    if (!rowRemaining.delete(seed)) continue;
-    const members = [seed];
-    for (let index = 0; index < members.length; index++) {
-      const other = members[index]!;
-      for (const graphic of rowRemaining) {
-        if (
-          overlapY(graphic.rect, other.rect) <
-          Math.min(height(graphic.rect), height(other.rect)) * minOverlapRatio
-        )
-          continue;
-        rowRemaining.delete(graphic);
-        members.push(graphic);
-      }
-    }
-    rows.push({ rect: bounds(members.map((graphic) => graphic.rect)), members });
-  }
+  const rows = Array.from(
+    connectedComponents(
+      direction,
+      (a, b) =>
+        overlapY(a.rect, b.rect) >= Math.min(height(a.rect), height(b.rect)) * minOverlapRatio,
+    ),
+    (members): PanelRow => ({ rect: boundsOf(members, (graphic) => graphic.rect), members }),
+  );
 
   // Three repeated row envelopes license a height-relative gap, not a larger caption radius.
   const repeated = new Map<PanelRow, Set<PanelRow>>();
@@ -77,34 +66,23 @@ export function compoundPanelBands(
         const next = repeated.get(from) ?? new Set<PanelRow>();
         next.add(to);
         repeated.set(from, next);
-        const previous = repeated.get(to) ?? new Set<PanelRow>();
-        previous.add(from);
-        repeated.set(to, previous);
       }
     }
   }
 
   const bands: (readonly Graphic[])[] = [];
-  const remaining = new Set(rows);
-  for (const seed of rows) {
-    if (!remaining.delete(seed)) continue;
-    const connected = [seed];
-    for (let index = 0; index < connected.length; index++) {
-      const other = connected[index]!;
-      for (const row of remaining) {
-        if (
-          (gapY(row.rect, other.rect) <= unit * maxGapEm &&
-            sameColumn(row.rect, other.rect, unit) &&
-            Math.abs(row.rect[0] - other.rect[0]) <= unit * maxGapEm &&
-            Math.abs(row.rect[2] - other.rect[2]) <= unit * maxGapEm) ||
-          repeated.get(other)?.has(row)
-        ) {
-          remaining.delete(row);
-          connected.push(row);
-        }
-      }
-    }
-    const members = connected.length === 1 ? seed.members : connected.flatMap((row) => row.members);
+  for (const connected of connectedComponents(
+    rows,
+    (row, other) =>
+      (gapY(row.rect, other.rect) <= unit * maxGapEm &&
+        sameColumn(row.rect, other.rect, unit) &&
+        Math.abs(row.rect[0] - other.rect[0]) <= unit * maxGapEm &&
+        Math.abs(row.rect[2] - other.rect[2]) <= unit * maxGapEm) ||
+      repeated.get(other)?.has(row) === true ||
+      repeated.get(row)?.has(other) === true,
+  )) {
+    const members =
+      connected.length === 1 ? connected[0]!.members : connected.flatMap((row) => row.members);
     bands.push(members);
     if (members.length > 1)
       context.observe?.({

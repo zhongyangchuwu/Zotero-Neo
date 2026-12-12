@@ -1,5 +1,15 @@
 import { documentCaptionIdentity } from './caption-identity';
-import { bounds, centerY, gapX, height, median, overlapX, readingOrder, width } from './geometry';
+import {
+  boundsOf,
+  centerY,
+  gapX,
+  height,
+  median,
+  overlapX,
+  readingOrder,
+  union,
+  width,
+} from './geometry';
 import type { Line, LocalFigureText, LocalRuleRect, TextRow } from './types';
 
 /** Character weighting prevents a handful of headings or plot ticks setting the body scale. */
@@ -112,7 +122,7 @@ export function textLines(
     }
     if (row) {
       row.chunks.push(chunk);
-      row.rect = bounds([row.rect, chunk.rect]);
+      row.rect = union(row.rect, chunk.rect);
     } else rows.push({ rect: chunk.rect, chunks: [chunk] });
   }
   for (const row of rows)
@@ -172,7 +182,7 @@ export function textLines(
         content += (space ? ' ' : '') + part.text;
       }
       lines.push({
-        rect: bounds(parts.map((p) => p.rect)),
+        rect: boundsOf(parts, (part) => part.rect),
         text: content.replace(/\s+/gu, ' ').trim(),
         fontSize: textScale(parts, unit),
         chunks: parts,

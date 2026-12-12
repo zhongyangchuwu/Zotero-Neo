@@ -1,13 +1,19 @@
 import type { DocumentRegion } from '../contracts';
-import { figureTextExclusions } from './exclusions';
-import { height, width } from './geometry';
-import { pageTextLayout } from './layout';
-import { pageFigureRegions } from './ownership';
-import { paragraphRegions } from './paragraphs';
+import { pageFigureRegions } from './association';
+import { bodyLines, captionsFromLines } from './captions';
+import { height, intersects, valid, width } from './geometry';
+import { figureTextExclusions, paragraphRegions } from './paragraphs';
 import { DEFAULT_LOCAL_RULE_PROFILE, type LocalRuleProfile } from './profile';
 import { region } from './regions';
 import { graphicsFromPage } from './structures';
-import type { LocalFigurePage, LocalRuleObserver, LocalRuleRegion, RuleContext } from './types';
+import { lineLeading, textLines, textScale } from './text';
+import type {
+  LocalFigurePage,
+  LocalRuleObserver,
+  LocalRuleRegion,
+  PageTextLayout,
+  RuleContext,
+} from './types';
 
 export { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity';
 export {
@@ -37,10 +43,10 @@ export function localFigureRegions(
   const result: LocalRuleRegion[] = [];
   for (const page of [...pages].sort((a, b) => a.pageIndex - b.pageIndex)) {
     const context: RuleContext = { pageIndex: page.pageIndex, profile, observe };
-    const layout = pageTextLayout(page, context);
-    if (!layout || !layout.captions.length) continue;
+    const layout = pageTextLayout(page, context, true);
+    if (!layout) continue;
     const graphics = graphicsFromPage(page, layout, context);
-    result.push(...pageFigureRegions(page.pageIndex, layout, graphics, context));
+    result.push(...pageFigureRegions(layout, graphics, context));
   }
   return result;
 }
@@ -94,8 +100,8 @@ function completePage(
   const layout = pageTextLayout(page, context);
   if (!layout) return null;
   const graphics = graphicsFromPage(page, layout, context);
-  const objects = pageFigureRegions(page.pageIndex, layout, graphics, context);
-  const excluded = new Set(figureTextExclusions(layout, graphics, objects, context));
+  const objects = pageFigureRegions(layout, graphics, context);
+  const excluded = figureTextExclusions(layout, graphics, objects, context);
   if (markMargins) {
     const [left, bottom, right, top] = page.viewBox;
     const edge = layout.unit * 2;
@@ -123,5 +129,51 @@ function completePage(
     objects,
     paragraphs: paragraphRegions(page.pageIndex, layout, excluded, order),
     excluded,
+  };
+}
+
+function pageTextLayout(
+  page: LocalFigurePage,
+  context: RuleContext,
+  requireCaption = false,
+): PageTextLayout | null {
+  if (!valid(page.viewBox)) return null;
+  const text = page.text.filter(
+    (chunk) => chunk.text.trim() && valid(chunk.rect) && intersects(page.viewBox, chunk.rect),
+  );
+  const unit = textScale(text, Math.min(width(page.viewBox), height(page.viewBox)) / 60);
+  const lines = textLines(text, unit);
+  const leading = lineLeading(lines, unit);
+  const { captions, captionLines } = captionsFromLines(lines, unit, leading, page.graphics);
+  if (context.observe) {
+    captions.forEach((caption, index) =>
+      context.observe?.({
+        pageIndex: page.pageIndex,
+        ruleId: 'captions',
+        outcome: 'accepted',
+        reason: 'authored-caption',
+        captionId: `local:${page.pageIndex}:caption:${index}`,
+        rect: caption.rect,
+      }),
+    );
+    if (!captions.length)
+      context.observe({
+        pageIndex: page.pageIndex,
+        ruleId: 'captions',
+        outcome: 'rejected',
+        reason: 'missing-caption-evidence',
+      });
+  }
+  if (requireCaption && !captions.length) return null;
+  const barriers = bodyLines(lines, captionLines, unit, leading);
+  return {
+    unit,
+    lines,
+    leading,
+    captions,
+    captionLines,
+    barriers,
+    barrierLines: [...barriers],
+    algorithmLeads: lines.filter((line) => /^Algorithm\s+\d+\b/iu.test(line.text)),
   };
 }

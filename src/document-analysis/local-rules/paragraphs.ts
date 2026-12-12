@@ -1,7 +1,84 @@
-import { bounds, centerX, centerY, height, readingOrder } from './geometry';
+import { expansionBarrier } from './body-evidence';
+import {
+  centerX,
+  centerY,
+  height,
+  intersects,
+  contains,
+  overlapX,
+  overlapY,
+  readingOrder,
+  union,
+  width,
+} from './geometry';
 import { region } from './regions';
 import { sameColumn } from './text';
-import type { Line, LocalRuleRegion, PageTextLayout } from './types';
+import type {
+  Graphic,
+  Line,
+  LocalRuleRect,
+  LocalRuleRegion,
+  PageTextLayout,
+  RuleContext,
+} from './types';
+
+export function figureTextExclusions(
+  layout: PageTextLayout,
+  graphics: readonly Graphic[],
+  objects: readonly LocalRuleRegion[],
+  context: RuleContext,
+): Set<Line> {
+  const { lines, barrierLines, unit } = layout;
+  const { enabled, maxGapEm, maxFontSizeEm } = context.profile.rules.graphicLabels;
+  // Uncaptioned diagrams exclude their labels, not prose enclosed by a border/background.
+  const diagrams = graphics.filter(
+    ({ rect, labels }) =>
+      width(rect) >= unit * 3 &&
+      height(rect) >= unit * 2 &&
+      !barrierLines.some((line) => intersects(rect, line.rect) && !labels.has(line)),
+  );
+  const excluded = new Set<Line>();
+  for (const line of lines) {
+    if (
+      objects.some(
+        ({ rect }) =>
+          overlapX(rect, line.rect) >= width(line.rect) * 0.5 &&
+          overlapY(rect, line.rect) >= height(line.rect) * 0.5,
+      ) ||
+      (line.fontSize <= unit * maxFontSizeEm &&
+        diagrams.some(
+          ({ rect, labels }) =>
+            (enabled || labels.has(line)) &&
+            contains(rect, line.rect, unit * maxGapEm) &&
+            !expansionBarrier(rect, union(rect, line.rect), layout, labels),
+        ))
+    )
+      excluded.add(line);
+  }
+  return excluded;
+}
+
+function headingLine(line: Line, lines: readonly Line[], unit: number): boolean {
+  if (line.text.length > 120 || /[.!?。！？;；]$/u.test(line.text)) return false;
+  const words = line.text.split(/\s+/u).length;
+  if (words > 18) return false;
+  if (line.fontSize >= unit * 1.25) return true;
+  if (
+    words > 10 ||
+    line.fontSize < unit * 0.95 ||
+    !/^(?:\d+(?:\.\d+)*[.)]?|[IVXLCDM]+[.)])\s+\p{L}/u.test(line.text)
+  )
+    return false;
+  // Same-size numbered titles need clearance on both sides of their baseline.
+  return !lines.some((other) => {
+    const above = other.rect[1] - line.rect[3];
+    const below = line.rect[1] - other.rect[3];
+    return (
+      ((above >= 0 && above < unit * 0.65) || (below >= 0 && below < unit * 0.4)) &&
+      sameColumn(line.rect, other.rect, unit)
+    );
+  });
+}
 
 /** Paragraph membership consumes explicit exclusions, with no hidden figure state. */
 export function paragraphRegions(
@@ -12,38 +89,13 @@ export function paragraphRegions(
 ): LocalRuleRegion[] {
   const { unit, leading } = layout;
   const lines = layout.lines.filter((line) => !excludedLines.has(line));
-  const headings = new Set(
-    lines.filter((line) => {
-      if (
-        line.text.length > 120 ||
-        line.text.split(/\s+/u).length > 18 ||
-        /[.!?。！？;；]$/u.test(line.text)
-      )
-        return false;
-      if (line.fontSize >= unit * 1.25) return true;
-      if (
-        line.fontSize < unit * 0.95 ||
-        !/^(?:\d+(?:\.\d+)*[.)]?|[IVXLCDM]+[.)])\s+\p{L}/u.test(line.text)
-      )
-        return false;
-      // Same-size numbered section titles need whitespace evidence as well as a short title.
-      if (line.text.split(/\s+/u).length > 10) return false;
-      const neighbors = lines.filter(
-        (other) => other !== line && sameColumn(line.rect, other.rect, unit),
-      );
-      const above = neighbors.filter((other) => other.rect[1] >= line.rect[3]);
-      const below = neighbors.filter((other) => other.rect[3] <= line.rect[1]);
-      return (
-        above.every((other) => other.rect[1] - line.rect[3] >= unit * 0.65) &&
-        below.every((other) => line.rect[1] - other.rect[3] >= unit * 0.4)
-      );
-    }),
-  );
-  const paragraphs: { lines: Line[]; heading: boolean }[] = [];
+  const paragraphs: { lines: Line[]; heading: boolean; rect: LocalRuleRect; hanging: boolean }[] =
+    [];
   for (const line of lines) {
-    const heading = headings.has(line);
-    const matches = paragraphs.filter((paragraph) => {
-      if (paragraph.heading !== heading) return false;
+    const heading = headingLine(line, lines, unit);
+    let match: (typeof paragraphs)[number] | undefined;
+    for (const paragraph of paragraphs) {
+      if (paragraph.heading !== heading) continue;
       const last = paragraph.lines[paragraph.lines.length - 1]!;
       const distance = centerY(last.rect) - centerY(line.rect);
       if (
@@ -54,21 +106,31 @@ export function paragraphRegions(
         Math.abs(last.fontSize - line.fontSize) > unit * 0.12 ||
         !sameColumn(last.rect, line.rect, unit)
       )
-        return false;
-      const left = Math.min(...paragraph.lines.map((part) => part.rect[0]));
-      if (heading)
-        return (
-          Math.abs(centerX(last.rect) - centerX(line.rect)) <= unit * 2 ||
+        continue;
+      const aligned = heading
+        ? Math.abs(centerX(last.rect) - centerX(line.rect)) <= unit * 2 ||
           Math.abs(last.rect[0] - line.rect[0]) <= unit
-        );
-      const hanging = /^(?:[-•*]|\d+[.)])\s/u.test(paragraph.lines[0]!.text);
-      return line.rect[0] <= left + unit * 0.8 || hanging;
-    });
-    if (matches.length === 1) matches[0]!.lines.push(line);
-    else paragraphs.push({ lines: [line], heading });
+        : line.rect[0] <= paragraph.rect[0] + unit * 0.8 || paragraph.hanging;
+      if (!aligned) continue;
+      if (match) {
+        match = undefined;
+        break;
+      }
+      match = paragraph;
+    }
+    if (match) {
+      match.lines.push(line);
+      match.rect = union(match.rect, line.rect);
+    } else {
+      paragraphs.push({
+        lines: [line],
+        heading,
+        rect: line.rect,
+        hanging: !heading && /^(?:[-•*]|\d+[.)])\s/u.test(line.text),
+      });
+    }
   }
   return paragraphs
-    .map((paragraph) => ({ ...paragraph, rect: bounds(paragraph.lines.map((line) => line.rect)) }))
     .sort((a, b) => readingOrder(a.rect, b.rect))
     .map((paragraph, index) => {
       let content = '';

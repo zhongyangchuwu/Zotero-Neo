@@ -1,4 +1,19 @@
-import { documentCaptionIdentity } from './local-rules';
+import {
+  documentCaptionIdentity,
+  type DocumentCaptionIdentity,
+} from './local-rules/caption-identity';
+import {
+  boundsOf,
+  connectedComponents,
+  gapY,
+  height,
+  intersects,
+  overlapX,
+  overlapY,
+  union,
+  width,
+} from './local-rules/geometry';
+import { documentTextBlocks } from './text-blocks';
 import type {
   DocumentLocation,
   DocumentObjectGroup,
@@ -10,21 +25,6 @@ const EPSILON = 0.01;
 const CAPTION_GAP = 72;
 const PANEL_GAP = 24;
 
-interface RegionBlock {
-  readonly regions: readonly DocumentRegion[];
-  readonly rect: DocumentRect;
-  readonly pageIndex: number;
-}
-
-function bounds(rects: readonly DocumentRect[]): DocumentRect {
-  return [
-    Math.min(...rects.map((rect) => rect[0])),
-    Math.min(...rects.map((rect) => rect[1])),
-    Math.max(...rects.map((rect) => rect[2])),
-    Math.max(...rects.map((rect) => rect[3])),
-  ];
-}
-
 function contains(outer: DocumentRect, inner: DocumentRect): boolean {
   return (
     outer[0] <= inner[0] + EPSILON &&
@@ -35,86 +35,49 @@ function contains(outer: DocumentRect, inner: DocumentRect): boolean {
 }
 
 function sameColumn(left: DocumentRect, right: DocumentRect): boolean {
-  const overlap = Math.min(left[2], right[2]) - Math.max(left[0], right[0]);
-  // Detectors disagree by several points on table borders and caption width.
-  // Compare overlap, while preserving the original geometry of every member.
-  return overlap + EPSILON >= 0.9 * Math.min(left[2] - left[0], right[2] - right[0]);
-}
-
-function intersects(left: DocumentRect, right: DocumentRect): boolean {
-  return (
-    Math.min(left[2], right[2]) - Math.max(left[0], right[0]) > EPSILON &&
-    Math.min(left[3], right[3]) - Math.max(left[1], right[1]) > EPSILON
-  );
+  // Compare overlap without changing independently detected member rectangles.
+  return overlapX(left, right) + EPSILON >= 0.9 * Math.min(width(left), width(right));
 }
 
 function adjacent(left: DocumentRect, right: DocumentRect): boolean {
-  const xOverlap = Math.min(left[2], right[2]) - Math.max(left[0], right[0]);
-  const yOverlap = Math.min(left[3], right[3]) - Math.max(left[1], right[1]);
-  const xGap = Math.max(left[0], right[0]) - Math.min(left[2], right[2]);
-  const yGap = Math.max(left[1], right[1]) - Math.min(left[3], right[3]);
+  const xOverlap = overlapX(left, right);
+  const yOverlap = overlapY(left, right);
   return (
-    (xGap <= CAPTION_GAP && yOverlap >= Math.min(left[3] - left[1], right[3] - right[1]) / 2) ||
-    (yGap <= PANEL_GAP && xOverlap > EPSILON && sameColumn(left, right))
+    (-xOverlap <= CAPTION_GAP && yOverlap >= Math.min(height(left), height(right)) / 2) ||
+    (-yOverlap <= PANEL_GAP && xOverlap > EPSILON && sameColumn(left, right))
   );
 }
 
-/** Backend block identity keeps multi-rectangle regions indivisible, including cross-page ambiguity. */
-function blocks(regions: readonly DocumentRegion[]): readonly RegionBlock[] {
-  const grouped = new Map<string, DocumentRegion[]>();
-  for (const region of regions) {
-    const key = region.sourceBlock?.id ?? region.id;
-    const parts = grouped.get(key) ?? [];
-    parts.push(region);
-    grouped.set(key, parts);
-  }
-  return [...grouped.values()].map((parts) => ({
-    regions: parts,
-    pageIndex: parts.every((part) => part.pageIndex === parts[0]!.pageIndex)
-      ? parts[0]!.pageIndex
-      : -1,
-    rect: bounds(parts.map((part) => part.rect)),
-  }));
-}
-
-function components(candidates: readonly RegionBlock[]): readonly RegionBlock[][] {
-  const remaining = new Set(candidates);
-  const result: RegionBlock[][] = [];
-  for (const seed of candidates) {
-    if (!remaining.delete(seed)) continue;
-    const component = [seed];
-    for (let at = 0; at < component.length; at++) {
-      for (const block of remaining) {
-        if (adjacent(component[at]!.rect, block.rect)) {
-          remaining.delete(block);
-          component.push(block);
-        }
-      }
-    }
-    result.push(component);
-  }
-  return result;
+function regionBlocks(regions: readonly DocumentRegion[]) {
+  return documentTextBlocks(regions).map(({ regions: parts }) => {
+    const firstPage = parts[0]!.pageIndex;
+    return {
+      parts,
+      page: parts.every((part) => part.pageIndex === firstPage) ? firstPage : -1,
+      rect: boundsOf(parts, (part) => part.rect),
+    };
+  });
 }
 
 /** Reject body text, other captions and unknown native blocks between a caption and candidate panels. */
 function unobstructed(
   regions: readonly DocumentRegion[],
-  captions: readonly DocumentRegion[],
+  members: ReadonlySet<DocumentRegion>,
+  captionBounds: DocumentRect,
   panels: readonly DocumentRegion[],
+  envelope: DocumentRect,
+  page: number,
+  orders: ReadonlySet<number>,
 ): boolean {
-  const members = new Set([...captions, ...panels]);
-  const envelope = bounds([...members].map((region) => region.rect));
-  const captionBounds = bounds(captions.map((region) => region.rect));
   for (const region of regions) {
-    if (members.has(region) || region.pageIndex !== captions[0]!.pageIndex) continue;
-    if (!intersects(envelope, region.rect)) continue;
+    if (members.has(region) || region.pageIndex !== page) continue;
+    if (!intersects(envelope, region.rect, EPSILON)) continue;
     // Side-by-side captions can both claim one wide image. Keep those claims
     // until conflict resolution, rather than silently picking either column.
     if (
       region.kind === 'caption' &&
-      !intersects(captionBounds, region.rect) &&
-      Math.min(captionBounds[3], region.rect[3]) - Math.max(captionBounds[1], region.rect[1]) >
-        EPSILON
+      !intersects(captionBounds, region.rect, EPSILON) &&
+      overlapY(captionBounds, region.rect) > EPSILON
     )
       continue;
     if (
@@ -125,16 +88,14 @@ function unobstructed(
       continue;
     return false;
   }
-  const orders = [...members].flatMap((region) =>
-    region.sourceBlock ? [region.sourceBlock.order] : [],
-  );
-  if (orders.length) {
-    const known = new Set(
-      regions.flatMap((region) => (region.sourceBlock ? [region.sourceBlock.order] : [])),
-    );
-    for (let order = Math.min(...orders); order <= Math.max(...orders); order++)
-      if (!known.has(order)) return false;
+  let first = Infinity;
+  let last = -Infinity;
+  for (const member of members) {
+    if (!member.sourceBlock) continue;
+    first = Math.min(first, member.sourceBlock.order);
+    last = Math.max(last, member.sourceBlock.order);
   }
+  for (let order = first; order <= last; order++) if (!orders.has(order)) return false;
   return true;
 }
 
@@ -158,17 +119,20 @@ export function documentObjectGroups(
     if (members.some((r) => r.sourceObject!.kind !== kind || r.pageIndex !== members[0]!.pageIndex))
       throw new Error('Incompatible explicit document object membership');
     const captions = members.filter((r) => r.kind === 'caption');
-    const identity = members
-      .map((r) => documentCaptionIdentity(r.text))
-      .find((v) => v?.kind === kind);
+    let label = '';
+    let title = captions.map((r) => r.text).join('\n');
+    for (const member of members) {
+      const identity = documentCaptionIdentity(member.text);
+      if (identity?.kind !== kind) continue;
+      label = identity.label;
+      title ||= member.text;
+      break;
+    }
     groups.push({
       id: `object:${id}`,
       kind,
-      label: identity?.label ?? '',
-      title:
-        captions.map((r) => r.text).join('\n') ||
-        members.find((r) => documentCaptionIdentity(r.text)?.kind === kind)?.text ||
-        '',
+      label,
+      title,
       captionRegionIds: captions.map((r) => r.id),
       memberRegionIds: members.map((r) => r.id),
       association: 'backend',
@@ -178,86 +142,89 @@ export function documentObjectGroups(
 }
 
 function geometricObjectGroups(regions: readonly DocumentRegion[]): readonly DocumentObjectGroup[] {
-  const captions = new Map<string, DocumentRegion[]>();
-  const identities = new Map<string, NonNullable<ReturnType<typeof documentCaptionIdentity>>>();
-  const regionBlocks = blocks(regions);
-  for (const block of regionBlocks) {
-    const first = block.regions[0]!;
+  const captions: {
+    identity: DocumentCaptionIdentity;
+    parts: DocumentRegion[];
+    page: number;
+    rect: DocumentRect;
+  }[] = [];
+  const blocks = regionBlocks(regions);
+  for (const { parts, page, rect } of blocks) {
+    const first = parts[0]!;
     const identity = first.kind === 'caption' ? documentCaptionIdentity(first.text) : null;
     if (!identity) continue;
-    const page = Math.min(...block.regions.map((part) => part.pageIndex));
-    const prefix = `${identity.kind}:${identity.label}:${page}:`;
-    const existing = [...captions].find(([key, parts]) => {
-      if (
-        !key.startsWith(prefix) ||
-        block.pageIndex < 0 ||
-        parts.some((part) => part.pageIndex !== page)
-      )
-        return false;
-      const rect = bounds(parts.map((part) => part.rect));
-      const verticalGap = Math.max(rect[1], block.rect[1]) - Math.min(rect[3], block.rect[3]);
-      return sameColumn(rect, block.rect) && verticalGap <= PANEL_GAP;
-    });
-    const key = existing?.[0] ?? `${prefix}${first.id}`;
-    const parts = captions.get(key) ?? [];
-    parts.push(...block.regions);
-    captions.set(key, parts);
-    identities.set(key, identity);
-  }
-  const groups: DocumentObjectGroup[] = [];
-  for (const [key, parts] of captions) {
-    const identity = identities.get(key)!;
-    const page = parts[0]!.pageIndex;
-    const captionBounds = bounds(parts.map((part) => part.rect));
-    const candidates = regionBlocks.filter(
-      (block) =>
-        block.pageIndex === page &&
-        block.regions.every(
-          (region) =>
-            region.kind === 'image' || (identity.kind === 'table' && region.kind === 'table'),
-        ) &&
-        Math.min(block.rect[2], captionBounds[2]) - Math.max(block.rect[0], captionBounds[0]) >
-          EPSILON,
-    );
-    const matches = parts.every((part) => part.pageIndex === page)
-      ? components(candidates).filter((component) => {
-          const rect = bounds(component.map((block) => block.rect));
-          const gap =
-            rect[1] >= captionBounds[3] - EPSILON
-              ? rect[1] - captionBounds[3]
-              : identity.kind === 'table' && captionBounds[1] >= rect[3] - EPSILON
-                ? captionBounds[1] - rect[3]
-                : Infinity;
-          return (
-            gap <= CAPTION_GAP &&
-            sameColumn(rect, captionBounds) &&
-            unobstructed(
-              regions,
-              parts,
-              component.flatMap((block) => block.regions),
-            )
+    const existing =
+      page < 0
+        ? undefined
+        : captions.find(
+            (caption) =>
+              caption.page === page &&
+              caption.identity.kind === identity.kind &&
+              caption.identity.label === identity.label &&
+              sameColumn(caption.rect, rect) &&
+              gapY(caption.rect, rect) <= PANEL_GAP,
           );
-        })
-      : [];
-    const panels = matches.length === 1 ? matches[0]!.flatMap((block) => block.regions) : [];
-    const labels = regions.filter(
-      (region) =>
-        region.pageIndex === page &&
-        region.flow !== 'body' &&
-        region.kind !== 'caption' &&
-        panels.some((panel) => contains(panel.rect, region.rect)),
-    );
-    const members = new Set([...parts, ...panels, ...labels]);
-    groups.push({
+    if (existing) {
+      existing.parts.push(...parts);
+      existing.rect = union(existing.rect, rect);
+    } else captions.push({ identity, parts: [...parts], page, rect });
+  }
+  if (!captions.length) return [];
+  const orders = new Set<number>();
+  for (const region of regions) if (region.sourceBlock) orders.add(region.sourceBlock.order);
+  const groups = captions.map(({ identity, parts, page, rect }): DocumentObjectGroup => {
+    let panels: DocumentRegion[] = [];
+    let association: DocumentObjectGroup['association'] = 'caption-only';
+    if (page >= 0) {
+      const candidates = blocks.filter(
+        (block) =>
+          block.page === page &&
+          overlapX(block.rect, rect) > EPSILON &&
+          block.parts.every(
+            (part) => part.kind === 'image' || (identity.kind === 'table' && part.kind === 'table'),
+          ),
+      );
+      for (const component of connectedComponents(candidates, (a, b) => adjacent(a.rect, b.rect))) {
+        const hull = boundsOf(component, (block) => block.rect);
+        const gap =
+          hull[1] >= rect[3] - EPSILON
+            ? hull[1] - rect[3]
+            : identity.kind === 'table' && rect[1] >= hull[3] - EPSILON
+              ? rect[1] - hull[3]
+              : Infinity;
+        if (gap > CAPTION_GAP || !sameColumn(hull, rect)) continue;
+        const proposed = component.flatMap((block) => block.parts);
+        const members = new Set([...parts, ...proposed]);
+        if (!unobstructed(regions, members, rect, proposed, union(rect, hull), page, orders))
+          continue;
+        if (association === 'geometry') {
+          association = 'ambiguous';
+          panels = [];
+          break;
+        }
+        panels = proposed;
+        association = 'geometry';
+      }
+    }
+    const members = new Set([...parts, ...panels]);
+    return {
       id: `object:${parts[0]!.id}`,
       ...identity,
       title: parts[0]!.text.trim(),
       captionRegionIds: parts.map((part) => part.id),
-      memberRegionIds: regions.filter((region) => members.has(region)).map((region) => region.id),
-      association:
-        matches.length === 1 ? 'geometry' : matches.length > 1 ? 'ambiguous' : 'caption-only',
-    });
-  }
+      memberRegionIds: regions
+        .filter(
+          (region) =>
+            members.has(region) ||
+            (region.pageIndex === page &&
+              region.flow !== 'body' &&
+              region.kind !== 'caption' &&
+              panels.some((panel) => contains(panel.rect, region.rect))),
+        )
+        .map((region) => region.id),
+      association,
+    };
+  });
   const claims = new Map<string, number>();
   for (const group of groups) {
     for (const id of group.memberRegionIds) {
@@ -277,13 +244,16 @@ export function documentObjectLocation(
   group: DocumentObjectGroup,
 ): DocumentLocation {
   const ids = new Set(group.memberRegionIds);
-  const members = regions.filter((region) => ids.has(region.id));
-  const pageIndex = Math.min(...members.map((region) => region.pageIndex));
-  const rects = new Map(
-    members
-      .filter((region) => region.pageIndex === pageIndex)
-      .map((region) => [region.rect.join(','), region.rect]),
-  );
+  let pageIndex = Infinity;
+  const rects = new Map<string, DocumentRect>();
+  for (const region of regions) {
+    if (!ids.has(region.id)) continue;
+    if (region.pageIndex < pageIndex) {
+      pageIndex = region.pageIndex;
+      rects.clear();
+    }
+    if (region.pageIndex === pageIndex) rects.set(region.rect.join(','), region.rect);
+  }
   return {
     pageIndex,
     rects: [...rects.values()],

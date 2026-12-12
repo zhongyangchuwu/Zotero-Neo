@@ -1,7 +1,6 @@
-import { algorithmPanelLabels } from './body-evidence';
-import { expansionBarrier } from './expansion';
+import { algorithmPanelLabels, expansionBarrier } from './body-evidence';
 import {
-  bounds,
+  boundsOf,
   centerY,
   corridor,
   gapX,
@@ -11,10 +10,11 @@ import {
   overlapX,
   overlapY,
   width,
+  union,
 } from './geometry';
 import { panelCaptionLead, proseLine } from './text';
 import type {
-  Caption,
+  PageTextLayout,
   ComponentLink,
   Line,
   LocalRuleRect,
@@ -29,28 +29,17 @@ import type {
 export function graphicTextLabels(
   boxes: readonly LocalRuleRect[],
   connectors: readonly boolean[],
-  lines: readonly Line[],
-  captions: readonly Caption[],
-  barriers: ReadonlySet<Line>,
+  layout: PageTextLayout,
   reserved: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
   context: RuleContext,
 ): Set<Line>[] {
   const { enabled, maxFontSizeEm, maxGapEm } = context.profile.rules.graphicLabels;
   if (!enabled) return boxes.map(() => new Set<Line>());
-  const captionLines = new Set(captions.flatMap((caption) => caption.lines));
-  const labels = algorithmPanelLabels(
-    boxes,
-    lines,
-    captions,
-    unit,
-    leading,
-    maxFontSizeEm,
-    maxGapEm,
-  );
+  const { lines, captions, captionLines, barriers, barrierLines, unit, leading } = layout;
+  const labels = algorithmPanelLabels(boxes, layout, maxFontSizeEm, maxGapEm);
+  const owned = new Set<Line>();
+  for (const members of labels) for (const line of members) owned.add(line);
   const panelLabels = new Set<Line>();
-  const barrierLines = [...barriers];
   const hasPanels = lines.some((line) => panelCaptionLead(line.text));
   // Panel distance starts at the completed ordinary-label envelope, not the bare path.
   // Freeze those envelopes before assigning siblings so one subcaption cannot grow another.
@@ -59,14 +48,12 @@ export function graphicTextLabels(
       pass === 0
         ? boxes
         : boxes.map((rect, index) =>
-            labels[index]!.size
-              ? bounds([rect, ...Array.from(labels[index]!, (line) => line.rect)])
-              : rect,
+            labels[index]!.size ? boundsOf(labels[index]!, (line) => line.rect, rect) : rect,
           );
     for (const line of lines) {
       const panelLead = panelCaptionLead(line.text);
       if (panelLead !== (pass === 1)) continue;
-      if (labels.some((members) => members.has(line))) continue;
+      if (owned.has(line)) continue;
       if (
         captionLines.has(line) ||
         reserved.has(line) ||
@@ -201,14 +188,12 @@ export function graphicTextLabels(
 export function nativeGraphicLabelLinks(
   groups: readonly PaintedComponent[],
   labels: readonly ReadonlySet<Line>[],
-  captions: readonly Caption[],
-  barriers: ReadonlySet<Line>,
-  unit: number,
-  leading: number,
+  layout: PageTextLayout,
   context: RuleContext,
 ): ComponentLink[] {
   const { enabled, maxFontSizeEm } = context.profile.rules.graphicLabels;
   if (!enabled) return [];
+  const { unit, leading } = layout;
   const minWidth = unit * context.profile.association.minWidthEm;
   const minHeight = unit * context.profile.association.minHeightEm;
   const links: ComponentLink[] = [];
@@ -234,8 +219,8 @@ export function nativeGraphicLabelLinks(
         gapY(parent, small) <= leading &&
         overlapX(parent, small) >= Math.min(width(parent), width(small)) * 0.5;
       if (!beside && !aboveBelow) continue;
-      const enclosure = bounds([parent, small]);
-      const barrier = expansionBarrier(parent, enclosure, captions, barriers, labels[index]!);
+      const enclosure = union(parent, small);
+      const barrier = expansionBarrier(parent, enclosure, layout, labels[index]!);
       if (barrier) {
         context.observe?.({
           pageIndex: context.pageIndex,
