@@ -1,5 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
-import { mainItem, mainPane, mainScopeSelectedIDs } from './host';
+import { mainItem, mainLibraryElement, mainPane, mainScopeSelectedIDs } from './host';
 import { mainTreeFocused } from './tree';
 
 export interface MainCollectionRef {
@@ -256,7 +256,7 @@ export async function selectMainScope(
   )
     return false;
   const row = view.getRowIndexByID?.(id);
-  if (typeof row !== 'number' || row < 0) return false;
+  if (typeof row !== 'number' || !Number.isInteger(row) || row < 0) return false;
   const selected = mainScopeSelectedIDs(window);
   if (view.selection?.count !== 1 || selected.length !== 1 || selected[0] !== id) {
     if (!view.selection?.select) return false;
@@ -295,7 +295,7 @@ export async function selectMainCollection(
   if (!view || !isCurrent() || !mainCollectionRef(collectionID)) return false;
   if (view._filter) {
     if (!view.setFilter) return false;
-    const field = window.document.getElementById('zotero-collections-search') as
+    const field = mainLibraryElement(window, 'zotero-collections-search') as
       | (HTMLElement & { value?: string })
       | null;
     if (field) field.value = '';

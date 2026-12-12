@@ -43,8 +43,18 @@ export class CleanupScope {
     listener: EventListener,
     options?: boolean | AddEventListenerOptions,
   ): void {
-    target.addEventListener(type, listener, options);
-    this.add(() => target.removeEventListener(type, listener, options));
+    if (this.#disposed) return;
+    const remove = () => target.removeEventListener(type, listener, options);
+    try {
+      target.addEventListener(type, listener, options);
+    } catch (error) {
+      // A host adapter can register the listener and then throw.
+      try {
+        remove();
+      } catch {}
+      throw error;
+    }
+    this.add(remove);
   }
 
   addTimeout(cancel: () => void): void {

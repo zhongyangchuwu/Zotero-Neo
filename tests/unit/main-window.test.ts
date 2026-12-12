@@ -1937,6 +1937,8 @@ describe('Main Settings Center shell', () => {
     expect(first.bodyChildren.some((node) => node.id === 'zotero-neo-settings-center')).toBe(false);
     expect(second.bodyChildren.some((node) => node.id === 'zotero-neo-settings-center')).toBe(true);
     controller.removeWindow(second.window);
+    expect(controller.openSettings(second.window)).toBe(false);
+    expect(first.bodyChildren.some((node) => node.id === 'zotero-neo-settings-center')).toBe(false);
     expect(controller.openSettings()).toBe(true);
     expect(first.bodyChildren.some((node) => node.id === 'zotero-neo-settings-center')).toBe(true);
     controller.shutdown();

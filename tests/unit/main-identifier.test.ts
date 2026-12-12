@@ -102,6 +102,40 @@ function harness() {
 }
 
 describe('native identifier entry', () => {
+  it('keeps the selected secondary library and never falls through to the primary controls', () => {
+    const h = harness();
+    const tab = { id: 'secondary' };
+    h.tabs._tabs.push(tab);
+    h.tabs.selectedID = tab.id;
+    const popup = { state: 'closed' };
+    const view = {
+      tabID: tab.id,
+      getElement: (id: string) =>
+        id === 'zotero-lookup-panel' ? popup : id === 'zotero-tb-lookup' ? h.button : null,
+    };
+    const pane = Reflect.get(h.window, 'ZoteroPane') as object;
+    Reflect.set(pane, 'libraryView', view);
+    h.lookup.showPanel = () => {
+      popup.state = 'open';
+      h.input.focus();
+    };
+    expect(openMainIdentifierLookup(h.window)).toBe(true);
+    expect(h.tabs.selectedID).toBe(tab.id);
+    expect(h.panel.state).toBe('closed');
+    expect(h.document.activeElement).toBe(h.input);
+    popup.state = 'closed';
+    Reflect.set(pane, 'libraryView', { tabID: tab.id, getElement: () => null });
+    expect(openMainIdentifierLookup(h.window)).toBe(false);
+    Reflect.set(pane, 'libraryView', null);
+    expect(openMainIdentifierLookup(h.window)).toBe(false);
+    Reflect.set(pane, 'libraryView', view);
+    h.window.focus = () => {
+      Reflect.set(pane, 'libraryView', { ...view });
+    };
+    expect(openMainIdentifierLookup(h.window)).toBe(false);
+    expect(popup.state).toBe('closed');
+  });
+
   it('opens the Library input from Reader without changing its collection scope', () => {
     const h = harness();
     const collections = [...h.scope.collectionIDs];

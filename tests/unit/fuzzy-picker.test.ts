@@ -1271,6 +1271,31 @@ describe('command palette provider', () => {
     picker.close(session);
     expect(onClose).toHaveBeenCalledOnce();
   });
+  it('never dispatches a queued confirmation into a rebuilt library with the same tab ID', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const pane = { libraryView: { tabID: 'secondary' } };
+    Reflect.set(window, 'ZoteroPane', pane);
+    const picker = createFuzzyPicker();
+    const confirm = vi.fn();
+    await picker.open(window, session, 'all', {
+      source: candidateSource([{ id: 7, title: 'Original', search: 'Original' }]),
+      confirm,
+    });
+    picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
+    const queued = session.picker.queue;
+    pane.libraryView = { tabID: 'secondary' };
+    await queued;
+    expect(confirm).not.toHaveBeenCalled();
+    picker.close(session);
+    await picker.open(window, session, 'all', {
+      source: candidateSource([{ id: 8, title: 'Replacement', search: 'Replacement' }]),
+      confirm,
+    });
+    picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
+    await session.picker.queue;
+    expect(confirm.mock.calls.map(([item]) => item.id)).toEqual([8]);
+  });
+
   it('discards a queued command after close and reopen', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
     const execute = vi.fn<CommandPaletteContext['execute']>();

@@ -7,7 +7,8 @@ import {
   mainQuickSearchFocusEvent,
   moveMainItemCursor,
   observeMainItemView,
-  selectedMainTabID,
+  mainLibrarySelected,
+  captureMainLibrary,
 } from '../toolkit/main';
 import type { MainWindowSession } from './session';
 
@@ -17,7 +18,7 @@ export class MainFocusOwnership {
   readonly #session: MainWindowSession;
   readonly #mayClaimInitialLibraryFocus: boolean;
   readonly #scope = new CleanupScope();
-  #armed = false;
+  #ownsStartup: (() => boolean) | null = null;
 
   constructor(
     window: MainWindow,
@@ -31,7 +32,11 @@ export class MainFocusOwnership {
 
   start(): void {
     const doc = this.#window.document;
-    if (!this.#mayClaimInitialLibraryFocus || selectedMainTabID(this.#window) !== 'zotero-pane')
+    if (
+      !this.#mayClaimInitialLibraryFocus ||
+      !mainLibrarySelected(this.#window) ||
+      this.#scope.disposed
+    )
       return;
     const preFocused = mainEmptyQuickSearchFocused(this.#window);
     const active = doc.activeElement;
@@ -44,12 +49,13 @@ export class MainFocusOwnership {
     )
       return;
 
-    this.#armed = true;
+    this.#ownsStartup = captureMainLibrary(this.#window);
     const cancel = (): void => this.dispose();
     const onFocus = (event: Event): void => {
-      if (!this.#armed) return;
+      if (!this.#ownsStartup) return;
       if (
-        selectedMainTabID(this.#window) !== 'zotero-pane' ||
+        !this.#ownsStartup() ||
+        !mainLibrarySelected(this.#window) ||
         !mainQuickSearchFocusEvent(this.#window, event)
       ) {
         this.dispose();
@@ -71,23 +77,16 @@ export class MainFocusOwnership {
     // When native focus has not happened, retain the one-shot gate until an
     // observed focus, direct intent, or session cleanup settles ownership.
     if (preFocused) {
-      const timer = this.#window.setTimeout(() => {
-        if (!this.#armed) return;
-        if (
-          selectedMainTabID(this.#window) === 'zotero-pane' &&
-          mainEmptyQuickSearchFocused(this.#window)
-        )
-          this.#claim();
-        else this.dispose();
-      }, 0);
+      const timer = this.#window.setTimeout(() => this.#claim(), 0);
       this.#scope.add(() => this.#window.clearTimeout(timer));
     }
   }
 
   #claim(): void {
-    if (!this.#armed) return;
+    if (!this.#ownsStartup) return;
     if (
-      selectedMainTabID(this.#window) !== 'zotero-pane' ||
+      !this.#ownsStartup() ||
+      !mainLibrarySelected(this.#window) ||
       !mainEmptyQuickSearchFocused(this.#window)
     ) {
       this.dispose();
@@ -95,8 +94,10 @@ export class MainFocusOwnership {
     }
     // Cold startup can focus Quick Search before the Items table mounts.
     // Keep the one-shot claim until native row completion, unless direct intent cancels it.
+    const owner = this.#ownsStartup;
     if (!mainItemViewSettled(this.#window) || !focusMainItemsImmediately(this.#window)) return;
     this.dispose();
+    if (!owner() || !mainLibrarySelected(this.#window)) return;
     moveMainItemCursor(this.#window, 0);
     this.#session.activePanel = 'items';
   }
@@ -107,8 +108,7 @@ export class MainFocusOwnership {
   }
 
   dispose(): void {
-    if (!this.#armed) return;
-    this.#armed = false;
+    this.#ownsStartup = null;
     this.#scope.dispose();
   }
 }

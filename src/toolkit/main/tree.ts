@@ -2,6 +2,7 @@ import type { MainWindow } from '../../core/contracts';
 import type { FocusDirection } from '../../core/actions';
 import {
   mainPane,
+  mainLibraryElement,
   mainScopeCursorRow,
   mainScopeSelectedRows,
   moveMainScopeCursor,
@@ -23,33 +24,32 @@ function containsTarget(root: unknown, node: unknown): boolean {
   }
 }
 
+function renderedTree(window: MainWindow, panel: MainTreePanel): HTMLElement | null {
+  const root = mainLibraryElement(window, `zotero-${panel}-tree`);
+  return (
+    mainLibraryElement(window, panel === 'items' ? 'item-tree-main-default' : 'collection-tree') ??
+    root?.querySelector<HTMLElement>('.virtualized-table') ??
+    root
+  );
+}
+
 /** Recognizes native tree focus without exporting host nodes. */
 export function mainTreeFocused(window: MainWindow, panel: MainTreePanel): boolean {
   const active = window.document.activeElement;
   if (!active) return false;
   const pane = mainPane(window);
   const view = panel === 'items' ? pane?.itemsView : pane?.collectionsView;
-  const targets =
-    panel === 'items'
-      ? [
-          view?.tree,
-          view?.domEl,
-          window.document.getElementById('item-tree-main-default'),
-          window.document.getElementById('zotero-items-tree'),
-          window.document.querySelector('#zotero-items-tree .virtualized-table'),
-        ]
-      : [
-          view?.tree,
-          view?.domEl,
-          window.document.getElementById('collection-tree'),
-          window.document.getElementById('zotero-collections-tree'),
-          window.document.querySelector('#zotero-collections-tree .virtualized-table'),
-        ];
+  if (
+    containsTarget(view?.tree?._topDiv, active) ||
+    containsTarget(view?.domEl, active) ||
+    containsTarget(view?.tree, active) ||
+    containsTarget(renderedTree(window, panel), active)
+  )
+    return true;
+  // Older trees can report only an active row ID. Never match another view by suffix.
+  if (pane && 'libraryView' in pane) return false;
   const id = active.id ?? '';
-  return (
-    targets.some((target) => containsTarget(target, active) || containsTarget(active, target)) ||
-    (panel === 'items' ? id.includes('item-tree') : id.includes('collection'))
-  );
+  return panel === 'items' ? id.includes('item-tree') : id.includes('collection');
 }
 
 export function mainFocusedPanel(window: MainWindow, fallback: MainTreePanel): MainTreePanel {
@@ -67,15 +67,15 @@ export function focusMainPanel(window: MainWindow, panel: MainTreePanel): boolea
   const leavingItems = panel === 'collections' && mainTreeFocused(window, 'items');
   const hasScopeSelection =
     panel === 'collections' && (selectedScopeRows.length > 0 || !!view?.selection?.count);
-  const fallback = window.document.querySelector(
-    panel === 'collections'
-      ? '#collection-tree,#zotero-collections-tree .virtualized-table,#zotero-collections-tree'
-      : '#item-tree-main-default,#zotero-items-tree .virtualized-table,#zotero-items-tree',
-  );
   const topDiv = view?.tree?._topDiv;
-  const target = (topDiv ?? view?.tree ?? view?.domEl ?? fallback) as HTMLElement | null;
+  const target = topDiv ?? view?.tree ?? view?.domEl ?? renderedTree(window, panel);
   if (!target?.focus && !view?.focus) return false;
   target?.focus?.();
+  if (
+    view !==
+    (panel === 'collections' ? mainPane(window)?.collectionsView : mainPane(window)?.itemsView)
+  )
+    return false;
   if (!topDiv?.focus) view?.focus?.();
   if (hasScopeSelection) {
     const cursor =
@@ -238,20 +238,12 @@ export function focusMainDirection(
   const collectionsRoot =
     asFocusElement(collections?.domEl) ??
     asFocusElement(collections?.tree) ??
-    asFocusElement(
-      document.querySelector(
-        '#collection-tree,#zotero-collections-tree .virtualized-table,#zotero-collections-tree',
-      ),
-    );
+    asFocusElement(renderedTree(window, 'collections'));
   const itemsRoot =
     asFocusElement(items?.domEl) ??
     asFocusElement(items?.tree) ??
-    asFocusElement(
-      document.querySelector(
-        '#item-tree-main-default,#zotero-items-tree .virtualized-table,#zotero-items-tree',
-      ),
-    );
-  const detailRoot = asFocusElement(document.getElementById('zotero-item-pane'));
+    asFocusElement(renderedTree(window, 'items'));
+  const detailRoot = asFocusElement(mainLibraryElement(window, 'zotero-item-pane'));
   const contextRoot = asFocusElement(document.getElementById('zotero-context-pane'));
   const targets: FocusTarget[] = [];
   if (collectionsRoot)

@@ -1,6 +1,6 @@
 // This intentionally writes to an EMPTY disposable library. Supply a native path to
 // assets/package/content/tutor.pdf: the second copy is a normal, library-backed attachment.
-import { connectRDP } from './dev-rdp-client.mjs';
+import { connectRDP, sendProbeMouse } from './dev-rdp-client.mjs';
 
 const [port, profile, data, pdf, exit = 'escape', replay, ...extra] = process.argv.slice(2);
 if (
@@ -17,7 +17,7 @@ if (
     'Expected RDP port, test profile, test data and local PDF (native paths), [escape|direct] [--echo]',
   );
 
-async function exercise(profile, data, file, exit, replay) {
+async function exercise(mouse, profile, data, file, exit, replay) {
   const w = Services.wm.getMostRecentWindow('navigator:browser');
   const z = w.Zotero,
     tabs = w.Zotero_Tabs,
@@ -55,10 +55,7 @@ async function exercise(profile, data, file, exit, replay) {
     const x = rect.x + rect.width * 0.45,
       y = rect.y + rect.height * 0.45;
     check(element.contains(element.ownerDocument.elementFromPoint(x, y)), 'Obscured control');
-    for (const type of ['mousemove', 'mousedown', 'mouseup'])
-      Components.utils
-        .unwaiveXrays(win)
-        .windowUtils.sendMouseEvent(type, x, y, 0, type === 'mousemove' ? 0 : 1, 0);
+    for (const type of ['mousemove', 'mousedown', 'mouseup']) mouse(win, type, x, y);
   }
   const tip = Components.classes['@mozilla.org/text-input-processor;1'].createInstance(
     Components.interfaces.nsITextInputProcessor,
@@ -85,6 +82,74 @@ async function exercise(profile, data, file, exit, replay) {
     item.setField('title', title);
     await item.saveTx();
     return item.id;
+  }
+  // Exercise the real tab manager, including its asynchronous destruction of
+  // the old tab-content. Reusing the ID alone is not proof of a new view.
+  async function checkLibraryViews() {
+    const pane = w.ZoteroPane;
+    const first = pane.libraryView;
+    check(first?.isVisible && pane.libraryViews.length === 1, 'Unexpected initial view');
+    const id = tabs.addLibraryTab(pane.getNewLibraryTabData());
+    async function exerciseView(previous) {
+      await until(
+        () =>
+          pane.libraryView?.tabID === id &&
+          pane.libraryView.loaded &&
+          pane.libraryView !== previous &&
+          pane.itemsView?.tree?._topDiv &&
+          pane.itemsView.rowCount >= 2,
+        'secondary library',
+      );
+      const view = pane.libraryView;
+      const tree = view.itemsView.tree._topDiv;
+      // The load hook schedules its own focus. Don't simulate readiness by
+      // focusing the tree early: that queued focus would steal the next popup.
+      await until(
+        () => tabs.selectedType === 'library' && document.activeElement === tree,
+        'native secondary tree focus',
+      );
+      type(' fq');
+      await until(
+        () => view.getElement('zotero-tb-search').contains(document.activeElement),
+        'secondary Quick Search',
+      );
+      tree.focus();
+      await until(() => document.activeElement === tree, 'return to secondary tree');
+      type(' ai');
+      const panel = view.getElement('zotero-lookup-panel');
+      await until(
+        () => panel.state === 'open' && panel.contains(document.activeElement),
+        'secondary lookup',
+      );
+      check(
+        tabs.selectedID === id && first.getElement('zotero-lookup-panel').state === 'closed',
+        'Wrong identifier destination',
+      );
+      key('Escape');
+      await until(() => panel.state === 'closed', 'native dismissal');
+      return view;
+    }
+    const previous = await exerciseView(first);
+    const node = document.getElementById(id);
+    tabs.select(first.tabID);
+    await until(() => first.isVisible && tabs.canUnload(id), 'unload eligibility');
+    tabs.unload(id);
+    await until(
+      () =>
+        !node.isConnected &&
+        !pane.getLibraryView(id) &&
+        tabs.getTabInfo(id)?.type === 'library-unloaded',
+      'native retirement',
+    );
+    tabs.select(id);
+    await exerciseView(previous);
+    tabs.close(id);
+    await until(() => first.isVisible && pane.libraryViews.length === 1, 'return to primary');
+    check(
+      document.querySelectorAll('#zotero-neo-main-item-state-style').length === 1,
+      'Duplicate window resources',
+    );
+    timings.libraryViews = 'secondary + rebuilt';
   }
   try {
     w.focus();
@@ -255,6 +320,7 @@ async function exercise(profile, data, file, exit, replay) {
         !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM itemTags')),
       'Incorrect write target or stray mutation',
     );
+    if (typeof tabs.addLibraryTab === 'function') await checkLibraryViews();
     return {
       ...timings,
       saved: result.comment,
@@ -279,7 +345,7 @@ try {
   );
   const response = await client.evaluate(
     target.process.consoleActor,
-    `(${exercise})(...${JSON.stringify([profile, data, pdf, exit, replay])}).then(JSON.stringify,e=>JSON.stringify({error:String(e),stack:e.stack}))`,
+    `(${exercise})(${sendProbeMouse},...${JSON.stringify([profile, data, pdf, exit, replay])}).then(JSON.stringify,e=>JSON.stringify({error:String(e),stack:e.stack}))`,
     45000,
   );
   const result = JSON.parse(response);

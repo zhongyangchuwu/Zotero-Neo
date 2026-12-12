@@ -16,6 +16,8 @@ import type {
 import type { MainPanel, MainWindowSession } from './session';
 import {
   currentMainItemCursorRef,
+  mainLibrarySelected,
+  captureMainLibrary,
   focusMainItemsImmediately,
   mainReaderForTab,
   mainLibraryTreesAvailable,
@@ -166,13 +168,12 @@ export class MainNavigationExecutor {
     if (!tabID) return null;
 
     const tabInfo = selectedMainTabInfo(window);
-    const libraryTab = tabID === 'zotero-pane' || tabInfo?.type?.startsWith('library') === true;
     if (mainReaderForTab(tabID) || tabInfo?.type?.startsWith('reader')) {
       return (
         this.#reader.captureJumpLocation(tabID, tabInfo?.data?.itemID) ?? { kind: 'tab', tabID }
       );
     }
-    if (!libraryTab) return { kind: 'tab', tabID };
+    if (!mainLibrarySelected(window, tabInfo)) return { kind: 'tab', tabID };
 
     if (!mainLibraryTreesAvailable(window)) return null;
     const view = this.#viewActions.state(window);
@@ -274,21 +275,26 @@ export class MainNavigationExecutor {
     session: MainWindowSession,
     select: (isCurrent: () => boolean) => Promise<boolean>,
   ): NavigationOperation {
+    const tabID = selectedMainTabID(window);
+    const ownsView = captureMainLibrary(window);
     return {
       dispatch: 'serial-navigation',
       destinationPanel: 'items',
       start: (attempt) => {
-        const tabID = selectedMainTabID(window);
-        const isCurrent = (): boolean => attempt.isCurrent() && selectedMainTabID(window) === tabID;
+        const isCurrent = (): boolean =>
+          attempt.isCurrent() && ownsView() && selectedMainTabID(window) === tabID;
         return {
           kind: 'deferred',
           settled: (async (): Promise<NavigationOutcome> => {
+            if (!isCurrent()) return { kind: 'stale' };
             const selected = await select(isCurrent);
             if (!isCurrent()) return { kind: 'stale' };
             if (!selected || !this.#navigation.focusPanel(window, session, 'items'))
               return { kind: 'unavailable' };
             focusMainItemsImmediately(window);
-            return { kind: 'completed', evidence: 'settled-change' };
+            return isCurrent()
+              ? { kind: 'completed', evidence: 'settled-change' }
+              : { kind: 'stale' };
           })(),
         };
       },
@@ -371,105 +377,69 @@ export class MainNavigationExecutor {
     }
     if (!selectMainTab(window, location.tabID))
       return { restored: false, stale: false, missing: ['tab'] };
-    const isCurrentLocation = (): boolean =>
-      isCurrent() && selectedMainTabID(window) === location.tabID;
-    if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
     this.#navigation.afterTabSwitch(window);
-
-    if (location.kind === 'tab') return { restored: true, stale: false, missing: [] };
-
-    const quickSearchClaimed = captureMainQuickSearchFocusClaim(window);
-    let scopeRestored: boolean;
+    if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return STALE;
+    if (location.kind === 'tab') return RESTORED;
+    const ownsView = captureMainLibrary(window);
+    const current = () => isCurrent() && ownsView() && selectedMainTabID(window) === location.tabID;
+    const claimed = captureMainQuickSearchFocusClaim(window);
+    const inScope = () =>
+      current() && !claimed() && sameStrings(mainScopeSelectedIDs(window), location.scopeIDs);
+    const view = this.#viewActions;
+    // Each step must land on its requested state in the same view before the next
+    // native write. A refused or partial restore never advances the history cursor.
+    let step = 'scope';
     try {
-      scopeRestored = await restoreMainScopeIDs(window, location.scopeIDs, isCurrentLocation);
-      if (scopeRestored) scopeRestored = await waitForMainItemView(window, isCurrentLocation);
-    } catch (error) {
-      this.#logger.debug(`jump history scope restore failed: ${String(error)}`);
-      scopeRestored = false;
-    }
-    if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-    if (!scopeRestored) return { restored: false, stale: false, missing: ['scope'] };
-    if (!sameStrings(mainScopeSelectedIDs(window), location.scopeIDs))
-      return { restored: false, stale: true, missing: [] };
-
-    if (quickSearchClaimed()) {
-      // The user claimed native Quick Search while scope selection was pending.
-      return { restored: false, stale: true, missing: [] };
-    }
-
-    let quickSearchRestored: boolean;
-    try {
-      quickSearchRestored = await this.#viewActions.applyQuickSearch(
-        window,
-        location.quickSearchText,
-      );
-    } catch (error) {
-      this.#logger.debug(`jump history Quick Search restore failed: ${String(error)}`);
-      quickSearchRestored = false;
-    }
-    if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-    if (
-      !quickSearchRestored ||
-      this.#viewActions.state(window).quickSearchText !== location.quickSearchText
-    ) {
-      return { restored: false, stale: false, missing: ['Quick Search'] };
-    }
-
-    if (!sameStrings(mainScopeSelectedIDs(window), location.scopeIDs))
-      return { restored: false, stale: true, missing: [] };
-
-    try {
-      await this.#viewActions.applyTagFilter(window, location.tags);
-    } catch (error) {
-      this.#logger.debug(`jump history tag restore failed: ${String(error)}`);
-      if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-      return { restored: false, stale: false, missing: ['tags'] };
-    }
-    if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-    if (!sameStrings(this.#viewActions.state(window).tags, location.tags))
-      return { restored: false, stale: false, missing: ['tags'] };
-    if (!sameStrings(mainScopeSelectedIDs(window), location.scopeIDs))
-      return { restored: false, stale: true, missing: [] };
-
-    const view = this.#viewActions.state(window);
-    if (location.advancedSearch && !view.advancedSearch)
-      return { restored: false, stale: false, missing: ['Advanced Search'] };
-    if (!location.advancedSearch && view.advancedSearch) {
-      try {
-        if (!(await this.#viewActions.closeAdvancedSearch(window)))
-          return { restored: false, stale: false, missing: ['Advanced Search'] };
-      } catch (error) {
-        this.#logger.debug(`jump history Advanced Search restore failed: ${String(error)}`);
-        if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-        return { restored: false, stale: false, missing: ['Advanced Search'] };
+      if (
+        !(await restoreMainScopeIDs(window, location.scopeIDs, current)) ||
+        !(await waitForMainItemView(window, current))
+      )
+        return current() ? missing(step) : STALE;
+      if (!inScope()) return STALE;
+      step = 'Quick Search';
+      const applied = await view.applyQuickSearch(window, location.quickSearchText);
+      if (!inScope()) return STALE;
+      if (!applied || view.state(window).quickSearchText !== location.quickSearchText)
+        return missing(step);
+      step = 'tags';
+      await view.applyTagFilter(window, location.tags);
+      if (!inScope()) return STALE;
+      const filters = view.state(window);
+      if (!sameStrings(filters.tags, location.tags)) return missing(step);
+      step = 'Advanced Search';
+      if (filters.advancedSearch !== location.advancedSearch) {
+        if (location.advancedSearch || !(await view.closeAdvancedSearch(window)))
+          return current() ? missing(step) : STALE;
+        if (!inScope()) return STALE;
+        if (view.state(window).advancedSearch) return missing(step);
       }
-      if (!isCurrentLocation()) return { restored: false, stale: true, missing: [] };
-      if (this.#viewActions.state(window).advancedSearch)
-        return { restored: false, stale: false, missing: ['Advanced Search'] };
-    }
-
-    if (location.cursor) {
-      if (!restoreMainItemCursorAnchor(window, location.cursor))
-        return { restored: false, stale: false, missing: ['Cursor'] };
+      step = 'Cursor';
+      if (location.cursor && !restoreMainItemCursorAnchor(window, location.cursor))
+        return missing(step);
+      if (!inScope()) return STALE;
       const cursor = currentMainItemCursorRef(window);
       if (
-        cursor?.libraryID !== location.cursor.libraryID ||
-        cursor?.itemID !== location.cursor.itemID
+        cursor?.libraryID !== location.cursor?.libraryID ||
+        cursor?.itemID !== location.cursor?.itemID
       )
-        return { restored: false, stale: false, missing: ['Cursor'] };
-    } else if (currentMainItemCursorRef(window)) {
-      return { restored: false, stale: false, missing: ['Cursor'] };
+        return missing(step);
+      step = 'focus';
+      if (!this.#navigation.focusPanel(window, session, location.panel)) return missing(step);
+      if (!current()) return STALE;
+      if (location.panel === 'items') focusMainItemsImmediately(window);
+      if (!current()) return STALE;
+      return this.#navigation.panel(window, session) === location.panel ? RESTORED : missing(step);
+    } catch (error) {
+      this.#logger.debug(`jump history ${step} restore failed: ${String(error)}`);
+      return current() ? missing(step) : STALE;
     }
-
-    if (!this.#navigation.focusPanel(window, session, location.panel))
-      return { restored: false, stale: false, missing: ['focus'] };
-    // Zotero's itemsView.focus() may schedule a later focus; use the rendered tree.
-    if (location.panel === 'items') focusMainItemsImmediately(window);
-    if (this.#navigation.panel(window, session) !== location.panel)
-      return { restored: false, stale: false, missing: ['focus'] };
-
-    return { restored: true, stale: false, missing: [] };
   }
+}
+
+const STALE: RestoreResult = { restored: false, stale: true, missing: [] };
+const RESTORED: RestoreResult = { restored: true, stale: false, missing: [] };
+function missing(name: string): RestoreResult {
+  return { restored: false, stale: false, missing: [name] };
 }
 
 function sameStrings(left: readonly string[], right: readonly string[]): boolean {

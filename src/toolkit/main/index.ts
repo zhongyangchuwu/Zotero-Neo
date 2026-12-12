@@ -3,6 +3,8 @@ export { installNoteLinks } from './note-links';
 export {
   selectedMainTabID,
   selectedMainTabInfo,
+  mainLibrarySelected,
+  captureMainLibrary,
   selectedMainTabSnapshot,
   mainTabList,
   activateMainWindow,

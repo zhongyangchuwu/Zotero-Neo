@@ -12,6 +12,7 @@ async function bootstrap(deferCreation = false) {
   const creation = Promise.withResolvers<void>();
   const windowAttached = Promise.withResolvers<void>();
   const attached = new Set<object>();
+  const refreshed: object[] = [];
   const window = {};
   let active = false;
   const sandbox: Record<string, unknown> = {
@@ -37,6 +38,10 @@ async function bootstrap(deferCreation = false) {
                 windowAttached.resolve();
               }
             },
+            syncLibrary: (owner: object) => {
+              if (attached.has(owner)) refreshed.push(owner);
+            },
+            removeFromWindow: (owner: object) => attached.delete(owner),
             shutdown: () => {
               active = false;
               attached.clear();
@@ -71,11 +76,33 @@ async function bootstrap(deferCreation = false) {
     window,
     windowAttached: windowAttached.promise,
     startup,
+    refreshed,
+    notify: (name: string) => (sandbox[name] as (event: { window: object }) => void)({ window }),
     shutdown: sandbox.shutdown as () => void,
   };
 }
 
 describe('Bootstrap with asynchronous data migration', () => {
+  it('ignores late view notifications after retirement and reconciles only the current window', async () => {
+    const h = await bootstrap();
+    await h.windowAttached;
+    h.notify('onLibraryViewUnload');
+    h.notify('onLibraryViewLoad');
+    h.notify('onMainWindowUnload');
+    h.notify('onLibraryViewLoad');
+    await Promise.resolve();
+    expect(h.refreshed).toEqual([h.window]);
+    expect(h.attached.size).toBe(0);
+    h.notify('onMainWindowLoad');
+    h.notify('onLibraryViewUnload');
+    h.shutdown();
+    h.database.resolve();
+    h.migration.resolve();
+    await h.startup;
+    expect(h.refreshed).toEqual([h.window]);
+    expect(h.attached.size).toBe(0);
+  });
+
   it('attaches the early Main window before database readiness without finishing startup before migration', async () => {
     const h = await bootstrap();
     await h.windowAttached;

@@ -2,6 +2,8 @@ import { CleanupFailure } from '../../core/cleanup';
 
 import type { Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
+import { captureMainLibrary } from '../../toolkit/main';
+import { PickerRuntime } from './runtime';
 import { PICKER_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { asElement } from '../../platform/dom';
 import { nativeFocusedWindow } from '../../platform/window-focus';
@@ -127,6 +129,7 @@ export class FuzzyPicker {
   ): Promise<void> {
     if (session.picker.open || !this.#isSessionCurrent(session)) return;
     this.#navigation.panel(window, session);
+    const ownsView = captureMainLibrary(window);
     const generation = ++session.picker.generation;
     if (!this.#sessions.has(session)) {
       this.#sessions.add(session);
@@ -147,7 +150,7 @@ export class FuzzyPicker {
       session.picker.confirmMany = options.confirmMany ?? null;
       session.picker.closeBeforeConfirm = options.closeBeforeConfirm ?? false;
       session.picker.onClose = options.onClose ?? null;
-      session.picker.queue = Promise.resolve();
+      session.picker.ownsView = ownsView;
       const doc = window.document;
       const initialFocus = capturePickerFocus(doc);
       const previousElement = initialFocus?.element ?? doc.activeElement;
@@ -182,16 +185,7 @@ export class FuzzyPicker {
         open: true,
         scope,
         overlay,
-        composition: { active: false },
-        committedQuery: '',
-        confirming: false,
-        status: '',
         loadingText: provider.loadingText || this.text('loading'),
-        loadError: '',
-        selected: 0,
-        pendingSelectionID: undefined,
-        filtered: [],
-        items: [],
         focusPane: openPane,
         previousElement,
         previousWindow: focusedWindow,
@@ -391,6 +385,7 @@ export class FuzzyPicker {
       themeCleanup,
       onClose,
     } = picker;
+    const ownsView = picker.ownsView;
     const activeElement = overlay?.ownerDocument.activeElement;
     let focusOwner = activeElement;
     while (focusOwner && focusOwner !== overlay) focusOwner = focusOwner.parentElement;
@@ -442,6 +437,7 @@ export class FuzzyPicker {
         currentElement !== overlay?.ownerDocument.documentElement;
       if (
         !restoreFocus ||
+        !ownsView?.() ||
         closeHandedOffFocus ||
         destinationFocused ||
         destinationWindowFocused ||
@@ -471,7 +467,7 @@ export class FuzzyPicker {
   }
 
   onKeyDown(event: HandledKey, window: MainWindow, session: MainWindowSession): void {
-    if (event._zvPickerHandled || !this.#isSessionCurrent(session) || !session.picker.open) return;
+    if (event._zvPickerHandled || !this.isCurrent(session, session.picker.generation)) return;
     const picker = session.picker;
     let target = asElement(event.target);
     while (
@@ -808,6 +804,7 @@ export class FuzzyPicker {
     const confirm = picker.confirm;
     const confirmMany = picker.confirmMany;
     const closeBeforeConfirm = picker.closeBeforeConfirm;
+    const ownsView = picker.ownsView;
     const scope = picker.scope;
     picker.confirming = true;
     this.refreshSource(session);
@@ -853,7 +850,16 @@ export class FuzzyPicker {
           this.setOperationStatus(session, '');
           return;
         }
-        if (closeBeforeConfirm) this.close(session, 'confirm');
+        if (!this.isCurrentSource(session, generation, sourceRevision, provider)) return;
+        if (closeBeforeConfirm) {
+          this.close(session, 'confirm');
+          if (
+            !this.#isSessionCurrent(session) ||
+            !ownsView?.() ||
+            picker.generation !== generation + 1
+          )
+            return;
+        }
         const continuation = await run();
         if (closeBeforeConfirm || !this.isCurrent(session, generation)) return;
         if (continuation?.keepOpen) {
@@ -897,7 +903,13 @@ export class FuzzyPicker {
         const message = this.text('confirmFailed').replace('{title}', itemTitle);
         if (this.isCurrentSource(session, generation, sourceRevision, provider))
           this.setOperationStatus(session, message);
-        else if (closeBeforeConfirm && !picker.open && picker.generation === generation + 1)
+        else if (
+          closeBeforeConfirm &&
+          !picker.open &&
+          picker.generation === generation + 1 &&
+          this.#isSessionCurrent(session) &&
+          ownsView?.()
+        )
           this.#navigation.status(session, `✗ ${message}`);
       })
       .finally(() => {
@@ -1092,43 +1104,13 @@ export class FuzzyPicker {
     return (
       this.#isSessionCurrent(session) &&
       session.picker.open &&
-      session.picker.generation === generation
+      session.picker.generation === generation &&
+      session.picker.ownsView?.() === true
     );
   }
 
   private retire(session: MainWindowSession, generation: number): void {
-    const picker = session.picker;
-    picker.generation = generation;
-    picker.open = false;
-    picker.view = null;
-    picker.status = '';
-    picker.loadingText = '';
-    picker.loadError = '';
-    picker.overlay = null;
-    picker.input = null;
-    picker.composition.active = false;
-    picker.committedQuery = '';
-    picker.confirming = false;
-    picker.sourceButton = null;
-    picker.results = null;
-    picker.preview = null;
-    picker.items = [];
-    picker.filtered = [];
-    picker.selected = 0;
-    picker.panes = 2;
-    picker.marked = null;
-    picker.pendingSelectionID = undefined;
-    picker.provider = null;
-    picker.confirm = null;
-    picker.confirmMany = null;
-    picker.closeBeforeConfirm = false;
-    picker.onClose = null;
-    picker.queue = Promise.resolve();
-    picker.inputCleanup = null;
-    picker.localBindings = null;
-    picker.previousElement = null;
-    picker.previousWindow = null;
-    picker.themeCleanup = null;
+    Object.assign(session.picker, new PickerRuntime(), { generation });
   }
 
   private reportCleanupFailure(context: string, cleanup: CleanupFailure): void {
