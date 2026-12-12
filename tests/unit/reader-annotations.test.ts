@@ -6,6 +6,7 @@ import {
   leaseReaderTextAdmission,
 } from '../../src/toolkit/reader/text-admission';
 import { bodyTextAdmission } from '../../src/modules/reader-selection/body-text';
+import { flushReaderAnnotations } from '../../src/toolkit/reader/annotations';
 
 afterEach(() => vi.unstubAllGlobals());
 import { ModuleHost } from '../../src/core/module-host';
@@ -21,6 +22,77 @@ import {
   type ReaderRuntime,
 } from '../../src/reader/types';
 import type { KeyGuideLanguage } from '../../src/core/key-guide';
+
+it('finishes a busy comment after iframe death only on the unchanged writable original', async () => {
+  for (const change of [
+    'none',
+    'readonly',
+    'external',
+    'moved',
+    'competing',
+    'dirty',
+    'deleted',
+    'replaced',
+    'other attachment',
+    'native readonly',
+    'tombstone',
+  ]) {
+    const gate = Promise.withResolvers<void>();
+    const parent = { id: 9, libraryID: 7, isAttachment: () => true };
+    let persisted = 'c';
+    const item = {
+      annotationComment: persisted,
+      parentID: 9,
+      deleted: false,
+      annotationIsExternal: false,
+      isAnnotation: () => true,
+      isEditable: () => change !== 'readonly',
+      hasChanged: () => change === 'dirty',
+      async save() {
+        persisted = this.annotationComment;
+      },
+    };
+    let live = item;
+    vi.stubGlobal('Zotero', {
+      DB: {
+        executeTransaction: async (save: () => Promise<void>) => {
+          await gate.promise;
+          await save();
+        },
+      },
+      Items: {
+        get: (id: number) => id === parent.id && parent,
+        getByLibraryAndKey: (library: number, key: string) => library === 7 && key === 'K' && live,
+      },
+    });
+    const edit = { id: 'K', comment: 'check sample', readOnly: change === 'native readonly' };
+    const pending = new Map([['K', change === 'tombstone' ? null : edit]]);
+    const queue = {
+      _lastSaveTime: 99,
+      _savingInProgress: true,
+      _unsavedAnnotations: pending,
+      _triggerSaving: async () => {},
+    };
+    const reader = {
+      itemID: change === 'other attachment' ? 10 : 9,
+      _internalReader: { _annotationManager: queue },
+    };
+    const receipt = flushReaderAnnotations(reader, 'pagehide');
+    // No task owned by the native frame will run after this point.
+    pending.clear();
+    edit.comment = 'discarded';
+    if (change === 'moved') item.parentID++;
+    if (change === 'deleted') item.deleted = true;
+    if (change === 'external') item.annotationIsExternal = true;
+    if (change === 'competing') item.annotationComment = persisted = 'newer';
+    if (change === 'replaced') live = { ...item };
+    gate.resolve();
+    await receipt;
+    expect(persisted, change).toBe(
+      change === 'none' ? 'check sample' : change === 'competing' ? 'newer' : 'c',
+    );
+  }
+});
 
 function annotationFixture(language: KeyGuideLanguage = 'en') {
   let revision = 0;

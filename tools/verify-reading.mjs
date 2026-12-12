@@ -2,11 +2,20 @@
 // assets/package/content/tutor.pdf: the second copy is a normal, library-backed attachment.
 import { connectRDP } from './dev-rdp-client.mjs';
 
-const [port, profile, data, pdf] = process.argv.slice(2);
-if (!/^\d+$/u.test(port) || !profile || !data || profile === data || !pdf?.endsWith('.pdf'))
-  throw new Error('Expected RDP port, test profile, test data and local PDF (native paths)');
+const [port, profile, data, pdf, exit = 'escape'] = process.argv.slice(2);
+if (
+  !/^\d+$/u.test(port) ||
+  !profile ||
+  !data ||
+  profile === data ||
+  !pdf?.endsWith('.pdf') ||
+  !['escape', 'direct'].includes(exit)
+)
+  throw new Error(
+    'Expected RDP port, test profile, test data and local PDF (native paths), [escape|direct]',
+  );
 
-async function exercise(profile, data, file) {
+async function exercise(profile, data, file, exit) {
   const w = Services.wm.getMostRecentWindow('navigator:browser');
   const z = w.Zotero,
     tabs = w.Zotero_Tabs,
@@ -199,11 +208,13 @@ async function exercise(profile, data, file) {
         ),
       'accepted comment',
     );
-    key('Escape');
+    const queue = current._internalReader._annotationManager;
+    const busy = Boolean(queue._savingInProgress && queue._unsavedAnnotations.size);
+    if (exit === 'escape') key('Escape');
     tabs.close(current.tabID);
     await until(() => !z.Reader.getByTabID(current.tabID), 'tab closed');
     const saved = () => z.DB.queryAsync('SELECT parentItemID,text,comment FROM itemAnnotations');
-    const timings = { zotero: z.version, open, query, ready, jumps, select };
+    const timings = { zotero: z.version, open, query, ready, jumps, select, busy, exit };
     try {
       await until(
         async () => (await saved()).some((a) => a.comment === comment),
@@ -241,7 +252,7 @@ try {
   );
   const response = await client.evaluate(
     target.process.consoleActor,
-    `(${exercise})(...${JSON.stringify([profile, data, pdf])}).then(JSON.stringify,e=>JSON.stringify({error:String(e),stack:e.stack}))`,
+    `(${exercise})(...${JSON.stringify([profile, data, pdf, exit])}).then(JSON.stringify,e=>JSON.stringify({error:String(e),stack:e.stack}))`,
     45000,
   );
   const result = JSON.parse(response);
