@@ -31,6 +31,7 @@ import { runActionsTagsAction } from '../platform/actions-tags';
 import { zoteroBasesApi, ZOTERO_BASES_PLUGIN_ID } from '../platform/zotero-bases';
 import { focusMovedSynchronously } from '../platform/window-focus';
 import { zoteroLocale } from '../platform/zotero-app';
+import { zoteroItem } from '../platform/zotero-items';
 import { resolveActiveSurface } from './active-surface';
 import { MainWindowSession } from './session';
 import { MainNavigation } from './navigation';
@@ -48,7 +49,6 @@ import {
   mainLibrarySelection,
   captureMainLibrary,
   mainNoteEditorWindows,
-  mainItem,
   mainReaderForTab,
   selectedMainTabID,
   activateMainWindow,
@@ -1097,7 +1097,7 @@ class MainWindowController implements MainWindowControllerApi {
     if (surface === 'reader') {
       const tabID = selectedMainTabID(window);
       const reader = tabID ? mainReaderForTab(tabID) : null;
-      baseItem = reader?.itemID ? (mainItem(reader.itemID) ?? null) : null;
+      baseItem = reader?.itemID ? (zoteroItem(reader.itemID) ?? null) : null;
     } else {
       baseItem = mainCursorItem(window) ?? null;
     }
@@ -1225,16 +1225,12 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       case 'mainTrashItems': {
         const worksets = session.modules?.worksets;
-        const visualRevision = worksets?.visualRevision;
         session.modules?.library?.trash(
           {
             selection: worksets?.selection ?? null,
             currentTarget:
               worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
-            afterTrash: () => {
-              if (visualRevision != null && this.#sessions.get(window) === session)
-                worksets?.cancelIfVisualRevision(visualRevision);
-            },
+            afterTrash: worksets?.captureVisualCancel(),
           },
           this.bindingMode(window),
         );

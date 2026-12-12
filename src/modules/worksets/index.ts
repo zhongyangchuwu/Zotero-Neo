@@ -1,6 +1,5 @@
 import { WORKSETS_SELECT_ACTIONS } from '../../core/actions';
 import type { Cleanup } from '../../core/cleanup';
-import { CleanupFailure } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import type { ItemRef } from '../../core/item-ref';
@@ -10,9 +9,8 @@ import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-t
 import type { MainItemDecorationProjection } from '../../main/item-state-decoration';
 import type { InteractionAppearanceSource } from '../../main/interaction-appearance';
 import type { NavigationExecution } from '../../core/navigation';
-import { MainItemSelect } from './item-select';
-import { SelectionPanel } from './selection-panel';
-import { SelectionPanelRuntime } from './selection-panel-runtime';
+import { createItemSelect } from './item-select';
+import { createSelectionPanel } from './selection-panel';
 import { SelectionStore } from './selection-store';
 
 export interface WorksetsModuleHost {
@@ -39,11 +37,10 @@ export interface WorksetsModule {
   readonly marks: MainItemDecorationProjection;
   readonly isVisual: boolean;
   readonly isPanelOpen: boolean;
-  readonly visualRevision: number | null;
   currentTarget(): MainCurrentTarget | null;
   refresh(): void;
   setStatusVisible(visible: boolean): void;
-  cancelIfVisualRevision(revision: number): boolean;
+  captureVisualCancel(): Cleanup | undefined;
   leave(): void;
   closePanel(): void;
   handlePanelKey(event: KeyboardEvent): void;
@@ -58,48 +55,12 @@ export interface WorksetsModule {
 /** Owns one Main window's workset, Visual interaction and inspector lifetime. */
 export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost): WorksetsModule {
   return host.activate('worksets', (scope) => {
-    const { window } = ports;
     const store = new SelectionStore();
-    const runtime = new SelectionPanelRuntime();
-    const state = {
-      window,
-      selection: store,
-      selectionPanel: runtime,
-      theme: { add: ports.themeRoot },
-    };
-    const appearance: InteractionAppearanceSource = {
-      get appearance() {
-        return ports.appearance.appearance;
-      },
-      observe: (listener) => scope.add(ports.appearance.observe(listener)),
-    };
-    const refreshDecorations = () => {
-      if (scope.isCurrent()) ports.refreshItemDecorations();
-    };
-    const visual = new MainItemSelect(
-      ports.logger,
-      refreshDecorations,
-      () => scope.isCurrent(),
-      ports.language,
-    );
-    const panel = new SelectionPanel(
-      ports.logger,
-      ports.revealItem,
-      () => visual.refresh(window, store),
-      () => scope.isCurrent(),
-      ports.language,
-    );
-    scope.add(() => {
-      const failure = new CleanupFailure();
-      failure.run(() => panel.close(state, false));
-      failure.run(() => visual.removeWindow(window));
-      failure.run(() => {
-        store.clear();
-      });
-      failure.run(() => ports.refreshItemDecorations());
-      failure.rethrow();
-    });
-    visual.addWindow(window, store, appearance, ports.themeRoot);
+    scope.add(ports.refreshItemDecorations);
+    scope.add(() => store.clear());
+    const visual = createItemSelect(scope, ports, store);
+    const panel = createSelectionPanel(ports, store, () => scope.isCurrent());
+    scope.add(() => panel.close(false));
     const selection: MainSelectionSource = Object.freeze({
       get size() {
         return scope.isCurrent() ? store.size : 0;
@@ -109,39 +70,37 @@ export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost
     });
     const marks: MainItemDecorationProjection = Object.freeze({
       has: (ref: ItemRef) => scope.isCurrent() && store.has(ref),
-      visualRange: () => (scope.isCurrent() ? visual.visualRange(window) : undefined),
+      visualRange: () => (scope.isCurrent() ? visual.visualRange() : undefined),
     });
     const manageSelection = scope.bind<void>('main-normal', 'manageSelection', () => {
-      if (visual.isVisual(window)) visual.cancel(window, store);
+      visual.cancel();
       ports.prepareSelectionPanel();
-      if (scope.isCurrent()) panel.open(window, state);
+      if (scope.isCurrent()) panel.open();
     });
-    const toggleCurrentTarget = scope.bind<boolean>(
+    const toggleCurrentTarget = scope.bind(
       'main-normal',
       'mainToggleSelection',
-      (debounce) => {
-        visual.toggleCurrentTarget(window, store, debounce);
-      },
+      visual.toggleCurrentTarget,
     );
-    const clearSelection = scope.bind<void>('main-normal', 'mainClearSelection', () => {
-      visual.clearSelection(window, store);
-    });
-    const enter = scope.bind<void>('main-normal', 'mainEnterSelect', () => {
-      visual.enter(window, store);
-    });
+    const clearSelection = scope.bind<void>(
+      'main-normal',
+      'mainClearSelection',
+      visual.clearSelection,
+    );
+    const enter = scope.bind<void>('main-normal', 'mainEnterSelect', visual.enter);
     const executeVisual = scope.bindGroup(
       [['main-select', WORKSETS_SELECT_ACTIONS]],
       (action: VisualAction, count: number, shouldDebounce?: boolean) => {
         switch (action) {
           case 'mainSelectSwapEnds':
-            return visual.swapEnds(window, store);
+            return visual.swapEnds();
           case 'mainSelectFinish':
-            visual.finish(window, store);
+            visual.finish();
             return;
           case 'mainSelectCancel':
-            return visual.cancel(window, store);
+            return visual.cancel();
           default:
-            return visual.extend(window, motions[action], count, store, shouldDebounce);
+            return visual.extend(motions[action], count, shouldDebounce);
         }
       },
     );
@@ -149,32 +108,22 @@ export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost
       selection,
       marks,
       get isVisual() {
-        return scope.isCurrent() && visual.isVisual(window);
+        return scope.isCurrent() && visual.isVisual;
       },
       get isPanelOpen() {
-        return scope.isCurrent() && runtime.open;
+        return scope.isCurrent() && panel.isOpen;
       },
-      get visualRevision() {
-        return scope.isCurrent() ? visual.visualRevision(window) : null;
-      },
-      currentTarget: () => (scope.isCurrent() ? visual.currentTarget(window) : null),
+      captureVisualCancel: visual.captureCancel,
+      currentTarget: () => (scope.isCurrent() ? visual.currentTarget() : null),
       refresh: () => {
-        if (scope.isCurrent()) visual.refresh(window, store);
+        if (scope.isCurrent()) visual.refresh();
       },
-      setStatusVisible: (visible) => {
-        if (scope.isCurrent()) visual.setStatusVisible(window, visible);
-      },
-      cancelIfVisualRevision: (revision) =>
-        scope.isCurrent() && visual.cancelIfVisualRevision(window, revision, store),
+      setStatusVisible: visual.setStatusVisible,
       leave: () => {
-        if (scope.isCurrent()) visual.leave(window, store);
+        if (scope.isCurrent()) visual.leave();
       },
-      closePanel: () => {
-        if (scope.isCurrent()) panel.close(state);
-      },
-      handlePanelKey: (event) => {
-        if (scope.isCurrent()) panel.handleKey(event, window, state);
-      },
+      closePanel: () => panel.close(),
+      handlePanelKey: panel.handleKey,
       manageSelection,
       toggleCurrentTarget,
       clearSelection,

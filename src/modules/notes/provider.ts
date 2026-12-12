@@ -1,10 +1,11 @@
 import type { Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
-import { currentMainItem, mainItem } from '../../toolkit/main';
+import { currentMainItem } from '../../toolkit/main';
 import { zoteroUserLibraryID } from '../../platform/zotero-app';
 import {
   noteOwnerKey,
   searchZoteroLibraryNotes,
+  zoteroItem,
   zoteroItems,
   zoteroLibraryItems,
 } from '../../platform/zotero-items';
@@ -33,8 +34,7 @@ function parentItem(item: Zotero.Item): Zotero.Item | undefined {
   const id = parentID(item);
   if (id === undefined) return undefined;
   try {
-    const parent = mainItem(id);
-    return parent?.libraryID === item.libraryID ? parent : undefined;
+    return zoteroItem(id, item.libraryID);
   } catch {
     return undefined;
   }
@@ -99,8 +99,8 @@ function sourceForNote(note: Zotero.Item, language: AppLanguage): NoteSource {
 
   const group = noteOwnerKey(note);
   try {
-    const parent = mainItem(ownerID);
-    if (!parent || parent.libraryID !== note.libraryID) {
+    const parent = zoteroItem(ownerID, note.libraryID);
+    if (!parent) {
       return { group, label: t('picker.noteSourceUnavailable', language) };
     }
     return {

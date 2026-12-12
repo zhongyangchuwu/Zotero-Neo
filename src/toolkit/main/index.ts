@@ -38,7 +38,6 @@ export {
   selectMainItemCursorAnchor,
   moveMainItemCursor,
   restoreMainItemCursorAnchor,
-  mainItem,
   mainItemTypeIcon,
   mainSelectedItems,
   mainSelectedItemRefs,

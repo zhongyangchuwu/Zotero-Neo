@@ -7,12 +7,12 @@ import {
 } from '../../input/composition';
 import { keyString } from '../../input/keys';
 import { citationKey } from '../../platform/better-bibtex';
+import { zoteroItem } from '../../platform/zotero-items';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { LocalFindReactCommand, LocalFindReactModel } from './local-find-react-model';
 import { LOCAL_FIND_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import {
-  mainItem,
   mainItemCursorRow,
   mainItemRefAtRow,
   mainItemRowCount,
@@ -82,8 +82,8 @@ export function findVisibleMainItemRow(
     const row = (((start + direction * step) % rowCount) + rowCount) % rowCount;
     const ref = mainItemRefAtRow(window, row);
     if (!ref) continue;
-    const item = mainItem(ref.itemID);
-    if (!item || item.libraryID !== ref.libraryID) continue;
+    const item = zoteroItem(ref.itemID, ref.libraryID);
+    if (!item) continue;
     const searchable = itemSearchText(item);
     if (tokens.every((token) => searchable.includes(token))) return row;
   }

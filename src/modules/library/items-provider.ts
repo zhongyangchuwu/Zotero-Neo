@@ -1,8 +1,8 @@
 import type { MainWindow } from '../../core/contracts';
 import { citationKey } from '../../platform/better-bibtex';
 import { zoteroUserLibraryID } from '../../platform/zotero-app';
-import { zoteroLibraryItems } from '../../platform/zotero-items';
-import { mainItem, mainItemTypeIcon, mainSelectedCollection } from '../../toolkit/main';
+import { zoteroItem, zoteroLibraryItems } from '../../platform/zotero-items';
+import { mainItemTypeIcon, mainSelectedCollection } from '../../toolkit/main';
 import { t, type AppLanguage } from '../../i18n';
 import type { PickerItem, PickerScope } from '../../main/picker/model';
 import type { PickerPreviewSection, PickerProvider } from '../../main/picker/types';
@@ -23,7 +23,7 @@ function children(
 ): string[] {
   return (ids ?? []).slice(0, MAX_CHILD_PREVIEW_ITEMS).flatMap((id) => {
     try {
-      const item = mainItem(id);
+      const item = zoteroItem(id);
       return item ? [format(item)] : [];
     } catch {
       return [];

@@ -1,5 +1,6 @@
 import type { MainWindow } from '../../core/contracts';
-import { mainItem, mainLibraryElement, mainPane, mainScopeSelectedIDs } from './host';
+import { mainLibraryElement, mainPane, mainScopeSelectedIDs } from './host';
+import { zoteroItem } from '../../platform/zotero-items';
 import { mainTreeFocused } from './tree';
 
 export interface MainCollectionRef {
@@ -211,14 +212,8 @@ export async function queryMainCollectionItems(
 }
 
 function collectionCandidate(itemID: number, libraryID: number): Zotero.Item | undefined {
-  const item = mainItem(itemID);
-  return item &&
-    item.libraryID === libraryID &&
-    !item.deleted &&
-    item.isRegularItem() &&
-    item.isTopLevelItem()
-    ? item
-    : undefined;
+  const item = zoteroItem(itemID, libraryID);
+  return item && !item.deleted && item.isRegularItem() && item.isTopLevelItem() ? item : undefined;
 }
 
 /** Load only the confirmed item: native Main rendering also requires child-item data for numNotes. */
