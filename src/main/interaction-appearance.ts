@@ -1,3 +1,4 @@
+import { CleanupScope } from '../core/cleanup';
 import type { ObservablePreferenceReader } from '../core/preference-store';
 import type { PreferenceReader } from '../core/preferences';
 import type { ResolvedTheme } from '../ui/theme';
@@ -13,8 +14,6 @@ export const INTERACTION_STATUS_STYLE_PREFERENCE_KEY =
 export const INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY =
   'appearance.interaction.customThemes' as const;
 
-type InteractionColorPreset = 'zotero' | 'catppuccin' | 'tokyo-night' | 'gruvbox';
-type InteractionMarkerWeight = 'compact' | 'balanced' | 'strong';
 export const INTERACTION_MARKER_WIDTHS: readonly number[] = [1, 2, 3, 4];
 export const INTERACTION_STATUS_STYLES = ['neutral', 'tinted'] as const;
 export type InteractionStatusStyle = (typeof INTERACTION_STATUS_STYLES)[number];
@@ -23,7 +22,6 @@ export const INTERACTION_PALETTE_MODES = [
   'dark',
 ] as const satisfies readonly ResolvedTheme[];
 
-const DEFAULT_INTERACTION_MARKER_WEIGHT: InteractionMarkerWeight = 'balanced';
 const DEFAULT_INTERACTION_STATUS_STYLE: InteractionStatusStyle = 'neutral';
 
 export const INTERACTION_PALETTE_LABELS = {
@@ -115,120 +113,70 @@ export interface InteractionStatusColors {
   readonly visualPrefix: string;
   readonly shadow: string;
 }
-type BuiltInTheme = Omit<CustomInteractionTheme, 'id' | 'version'> & {
-  readonly id: InteractionColorPreset;
+type BuiltInTheme = Omit<CustomInteractionTheme, 'version'> & {
   readonly flavor: string;
 };
 
-export const DEFAULT_INTERACTION_THEME = {
-  id: 'zotero',
-  name: 'Zotero',
-  flavor: 'Snow / Dark',
-  light: {
-    black: '#3B4252',
-    red: '#B42318',
-    green: '#287A43',
-    yellow: '#9A6700',
-    blue: '#2563EB',
-    magenta: '#7C3AED',
-    cyan: '#0E7490',
-    white: '#ECEFF4',
-  },
-  dark: {
-    black: '#2E3440',
-    red: '#FF7B72',
-    green: '#56D364',
-    yellow: '#E3B341',
-    blue: '#58A6FF',
-    magenta: '#BC8CFF',
-    cyan: '#39C5CF',
-    white: '#D8DEE9',
-  },
-} as const satisfies BuiltInTheme;
-export const DEFAULT_INTERACTION_COLOR_PRESET: InteractionColorPreset =
-  DEFAULT_INTERACTION_THEME.id;
+function makeBuiltInTheme<Id extends string>(
+  id: Id,
+  name: string,
+  flavor: string,
+  colors: Readonly<Record<PaletteColor, readonly [light: string, dark: string]>>,
+): BuiltInTheme & { readonly id: Id } {
+  const light = {} as Record<PaletteColor, string>;
+  const dark = {} as Record<PaletteColor, string>;
+  for (const slot of INTERACTION_PALETTE_COLORS) [light[slot], dark[slot]] = colors[slot];
+  return { id, name, flavor, light, dark };
+}
 
-/** The built-in library and the palette resolver use the same catalog. */
-export const INTERACTION_THEME_CATALOG: readonly BuiltInTheme[] = [
+export const DEFAULT_INTERACTION_THEME = makeBuiltInTheme('zotero', 'Zotero', 'Snow / Dark', {
+  black: ['#3B4252', '#2E3440'],
+  red: ['#B42318', '#FF7B72'],
+  green: ['#287A43', '#56D364'],
+  yellow: ['#9A6700', '#E3B341'],
+  blue: ['#2563EB', '#58A6FF'],
+  magenta: ['#7C3AED', '#BC8CFF'],
+  cyan: ['#0E7490', '#39C5CF'],
+  white: ['#ECEFF4', '#D8DEE9'],
+});
+export const DEFAULT_INTERACTION_COLOR_PRESET = DEFAULT_INTERACTION_THEME.id;
+
+export const INTERACTION_THEME_CATALOG = [
   DEFAULT_INTERACTION_THEME,
-  {
-    id: 'catppuccin',
-    name: 'Catppuccin',
-    flavor: 'Latte / Mocha',
-    light: {
-      black: '#4C4F69',
-      red: '#D20F39',
-      green: '#40A02B',
-      yellow: '#DF8E1D',
-      blue: '#1E66F5',
-      magenta: '#EA76CB',
-      cyan: '#179299',
-      white: '#EFF1F5',
-    },
-    dark: {
-      black: '#1E1E2E',
-      red: '#F38BA8',
-      green: '#A6E3A1',
-      yellow: '#F9E2AF',
-      blue: '#89B4FA',
-      magenta: '#F5C2E7',
-      cyan: '#94E2D5',
-      white: '#CDD6F4',
-    },
-  },
-  {
-    id: 'tokyo-night',
-    name: 'Tokyo Night',
-    flavor: 'Day / Night',
-    light: {
-      black: '#3760BF',
-      red: '#F52A65',
-      green: '#587539',
-      yellow: '#8C6C3E',
-      blue: '#2E7DE9',
-      magenta: '#9854F1',
-      cyan: '#007197',
-      white: '#E1E2E7',
-    },
-    dark: {
-      black: '#1A1B26',
-      red: '#F7768E',
-      green: '#9ECE6A',
-      yellow: '#E0AF68',
-      blue: '#7AA2F7',
-      magenta: '#BB9AF7',
-      cyan: '#7DCFFF',
-      white: '#C0CAF5',
-    },
-  },
-  {
-    id: 'gruvbox',
-    name: 'Gruvbox',
-    flavor: 'Light / Dark',
-    light: {
-      black: '#3C3836',
-      red: '#9D0006',
-      green: '#79740E',
-      yellow: '#B57614',
-      blue: '#076678',
-      magenta: '#8F3F71',
-      cyan: '#427B58',
-      white: '#FBF1C7',
-    },
-    dark: {
-      black: '#282828',
-      red: '#FB4934',
-      green: '#B8BB26',
-      yellow: '#FABD2F',
-      blue: '#83A598',
-      magenta: '#D3869B',
-      cyan: '#8EC07C',
-      white: '#EBDBB2',
-    },
-  },
-];
+  makeBuiltInTheme('catppuccin', 'Catppuccin', 'Latte / Mocha', {
+    black: ['#4C4F69', '#1E1E2E'],
+    red: ['#D20F39', '#F38BA8'],
+    green: ['#40A02B', '#A6E3A1'],
+    yellow: ['#DF8E1D', '#F9E2AF'],
+    blue: ['#1E66F5', '#89B4FA'],
+    magenta: ['#EA76CB', '#F5C2E7'],
+    cyan: ['#179299', '#94E2D5'],
+    white: ['#EFF1F5', '#CDD6F4'],
+  }),
+  makeBuiltInTheme('tokyo-night', 'Tokyo Night', 'Day / Night', {
+    black: ['#3760BF', '#1A1B26'],
+    red: ['#F52A65', '#F7768E'],
+    green: ['#587539', '#9ECE6A'],
+    yellow: ['#8C6C3E', '#E0AF68'],
+    blue: ['#2E7DE9', '#7AA2F7'],
+    magenta: ['#9854F1', '#BB9AF7'],
+    cyan: ['#007197', '#7DCFFF'],
+    white: ['#E1E2E7', '#C0CAF5'],
+  }),
+  makeBuiltInTheme('gruvbox', 'Gruvbox', 'Light / Dark', {
+    black: ['#3C3836', '#282828'],
+    red: ['#9D0006', '#FB4934'],
+    green: ['#79740E', '#B8BB26'],
+    yellow: ['#B57614', '#FABD2F'],
+    blue: ['#076678', '#83A598'],
+    magenta: ['#8F3F71', '#D3869B'],
+    cyan: ['#427B58', '#8EC07C'],
+    white: ['#FBF1C7', '#EBDBB2'],
+  }),
+] as const;
+type CatalogTheme = (typeof INTERACTION_THEME_CATALOG)[number];
 
-const LEGACY_PRESETS: Readonly<Record<string, InteractionColorPreset>> = {
+const LEGACY_PRESETS: Readonly<Record<string, CatalogTheme['id']>> = {
   'primer-neutral': DEFAULT_INTERACTION_COLOR_PRESET,
   'soft-academic': DEFAULT_INTERACTION_COLOR_PRESET,
   'yazi-like': 'catppuccin',
@@ -249,14 +197,14 @@ export function interactionThemeName(value: unknown): string | undefined {
 }
 
 export function isInteractionMarkerWidth(value: unknown): value is number {
-  return typeof value === 'number' && INTERACTION_MARKER_WIDTHS.includes(value);
+  return INTERACTION_MARKER_WIDTHS.some((width) => width === value);
 }
 
 export function isInteractionStatusStyle(value: unknown): value is InteractionStatusStyle {
   return INTERACTION_STATUS_STYLES.some((style) => style === value);
 }
 
-function builtInTheme(id: unknown): BuiltInTheme | undefined {
+function builtInTheme(id: unknown): CatalogTheme | undefined {
   if (typeof id !== 'string') return;
   const canonical = Object.hasOwn(LEGACY_PRESETS, id) ? LEGACY_PRESETS[id] : id;
   return INTERACTION_THEME_CATALOG.find((theme) => theme.id === canonical);
@@ -269,7 +217,7 @@ function isCustomThemeId(id: unknown): id is string {
 export function resolveInteractionTheme(
   id: string,
   customThemes: () => readonly CustomInteractionTheme[],
-): BuiltInTheme | CustomInteractionTheme {
+): CatalogTheme | CustomInteractionTheme {
   return (
     builtInTheme(id) ?? customThemes().find((theme) => theme.id === id) ?? DEFAULT_INTERACTION_THEME
   );
@@ -442,25 +390,41 @@ function readableForeground(background: string, foreground: string, other: strin
 function paletteColors(
   palette: InteractionPalette8,
   theme: ResolvedTheme,
+  previous?: InteractionAppearanceColors,
 ): InteractionAppearanceColors {
   const background = theme === 'light' ? palette.white : palette.black;
   const foreground = theme === 'light' ? palette.black : palette.white;
   const selectionColor = palette[INTERACTION_SEMANTIC_SLOTS.selection];
   const visualColor = palette[INTERACTION_SEMANTIC_SLOTS.visual];
-  const selectionTintBackground = blend(selectionColor, background, 0.16);
-  const visualTintBackground = blend(visualColor, background, 0.16);
+  if (
+    previous?.selectionMarker === selectionColor &&
+    previous.visualMarker === visualColor &&
+    previous.neutralStatusBackground === background &&
+    previous.neutralStatusForeground === foreground
+  )
+    return previous;
+  const tint = (marker: string) => {
+    const backgroundTint = blend(marker, background, 0.16);
+    return {
+      background: backgroundTint,
+      foreground: readableForeground(backgroundTint, foreground, background),
+      border: blend(marker, background, 0.55),
+    };
+  };
+  const selection = tint(selectionColor);
+  const visual = tint(visualColor);
   return {
     selectionMarker: selectionColor,
     visualMarker: visualColor,
     neutralStatusBackground: background,
     neutralStatusForeground: foreground,
     neutralStatusBorder: blend(foreground, background, 0.22),
-    selectionTintBackground,
-    selectionTintForeground: readableForeground(selectionTintBackground, foreground, background),
-    selectionTintBorder: blend(selectionColor, background, 0.55),
-    visualTintBackground,
-    visualTintForeground: readableForeground(visualTintBackground, foreground, background),
-    visualTintBorder: blend(visualColor, background, 0.55),
+    selectionTintBackground: selection.background,
+    selectionTintForeground: selection.foreground,
+    selectionTintBorder: selection.border,
+    visualTintBackground: visual.background,
+    visualTintForeground: visual.foreground,
+    visualTintBorder: visual.border,
     shadow: theme === 'light' ? 'rgba(31,35,40,0.12)' : 'rgba(0,0,0,0.35)',
   };
 }
@@ -468,38 +432,24 @@ function paletteColors(
 export function interactionThemePreference(preferences: PreferenceReader): string {
   return preferences.get(INTERACTION_COLOR_PRESET_PREFERENCE_KEY, DEFAULT_INTERACTION_COLOR_PRESET);
 }
-function interactionMarkerWeightFromPreferences(
-  preferences: PreferenceReader,
-): InteractionMarkerWeight {
-  const value = preferences.get(
-    INTERACTION_MARKER_WEIGHT_PREFERENCE_KEY,
-    DEFAULT_INTERACTION_MARKER_WEIGHT,
-  );
+const LEGACY_MARKER_WIDTH = { compact: 2, balanced: 3, strong: 4 };
+type InteractionMarkerWeight = keyof typeof LEGACY_MARKER_WIDTH;
+
+function markerWeight(preferences: PreferenceReader): InteractionMarkerWeight {
+  const value = preferences.get(INTERACTION_MARKER_WEIGHT_PREFERENCE_KEY, 'balanced');
   return value === 'compact' || value === 'strong' ? value : 'balanced';
 }
-const LEGACY_MARKER_WIDTH = { compact: 2, balanced: 3, strong: 4 };
 
-function explicitMarkerWidth(preferences: PreferenceReader): number | undefined {
+function markerWidth(preferences: PreferenceReader, weight?: InteractionMarkerWeight): number {
   const width = preferences.get(INTERACTION_MARKER_WIDTH_PREFERENCE_KEY, 0);
-  if (isInteractionMarkerWidth(width)) return width;
+  return isInteractionMarkerWidth(width)
+    ? width
+    : LEGACY_MARKER_WIDTH[weight ?? markerWeight(preferences)];
 }
 
 /** Uses an explicit integer preference when valid, otherwise the legacy weight mapping. */
 export function interactionMarkerWidthFromPreferences(preferences: PreferenceReader): number {
-  return (
-    explicitMarkerWidth(preferences) ??
-    LEGACY_MARKER_WIDTH[interactionMarkerWeightFromPreferences(preferences)]
-  );
-}
-
-function interactionStatusStyleFromPreferences(
-  preferences: PreferenceReader,
-): InteractionStatusStyle {
-  const value = preferences.get(
-    INTERACTION_STATUS_STYLE_PREFERENCE_KEY,
-    DEFAULT_INTERACTION_STATUS_STYLE,
-  );
-  return isInteractionStatusStyle(value) ? value : DEFAULT_INTERACTION_STATUS_STYLE;
+  return markerWidth(preferences);
 }
 
 export function resolveInteractionAppearance(
@@ -507,32 +457,55 @@ export function resolveInteractionAppearance(
   theme: ResolvedTheme,
   draft: CustomInteractionTheme | null = null,
 ): InteractionAppearance {
-  return resolveAppearance(preferences, theme, draft ? decodeTheme(draft) : undefined);
+  const selected = draft ? decodeTheme(draft) : null;
+  return resolveAppearance(
+    preferences,
+    theme,
+    selected ??
+      resolveInteractionTheme(interactionThemePreference(preferences), () =>
+        // An invalid supplied draft falls back to a built-in, not a stored custom theme.
+        draft
+          ? EMPTY_CUSTOM_THEMES.themes
+          : parseCustomInteractionThemes(
+              preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, ''),
+            ).themes,
+      ),
+  );
 }
 
 function resolveAppearance(
   preferences: PreferenceReader,
   theme: ResolvedTheme,
-  draft?: CustomInteractionTheme | null,
+  selected: BuiltInTheme | CustomInteractionTheme,
+  previous?: InteractionAppearance,
 ): InteractionAppearance {
-  const palette =
-    draft ??
-    resolveInteractionTheme(interactionThemePreference(preferences), () =>
-      // An invalid supplied draft falls back to a built-in, not a stored custom theme.
-      draft === null
-        ? EMPTY_CUSTOM_THEMES.themes
-        : parseCustomInteractionThemes(
-            preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, ''),
-          ).themes,
-    );
-  const markerWeight = interactionMarkerWeightFromPreferences(preferences);
+  const weight = markerWeight(preferences);
+  const width = markerWidth(preferences, weight);
+  const style = preferences.get(
+    INTERACTION_STATUS_STYLE_PREFERENCE_KEY,
+    DEFAULT_INTERACTION_STATUS_STYLE,
+  );
+  const statusStyle = isInteractionStatusStyle(style) ? style : DEFAULT_INTERACTION_STATUS_STYLE;
+  const colors = paletteColors(
+    selected[theme],
+    theme,
+    previous?.theme === theme ? previous.colors : undefined,
+  );
+  if (
+    previous?.colors === colors &&
+    previous.colorPreset === selected.id &&
+    previous.markerWeight === weight &&
+    previous.statusStyle === statusStyle &&
+    previous.marker.width === width
+  )
+    return previous;
   return {
     theme,
-    colorPreset: palette.id,
-    markerWeight,
-    statusStyle: interactionStatusStyleFromPreferences(preferences),
-    colors: paletteColors(palette[theme], theme),
-    marker: markerGeometry(explicitMarkerWidth(preferences) ?? LEGACY_MARKER_WIDTH[markerWeight]),
+    colorPreset: selected.id,
+    markerWeight: weight,
+    statusStyle,
+    colors,
+    marker: previous?.marker.width === width ? previous.marker : markerGeometry(width),
   };
 }
 
@@ -558,36 +531,22 @@ export function interactionStatusColors(
     shadow: colors.shadow,
   };
 }
-function sameAppearance(left: InteractionAppearance, right: InteractionAppearance): boolean {
-  const a = left.colors;
-  const b = right.colors;
-  return (
-    left.theme === right.theme &&
-    left.colorPreset === right.colorPreset &&
-    left.markerWeight === right.markerWeight &&
-    left.statusStyle === right.statusStyle &&
-    a.selectionMarker === b.selectionMarker &&
-    a.visualMarker === b.visualMarker &&
-    a.neutralStatusBackground === b.neutralStatusBackground &&
-    a.neutralStatusForeground === b.neutralStatusForeground &&
-    left.marker.width === right.marker.width
-  );
-}
 
 /** Resolves and observes Main-only interaction appearance for one Zotero window. */
 export class InteractionAppearanceManager {
   readonly #preferences: ObservablePreferenceReader;
   readonly #theme: InteractionAppearanceThemeSource;
   readonly #listeners = new Set<(appearance: InteractionAppearance) => void>();
-  readonly #cleanups: Array<() => void> = [];
+  readonly #scope = new CleanupScope();
+  #catalog = { raw: '', themes: EMPTY_CUSTOM_THEMES.themes };
   #appearance: InteractionAppearance;
-  #disposed = false;
   #draft: CustomInteractionTheme | null = null;
 
   constructor(preferences: ObservablePreferenceReader, theme: InteractionAppearanceThemeSource) {
     this.#preferences = preferences;
     this.#theme = theme;
-    this.#appearance = resolveInteractionAppearance(preferences, theme.theme);
+    this.#appearance = resolveAppearance(preferences, theme.theme, this.savedTheme);
+    const refresh = () => this.refresh();
     for (const key of [
       INTERACTION_COLOR_PRESET_PREFERENCE_KEY,
       INTERACTION_MARKER_WEIGHT_PREFERENCE_KEY,
@@ -596,25 +555,48 @@ export class InteractionAppearanceManager {
       INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY,
     ]) {
       try {
-        this.#cleanups.push(preferences.observe(key, () => this.refresh()));
+        this.#scope.add(preferences.observe(key, refresh));
       } catch {}
     }
-    this.#cleanups.push(theme.observe(() => this.refresh()));
+    try {
+      this.#scope.add(theme.observe(refresh));
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
   get appearance(): InteractionAppearance {
     return this.#appearance;
   }
 
+  get customThemes(): readonly CustomInteractionTheme[] {
+    const raw = this.#preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, '');
+    if (raw !== this.#catalog.raw)
+      this.#catalog = { raw, themes: parseCustomInteractionThemes(raw).themes };
+    return this.#catalog.themes;
+  }
+
+  get savedTheme(): CatalogTheme | CustomInteractionTheme {
+    return resolveInteractionTheme(
+      interactionThemePreference(this.#preferences),
+      () => this.customThemes,
+    );
+  }
+
+  /** Render an admitted editor palette without changing the Main window's active theme. */
+  preview(theme: CustomInteractionTheme, mode: ResolvedTheme): InteractionAppearance {
+    return resolveAppearance(this.#preferences, mode, theme, this.#appearance);
+  }
+
   observe(listener: (appearance: InteractionAppearance) => void): () => void {
-    if (this.#disposed) return () => undefined;
+    if (this.#scope.disposed) return () => undefined;
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
 
   /** Previews one validated theme in this Main session without writing preferences. */
   setDraft(draft: CustomInteractionTheme | null): void {
-    if (this.#disposed) return;
-    if (draft === null && !this.#draft) return;
+    if (this.#scope.disposed || (draft === null && this.#draft === null)) return;
     const validated = draft && decodeTheme(draft);
     if (draft && !validated) throw new Error('Invalid interaction appearance draft');
     this.#draft = validated;
@@ -626,12 +608,17 @@ export class InteractionAppearanceManager {
   }
 
   refresh(): void {
-    if (this.#disposed) return;
-    const next = resolveAppearance(this.#preferences, this.#theme.theme, this.#draft ?? undefined);
-    if (sameAppearance(next, this.#appearance)) return;
+    if (this.#scope.disposed) return;
+    const next = resolveAppearance(
+      this.#preferences,
+      this.#theme.theme,
+      this.#draft ?? this.savedTheme,
+      this.#appearance,
+    );
+    if (next === this.#appearance) return;
     this.#appearance = next;
     for (const listener of this.#listeners) {
-      if (this.#appearance !== next || this.#disposed) break;
+      if (this.#appearance !== next || this.#scope.disposed) break;
       try {
         listener(next);
       } catch {}
@@ -639,14 +626,8 @@ export class InteractionAppearanceManager {
   }
 
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#draft = null;
-    for (const cleanup of this.#cleanups.splice(0)) {
-      try {
-        cleanup();
-      } catch {}
-    }
     this.#listeners.clear();
+    this.#draft = null;
+    this.#scope.dispose();
   }
 }

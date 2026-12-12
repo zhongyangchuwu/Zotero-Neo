@@ -17,8 +17,16 @@ import type {
 } from '../../../main/settings-appearance-model';
 
 const MODE_LABELS = { light: 'Light', dark: 'Dark' } as const;
-const PREVIEW_ROLES = ['selection', 'visual'] as const;
-const THEME_ACTIONS = ['edit', 'copy', 'delete'] as const;
+const PREVIEW_ROLES = [
+  { kind: 'selection', label: 'Selection', short: 'SEL', zh: '选区' },
+  { kind: 'visual', label: 'Visual', short: 'VISUAL', zh: '可视' },
+] as const;
+const COPY_ACTION = ['copy'] as const;
+const THEME_ACTIONS = ['edit', ...COPY_ACTION, 'delete'] as const;
+const PALETTE_INPUTS = [
+  { command: 'picker', type: 'color', en: 'color picker', zh: '颜色选择器' },
+  { command: 'hex', type: 'text', en: 'hex', zh: '十六进制' },
+] as const;
 const PRESET_LABELS: Record<AppearancePreset, SettingsMessage> = {
   classic: 'Classic',
   terminal: 'Terminal',
@@ -54,7 +62,6 @@ export function AppearancePage({
   const zh = model.language === 'zh-CN';
   const copyLabel = zh ? '复制' : 'Copy';
   const editor = model.editor;
-  const { selection, visual } = INTERACTION_SEMANTIC_SLOTS;
   return (
     <div className="neo-settings-appearance">
       {model.view === 'library' ? (
@@ -122,16 +129,12 @@ export function AppearancePage({
                 className="appearance-card"
                 data-theme-id={theme.id}
                 aria-current={theme.selected ? 'true' : undefined}
-                onClick={(event) => {
-                  if (!(event.target as Element).closest('button'))
-                    dispatch({ type: 'select', id: theme.id });
-                }}
+                onClick={() => dispatch({ type: 'select', id: theme.id })}
               >
                 <button
                   type="button"
                   className="appearance-choice"
                   aria-label={zh ? `选择 ${theme.name}` : `Select ${theme.name}`}
-                  onClick={() => dispatch({ type: 'select', id: theme.id })}
                 >
                   {theme.name}
                 </button>
@@ -149,21 +152,26 @@ export function AppearancePage({
                   ))}
                 </div>
                 <div className="appearance-actions">
-                  {THEME_ACTIONS.map((type) =>
-                    type === 'copy' || theme.custom ? (
-                      <button
-                        type="button"
-                        key={type}
-                        onClick={() => dispatch({ type, id: theme.id })}
-                      >
-                        {type === 'copy'
-                          ? copyLabel
-                          : type === 'edit'
-                            ? t('Edit')
-                            : t(model.confirmedDelete === theme.id ? 'Confirm delete' : 'Delete')}
-                      </button>
-                    ) : null,
-                  )}
+                  {(theme.custom ? THEME_ACTIONS : COPY_ACTION).map((type) => (
+                    <button
+                      type="button"
+                      key={type}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        dispatch({ type, id: theme.id });
+                      }}
+                    >
+                      {type === 'copy'
+                        ? copyLabel
+                        : t(
+                            type === 'edit'
+                              ? 'Edit'
+                              : model.confirmedDelete === theme.id
+                                ? 'Confirm delete'
+                                : 'Delete',
+                          )}
+                    </button>
+                  ))}
                 </div>
               </div>
             ))}
@@ -224,23 +232,18 @@ export function AppearancePage({
                 return (
                   <div className="appearance-row" key={key}>
                     <span>{t(label)}</span>
-                    <input
-                      type="color"
-                      aria-label={zh ? `${t(label)} 颜色选择器` : `${label} color picker`}
-                      value={editor.colors[key]}
-                      onChange={(event) =>
-                        dispatch({ type: 'picker', key, value: event.currentTarget.value })
-                      }
-                    />
-                    <input
-                      type="text"
-                      aria-label={zh ? `${t(label)} 十六进制` : `${label} hex`}
-                      aria-invalid={!valid}
-                      value={value}
-                      onChange={(event) =>
-                        dispatch({ type: 'hex', key, value: event.currentTarget.value })
-                      }
-                    />
+                    {PALETTE_INPUTS.map(({ command, type, en, zh: chinese }) => (
+                      <input
+                        key={type}
+                        type={type}
+                        aria-label={zh ? `${t(label)} ${chinese}` : `${label} ${en}`}
+                        aria-invalid={type === 'text' ? !valid : undefined}
+                        value={type === 'color' ? editor.colors[key] : value}
+                        onChange={(event) =>
+                          dispatch({ type: command, key, value: event.currentTarget.value })
+                        }
+                      />
+                    ))}
                     {!valid && <span className="appearance-error">{t('Use #RRGGBB')}</span>}
                   </div>
                 );
@@ -255,11 +258,13 @@ export function AppearancePage({
                 borderColor: editor.preview.border,
               }}
             >
-              {t(MODE_LABELS[editor.mode])} {zh ? '调色板' : 'palette'} · {t('Selection')} ={' '}
-              {t(INTERACTION_PALETTE_LABELS[selection])} {editor.colors[selection]} · {t('Visual')}{' '}
-              = {t(INTERACTION_PALETTE_LABELS[visual])} {editor.colors[visual]}
+              {t(MODE_LABELS[editor.mode])} {zh ? '调色板' : 'palette'}
+              {PREVIEW_ROLES.map(({ kind, label }) => {
+                const slot = INTERACTION_SEMANTIC_SLOTS[kind];
+                return ` · ${t(label)} = ${t(INTERACTION_PALETTE_LABELS[slot])} ${editor.colors[slot]}`;
+              })}
               <div className="appearance-samples">
-                {PREVIEW_ROLES.map((kind) => {
+                {PREVIEW_ROLES.map(({ kind, short, zh: chinese }) => {
                   const colors = editor.preview[kind];
                   return (
                     <span
@@ -271,13 +276,7 @@ export function AppearancePage({
                         borderLeft: `${editor.preview.markerWidth}px solid ${editor.colors[INTERACTION_SEMANTIC_SLOTS[kind]]}`,
                       }}
                     >
-                      {zh
-                        ? kind === 'selection'
-                          ? '选区'
-                          : '可视'
-                        : kind === 'selection'
-                          ? 'SEL'
-                          : 'VISUAL'}
+                      {zh ? chinese : short}
                     </span>
                   );
                 })}
@@ -293,7 +292,6 @@ export function AppearancePage({
 
 export const APPEARANCE_REACT_CSS = `
 .neo-settings-appearance { display:block; overflow:auto; padding:16px 20px; color:var(--zotero-neo-text); }
-.neo-settings-appearance h2 { margin:0 0 .55em; font-size:1.55em; }
 .neo-settings-appearance h3 { margin:0 0 .6em; font-size:1.2em; }
 .neo-settings-appearance button, .neo-settings-appearance input { font:inherit; color:var(--zotero-neo-text); }
 .neo-settings-appearance button { background:var(--zotero-neo-elevated); border:1px solid var(--zotero-neo-border); border-radius:var(--neo-radius-small); padding:.35em .65em; cursor:pointer; }
