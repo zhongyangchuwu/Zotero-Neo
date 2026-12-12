@@ -47,6 +47,44 @@ function session() {
 }
 
 describe('Surface-owned item target resolution', () => {
+  it('resolves every workset independently of the active attachment and reads only its normalized rows', () => {
+    const parent = item(1);
+    const child = item(2, { kind: 'attachment', parentItemID: 1 });
+    const group = item(3, { libraryID: 2 });
+    install([parent, child, group]);
+    const candidates = [parent, child, group];
+    const row = vi.fn((id: number) => (id === 1 ? 0 : false));
+    const window = {
+      ZoteroPane: {
+        getSelectedItems: () => {
+          throw new Error('native selection is not authoritative');
+        },
+        itemsView: { getRowIndexByID: row, getRow: () => ({ ref: parent }) },
+      },
+    } as unknown as MainWindow;
+    for (let mask = 1; mask < 8; mask++) {
+      const selection = new SelectionStore();
+      for (const [index, candidate] of candidates.entries()) {
+        if (mask & (1 << index))
+          selection.add({ libraryID: candidate.libraryID, itemID: candidate.id });
+      }
+      const expected = [...(mask & 3 ? [1] : []), ...(mask & 4 ? [3] : [])];
+      for (const [itemID, ids] of [
+        [2, [1]],
+        [3, [3]],
+        [99, []],
+      ] as const) {
+        row.mockClear();
+        expect(READER_ITEM_TARGET.resolve({ itemID }).items.map((item) => item.id)).toEqual(ids);
+        expect(row).not.toHaveBeenCalled();
+        const targets = MAIN_ITEM_TARGET.resolve(window, selection);
+        expect(targets.items.map((item) => item.id)).toEqual(expected);
+        expect(targets.presentation?.outsideCurrentList).toBe(Number(!!(mask & 4)));
+        expect(row.mock.calls.flat()).toEqual(expected);
+      }
+    }
+  });
+
   it('uses Main EffectiveSelection and normalizes/deduplicates top-level targets', () => {
     const parent = item(1);
     const child = item(2, { parentItemID: 1, kind: 'attachment' });

@@ -120,6 +120,7 @@ describe('Main action targets', () => {
       source: 'visual',
       refs: visual,
     });
+    expect(resolveMainCurrentTarget(h.window, [])).toEqual({ source: 'visual', refs: [] });
   });
 
   it('falls back to Cursor when the explicit Selection is empty', () => {
@@ -132,8 +133,6 @@ describe('Main action targets', () => {
       refs: [{ libraryID: 1, itemID: 11 }],
       items: [second],
       total: 1,
-      visible: 1,
-      hidden: 0,
       missing: 0,
     });
   });
@@ -164,8 +163,6 @@ describe('Main action targets', () => {
       ],
       items: [first, second, third],
       total: 3,
-      visible: 3,
-      hidden: 0,
       missing: 0,
     });
   });
@@ -210,8 +207,6 @@ describe('Main action targets', () => {
       source: 'selection',
       items: [first, hidden],
       total: 2,
-      visible: 1,
-      hidden: 1,
       missing: 0,
     });
   });
@@ -226,8 +221,6 @@ describe('Main action targets', () => {
       source: 'selection',
       items: [],
       total: 2,
-      visible: 0,
-      hidden: 2,
       missing: 2,
     });
   });

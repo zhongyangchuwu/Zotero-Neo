@@ -136,3 +136,26 @@ it('toggles whole worksets atomically over all source/target subsets with librar
     }
   }
 });
+
+it('settles every pair of captured and re-added subsets without transient projections', () => {
+  const refs = [1, 2, 3, 4].map((itemID) => ({ libraryID: 1, itemID }));
+  for (let captured = 0; captured < 16; captured++) {
+    for (let changed = 0; changed < 16; changed++) {
+      const store = new SelectionStore();
+      const subset = (mask: number) => refs.filter((_, i) => mask & (1 << i));
+      store.toggleTarget(subset(captured));
+      const snapshot = store.values();
+      for (const ref of subset(changed)) {
+        store.remove(ref);
+        store.add(ref);
+      }
+      const seen: number[][] = [];
+      store.observe(() => seen.push(store.values().map((x) => x.itemID)));
+      const shouldRemove = !!(captured & ~changed);
+      assert.equal(store.removeCaptured(snapshot), shouldRemove);
+      assert.equal(store.removeCaptured(snapshot), false);
+      assert.deepEqual(store.values(), subset(changed));
+      assert.deepEqual(seen, shouldRemove ? [subset(changed).map((x) => x.itemID)] : []);
+    }
+  }
+});

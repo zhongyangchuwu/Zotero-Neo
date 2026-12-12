@@ -7,6 +7,7 @@ import { openItem } from '../../operations/open-item';
 import { trashItems } from '../../operations/trash-items';
 import { zoteroItem } from '../../platform/zotero-items';
 import {
+  nextMainRow,
   resolveMainEffectiveTargets,
   type MainCurrentTarget,
   type MainResolvedTargets,
@@ -25,6 +26,7 @@ import {
   mainScopeSelectedRows,
   moveMainScopeCursor,
   moveMainItemCursor,
+  visibleMainSelectionCount,
 } from '../../toolkit/main';
 
 interface LibraryNavigationPorts {
@@ -66,16 +68,7 @@ export class LibraryNavigation {
     if (!this.#ports.isCurrent()) return false;
     const cursor = mainTreeCursorState(window, panel);
     if (!cursor) return false;
-    const current = cursor.focused;
-    const last = Math.max(0, cursor.rowCount - 1);
-    const next =
-      direction === 'first'
-        ? 0
-        : direction === 'last'
-          ? count > 0
-            ? Math.min(count - 1, last)
-            : last
-          : Math.max(0, Math.min(last, current + direction * Math.max(1, count)));
+    const next = nextMainRow(cursor.focused, cursor.rowCount, direction, count);
     if (panel === 'items') {
       if (!moveMainItemCursor(window, next, shouldDebounce)) {
         logger.debug('item Cursor host-anchor movement is unavailable');
@@ -147,10 +140,14 @@ export class LibraryNavigation {
       this.#status(t('status.trashUnavailable', language));
       return false;
     }
-    if (targets.source === 'selection' && targets.hidden > 0) {
+    const hidden =
+      targets.source === 'selection'
+        ? targets.total - visibleMainSelectionCount(window, targets.refs)
+        : 0;
+    if (hidden > 0) {
       this.#status(
         `✗ ${t('status.trashHidden', language)
-          .replace('{hidden}', String(targets.hidden))
+          .replace('{hidden}', String(hidden))
           .replace('{total}', String(targets.total))}`,
       );
       return false;
@@ -172,9 +169,7 @@ export class LibraryNavigation {
       }
       if (this.#ports.isCurrent()) {
         this.#lastTrashedIDs = [...ids];
-        if (targets.source === 'selection') {
-          for (const ref of targets.refs) selection?.remove(ref);
-        }
+        if (targets.source === 'selection') selection?.removeCaptured(targets.refs);
         this.#status(`✓ ${t('status.trashComplete', language).replace('{target}', summary)}`);
       }
       return true;

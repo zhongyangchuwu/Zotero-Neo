@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { cpus } from 'node:os';
 import { interactions } from './interactions';
 import { reading } from './reading';
+import { workset } from './workset';
 import type { Measure } from './measure';
 
 const smoke = process.argv.includes('--smoke');
@@ -42,14 +43,20 @@ const measure: Measure = async (name, run, samples = 25) => {
 };
 
 async function main() {
-  await interactions(measure);
-  await reading(measure);
+  const onlyWorkset = process.argv.includes('--workset');
+  if (!onlyWorkset) {
+    await interactions(measure);
+    await reading(measure);
+  }
+  const projection = onlyWorkset || smoke ? await workset(measure) : undefined;
+  if (smoke) assert.deepEqual(projection, { notifications: 1, visibleReads: 1024 });
   console.log(
     JSON.stringify({
       node: process.version,
       cpu: cpus()[0].model,
       platform: process.platform,
       maxRssKiB: process.resourceUsage().maxRSS,
+      projection,
       results: Object.fromEntries(results),
     }),
   );
