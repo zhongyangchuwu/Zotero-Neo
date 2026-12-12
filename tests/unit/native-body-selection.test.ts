@@ -876,30 +876,38 @@ describe('native PDF Body-Only selection', () => {
     expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0, 4]);
   });
 
-  it.each(['changes the document', 'returns an unrelated receipt'])(
-    'stops multipart dispatch when the first native save %s',
-    async (failure) => {
-      const faults: NativeFaults = {};
-      const t = harness(undefined, faults);
-      t.pointer('pointerdown');
-      t.select([t.range(0), t.range(1), t.range(4)]);
-      t.finish();
-      await Promise.resolve();
-      const popup = t.state.primaryViewSelectionPopup!;
-      const payload = { ...popup.annotation, type: 'highlight', color: '#ff0' };
-      faults.save = (part) => {
-        if (failure === 'changes the document') {
-          t.replaceDocument();
-          return { ...part, id: 'first-save' };
-        }
-        return { ...part, position: { ...part.position, pageIndex: 3 }, id: 'another-annotation' };
-      };
-      const saved = t.manager.addAnnotation(payload);
-      expect(saved?.id ?? null).toBe(failure === 'changes the document' ? 'first-save' : null);
-      t.manager.addAnnotation(payload);
-      expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0]);
-    },
-  );
+  it.each([
+    'changes the document',
+    'returns an unrelated receipt',
+    'returns other text',
+    'returns another sort index',
+    'returns another annotation type',
+  ])('stops multipart dispatch when the first native save %s', async (failure) => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0), t.range(1), t.range(4)]);
+    t.finish();
+    await Promise.resolve();
+    const popup = t.state.primaryViewSelectionPopup!;
+    const payload = { ...popup.annotation, type: 'highlight', color: '#ff0' };
+    faults.save = (part) => {
+      if (failure === 'changes the document') {
+        t.replaceDocument();
+        return { ...part, id: 'first-save' };
+      }
+      const saved = { ...part, id: 'another-annotation' };
+      if (failure === 'returns other text') return { ...saved, text: 'another selection' };
+      if (failure === 'returns another sort index')
+        return { ...saved, sortIndex: '00099|00000|00000' };
+      if (failure === 'returns another annotation type') return { ...saved, type: 'underline' };
+      return { ...saved, position: { ...part.position, pageIndex: 3 } };
+    };
+    const saved = t.manager.addAnnotation(payload);
+    expect(saved?.id ?? null).toBe(failure === 'changes the document' ? 'first-save' : null);
+    t.manager.addAnnotation(payload);
+    expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0]);
+  });
 
   it('does not replay either old native commit path on a reused window with a new document', async () => {
     const t = harness();

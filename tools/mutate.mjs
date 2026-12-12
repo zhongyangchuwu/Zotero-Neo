@@ -60,6 +60,57 @@ const probes = [
       ['competing-comment', "(item.annotationComment ?? '') !== previous", 'false'],
     ],
   ],
+  [
+    'toolkit/reader/history-bridge',
+    ['unit/reader-jump-history-bridge'],
+    [
+      ['shared-producer', '(terminal && frame.shared) ||', ''],
+      ['shared-history', 'this.#sharedHistories.add(identity);', ''],
+      ['reused-request', 'previous === undefined || previous === scope ? scope : null', 'scope'],
+    ],
+  ],
+  [
+    'toolkit/reader/jump-host',
+    ['unit/reader-jump-host'],
+    [['retired-pdf', 'window.closed !== true &&', '']],
+  ],
+  [
+    'toolkit/reader/native-body-selection',
+    ['unit/native-body-selection'],
+    [
+      ['repeated-proposal', 'if (selection.saved !== undefined)', 'if (false)'],
+      ['wrong-save-page', 'saved.position?.pageIndex !== part.position.pageIndex ||', ''],
+      ['wrong-save-text', 'saved.text !== part.text ||', ''],
+      ['wrong-save-order', 'saved.sortIndex !== part.sortIndex', 'false'],
+      ['wrong-save-kind', 'saved.type !== type ||', ''],
+    ],
+  ],
+  [
+    'toolkit/main/plugins',
+    ['unit/plugin-install'],
+    [
+      ['changed-install-source', 'source !== admitted.source', 'false'],
+      ['changed-install-version', 'addon.version !== admitted.version ||', ''],
+      ['changed-install-id', 'addon?.id !== admitted.id ||', ''],
+      ['replaced-upgrade', 'existing !== target ||', ''],
+    ],
+  ],
+  [
+    'main/settings-appearance',
+    ['unit/settings-appearance'],
+    [
+      ['replaced-preset', 'interactionThemePreference(preferences) === selected &&', ''],
+      ['competing-catalog', "preferences.get(CUSTOM, '') === value &&", ''],
+    ],
+  ],
+  [
+    'main/controller',
+    ['unit/main-selection-input'],
+    [
+      ['replaced-main-document', 'entry.window.document !== entry.document', 'false'],
+      ['revived-window', 'this.#stopping || window.closed', 'window.closed'],
+    ],
+  ],
 ];
 
 const requested = new Set(process.argv.slice(2));
@@ -116,6 +167,7 @@ function run(files) {
 try {
   for (const path of [
     'package.json',
+    'manifest.json',
     'tsconfig.json',
     'vitest.config.ts',
     'src',

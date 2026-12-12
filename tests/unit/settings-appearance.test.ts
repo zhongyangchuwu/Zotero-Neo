@@ -497,6 +497,23 @@ describe('Settings Appearance consumer contracts', () => {
     test.manager.dispose();
   });
 
+  it('does not replace a competing preset selected during the catalog write', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id });
+    test.appearance.dispatch({ type: 'create' });
+    test.appearance.dispatch({ type: 'name', value: 'Draft' });
+    const stop = test.preferences.observe(CUSTOM, () => {
+      stop();
+      test.preferences.set(PRESET, 'gruvbox');
+    });
+    test.appearance.dispatch({ type: 'add' });
+    expect(test.preferences.get(PRESET, '')).toBe('gruvbox');
+    expect(test.preferences.get(CUSTOM, '')).toBe(stored);
+    expect(test.manager.appearance.colorPreset).toBe('gruvbox');
+    expect(test.appearance.model().editor).toMatchObject({ name: 'Draft', canAdd: true });
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
   it('does not enter an editor if a reentrant selection supersedes its activation', () => {
     const test = mount({ [CUSTOM]: stored, [PRESET]: 'zotero' });
     const stop = test.preferences.observe(PRESET, () => {

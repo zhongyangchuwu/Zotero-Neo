@@ -656,6 +656,28 @@ describe('ReaderJumpHistoryBridge', () => {
     h.bridge.dispose();
   });
 
+  it('does not import another pane’s last position when remounting a once-shared history', async () => {
+    const h = harness();
+    const internal = h.reader._internalReader!;
+    Reflect.set(internal, '_secondaryView', { _history: h.history, _iframeWindow: {} });
+    h.bridge.sync();
+    h.history.save?.(historyLocation(7, 77, 87));
+    Reflect.set(internal, '_secondaryView', undefined);
+    h.bridge.sync();
+
+    const first = { pageIndex: 1, top: 20, left: 30 };
+    const next = { pageIndex: 2, top: 40, left: 50 };
+    h.setPosition(first);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toEqual([]);
+    h.setPosition(next);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      { source: expectedLocation(first), destination: expectedLocation(next) },
+    ]);
+    h.bridge.dispose();
+  });
+
   it('cannot assign one terminal save to two producers sharing a native promise', async () => {
     const h = harness();
     const completion = Promise.withResolvers<void>();
