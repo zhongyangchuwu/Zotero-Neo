@@ -16,7 +16,7 @@ import { bodyTextAdmission, isBodyExclusion } from './body-text';
 
 export type SelectionLayout = Pick<
   ReaderLocalLayout,
-  'ensureVisible' | 'visibleRegions' | 'visibleSnapshot' | 'prepareVisiblePage' | 'isCurrent'
+  'visibleRegions' | 'visibleSnapshot' | 'prepareVisiblePage' | 'isCurrent'
 >;
 
 export interface BodySelectionHost {

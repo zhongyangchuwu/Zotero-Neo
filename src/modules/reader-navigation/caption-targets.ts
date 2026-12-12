@@ -1,5 +1,5 @@
 import { structuredDocumentBlocks } from '../../toolkit/reader';
-import { nativeDocumentRegions } from '../../document-analysis/native';
+import { nativeBlocks } from '../../document-analysis/native';
 import type { DocumentObjectGroup, DocumentRegion } from '../../document-analysis/contracts';
 import {
   documentObjectGroups,
@@ -30,6 +30,8 @@ export function captionOrdinal(label: string): number {
   return Number.isNaN(number) ? Number.MAX_SAFE_INTEGER : number;
 }
 
+type Heading = { readonly title: string; readonly position: ReaderLinkPosition };
+
 /** PDF-local caption targets and the independent native heading precision path. */
 export class ReaderCaptionTargets {
   readonly #itemID: number | undefined;
@@ -39,7 +41,7 @@ export class ReaderCaptionTargets {
   readonly #layout: Pick<ReaderLocalLayout, 'figures' | 'isCurrent'>;
   #state: CaptionState = 'idle';
   #entries = EMPTY;
-  #headings: readonly { readonly title: string; readonly position: ReaderLinkPosition }[] = [];
+  #headings?: Map<number, Heading[]>;
   #promise: Promise<readonly ReaderCaptionTarget[]> | null = null;
   #headingPromise: Promise<void> | null = null;
   #disposed = false;
@@ -72,20 +74,28 @@ export class ReaderCaptionTargets {
    */
   headingPosition(entry: ReaderNativeOutlineEntry): ReaderLinkPosition | null {
     const authored = entry.location?.position;
-    if (this.#disposed || !this.#isCurrent() || !authored) return null;
+    if (
+      !authored ||
+      !this.sourceCurrent() ||
+      !Number.isSafeInteger(authored.pageIndex) ||
+      authored.pageIndex < 0
+    )
+      return null;
     const title = headingText(entry.title);
     if (!title) return null;
     let found: ReaderLinkPosition | null = null;
-    for (const heading of this.#headings) {
-      const pageDelta = heading.position.pageIndex - authored.pageIndex;
-      if (pageDelta < 0 || pageDelta > 1) continue;
-      if (heading.title !== title) {
-        if (!heading.title.endsWith(title)) continue;
-        const ordinal = heading.title.slice(0, -title.length);
-        if (!/^(?:\d+(?:[.-]\d+)*|[a-z](?:\.\d+)*)[.)]?$/u.test(ordinal)) continue;
+    for (const page of [authored.pageIndex, authored.pageIndex + 1]) {
+      const candidates = this.#headings?.get(page);
+      if (!candidates) continue;
+      for (const heading of candidates) {
+        if (heading.title !== title) {
+          if (!heading.title.endsWith(title)) continue;
+          const ordinal = heading.title.slice(0, -title.length);
+          if (!/^(?:\d+(?:[.-]\d+)*|[a-z](?:\.\d+)*)[.)]?$/u.test(ordinal)) continue;
+        }
+        if (found) return null;
+        found = heading.position;
       }
-      if (found) return null;
-      found = heading.position;
     }
     return found;
   }
@@ -94,7 +104,7 @@ export class ReaderCaptionTargets {
     if (!this.sourceCurrent()) return Promise.resolve(EMPTY);
     if (this.#promise) return this.#promise;
     this.#state = 'loading';
-    this.#promise = Promise.resolve().then(async () => {
+    const loading = Promise.resolve().then(async () => {
       if (!this.sourceCurrent()) return EMPTY;
       try {
         const regions = await this.#layout.figures();
@@ -110,19 +120,20 @@ export class ReaderCaptionTargets {
       this.#onChange();
       return this.#entries;
     });
+    this.#promise = loading;
     this.#onChange();
-    return this.#promise;
+    return loading;
   }
 
   dispose(): void {
     this.#disposed = true;
     this.#entries = EMPTY;
     this.#promise = null;
-    this.#headings = [];
+    this.#headings = undefined;
   }
 
   async loadHeadings(): Promise<void> {
-    if (this.#disposed || !this.#isCurrent()) return;
+    if (!this.sourceCurrent()) return;
     await (this.#headingPromise ??= this.readHeadings());
   }
 
@@ -164,32 +175,21 @@ export class ReaderCaptionTargets {
 
   private async readHeadings(): Promise<void> {
     try {
-      const blocks = await structuredDocumentBlocks(
-        this.#itemID,
-        () => !this.#disposed && this.#isCurrent(),
-      );
-      if (this.#disposed || !this.#isCurrent() || !blocks) return;
-      const regions = nativeDocumentRegions(blocks);
-      const headings: { title: string; position: ReaderLinkPosition }[] = [];
-      const seen = new Set<string>();
-      for (const region of regions) {
-        if (region.kind !== 'heading') continue;
-        const key = region.sourceBlock?.id ?? region.id;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const parts = regions.filter((part) => (part.sourceBlock?.id ?? part.id) === key);
-        const pageIndex = Math.min(...parts.map((part) => part.pageIndex));
-        headings.push({
-          title: headingText(region.text),
-          position: {
-            pageIndex,
-            rects: parts.filter((part) => part.pageIndex === pageIndex).map((part) => part.rect),
-          },
-        });
+      const blocks = await structuredDocumentBlocks(this.#itemID, () => this.sourceCurrent());
+      if (!blocks || !this.sourceCurrent()) return;
+      const headings = new Map<number, Heading[]>();
+      for (const { text, parts } of nativeBlocks(blocks, 'heading')) {
+        let pageIndex = parts[0]!.pageIndex;
+        for (const part of parts) pageIndex = Math.min(pageIndex, part.pageIndex);
+        const rects = parts.filter((part) => part.pageIndex === pageIndex).map((part) => part.rect);
+        const heading = { title: headingText(text), position: { pageIndex, rects } };
+        const page = headings.get(pageIndex);
+        if (page) page.push(heading);
+        else headings.set(pageIndex, [heading]);
       }
-      this.#headings = headings;
+      if (this.sourceCurrent()) this.#headings = headings;
     } catch (error) {
-      if (!this.#disposed && this.#isCurrent())
+      if (this.sourceCurrent())
         this.#debug(`Reader heading precision unavailable: ${String(error)}`);
     }
   }
