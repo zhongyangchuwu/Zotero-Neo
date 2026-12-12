@@ -100,10 +100,10 @@ describe('Reader navigation module lifetime', () => {
         },
       }),
     ).toThrow(failure);
-    expect(host.hasAction('reader-outline', 'uiCancel')).toBe(false);
+    expect(host.actionOwner('reader-outline', 'uiCancel')).toBeUndefined();
 
     createReaderNavigationModule(host, ports);
-    expect(host.hasAction('reader-outline', 'uiCancel')).toBe(true);
+    expect(host.actionOwner('reader-outline', 'uiCancel')).toBe('reader-navigation');
     host.dispose();
   });
 

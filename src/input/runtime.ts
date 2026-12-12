@@ -13,53 +13,70 @@ import {
 export interface InputTimerHost {
   /** Schedules a one-shot callback that cannot run before this call returns. */
   setTimeout(callback: () => void, delayMs: number): number;
-  /** Prevents delivery of a callback that has not started. Undefined is a no-op. */
+  /** Cancels a host timer; the owner still guards against already queued delivery. */
   clearTimeout(timer: number | undefined): void;
 }
 
-const EMPTY_KEYS: readonly KeyToken[] = [];
+/** One live registration; a host handle can be reused before a canceled callback arrives. */
+export class InputTimer {
+  readonly #host: InputTimerHost;
+  #pending?: { readonly id: number };
+
+  constructor(host: InputTimerHost) {
+    this.#host = host;
+  }
+
+  clear(): void {
+    const pending = this.#pending;
+    this.#pending = undefined;
+    if (pending) this.#host.clearTimeout(pending.id);
+  }
+
+  arm(delayMs: number, task: () => void): void {
+    this.clear();
+    const pending: { readonly id: number } = {
+      id: this.#host.setTimeout(() => {
+        if (this.#pending !== pending) return;
+        this.#pending = undefined;
+        task();
+      }, delayMs),
+    };
+    this.#pending = pending;
+  }
+}
+
+const EMPTY_INPUT = { keyBuffer: [], countBuffer: '' } as const;
+type InputBuffers = Pick<InputState, 'keyBuffer' | 'countBuffer'>;
 
 /** Owns pending input bookkeeping; the pure engine still decides what each key means. */
 export class InputRuntime {
-  readonly #timers: InputTimerHost;
-  #keyBuffer = EMPTY_KEYS;
-  #countBuffer = '';
-  #timer: number | undefined;
+  readonly #timer: InputTimer;
+  #buffers: InputBuffers = EMPTY_INPUT;
 
   constructor(timers: InputTimerHost) {
-    this.#timers = timers;
+    this.#timer = new InputTimer(timers);
   }
 
   get keyBuffer(): readonly KeyToken[] {
-    return this.#keyBuffer;
+    return this.#buffers.keyBuffer;
   }
 
   get countBuffer(): string {
-    return this.#countBuffer;
+    return this.#buffers.countBuffer;
   }
 
   #state(mode: BindingContext): InputState {
-    return { mode, keyBuffer: this.#keyBuffer, countBuffer: this.#countBuffer };
+    return { ...this.#buffers, mode };
   }
 
-  #clearTimer(): void {
-    this.#timers.clearTimeout(this.#timer);
-    this.#timer = undefined;
+  #replace(buffers: InputBuffers): void {
+    this.#buffers = buffers;
+    this.#timer.clear();
   }
 
   /** Replaces pending input for host-owned key grammars outside the binding engine. */
   replace(keyBuffer: readonly KeyToken[], countBuffer: string): void {
-    this.#keyBuffer = keyBuffer;
-    this.#countBuffer = countBuffer;
-    this.#clearTimer();
-  }
-
-  #arm(delayMs: number, task: () => void): void {
-    this.#clearTimer();
-    this.#timer = this.#timers.setTimeout(() => {
-      this.#timer = undefined;
-      task();
-    }, delayMs);
+    this.#replace({ keyBuffer, countBuffer });
   }
 
   cancel(mode: BindingContext): boolean {
@@ -82,8 +99,8 @@ export class InputRuntime {
     key: KeyToken,
     allowCountPrefix: boolean,
   ): InputDecision {
-    const decision = advanceInput({ ...this.#state(mode), bindings, allowCountPrefix }, key);
-    this.replace(decision.state.keyBuffer, decision.state.countBuffer);
+    const decision = advanceInput({ ...this.#buffers, mode, bindings, allowCountPrefix }, key);
+    this.#replace(decision.state);
     return decision;
   }
 
@@ -93,24 +110,24 @@ export class InputRuntime {
     delayMs: number,
     onTimeout: (resolved: ResolvedInputDecision) => void,
   ): void {
-    this.#arm(delayMs, () => {
+    if (this.#buffers !== pending.state) return;
+    this.#timer.arm(delayMs, () => {
       const resolved = resolveInputTimeout(pending);
-      this.#keyBuffer = resolved.state.keyBuffer;
-      this.#countBuffer = resolved.state.countBuffer;
+      this.#buffers = resolved.state;
       onTimeout(resolved);
     });
   }
 
   /** Expires pending host-owned input without interpreting it as an Action. */
   scheduleReset(delayMs: number, onTimeout: () => void): void {
-    this.#arm(delayMs, () => {
+    this.#timer.arm(delayMs, () => {
       this.reset();
       onTimeout();
     });
   }
 
   reset(): void {
-    this.replace(EMPTY_KEYS, '');
+    this.#replace(EMPTY_INPUT);
   }
 
   dispose(): void {

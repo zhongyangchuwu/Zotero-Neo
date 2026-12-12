@@ -40,14 +40,20 @@ export function isOptionalModule(id: BuiltinModuleId): id is OptionalModuleId {
 export interface ModuleActionContribution {
   readonly module: BuiltinModuleId;
   readonly host: ModuleHostKind;
+  readonly viaOpener?: true;
 }
 export interface BuiltinModuleDescriptor {
   readonly id: BuiltinModuleId;
   readonly names: { readonly en: string; readonly 'zh-CN': string };
   readonly hosts: readonly ModuleHostKind[];
-  readonly contributions: readonly {
-    readonly host: ModuleHostKind;
-    readonly context: BindingContext;
+  readonly contributions: readonly ({
     readonly actions: readonly ActionId[];
-  }[];
+  } & (
+    | {
+        readonly host: ModuleHostKind;
+        readonly context: BindingContext;
+        readonly viaOpener?: never;
+      }
+    | { readonly host: 'main'; readonly context: 'reader-normal'; readonly viaOpener: true }
+  ))[];
 }

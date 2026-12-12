@@ -5,6 +5,8 @@ import type { PickerColumn } from '../../../main/picker/model';
 import type {
   PickerReactCommand,
   PickerReactModel,
+  PickerReactRow,
+  PickerReactUpdate,
   PickerRowCells,
 } from '../../../main/picker/react-model';
 
@@ -142,6 +144,61 @@ function BibliographicCells({
   );
 }
 
+const PickerRow = React.memo(function PickerRow({
+  row,
+  index,
+  resultsID,
+  active,
+  multiSelect,
+  marked,
+  mouseEnabled,
+}: {
+  row: PickerReactRow;
+  index: number;
+  resultsID: string;
+  active: boolean;
+  multiSelect: boolean;
+  marked: boolean;
+  mouseEnabled: boolean;
+}): React.ReactNode {
+  const markable = multiSelect && row.selectable !== false;
+  const isMarked = markable && marked;
+  const check = markable ? <span className="picker-check" aria-hidden="true" /> : null;
+  const icon = row.icon ? <PickerRowIcon icon={row.icon} /> : null;
+  const columns = row.columns?.length ? row.columns : undefined;
+  const cells = columns ? undefined : row.cells;
+  return (
+    <div
+      id={`${resultsID}-${index}`}
+      data-zv-picker-row="1"
+      data-zv-picker-index={index}
+      data-row-kind={row.kind ?? 'item'}
+      data-marked={isMarked ? 'true' : undefined}
+      className={`picker-row${row.boundary ? ' boundary' : ''}${cells ? ' picker-row-bibliographic' : ''}`}
+      role="option"
+      aria-selected={multiSelect ? (markable ? isMarked : undefined) : active}
+      ref={active ? markSelected : undefined}
+      data-picker-clickable={mouseEnabled ? '' : undefined}
+    >
+      {cells ? (
+        <BibliographicCells cells={cells} check={check} icon={icon} />
+      ) : (
+        <>
+          {check}
+          {icon}
+          {columns ? (
+            <StructuredColumns columns={columns} />
+          ) : (
+            <span className="picker-cell-title picker-row-text" title={row.text}>
+              {row.text}
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
 function PickerSurface({
   model,
   dispatch,
@@ -231,46 +288,18 @@ function PickerSurface({
           }
         >
           {hasRows ? (
-            model.rows.map((row, index) => {
-              const active = index === model.selected;
-              const markable = model.multiSelect && row.selectable !== false;
-              const isMarked = markable && (marked?.has(index) ?? false);
-              const check = markable ? <span className="picker-check" aria-hidden="true" /> : null;
-              const icon = row.icon ? <PickerRowIcon icon={row.icon} /> : null;
-              const columns = row.columns?.length ? row.columns : undefined;
-              const cells = columns ? undefined : row.cells;
-              return (
-                <div
-                  key={index}
-                  id={`${resultsID}-${index}`}
-                  data-zv-picker-row="1"
-                  data-zv-picker-index={index}
-                  data-row-kind={row.kind ?? 'item'}
-                  data-marked={isMarked ? 'true' : undefined}
-                  className={`picker-row${row.boundary ? ' boundary' : ''}${cells ? ' picker-row-bibliographic' : ''}`}
-                  role="option"
-                  aria-selected={model.multiSelect ? (markable ? isMarked : undefined) : active}
-                  ref={active ? markSelected : undefined}
-                  data-picker-clickable={model.mouseEnabled ? '' : undefined}
-                >
-                  {cells ? (
-                    <BibliographicCells cells={cells} check={check} icon={icon} />
-                  ) : (
-                    <>
-                      {check}
-                      {icon}
-                      {columns ? (
-                        <StructuredColumns columns={columns} />
-                      ) : (
-                        <span className="picker-cell-title picker-row-text" title={row.text}>
-                          {row.text}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </div>
-              );
-            })
+            model.rows.map((row, index) => (
+              <PickerRow
+                key={index}
+                row={row}
+                index={index}
+                resultsID={resultsID}
+                active={index === model.selected}
+                multiSelect={model.multiSelect}
+                marked={marked?.has(index) ?? false}
+                mouseEnabled={model.mouseEnabled}
+              />
+            ))
           ) : (
             <div className="picker-empty">{model.empty}</div>
           )}
@@ -349,10 +378,18 @@ export function mountPickerReactView(
   root: HTMLElement,
   initialModel: PickerReactModel,
   dispatch: (command: PickerReactCommand) => void,
-): ReactView<PickerReactModel> {
-  return createReactView(
+): ReactView<PickerReactUpdate> {
+  let rows = initialModel.rows;
+  const view = createReactView(
     root,
-    (model) => <PickerSurface model={model} dispatch={dispatch} />,
+    (model: PickerReactModel) => <PickerSurface model={model} dispatch={dispatch} />,
     initialModel,
   );
+  return {
+    ...view,
+    update(model) {
+      rows = model.rows ?? rows;
+      view.update({ ...model, rows });
+    },
+  };
 }

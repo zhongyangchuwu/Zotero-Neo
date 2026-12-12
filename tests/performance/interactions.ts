@@ -78,7 +78,7 @@ function compose(raw: string, extensions: boolean): InteractionApp {
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainForContribution: () => owner,
+      mainOpener: () => owner,
     });
     const invokers = new Map<BindingContext, Map<ActionId, (count: number) => boolean>>();
     let handled = 0;
@@ -420,7 +420,13 @@ async function pickerLoads(measure: Measure): Promise<void> {
     }
     const initialChildReads = host.childReads();
     const candidates = await provider.load();
+    assert.equal(host.childReads(), initialChildReads, 'loading results must not read child lists');
     for (const item of candidates.slice(0, 5)) provider.preview(item);
+    assert.equal(
+      host.childReads() - initialChildReads,
+      10,
+      'one attachment and note list per preview',
+    );
     console.error(
       `library/open-and-preview-five child reads: ${host.childReads() - initialChildReads}`,
     );

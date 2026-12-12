@@ -103,24 +103,24 @@ export function shortcutsForAction(
   context: BindingContext,
   action: ActionId,
 ): readonly string[] {
-  const keys: string[] = [];
-  for (const entry of bindings.entries) {
-    if (entry.mode === context && entry.action === action) keys.push(entry.sequence);
-  }
-  return keys.sort((left, right) => left.localeCompare(right));
+  return indexShortcuts(bindings)[`${context}:${action}`] ?? [];
 }
 
+const shortcuts = new WeakMap<BindingSnapshot, Readonly<Record<string, readonly string[]>>>();
+
 function indexShortcuts(bindings: BindingSnapshot): Readonly<Record<string, readonly string[]>> {
+  const cached = shortcuts.get(bindings);
+  if (cached) return cached;
   const index: Record<string, string[]> = {};
   for (const { mode, sequence, action } of bindings.entries) {
     const slot = `${mode}:${action}`;
     (index[slot] ?? (index[slot] = [])).push(sequence);
   }
-  for (const keys of Object.values(index)) keys.sort((left, right) => left.localeCompare(right));
+  for (const keys of Object.values(index))
+    Object.freeze(keys.sort((left, right) => left.localeCompare(right)));
+  shortcuts.set(bindings, index);
   return index;
 }
-
-const DEFAULT_SHORTCUTS = indexShortcuts(DEFAULT_BINDING_SNAPSHOT);
 
 export interface ShortcutCatalogEntry {
   readonly context: BindingContext;
@@ -138,13 +138,13 @@ export function shortcutCatalog(
   bindings: BindingSnapshot,
   language: ShortcutLanguage,
 ): readonly ShortcutCatalogEntry[] {
-  const effective =
-    bindings === DEFAULT_BINDING_SNAPSHOT ? DEFAULT_SHORTCUTS : indexShortcuts(bindings);
+  const effective = indexShortcuts(bindings);
+  const defaults = indexShortcuts(DEFAULT_BINDING_SNAPSHOT);
   return BINDING_CONTEXTS.flatMap((context) =>
     actionsForBindingMode(context).map((action) => {
       const slot = `${context}:${action}`;
       const keys = effective[slot] ?? [];
-      const defaultKeys = DEFAULT_SHORTCUTS[slot] ?? [];
+      const defaultKeys = defaults[slot] ?? [];
       return {
         context,
         action,
@@ -171,58 +171,34 @@ export interface NativeShortcutEntry {
   readonly reservation: 'exclusive';
 }
 
+const TAB_KEYS = ['<Tab>', '<S-Tab>'];
+const SIDEBAR_KEYS = ['<Down>', '<Up>', '<Left>', '<Right>', ...TAB_KEYS];
+const EDITING_KEYS = [
+  ...TAB_KEYS,
+  '<BS>',
+  '<Del>',
+  '<Left>',
+  '<Right>',
+  '<Home>',
+  '<End>',
+  '<C-a>',
+  '<C-c>',
+  '<C-v>',
+  '<C-x>',
+  '<C-z>',
+  '<C-y>',
+  '<C-Insert>',
+  '<S-Insert>',
+];
 const NATIVE_KEYS: Partial<Record<BindingContext, readonly string[]>> = {
-  'reader-outline': [
-    '<Down>',
-    '<Up>',
-    '<Left>',
-    '<Right>',
-    '<Tab>',
-    '<S-Tab>',
-    '<Enter>',
-    '<Return>',
-  ],
-  'reader-marks': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
-  'reader-annotations': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
-  'reader-thumbnails': ['<Down>', '<Up>', '<Left>', '<Right>', '<Tab>', '<S-Tab>'],
-  'picker-input': [
-    '<Tab>',
-    '<S-Tab>',
-    '<BS>',
-    '<Del>',
-    '<Left>',
-    '<Right>',
-    '<Home>',
-    '<End>',
-    '<C-a>',
-    '<C-c>',
-    '<C-v>',
-    '<C-x>',
-    '<C-z>',
-    '<C-y>',
-    '<C-Insert>',
-    '<S-Insert>',
-  ],
-  'picker-list': ['<Tab>', '<S-Tab>'],
-  'plugins-input': [
-    '<Tab>',
-    '<S-Tab>',
-    '<BS>',
-    '<Del>',
-    '<Left>',
-    '<Right>',
-    '<Home>',
-    '<End>',
-    '<C-a>',
-    '<C-c>',
-    '<C-v>',
-    '<C-x>',
-    '<C-z>',
-    '<C-y>',
-    '<C-Insert>',
-    '<S-Insert>',
-  ],
-  'plugins-list': ['<Tab>', '<S-Tab>'],
+  'reader-outline': [...SIDEBAR_KEYS, '<Enter>', '<Return>'],
+  'reader-marks': SIDEBAR_KEYS,
+  'reader-annotations': SIDEBAR_KEYS,
+  'reader-thumbnails': SIDEBAR_KEYS,
+  'picker-input': EDITING_KEYS,
+  'picker-list': TAB_KEYS,
+  'plugins-input': EDITING_KEYS,
+  'plugins-list': TAB_KEYS,
 };
 
 /** Native records are disclosures, not editable BindingMap defaults. */

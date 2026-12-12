@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
-import type { PickerReactModel } from '../../src/main/picker/react-model';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PickerReactModel, PickerReactUpdate } from '../../src/main/picker/react-model';
 import { mountPickerReactView } from '../../src/ui/react/surfaces/picker';
 import type { ReactView } from '../../src/platform/native-ui-contracts';
+import { mountNativeReactView, registerNativeUIResources } from '../../src/platform/native-ui';
 
 const model: PickerReactModel = {
   title: 'Find items',
@@ -43,7 +44,7 @@ const model: PickerReactModel = {
   mouseEnabled: true,
 };
 
-let view: ReactView<PickerReactModel> | undefined;
+let view: ReactView<PickerReactUpdate> | undefined;
 
 afterEach(() => {
   view?.dispose();
@@ -122,6 +123,134 @@ describe('shared picker React presentation', () => {
     expect(picker.getElement('preview')).toBeNull();
     expect(picker.getElement('preview-title')).toBeNull();
     expect(picker.getElement('results')).toBe(results);
+  });
+
+  it('retains immutable rows on partial updates and replaces them for a new result set', () => {
+    const picker = mount(model);
+    const results = picker.getElement('results')!;
+    const first = results.children[0]!;
+    const second = results.children[1]!;
+    picker.update({ ...model, rows: undefined, selected: 0, previewTitle: 'Plain result' });
+    expect(results.children[0]).toBe(first);
+    expect(results.children[1]).toBe(second);
+    expect(first.hasAttribute('selected')).toBe(true);
+    expect(second.hasAttribute('selected')).toBe(false);
+    expect(results.getAttribute('aria-activedescendant')).toBe(first.id);
+    expect(picker.getElement('preview-title')?.textContent).toBe('Plain result');
+
+    const replacement = [{ text: 'Replacement', boundary: false }];
+    picker.update({ ...model, rows: replacement, selected: 0 });
+    expect(results.children).toHaveLength(1);
+    expect(results.children[0]?.textContent).toBe('Replacement');
+    picker.update({ ...model, rows: undefined, selected: 0, loading: true });
+    expect(results.querySelector('.picker-row')).toBeNull();
+    picker.update({ ...model, rows: undefined, selected: 0 });
+    expect(results.children[0]?.textContent).toBe('Replacement');
+  });
+
+  it('does not render unrelated rows when only the cursor moves', () => {
+    const untouchedText = vi.fn(() => 'Third');
+    const rows = [
+      { text: 'First', boundary: false },
+      { text: 'Second', boundary: false },
+      {
+        get text() {
+          return untouchedText();
+        },
+        boundary: false,
+      },
+    ];
+    const initial = { ...model, rows, selected: 0 };
+    const picker = mount(initial);
+    const before = untouchedText.mock.calls.length;
+    picker.update({ ...initial, rows: undefined, selected: 1 });
+    expect(untouchedText).toHaveBeenCalledTimes(before);
+    expect(picker.getElement('results')?.children[1]?.hasAttribute('selected')).toBe(true);
+  });
+
+  it('clones new result sets across the native boundary and retains rows only in their own view', async () => {
+    const clone = vi.fn((value: object) => JSON.parse(JSON.stringify(value)) as object);
+    const runtime = {
+      mount: (_surface: string, root: HTMLElement, initial: PickerReactModel) =>
+        mountPickerReactView(root, initial, () => {}),
+      dispose: () => {},
+    };
+    vi.stubGlobal('Components', {
+      classes: {
+        '@mozilla.org/addons/addon-manager-startup;1': {
+          getService: () => ({ registerChrome: () => ({ destruct() {} }) }),
+        },
+      },
+      interfaces: { amIAddonManagerStartup: {} },
+      utils: {
+        cloneInto: clone,
+        waiveXrays: (value: unknown) => value,
+        exportFunction: (fn: unknown) => fn,
+      },
+    });
+    vi.stubGlobal('Services', {
+      io: { newURI: (uri: string) => uri },
+      scriptloader: {
+        loadSubScript: (uri: string, owner: Window) => {
+          Reflect.set(
+            owner,
+            uri.endsWith('react-runtime.js') ? 'NeoReactRuntime' : 'NeoNativeUI',
+            uri.endsWith('react-runtime.js') ? {} : runtime,
+          );
+        },
+      },
+    });
+    const unregister = registerNativeUIResources('file:///picker-test/');
+    try {
+      const root = document.createElement('div');
+      document.body.append(root);
+      const native = mountNativeReactView<PickerReactModel, never>({
+        surface: 'picker',
+        root,
+        model,
+        dispatch: () => {},
+        isCurrent: () => true,
+        loadingText: 'Loading',
+        errorText: 'Failed',
+        onError: (error) => {
+          throw error;
+        },
+      });
+      native.update({ ...model, selected: 0 });
+      await native.ready;
+      expect(root.querySelectorAll('.picker-row')).toHaveLength(2);
+      native.update({ ...model, selected: 1 });
+      expect(clone.mock.lastCall?.[0]).toMatchObject({ rows: undefined, selected: 1 });
+      expect(root.querySelectorAll('.picker-row')).toHaveLength(2);
+      const rows = [{ text: 'New result', boundary: false }];
+      native.update({ ...model, rows, selected: 0 });
+      expect(clone.mock.lastCall?.[0]).toMatchObject({ rows });
+      expect(root.querySelector('.picker-row')?.textContent).toBe('New result');
+      native.dispose();
+      const count = clone.mock.calls.length;
+      native.update({ ...model, selected: 1 });
+      expect(clone).toHaveBeenCalledTimes(count);
+
+      const replacement = mountNativeReactView<PickerReactModel, never>({
+        surface: 'picker',
+        root,
+        model,
+        dispatch: () => {},
+        isCurrent: () => true,
+        loadingText: 'Loading',
+        errorText: 'Failed',
+        onError: (error) => {
+          throw error;
+        },
+      });
+      await replacement.ready;
+      expect(root.querySelectorAll('.picker-row')).toHaveLength(2);
+      expect(root.textContent).not.toContain('New result');
+      replacement.dispose();
+    } finally {
+      unregister();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('renders structured columns and keeps marked selection separate from the active row', () => {

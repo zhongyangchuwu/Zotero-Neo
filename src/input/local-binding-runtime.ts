@@ -24,8 +24,8 @@ export class LocalBindingRuntime {
   readonly #runtime: InputRuntime;
   #active: {
     readonly context: BindingContext;
-    readonly target: EventTarget | null;
-    readonly source: BindingSnapshot;
+    target: EventTarget | null;
+    source: BindingSnapshot;
     readonly owned: BindingSnapshot;
   } | null = null;
 
@@ -44,12 +44,7 @@ export class LocalBindingRuntime {
     }
     const bindings = this.#host.bindings();
     let active = this.#active;
-    if (
-      !active ||
-      active.context !== context ||
-      active.target !== event.target ||
-      !sameBindings(active.source, bindings)
-    ) {
+    if (!active || active.context !== context || !sameBindings(active.source, bindings)) {
       this.#runtime.reset();
       const actions = actionsForBindingMode(context);
       active = {
@@ -66,6 +61,10 @@ export class LocalBindingRuntime {
         ),
       };
       this.#active = active;
+    } else {
+      if (active.target !== event.target) this.#runtime.reset();
+      active.target = event.target;
+      active.source = bindings;
     }
     if (!key) return false;
     const decision = this.#runtime.advance(context, active.owned, key, false);

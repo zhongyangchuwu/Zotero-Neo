@@ -239,10 +239,18 @@ export function mountNativeReactView<Model extends object, Command>(
   return {
     ready,
     update(nextModel) {
+      const previous = model;
       model = nextModel;
       if (!current() || !view) return;
       try {
-        view.update(cloneInto(model, entry.owner));
+        const payload =
+          options.surface === 'picker' &&
+          'rows' in nextModel &&
+          'rows' in previous &&
+          nextModel.rows === previous.rows
+            ? { ...nextModel, rows: undefined }
+            : nextModel;
+        view.update(cloneInto(payload, entry.owner));
       } catch (error) {
         fail(error);
       }

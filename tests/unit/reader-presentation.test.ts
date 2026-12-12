@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { leaseReaderPresentation } from '../../src/toolkit/reader/presentation';
-import { readerPresentationViews } from '../../src/toolkit/reader/presentation';
+import {
+  currentReaderPresentation,
+  leaseReaderPresentation,
+  readerPresentationViews,
+} from '../../src/toolkit/reader/presentation';
 import type { ReaderRuntime } from '../../src/toolkit/reader/contracts';
 import { computeSelectionPosition } from '../../src/toolkit/reader/selection-geometry';
 import { ReaderNavigationHost } from '../../src/toolkit/reader/navigation';
@@ -64,10 +67,23 @@ describe('Reading Mode source selection', () => {
   });
 
   it('does not fall back to a hidden PDF during an incomplete Reading Mode transition', () => {
-    const reader = {
-      _internalReader: { _primaryView: {}, _state: { primaryReadingModeEnabled: true } },
-    } as unknown as ReaderRuntime;
-    expect(readerPresentationViews(reader)).toEqual([]);
+    const primary = {};
+    const secondary = {};
+    const overlay = {};
+    const internal = {
+      _primaryView: primary,
+      _secondaryView: secondary,
+      _primarySDTView: undefined as object | undefined,
+      _state: { primaryReadingModeEnabled: true },
+    };
+    const reader = { _internalReader: internal } as unknown as ReaderRuntime;
+    expect(readerPresentationViews(reader)).toEqual([secondary]);
+    expect(readerPresentationViews(reader)[0]).toBe(secondary);
+    internal._primarySDTView = overlay;
+    expect(readerPresentationViews(reader)[0]).toBe(overlay);
+    internal._primarySDTView = undefined;
+    internal._state.primaryReadingModeEnabled = false;
+    expect(readerPresentationViews(reader)[0]).toBe(primary);
   });
   it('uses native PDF annotation mapping only while its exact presentation is current', () => {
     const range = {} as Range;
@@ -124,5 +140,21 @@ describe('Reading Mode source selection', () => {
       } as unknown as Selection)?.sortIndex,
     ).toBe('new');
     releaseNew();
+  });
+
+  it('does not hand out a replaced lease when its admission callback installs a new owner', () => {
+    const window = {} as Window;
+    const successor = {};
+    let releaseSuccessor: (() => void) | undefined;
+    const releaseOld = leaseReaderPresentation(window, {}, () => {
+      releaseSuccessor = leaseReaderPresentation(window, successor, () => true);
+      return true;
+    });
+
+    expect(currentReaderPresentation(window)).toBeNull();
+    releaseOld();
+    expect(currentReaderPresentation(window)).toBe(successor);
+    releaseSuccessor?.();
+    expect(currentReaderPresentation(window)).toBeNull();
   });
 });

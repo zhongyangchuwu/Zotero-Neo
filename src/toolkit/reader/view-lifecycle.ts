@@ -1,9 +1,14 @@
 import { CleanupFailure } from '../../core/cleanup';
 import { isDeadObject } from '../../platform/cross-compartment';
 import { asKeyboardEvent } from '../../platform/dom';
-import { leaseReaderPresentation, readerPresentationViews } from './presentation';
+import { readerWindow } from './host';
+import {
+  leaseReaderPresentation,
+  readerHasPresentation,
+  readerPresentationView,
+} from './presentation';
 import type { PdfWindow, ReaderRuntime } from './contracts';
-import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
+import type { NativeReaderViewRuntime } from './private-types';
 
 interface TextLayerBus {
   on(type: 'textlayerrendered', listener: () => void): void;
@@ -11,13 +16,18 @@ interface TextLayerBus {
 }
 
 interface ViewHandlers {
+  readonly window: PdfWindow;
   readonly view: NativeReaderViewRuntime;
   readonly document: Document;
   readonly cleanups: Array<() => void>;
-  bodySelection?: () => void;
-  textLayerEvents?: { readonly bus: TextLayerBus; readonly dispose: () => void };
+  body?: BodySelection;
   ready: boolean;
-  retired: boolean;
+}
+
+interface BodySelection {
+  readonly owner: object;
+  release?: () => void;
+  events?: { readonly bus: TextLayerBus; readonly dispose: () => void };
 }
 
 interface ReaderViewLifecycleDependencies {
@@ -37,8 +47,22 @@ interface ReaderViewLifecycleDependencies {
   readonly syncHostBridge: () => void;
 }
 
-function asPdfWindow(window: Window | undefined): PdfWindow | null {
-  return (window as PdfWindow | undefined) ?? null;
+function liveWindow(view: NativeReaderViewRuntime | undefined): PdfWindow | undefined {
+  const window = view?._iframeWindow;
+  return window && !isDeadObject(window) ? window : undefined;
+}
+
+function liveDocument(window: PdfWindow | undefined): Document | undefined {
+  const document = window?.document;
+  return document && !isDeadObject(document) ? document : undefined;
+}
+
+function textLayerBus(window: PdfWindow): TextLayerBus | undefined {
+  if (isDeadObject(window)) return undefined;
+  const application = (window as PdfWindow & { PDFViewerApplication?: { eventBus?: TextLayerBus } })
+    .PDFViewerApplication;
+  const bus = application && !isDeadObject(application) ? application.eventBus : undefined;
+  return bus && !isDeadObject(bus) ? bus : undefined;
 }
 
 /**
@@ -49,17 +73,23 @@ function asPdfWindow(window: Window | undefined): PdfWindow | null {
  */
 export class ReaderViewLifecycle {
   readonly #dependencies: ReaderViewLifecycleDependencies;
-  readonly #reader: NativeReaderRuntime;
+  readonly #timerWindow: PdfWindow;
   readonly #handlers = new Map<PdfWindow, ViewHandlers>();
   #activePdfWindow: PdfWindow;
-  #syncTimer: number | null = null;
+  #syncTimer: number | 'starting' | null = null;
   #disposed = false;
-  #bodySelectionActive = false;
+  #updating = false;
+  #bodyOwner: object | null = null;
+  #bodyDirty = false;
 
   constructor(dependencies: ReaderViewLifecycleDependencies) {
     this.#dependencies = dependencies;
-    // Resolving private structure does not create or replace the Reader identity.
-    this.#reader = dependencies.reader as NativeReaderRuntime;
+    // The outer Reader frame survives replacement of either displayed pane.
+    const outer = readerWindow(dependencies.reader);
+    this.#timerWindow =
+      outer && !isDeadObject(outer) && typeof outer.setInterval === 'function'
+        ? outer
+        : dependencies.timerWindow;
     this.#activePdfWindow = dependencies.timerWindow;
   }
 
@@ -68,269 +98,335 @@ export class ReaderViewLifecycle {
   }
 
   setActivePdfWindow(pdfWindow: PdfWindow): void {
-    this.#activePdfWindow = pdfWindow;
+    if (!this.#disposed) this.#activePdfWindow = pdfWindow;
   }
 
   setBodySelectionActive(active: boolean): void {
-    if (this.#disposed || this.#bodySelectionActive === active) return;
-    this.#bodySelectionActive = active;
-    const failure = new CleanupFailure();
-    for (const [window, handlers] of this.#handlers)
-      failure.run(() => this.#syncBodySelection(window, handlers));
-    failure.rethrow();
+    if (this.#disposed || !!this.#bodyOwner === active) return;
+    this.#bodyOwner = active ? {} : null;
+    this.#bodyDirty = true;
+    this.#update(false);
   }
 
   start(): void {
     if (this.#disposed || this.#syncTimer !== null) return;
-    this.sync();
-    if (this.#disposed) return;
-    this.#syncTimer = this.#dependencies.timerWindow.setInterval(() => this.sync(), 250);
+    this.#syncTimer = 'starting';
+    try {
+      this.sync();
+      if (this.#disposed) return;
+      const timer = this.#timerWindow.setInterval(() => this.sync(), 250);
+      if (this.#disposed) this.#clearTimer(timer);
+      else this.#syncTimer = timer;
+    } finally {
+      if (this.#syncTimer === 'starting') this.#syncTimer = null;
+    }
   }
 
   sync(): void {
-    if (this.#disposed) return;
-    const wanted = new Map<PdfWindow, { view: NativeReaderViewRuntime; document: Document }>();
-    for (const view of readerPresentationViews(this.#reader)) {
-      const pdfWindow = asPdfWindow(view?._iframeWindow);
-      if (!view || !pdfWindow || isDeadObject(pdfWindow)) continue;
-      wanted.set(pdfWindow, { view, document: pdfWindow.document });
-    }
+    this.#update(true);
+  }
 
-    if (!wanted.has(this.#activePdfWindow)) {
-      const next = wanted.keys().next().value;
-      if (next) this.#activePdfWindow = next;
+  #update(rescan: boolean): void {
+    // Disposers may ask for another sync. A successor must not be acquired mid-release.
+    if (this.#disposed || this.#updating) return;
+    this.#updating = true;
+    try {
+      if (rescan) this.#rescan();
+      if (rescan && this.#bodyOwner) this.#bodyDirty = true;
+      this.#syncBodySelections();
+      if (rescan && !this.#disposed) this.#dependencies.syncHostBridge();
+      if (this.#bodyDirty) this.#syncBodySelections();
+    } finally {
+      this.#updating = false;
     }
+  }
 
-    let failure: CleanupFailure | undefined;
-    for (const [pdfWindow, handlers] of this.#handlers) {
-      const target = wanted.get(pdfWindow);
-      if (target && target.view === handlers.view && target.document === handlers.document)
-        continue;
-      this.#handlers.delete(pdfWindow);
-      failure ??= new CleanupFailure();
-      failure.run(() => this.#detach(pdfWindow, handlers));
-    }
-    failure?.rethrow();
+  #rescan(): void {
+    const { reader } = this.#dependencies;
+    const primary = readerPresentationView(reader, true);
+    const secondary = readerPresentationView(reader, false);
+    const primaryWindow = liveWindow(primary);
+    const secondaryWindow = primary === secondary ? primaryWindow : liveWindow(secondary);
+    const primaryDocument = liveDocument(primaryWindow);
+    const secondaryDocument =
+      secondaryWindow === primaryWindow ? primaryDocument : liveDocument(secondaryWindow);
 
-    for (const [pdfWindow, target] of wanted) {
-      if (this.#handlers.has(pdfWindow)) continue;
+    const active = this.#activePdfWindow;
+    if (
+      !(active === primaryWindow && primaryDocument) &&
+      !(active === secondaryWindow && secondaryDocument)
+    )
+      this.#activePdfWindow =
+        (primaryDocument && primaryWindow) ?? (secondaryDocument && secondaryWindow) ?? active;
+
+    let retired: ViewHandlers[] | undefined;
+    for (const [window, handlers] of this.#handlers) {
+      const secondaryPane = window === secondaryWindow;
+      const view = secondaryPane ? secondary : primary;
+      const document = secondaryPane ? secondaryDocument : primaryDocument;
       if (
-        this.#disposed ||
-        isDeadObject(pdfWindow) ||
-        isDeadObject(target.view) ||
-        !readerPresentationViews(this.#reader).includes(target.view) ||
-        target.view._iframeWindow !== pdfWindow ||
-        pdfWindow.document !== target.document
+        window === (secondaryPane ? secondaryWindow : primaryWindow) &&
+        handlers.view === view &&
+        handlers.document === document
       )
         continue;
-      this.#attach(pdfWindow, target.view, target.document);
+      handlers.ready = false;
+      this.#handlers.delete(window);
+      (retired ??= []).push(handlers);
+    }
+    if (retired) {
+      const failure = new CleanupFailure();
+      for (const handlers of retired) failure.run(() => this.#detach(handlers));
+      failure.rethrow();
     }
 
-    if (this.#bodySelectionActive)
-      for (const [window, handlers] of this.#handlers) this.#syncBodySelection(window, handlers);
-
-    if (!this.#disposed) this.#dependencies.syncHostBridge();
+    if (primary && primaryWindow && primaryDocument && primaryWindow !== secondaryWindow)
+      this.#attach(primaryWindow, primary, primaryDocument);
+    if (secondary && secondaryWindow && secondaryDocument)
+      this.#attach(secondaryWindow, secondary, secondaryDocument);
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    if (this.#syncTimer !== null) clearInterval(this.#syncTimer);
+    this.#bodyOwner = null;
+    this.#bodyDirty = false;
+    const timer = this.#syncTimer;
     this.#syncTimer = null;
     const failure = new CleanupFailure();
-    const handlers = [...this.#handlers];
-    this.#handlers.clear();
-    for (const [pdfWindow, viewHandlers] of handlers)
-      failure.run(() => this.#detach(pdfWindow, viewHandlers));
+    if (timer !== null && timer !== 'starting') failure.run(() => this.#clearTimer(timer));
+    for (const [window, handlers] of this.#handlers) {
+      this.#handlers.delete(window);
+      failure.run(() => this.#detach(handlers));
+    }
     failure.rethrow();
   }
 
+  #clearTimer(timer: number): void {
+    if (!isDeadObject(this.#timerWindow)) this.#timerWindow.clearInterval?.(timer);
+  }
+
   #attach(pdfWindow: PdfWindow, view: NativeReaderViewRuntime, document: Document): void {
-    const keyDown = ((event: Event) => {
-      // A failed detach must not admit this registration after window reuse.
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      const keyEvent = asKeyboardEvent(event);
-      if (keyEvent) this.#dependencies.onKeyDown(keyEvent, pdfWindow);
-    }) as EventListener;
-    const keyUp = ((event: Event) => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      const keyEvent = asKeyboardEvent(event);
-      if (keyEvent) this.#dependencies.onKeyUp(keyEvent);
-    }) as EventListener;
-    const pointerDown = ((event: Event) => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      this.#dependencies.onPointerDown(pdfWindow, event as PointerEvent);
-    }) as EventListener;
-    const blur = ((event: Event) => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      this.#dependencies.onBlur(pdfWindow, event as FocusEvent);
-    }) as EventListener;
-    const selection = (() => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      this.#dependencies.onSelectionChange(pdfWindow);
-    }) as EventListener;
-    const scroll = (() => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      this.#dependencies.onScroll(pdfWindow);
-    }) as EventListener;
-    const resize = (() => {
-      if (!this.#handlerCurrent(pdfWindow, handlers)) return;
-      this.#dependencies.onResize(pdfWindow);
-    }) as EventListener;
-    const scrollTarget =
-      document.getElementById('viewerContainer') ??
-      document.querySelector('.pdfViewer') ??
-      document;
+    if (this.#handlers.has(pdfWindow) || !this.#presentationCurrent(pdfWindow, view, document))
+      return;
     const handlers: ViewHandlers = {
+      window: pdfWindow,
       view,
       document,
       cleanups: [],
       ready: false,
-      retired: false,
     };
-
-    this.#handlers.set(pdfWindow, handlers);
-    const acquire = (add: () => void, remove: () => void): boolean => {
-      handlers.cleanups.push(remove);
-      try {
-        add();
-      } catch (error) {
-        if (this.#handlers.get(pdfWindow) !== handlers) {
-          const failure = new CleanupFailure();
-          failure.run(() => {
-            throw error;
-          });
-          failure.run(remove);
-          failure.rethrow();
+    const onEvent = (event: Event): void => {
+      if (!this.#handlerCurrent(handlers)) return;
+      const dependencies = this.#dependencies;
+      switch (event.type) {
+        case 'keydown': {
+          const key = asKeyboardEvent(event);
+          if (key) dependencies.onKeyDown(key, pdfWindow);
+          break;
         }
-        throw error;
+        case 'keyup': {
+          const key = asKeyboardEvent(event);
+          if (key) dependencies.onKeyUp(key);
+          break;
+        }
+        case 'pointerdown':
+          dependencies.onPointerDown(pdfWindow, event as PointerEvent);
+          break;
+        case 'blur':
+          dependencies.onBlur(pdfWindow, event as FocusEvent);
+          break;
+        case 'selectionchange':
+          dependencies.onSelectionChange(pdfWindow);
+          break;
+        case 'scroll':
+          dependencies.onScroll(pdfWindow);
+          break;
+        case 'resize':
+          dependencies.onResize(pdfWindow);
+          break;
       }
-      if (this.#handlerCurrent(pdfWindow, handlers, true)) return true;
-      if (this.#handlers.get(pdfWindow) === handlers) {
-        this.#handlers.delete(pdfWindow);
-        this.#detach(pdfWindow, handlers);
-      } else remove();
-      return false;
     };
-    const windowListener = (type: string, listener: EventListener, capture?: boolean): boolean =>
-      acquire(
-        () => pdfWindow.addEventListener(type, listener, capture),
-        () => {
-          if (!isDeadObject(pdfWindow)) pdfWindow.removeEventListener(type, listener, capture);
-        },
-      );
+    const scrollTarget =
+      document.getElementById('viewerContainer') ??
+      document.querySelector('.pdfViewer') ??
+      document;
+    const owns = () => this.#handlers.get(pdfWindow) === handlers;
+    this.#handlers.set(pdfWindow, handlers);
+    const listen = (target: EventTarget, type: string, capture?: boolean): boolean => {
+      const remove = () => {
+        if (!isDeadObject(target)) target.removeEventListener(type, onEvent, capture);
+      };
+      let failure: CleanupFailure | undefined;
+      try {
+        target.addEventListener(type, onEvent, capture);
+      } catch (error) {
+        failure = new CleanupFailure();
+        failure.record(error);
+      }
+      const owned = owns();
+      if (owned) handlers.cleanups.push(remove);
+      else if (failure) failure.run(remove);
+      else remove();
+      failure?.rethrow();
+      return owned;
+    };
     try {
       handlers.cleanups.push(
-        leaseReaderPresentation(pdfWindow, view, () => this.#handlerCurrent(pdfWindow, handlers)),
+        leaseReaderPresentation(pdfWindow, view, () => this.#handlerCurrent(handlers)),
       );
-      if (!windowListener('keydown', keyDown, true)) return;
-      if (!windowListener('keyup', keyUp, true)) return;
-      if (!windowListener('pointerdown', pointerDown, true)) return;
-      if (!windowListener('blur', blur, true)) return;
+      // Only a primitive capture flag crosses into the PDF realm.
       if (
-        !acquire(
-          () => document.addEventListener('selectionchange', selection),
-          () => {
-            if (!isDeadObject(document)) document.removeEventListener('selectionchange', selection);
-          },
-        )
+        !listen(pdfWindow, 'keydown', true) ||
+        !listen(pdfWindow, 'keyup', true) ||
+        !listen(pdfWindow, 'pointerdown', true) ||
+        !listen(pdfWindow, 'blur', true) ||
+        !listen(document, 'selectionchange') ||
+        !listen(pdfWindow, 'resize') ||
+        !listen(scrollTarget, 'scroll')
       )
         return;
-      // Neither event is cancelable. Avoid passing a privileged options object into the PDF realm.
-      if (!windowListener('resize', resize)) return;
-      if (
-        !acquire(
-          () => scrollTarget.addEventListener('scroll', scroll),
-          () => {
-            if (!isDeadObject(scrollTarget)) scrollTarget.removeEventListener('scroll', scroll);
-          },
-        )
-      )
+      if (!this.#presentationCurrent(pdfWindow, view, document)) {
+        this.#handlers.delete(pdfWindow);
+        this.#detach(handlers);
         return;
+      }
       handlers.ready = true;
       this.#dependencies.onReady?.(pdfWindow);
     } catch (error) {
       const failure = new CleanupFailure();
-      failure.run(() => {
-        throw error;
-      });
-      if (this.#handlers.get(pdfWindow) === handlers) {
+      failure.record(error);
+      if (owns()) {
+        handlers.ready = false;
         this.#handlers.delete(pdfWindow);
-        failure.run(() => this.#detach(pdfWindow, handlers));
+        failure.run(() => this.#detach(handlers));
       }
       failure.rethrow();
     }
   }
 
-  #syncBodySelection(window: PdfWindow, handlers: ViewHandlers): void {
-    const { attachBodySelection, onTextLayerRendered } = this.#dependencies;
-    if (!this.#bodySelectionActive || !this.#handlerCurrent(window, handlers)) {
-      this.#releaseBodySelection(handlers);
-      return;
+  #syncBodySelections(): void {
+    let failure: CleanupFailure | undefined;
+    while (this.#bodyDirty && !this.#disposed) {
+      this.#bodyDirty = false;
+      const owner = this.#bodyOwner;
+      for (const handlers of this.#handlers.values()) {
+        if (owner !== this.#bodyOwner) break;
+        try {
+          this.#syncBodySelection(handlers, owner);
+        } catch (error) {
+          (failure ??= new CleanupFailure()).record(error);
+        }
+      }
     }
-    if (attachBodySelection && !handlers.bodySelection) {
-      handlers.bodySelection = attachBodySelection(
-        window,
-        () => this.#bodySelectionActive && this.#handlerCurrent(window, handlers),
-      );
+    failure?.rethrow();
+  }
+
+  #syncBodySelection(handlers: ViewHandlers, owner: object | null): void {
+    const { attachBodySelection, onTextLayerRendered } = this.#dependencies;
+    const { window } = handlers;
+    if (handlers.body && handlers.body.owner !== owner) this.#releaseBodySelection(handlers);
+    if (!owner || this.#disposed || owner !== this.#bodyOwner) return;
+    if (!attachBodySelection && !onTextLayerRendered) return;
+    let body = handlers.body;
+    if (!body) {
+      if (!this.#handlerCurrent(handlers)) return;
+      const lease: BodySelection = { owner };
+      handlers.body = lease;
+      const current = () =>
+        handlers.body === lease && this.#bodyOwner === owner && this.#handlerCurrent(handlers);
+      try {
+        const release = attachBodySelection?.(window, current);
+        if (handlers.body === lease) lease.release = release;
+        else release?.();
+      } catch (error) {
+        if (handlers.body === lease) handlers.body = undefined;
+        throw error;
+      }
+      if (!current()) return;
+      body = lease;
     }
     if (!onTextLayerRendered) return;
-    const bus = (window as PdfWindow & { PDFViewerApplication?: { eventBus?: TextLayerBus } })
-      .PDFViewerApplication?.eventBus;
-    if (bus === handlers.textLayerEvents?.bus) return;
-    handlers.textLayerEvents?.dispose();
-    handlers.textLayerEvents = undefined;
-    if (typeof bus?.on !== 'function' || typeof bus.off !== 'function') return;
+    const bus = textLayerBus(window);
+    if (bus === body.events?.bus) return;
+    const previous = body.events;
+    body.events = undefined;
+    previous?.dispose();
+    if (
+      !bus ||
+      handlers.body !== body ||
+      owner !== this.#bodyOwner ||
+      !this.#handlerCurrent(handlers) ||
+      textLayerBus(window) !== bus ||
+      typeof bus.on !== 'function' ||
+      typeof bus.off !== 'function'
+    )
+      return;
     const listener = (): void => {
-      if (this.#bodySelectionActive && this.#handlerCurrent(window, handlers))
+      if (
+        handlers.body?.events === events &&
+        this.#bodyOwner === owner &&
+        this.#handlerCurrent(handlers) &&
+        textLayerBus(window) === bus
+      )
         onTextLayerRendered(window);
     };
-    bus.on('textlayerrendered', listener);
-    handlers.textLayerEvents = {
+    const events = {
       bus,
       dispose: () => {
         if (!isDeadObject(bus)) bus.off('textlayerrendered', listener);
       },
     };
+    body.events = events;
+    try {
+      bus.on('textlayerrendered', listener);
+    } catch (error) {
+      if (body.events === events) body.events = undefined;
+      try {
+        events.dispose();
+      } finally {
+        throw error;
+      }
+    }
+    if (handlers.body !== body) events.dispose();
   }
 
   #releaseBodySelection(handlers: ViewHandlers): void {
-    const release = handlers.bodySelection;
-    const events = handlers.textLayerEvents;
-    handlers.bodySelection = undefined;
-    handlers.textLayerEvents = undefined;
+    const body = handlers.body;
+    if (!body) return;
+    handlers.body = undefined;
     const failure = new CleanupFailure();
-    failure.run(() => events?.dispose());
-    failure.run(() => release?.());
+    if (body.events) failure.run(body.events.dispose);
+    if (body.release) failure.run(body.release);
     failure.rethrow();
   }
 
-  #handlerCurrent(pdfWindow: PdfWindow, handlers: ViewHandlers, pending = false): boolean {
-    if (
-      this.#disposed ||
-      (!pending && !handlers.ready) ||
-      this.#handlers.get(pdfWindow) !== handlers ||
-      isDeadObject(pdfWindow) ||
-      isDeadObject(handlers.view) ||
-      isDeadObject(handlers.document)
-    )
-      return false;
+  #handlerCurrent(handlers: ViewHandlers): boolean {
     return (
-      readerPresentationViews(this.#reader).includes(handlers.view) &&
-      handlers.view._iframeWindow === pdfWindow &&
-      pdfWindow.document === handlers.document
+      handlers.ready && this.#presentationCurrent(handlers.window, handlers.view, handlers.document)
     );
   }
 
-  #detach(pdfWindow: PdfWindow, handlers: ViewHandlers): void {
-    if (handlers.retired) return;
-    handlers.retired = true;
-    handlers.ready = false;
-    const cleanups = handlers.cleanups.splice(0);
+  #presentationCurrent(
+    window: PdfWindow,
+    view: NativeReaderViewRuntime,
+    document: Document,
+  ): boolean {
+    return (
+      !this.#disposed &&
+      !isDeadObject(window) &&
+      readerHasPresentation(this.#dependencies.reader, view) &&
+      view._iframeWindow === window &&
+      liveDocument(window) === document
+    );
+  }
+
+  #detach(handlers: ViewHandlers): void {
     const failure = new CleanupFailure();
     failure.run(() => this.#releaseBodySelection(handlers));
-    for (const cleanup of cleanups) failure.run(cleanup);
-    failure.run(() => this.#dependencies.releaseView(pdfWindow));
+    for (const cleanup of handlers.cleanups) failure.run(cleanup);
+    handlers.cleanups.length = 0;
+    failure.run(() => this.#dependencies.releaseView(handlers.window));
     failure.rethrow();
   }
 }

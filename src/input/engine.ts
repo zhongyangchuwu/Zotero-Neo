@@ -1,6 +1,5 @@
 import type { ActionId } from '../core/actions';
 import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
-import { tokenPrefix } from './key-sequence';
 
 export interface InputState {
   readonly mode: BindingContext;
@@ -36,75 +35,60 @@ export type InputDecision =
 
 const EMPTY_KEYS: readonly KeyToken[] = [];
 
-function resetState(state: InputState): InputState {
-  return { mode: state.mode, keyBuffer: EMPTY_KEYS, countBuffer: '' };
+function resetState(mode: BindingContext): InputState {
+  return { mode, keyBuffer: EMPTY_KEYS, countBuffer: '' };
 }
 
-function countValue(buffer: string): number {
-  return buffer ? Number.parseInt(buffer, 10) : 0;
-}
-
-function matchInput(
-  state: InputState,
-  bindings: BindingSnapshot,
-  buffer: readonly KeyToken[],
-): TimedInputDecision | ResolvedInputDecision | null {
-  let exact: ActionId | null = null;
-  let longer = false;
-  for (const { mode, tokens, action } of bindings.entries) {
-    if (mode !== state.mode || !tokenPrefix(buffer, tokens)) continue;
-    if (tokens.length === buffer.length) exact = action;
-    else longer = true;
-    if (exact && longer) break;
-  }
-
-  if (longer) {
-    return {
-      kind: 'pending',
-      state: { ...state, keyBuffer: buffer },
-      timeoutMs: exact ? 800 : 1200,
-      timeoutAction: exact,
-    };
-  }
-  return exact ? execute(state, exact) : null;
-}
-
-function execute(state: InputState, action: ActionId): ResolvedInputDecision {
+function execute(
+  mode: BindingContext,
+  action: ActionId,
+  countBuffer: string,
+): ResolvedInputDecision {
   return {
     kind: 'execute',
-    state: resetState(state),
+    state: resetState(mode),
     action,
-    count: countValue(state.countBuffer),
+    count: countBuffer ? Number.parseInt(countBuffer, 10) : 0,
   };
 }
 
 export function advanceInput(context: InputContext, key: KeyToken): InputDecision {
-  const { mode, keyBuffer, countBuffer, bindings, allowCountPrefix } = context;
-  const state: InputState = { mode, keyBuffer, countBuffer };
+  const { mode, bindings, allowCountPrefix } = context;
+  let { keyBuffer, countBuffer } = context;
   if (allowCountPrefix && !keyBuffer.length && /^\d$/.test(key) && (key !== '0' || countBuffer)) {
-    return { kind: 'count', state: { ...state, countBuffer: `${countBuffer}${key}` } };
+    return { kind: 'count', state: { mode, keyBuffer, countBuffer: `${countBuffer}${key}` } };
   }
 
-  if (keyBuffer.length) {
-    const continuation = matchInput(state, bindings, [...keyBuffer, key]);
-    if (continuation) return continuation;
-    // A failed continuation drops the old prefix and its count before retrying at the root.
-    const root = resetState(state);
-    return matchInput(root, bindings, [key]) ?? { kind: 'pass', state: root };
+  let node = bindings.node(mode, keyBuffer)?.children?.[key];
+  if (!node && keyBuffer.length) {
+    // Failed continuations retry at the root without the old prefix or count.
+    keyBuffer = EMPTY_KEYS;
+    countBuffer = '';
+    node = bindings.node(mode, keyBuffer)?.children?.[key];
   }
-
-  return matchInput(state, bindings, [key]) ?? { kind: 'pass', state: resetState(state) };
+  if (node?.children) {
+    return {
+      kind: 'pending',
+      state: { mode, keyBuffer: [...keyBuffer, key], countBuffer },
+      timeoutMs: node.action ? 800 : 1200,
+      timeoutAction: node.action ?? null,
+    };
+  }
+  return node?.action
+    ? execute(mode, node.action, countBuffer)
+    : { kind: 'pass', state: resetState(mode) };
 }
 
 export function resolveInputTimeout(pending: TimedInputDecision): ResolvedInputDecision {
+  const { mode, countBuffer } = pending.state;
   return pending.timeoutAction
-    ? execute(pending.state, pending.timeoutAction)
-    : { kind: 'pass', state: resetState(pending.state) };
+    ? execute(mode, pending.timeoutAction, countBuffer)
+    : { kind: 'pass', state: resetState(mode) };
 }
 
 export function cancelPendingInput(state: InputState): InputState | null {
   if (!state.keyBuffer.length && !state.countBuffer) return null;
-  return resetState(state);
+  return resetState(state.mode);
 }
 
 export function backspacePendingInput(state: InputState): InputState | null {

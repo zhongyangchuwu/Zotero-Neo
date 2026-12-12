@@ -1,13 +1,4 @@
-import type { ActionId } from '../../core/actions';
-
-export const READER_WORKSPACE_ACTIONS = [
-  'toggleReaderSplitHorizontal',
-  'toggleReaderSplitVertical',
-  'focusReaderSplitLeft',
-  'focusReaderSplitDown',
-  'focusReaderSplitUp',
-  'focusReaderSplitRight',
-] as const satisfies readonly ActionId[];
+import { READER_WORKSPACE_ACTIONS, type ActionId } from '../../core/actions';
 
 export type ReaderWorkspaceAction = (typeof READER_WORKSPACE_ACTIONS)[number];
 

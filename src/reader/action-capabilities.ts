@@ -1,97 +1,36 @@
-import type { ActionId } from '../core/actions';
-import { TAG_ITEM_ACTIONS } from '../modules/tags/capabilities';
+import {
+  COLLECTION_MEMBERSHIP_ACTIONS,
+  ITEM_FIND_ACTIONS,
+  READER_ANNOTATION_NORMAL_ACTIONS,
+  READER_ANNOTATION_SELECT_ACTIONS,
+  READER_HINT_ACTIONS,
+  READER_NAVIGATION_ACTIONS,
+  READER_SELECTION_NORMAL_ACTIONS,
+  READER_SELECTION_SELECT_ACTIONS,
+  READER_WORKSPACE_ACTIONS,
+  SHARED_COMMANDS,
+  TAB_ACTIONS,
+  TAG_ITEM_ACTIONS,
+  type ActionId,
+} from '../core/actions';
 import { EXTENSIONS_SURFACE_ACTIONS } from '../modules/extensions/capabilities';
-import { COLLECTION_MEMBERSHIP_ACTIONS } from '../modules/collections/capabilities';
-import { READER_HINT_ACTIONS } from '../modules/reader-hints/capabilities';
 
 type ReaderCapabilityMode = 'normal' | 'visual';
-
-/** Actions implemented by the Reader Normal executor itself. */
-const READER_LOCAL_NORMAL_ACTIONS = Object.freeze([
-  'scrollDown',
-  'scrollUp',
-  'scrollLeft',
-  'scrollRight',
-  'prevPage',
-  'nextPage',
-  ...READER_HINT_ACTIONS,
-  'firstPage',
-  'lastPage',
-  'halfPageDown',
-  'halfPageUp',
-  'fullPageDown',
-  'fullPageUp',
-  'toggleReadingMode',
-  'zoomIn',
-  'zoomOut',
-  'zoomReset',
-  'scrollTop',
-  'scrollCenter',
-  'scrollBottom',
-  'openSearch',
-  'findNext',
-  'findPrevious',
-  'prevAnnotation',
-  'nextAnnotation',
-  'prevHeading',
-  'nextHeading',
-  'prevFigure',
-  'nextFigure',
-  'prevTable',
-  'nextTable',
-  'prevBookmark',
-  'nextBookmark',
-  'clearSearch',
-  'editAnnotation',
-  'deleteAnnotation',
-  'filterYellow',
-  'filterRed',
-  'filterGreen',
-  'filterBlue',
-  'filterPurple',
-  'filterClear',
-  'recolorYellow',
-  'recolorRed',
-  'recolorGreen',
-  'recolorBlue',
-  'recolorPurple',
-  'yankAnnotation',
-  'yankAnnotationComment',
-  'enterVisual',
-  'enterInsert',
-  'focusReaderSplitLeft',
-  'focusReaderSplitDown',
-  'focusReaderSplitUp',
-  'focusReaderSplitRight',
-  'toggleReaderSplitHorizontal',
-  'toggleReaderSplitVertical',
-  'toggleReaderSidebarOutline',
-  'focusReaderOutline',
-  'focusReaderMarks',
-  'focusReaderAnnotations',
-  'focusReaderThumbnails',
-  'toggleMarksExplorer',
-  ...TAG_ITEM_ACTIONS,
-  ...COLLECTION_MEMBERSHIP_ACTIONS,
-  'mainYankCitekey',
-  'showInLibrary',
-  'openCommandPalette',
-] as const satisfies readonly ActionId[]);
 
 const READER_PANEL_ACTIONS = [
   'focusReaderOutline',
   'focusReaderMarks',
   'focusReaderAnnotations',
   'focusReaderThumbnails',
+  'prevHeading',
+  'nextHeading',
+  'uiNext',
+  'uiPrevious',
 ] as const satisfies readonly ActionId[];
 
 /** Configurable Neo controls; native arrows, Tab and editors remain host-owned. */
 export const READER_OUTLINE_ACTIONS = Object.freeze([
   ...READER_PANEL_ACTIONS,
-  'prevHeading',
-  'nextHeading',
-  'uiNext',
-  'uiPrevious',
   'uiParent',
   'uiChild',
   'uiConfirm',
@@ -99,10 +38,6 @@ export const READER_OUTLINE_ACTIONS = Object.freeze([
 ] as const satisfies readonly ActionId[]);
 export const READER_MARKS_ACTIONS = Object.freeze([
   ...READER_PANEL_ACTIONS,
-  'prevHeading',
-  'nextHeading',
-  'uiNext',
-  'uiPrevious',
   'uiFirst',
   'uiLast',
   'uiConfirm',
@@ -112,108 +47,46 @@ export const READER_MARKS_ACTIONS = Object.freeze([
 ] as const satisfies readonly ActionId[]);
 export const READER_ANNOTATIONS_ACTIONS = Object.freeze([
   ...READER_PANEL_ACTIONS,
-  'prevHeading',
-  'nextHeading',
-  'uiNext',
-  'uiPrevious',
   'uiCancel',
 ] as const satisfies readonly ActionId[]);
-export const READER_THUMBNAILS_ACTIONS = Object.freeze([
-  ...READER_PANEL_ACTIONS,
-  'prevHeading',
-  'nextHeading',
-  'uiNext',
-  'uiPrevious',
-  'uiCancel',
-] as const satisfies readonly ActionId[]);
+export const READER_THUMBNAILS_ACTIONS = READER_ANNOTATIONS_ACTIONS;
 
 /** Actions implemented while a PDF text selection is active. */
 export const READER_LOCAL_VISUAL_ACTIONS = Object.freeze([
-  'flashText',
-  'openSelectionActions',
-  'extendDown',
-  'extendUp',
-  'extendLeft',
-  'extendRight',
-  'extendTokenBackward',
-  'extendTokenForward',
-  'extendTokenDown',
-  'extendTokenUp',
-  'extendSentenceForward',
-  'extendSentenceBackward',
-  'extendParagraphForward',
-  'extendParagraphBackward',
-  'extendWordForward',
-  'extendWordBackward',
-  'extendLineStart',
-  'extendLineEnd',
-  'highlightYellow',
-  'highlightRed',
-  'highlightGreen',
-  'highlightBlue',
-  'highlightPurple',
-  'underlineSelection',
-  'addNote',
-  'copySelection',
-  'searchSelection',
-  'swapVisualEnds',
-  'exitMode',
+  ...READER_SELECTION_SELECT_ACTIONS,
+  ...READER_ANNOTATION_SELECT_ACTIONS,
 ] as const satisfies readonly ActionId[]);
 
 /** Actions available in Reader Normal, including explicit Main-surface operations. */
 export const READER_NORMAL_ACTIONS = Object.freeze([
-  ...READER_LOCAL_NORMAL_ACTIONS,
-  'findAllItems',
-  'findCollectionItems',
-  'findNotes',
-  'mainAddByIdentifier',
+  ...READER_NAVIGATION_ACTIONS,
+  ...READER_HINT_ACTIONS,
+  ...READER_ANNOTATION_NORMAL_ACTIONS,
+  ...READER_SELECTION_NORMAL_ACTIONS,
+  ...READER_WORKSPACE_ACTIONS,
+  ...SHARED_COMMANDS,
+  ...ITEM_FIND_ACTIONS,
+  ...TAG_ITEM_ACTIONS,
+  ...COLLECTION_MEMBERSHIP_ACTIONS,
+  ...TAB_ACTIONS,
   ...EXTENSIONS_SURFACE_ACTIONS,
-  'openZoteroBases',
-  'openNeoSettings',
-  'openTutor',
-  'navigateBack',
-  'navigateForward',
-  'switchTab',
-  'closeCurrentTab',
-  'previousTab',
-  'nextTab',
+  'enterInsert',
+  // zb scrolls to the bottom unless there is an annotation to recolor.
+  'recolorBlue',
+  'showInLibrary',
+  'mainYankCitekey',
+  'mainAddByIdentifier',
 ] as const satisfies readonly ActionId[]);
 
-type ReaderLocalNormalAction = (typeof READER_LOCAL_NORMAL_ACTIONS)[number];
-type ReaderLocalVisualAction = (typeof READER_LOCAL_VISUAL_ACTIONS)[number];
-type ReaderNormalAction = (typeof READER_NORMAL_ACTIONS)[number];
-type ReaderLocalAction = ReaderLocalNormalAction | ReaderLocalVisualAction;
-export type ReaderAction = ReaderLocalAction | ReaderNormalAction;
+export type ReaderAction =
+  | (typeof READER_NORMAL_ACTIONS)[number]
+  | (typeof READER_LOCAL_VISUAL_ACTIONS)[number];
+const normal: ReadonlySet<unknown> = new Set(READER_NORMAL_ACTIONS);
+const visual: ReadonlySet<unknown> = new Set(READER_LOCAL_VISUAL_ACTIONS);
 
-function includesAction(actions: readonly string[], value: unknown): boolean {
-  return typeof value === 'string' && actions.includes(value);
-}
-
-function isReaderLocalVisualAction(value: unknown): value is ReaderLocalVisualAction {
-  return includesAction(READER_LOCAL_VISUAL_ACTIONS, value);
-}
-
-function isReaderNormalAction(value: unknown): value is ReaderNormalAction {
-  return includesAction(READER_NORMAL_ACTIONS, value);
-}
-
-export function isReaderActionForMode(mode: 'normal', value: unknown): value is ReaderNormalAction;
-export function isReaderActionForMode(
-  mode: 'visual',
-  value: unknown,
-): value is ReaderLocalVisualAction;
-export function isReaderActionForMode(
-  mode: ReaderCapabilityMode,
-  value: unknown,
-): value is ReaderAction;
 export function isReaderActionForMode(
   mode: ReaderCapabilityMode,
   value: unknown,
 ): value is ReaderAction {
-  switch (mode) {
-    case 'normal':
-      return isReaderNormalAction(value);
-    case 'visual':
-      return isReaderLocalVisualAction(value);
-  }
+  return (mode === 'normal' ? normal : visual).has(value);
 }

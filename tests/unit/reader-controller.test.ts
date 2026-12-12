@@ -2464,6 +2464,7 @@ function readerKey(
   const stopImmediatePropagation = vi.fn();
   return {
     event: {
+      type: 'keydown',
       key,
       ctrlKey: options.ctrl ?? false,
       isComposing: options.isComposing ?? false,
@@ -3323,6 +3324,7 @@ describe('Reader Flash input ownership', () => {
       if (tag === 'input')
         Reflect.set(element, 'focus', () => {
           blur.listener?.({
+            type: 'blur',
             target: created.pdfWindow.document.body,
             relatedTarget: element,
           } as unknown as FocusEvent);
@@ -3335,7 +3337,11 @@ describe('Reader Flash input ownership', () => {
       expect(
         pdfOverlayNodes(created).some((element) => element.dataset.zoteroNeoFlashInput === '1'),
       ).toBe(true);
-      blur.listener?.({ target: created.pdfWindow, relatedTarget: null } as unknown as FocusEvent);
+      blur.listener?.({
+        type: 'blur',
+        target: created.pdfWindow,
+        relatedTarget: null,
+      } as unknown as FocusEvent);
       expect(
         pdfOverlayNodes(created).some((element) => element.dataset.zoteroNeoFlashInput === '1'),
       ).toBe(false);
@@ -4122,7 +4128,7 @@ describe('Reader leader timer guards', () => {
     created.session.focusAndHandle(readerKey('f').event);
     const blur = listeners.get('blur');
     if (!blur) throw new Error('Expected a PDF blur listener');
-    blur({ target: created.pdfWindow } as unknown as Event);
+    blur({ type: 'blur', target: created.pdfWindow } as unknown as Event);
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
     expect(openAllItemsPicker).not.toHaveBeenCalled();
     expect(created.session.input.keyBuffer).toEqual([]);
@@ -5415,8 +5421,9 @@ describe('Reader category history execution', () => {
         for (const key of [']', 's']) created.session.focusAndHandle(readerKey(key).event);
         if (input === 'new key') created.session.focusAndHandle(readerKey('x').event);
         else if (input === 'deactivation') created.session.deactivateInteraction();
-        else if (input === 'focus loss') for (const listener of blurs) listener({} as Event);
-        else for (const listener of pointers) listener({} as Event);
+        else if (input === 'focus loss')
+          for (const listener of blurs) listener({ type: 'blur' } as Event);
+        else for (const listener of pointers) listener({ type: 'pointerdown' } as Event);
         state.outline = [
           {
             title: '1 Results',

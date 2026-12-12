@@ -1,4 +1,22 @@
-import type { ActionId } from '../core/actions';
+import {
+  COLLECTION_MAIN_ACTIONS,
+  COLLECTION_MEMBERSHIP_ACTIONS,
+  ITEM_FIND_ACTIONS,
+  LIBRARY_MAIN_ACTIONS,
+  READER_ANNOTATION_NORMAL_ACTIONS,
+  READER_ANNOTATION_SELECT_ACTIONS,
+  READER_HINT_ACTIONS,
+  READER_NAVIGATION_ACTIONS,
+  READER_SELECTION_NORMAL_ACTIONS,
+  READER_SELECTION_SELECT_ACTIONS,
+  READER_WORKSPACE_ACTIONS,
+  TAB_ACTIONS,
+  TAG_ITEM_ACTIONS,
+  TAG_MAIN_ACTIONS,
+  WORKSETS_MAIN_ACTIONS,
+  WORKSETS_SELECT_ACTIONS,
+  type ActionId,
+} from '../core/actions';
 import type { BindingContext } from '../core/binding-types';
 import {
   OPTIONAL_MODULE_IDS,
@@ -13,25 +31,7 @@ import {
   READER_ANNOTATIONS_ACTIONS,
   READER_THUMBNAILS_ACTIONS,
 } from '../reader/action-capabilities';
-import { COLLECTION_MAIN_ACTIONS, COLLECTION_MEMBERSHIP_ACTIONS } from './collections/capabilities';
 import { EXTENSIONS_SURFACE_ACTIONS } from './extensions/capabilities';
-import { READER_HINT_ACTIONS } from './reader-hints/capabilities';
-import { READER_NAVIGATION_ACTIONS } from './reader-navigation/capabilities';
-import {
-  READER_SELECTION_NORMAL_ACTIONS,
-  READER_SELECTION_SELECT_ACTIONS,
-} from './reader-selection/actions';
-import {
-  READER_ANNOTATION_NORMAL_ACTIONS,
-  READER_ANNOTATION_SELECT_ACTIONS,
-} from './reader-annotations/actions';
-import { TAG_ITEM_ACTIONS, TAG_MAIN_ACTIONS } from './tags/capabilities';
-import { WORKSETS_SELECT_ACTIONS } from './worksets/capabilities';
-import { READER_WORKSPACE_ACTIONS } from './workspace/reader-actions';
-
-const itemFind = ['findAllItems', 'findCollectionItems'] as const;
-const tabs = ['switchTab', 'closeCurrentTab', 'previousTab', 'nextTab'] as const;
-
 /** Static ownership only: importing this catalog never constructs feature modules. */
 export const BUILTIN_MODULES: {
   readonly [Id in BuiltinModuleId]: BuiltinModuleDescriptor & { readonly id: Id };
@@ -41,38 +41,10 @@ export const BUILTIN_MODULES: {
     names: { en: 'Library', 'zh-CN': '文库' },
     hosts: ['main', 'reader'],
     contributions: [
-      {
-        host: 'main',
-        context: 'main-normal',
-        actions: [
-          ...itemFind,
-          'mainAddByIdentifier',
-          'mainYankCitekey',
-          'mainOpenPDF',
-          'mainActivate',
-          'mainTrashItems',
-          'mainRestoreTrashedItems',
-          'openSearch',
-          'findNext',
-          'findPrevious',
-          'mainQuickSearch',
-          'mainAdvancedSearch',
-          'mainNavDown',
-          'mainNavUp',
-          'mainNavFirst',
-          'mainNavLast',
-          'mainTreeToggle',
-          'mainTreeOpenOnly',
-          'mainTreeCloseOnly',
-          'mainTreeExpand',
-          'mainTreeCollapse',
-          'mainTreeParent',
-          'mainTreeExpandAll',
-          'mainTreeCollapseAll',
-        ],
-      },
+      { host: 'main', context: 'main-normal', actions: LIBRARY_MAIN_ACTIONS },
       { host: 'main', context: 'main-select', actions: ['mainTrashItems'] },
-      { host: 'main', context: 'reader-normal', actions: [...itemFind, 'mainAddByIdentifier'] },
+      { host: 'main', context: 'reader-normal', actions: ITEM_FIND_ACTIONS },
+      { host: 'main', context: 'reader-normal', actions: ['mainAddByIdentifier'], viaOpener: true },
       { host: 'reader', context: 'reader-normal', actions: ['mainYankCitekey'] },
     ],
   },
@@ -81,16 +53,7 @@ export const BUILTIN_MODULES: {
     names: { en: 'Worksets', 'zh-CN': '工作集' },
     hosts: ['main'],
     contributions: [
-      {
-        host: 'main',
-        context: 'main-normal',
-        actions: [
-          'manageSelection',
-          'mainToggleSelection',
-          'mainClearSelection',
-          'mainEnterSelect',
-        ],
-      },
+      { host: 'main', context: 'main-normal', actions: WORKSETS_MAIN_ACTIONS },
       { host: 'main', context: 'main-select', actions: WORKSETS_SELECT_ACTIONS },
     ],
   },
@@ -162,8 +125,8 @@ export const BUILTIN_MODULES: {
     names: { en: 'Workspace', 'zh-CN': '工作区' },
     hosts: ['main', 'reader'],
     contributions: [
-      { host: 'main', context: 'main-normal', actions: tabs },
-      { host: 'main', context: 'reader-normal', actions: [...tabs, 'showInLibrary'] },
+      { host: 'main', context: 'main-normal', actions: TAB_ACTIONS },
+      { host: 'main', context: 'reader-normal', actions: [...TAB_ACTIONS, 'showInLibrary'] },
       { host: 'reader', context: 'reader-normal', actions: READER_WORKSPACE_ACTIONS },
     ],
   },
@@ -192,10 +155,15 @@ for (const description of Object.values(BUILTIN_MODULES)) {
   for (const contribution of description.contributions) {
     let context = contributionIndex.get(contribution.context);
     if (!context) contributionIndex.set(contribution.context, (context = new Map()));
+    const owner: ModuleActionContribution = {
+      module: description.id,
+      host: contribution.host,
+      viaOpener: contribution.viaOpener,
+    };
     for (const action of contribution.actions) {
       if (context.has(action))
         throw new Error(`Duplicate contribution: ${contribution.context}:${action}`);
-      context.set(action, { module: description.id, host: contribution.host });
+      context.set(action, owner);
     }
   }
 }

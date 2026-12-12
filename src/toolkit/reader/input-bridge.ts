@@ -4,11 +4,8 @@ import { compositionOwnsKey } from '../../input/composition';
 import { keyString } from '../../input/keys';
 import { isDeadObject } from '../../platform/cross-compartment';
 import type { PdfWindow, ReaderRuntime } from './contracts';
-import { readerPresentationViews } from './presentation';
-import type {
-  NativeReaderRuntime,
-  NativeReaderViewRuntime as ReaderViewRuntime,
-} from './private-types';
+import { readerHasPresentation, readerPresentationView } from './presentation';
+import type { NativeReaderViewRuntime as ReaderViewRuntime } from './private-types';
 
 interface ReaderHostKeyBridgeDependencies {
   readonly reader: ReaderRuntime;
@@ -20,7 +17,7 @@ interface ReaderHostKeyBridgeDependencies {
 interface HostKeyPatch {
   readonly original: (event: KeyboardEvent) => unknown;
   readonly wrapper: (event: KeyboardEvent) => unknown;
-  active: boolean;
+  readonly view: ReaderViewRuntime;
 }
 
 /**
@@ -31,62 +28,86 @@ interface HostKeyPatch {
  */
 export class ReaderHostKeyBridge {
   readonly #dependencies: ReaderHostKeyBridgeDependencies;
-  readonly #reader: NativeReaderRuntime;
   readonly #keyPatches = new Map<ReaderViewRuntime, HostKeyPatch>();
+  #disposed = false;
+  #syncing = false;
 
   constructor(dependencies: ReaderHostKeyBridgeDependencies) {
     this.#dependencies = dependencies;
-    // The opaque handle is the native host object; keep its exact identity.
-    this.#reader = dependencies.reader as NativeReaderRuntime;
   }
 
   sync(): void {
-    const views = this.#views();
-    this.#releasePatches(views);
-    for (const view of views) this.#patchKeyForwarding(view);
+    if (this.#disposed || this.#syncing) return;
+    this.#syncing = true;
+    try {
+      const primary = readerPresentationView(this.#dependencies.reader, true);
+      const secondary = readerPresentationView(this.#dependencies.reader, false);
+      this.#releasePatches(primary, secondary);
+      this.#patchKeyForwarding(primary);
+      if (secondary !== primary) this.#patchKeyForwarding(secondary);
+    } finally {
+      this.#syncing = false;
+    }
   }
 
   dispose(): void {
-    this.#releasePatches([]);
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#releasePatches();
   }
 
-  #releasePatches(views: readonly ReaderViewRuntime[]): void {
-    // Retire every removed callback before a live restoration can throw or reenter.
-    for (const [view, patch] of this.#keyPatches) if (!views.includes(view)) patch.active = false;
-
-    const failure = new CleanupFailure();
+  #releasePatches(primary?: ReaderViewRuntime, secondary?: ReaderViewRuntime): void {
+    let retired: HostKeyPatch[] | undefined;
+    // Unpublish all removed patches before any live restoration can throw or reenter.
     for (const [view, patch] of this.#keyPatches) {
-      if (patch.active) continue;
+      if (view === primary || view === secondary) continue;
       this.#keyPatches.delete(view);
-      failure.run(() => {
-        if (!isDeadObject(view) && view._onKeyDown === patch.wrapper)
-          view._onKeyDown = patch.original;
-      });
+      (retired ??= []).push(patch);
     }
+    if (!retired) return;
+    const failure = new CleanupFailure();
+    for (const patch of retired) failure.run(() => this.#restore(patch));
     failure.rethrow();
   }
 
-  #views(): readonly ReaderViewRuntime[] {
-    return readerPresentationViews(this.#reader);
+  #restore({ view, wrapper, original }: HostKeyPatch): void {
+    if (!isDeadObject(view) && view._onKeyDown === wrapper) view._onKeyDown = original;
   }
 
-  #patchKeyForwarding(view: ReaderViewRuntime): void {
-    if (this.#keyPatches.has(view) || !view._onKeyDown) return;
+  #patchKeyForwarding(view: ReaderViewRuntime | undefined): void {
+    if (!view || this.#disposed || isDeadObject(view)) return;
     const original = view._onKeyDown;
+    if (original === this.#keyPatches.get(view)?.wrapper) return;
+    this.#keyPatches.delete(view);
+    const { reader, nativeEditableFocused, consumesKey, debug } = this.#dependencies;
+    if (!original || this.#disposed || !readerHasPresentation(reader, view)) return;
     const wrapper = (event: KeyboardEvent): unknown => {
-      if (!patch.active) return original.call(view, event);
-      if (this.#dependencies.nativeEditableFocused()) return undefined;
-      if (compositionOwnsKey(event, false)) return original.call(view, event);
-      const key = keyString(event);
-      if (key && this.#dependencies.consumesKey(key, view._iframeWindow)) return undefined;
+      if (
+        this.#keyPatches.get(view) !== patch ||
+        !readerHasPresentation(reader, view) ||
+        view._onKeyDown !== wrapper
+      )
+        return original.call(view, event);
+      const window = view._iframeWindow;
+      if (window && isDeadObject(window)) return original.call(view, event);
+      if (nativeEditableFocused()) return undefined;
+      if (!compositionOwnsKey(event, false)) {
+        const key = keyString(event);
+        if (key && consumesKey(key, window)) return undefined;
+      }
       return original.call(view, event);
     };
-    const patch = { original, wrapper, active: true };
+    const patch = { view, original, wrapper };
     try {
       view._onKeyDown = wrapper;
-      this.#keyPatches.set(view, patch);
+      if (readerHasPresentation(reader, view) && view._onKeyDown === wrapper && !this.#disposed) {
+        this.#keyPatches.set(view, patch);
+        return;
+      }
     } catch (error) {
-      this.#dependencies.debug(`reader key forwarding patch failed: ${String(error)}`);
+      debug(`reader key forwarding patch failed: ${String(error)}`);
     }
+    // The setter may commit the wrapper after reentrant disposal or before throwing.
+    this.#restore(patch);
   }
 }

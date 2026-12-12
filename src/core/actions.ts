@@ -1,13 +1,13 @@
-const ACTION_IDS_LIST = [
+// The same immutable families drive registration, capability checks and the ID
+// union. Keep the practice allowlist independent: a new command is unsafe by default.
+const SEARCH = ['openSearch', 'findNext', 'findPrevious'] as const;
+const NAVIGATION = [
   'scrollDown',
   'scrollUp',
   'scrollLeft',
   'scrollRight',
   'prevPage',
   'nextPage',
-  'followLink',
-  'copyTarget',
-  'flashText',
   'firstPage',
   'lastPage',
   'halfPageDown',
@@ -21,9 +21,6 @@ const ACTION_IDS_LIST = [
   'scrollTop',
   'scrollCenter',
   'scrollBottom',
-  'openSearch',
-  'findNext',
-  'findPrevious',
   'prevAnnotation',
   'nextAnnotation',
   'prevHeading',
@@ -35,10 +32,19 @@ const ACTION_IDS_LIST = [
   'prevBookmark',
   'nextBookmark',
   'clearSearch',
-  'enterVisual',
+  'toggleReaderSidebarOutline',
+  'focusReaderOutline',
+  'toggleMarksExplorer',
+  'focusReaderMarks',
+  'focusReaderAnnotations',
+  'focusReaderThumbnails',
+] as const;
+export const READER_NAVIGATION_ACTIONS = Object.freeze([...NAVIGATION, ...SEARCH] as const);
+export const READER_HINT_ACTIONS = Object.freeze(['followLink', 'copyTarget'] as const);
+export const READER_SELECTION_NORMAL_ACTIONS = Object.freeze(['enterVisual'] as const);
+export const READER_SELECTION_SELECT_ACTIONS = Object.freeze([
+  'flashText',
   'openSelectionActions',
-  'enterInsert',
-  'exitMode',
   'extendDown',
   'extendUp',
   'extendLeft',
@@ -55,6 +61,12 @@ const ACTION_IDS_LIST = [
   'extendWordBackward',
   'extendLineStart',
   'extendLineEnd',
+  'copySelection',
+  'searchSelection',
+  'swapVisualEnds',
+  'exitMode',
+] as const);
+export const READER_ANNOTATION_SELECT_ACTIONS = Object.freeze([
   'highlightYellow',
   'highlightRed',
   'highlightGreen',
@@ -62,9 +74,8 @@ const ACTION_IDS_LIST = [
   'highlightPurple',
   'underlineSelection',
   'addNote',
-  'copySelection',
-  'searchSelection',
-  'swapVisualEnds',
+] as const);
+export const READER_ANNOTATION_NORMAL_ACTIONS = Object.freeze([
   'editAnnotation',
   'deleteAnnotation',
   'filterYellow',
@@ -76,67 +87,37 @@ const ACTION_IDS_LIST = [
   'recolorYellow',
   'recolorRed',
   'recolorGreen',
-  'recolorBlue',
   'recolorPurple',
   'yankAnnotation',
   'yankAnnotationComment',
-  'openCommandPalette',
-  'openNeoSettings',
-  'openTutor',
-  'openSettingsSnapshots',
-  'findAllItems',
-  'findCollectionItems',
-  'findNotes',
+] as const);
+export const SPLIT_FOCUS_ACTIONS = Object.freeze([
+  'focusReaderSplitLeft',
+  'focusReaderSplitDown',
+  'focusReaderSplitUp',
+  'focusReaderSplitRight',
+] as const);
+export const READER_WORKSPACE_ACTIONS = Object.freeze([
+  ...SPLIT_FOCUS_ACTIONS,
+  'toggleReaderSplitHorizontal',
+  'toggleReaderSplitVertical',
+] as const);
+export const ITEM_FIND_ACTIONS = Object.freeze(['findAllItems', 'findCollectionItems'] as const);
+export const LIBRARY_MAIN_ACTIONS = Object.freeze([
+  ...ITEM_FIND_ACTIONS,
+  ...SEARCH,
   'mainQuickSearch',
   'mainAdvancedSearch',
-  'managePlugins',
-  'openZoteroBases',
-  'manageSelection',
-  'navigateBack',
-  'navigateForward',
-  'showInLibrary',
   'mainTrashItems',
   'mainRestoreTrashedItems',
-  'mainFocusTree',
-  'mainFocusLeft',
-  'mainFocusRight',
-  'mainFocusItems',
   'mainYankCitekey',
   'mainAddByIdentifier',
   'mainOpenPDF',
-  'closeCurrentTab',
-  'addTag',
-  'removeTag',
-  'toggleTagFilter',
-  'clearTagFilters',
-  'addToCollection',
-  'removeFromCollection',
-  'findCollections',
-  'addItemsToCurrentCollection',
-  'moveToCollection',
-  'moveCollection',
-  'createCollection',
-  'renameCollection',
-  'deleteCollection',
-  'mainEnterSelect',
-  'mainToggleSelection',
-  'mainClearSelection',
-  'mainCancelTarget',
-  'mainSelectDown',
-  'mainSelectUp',
-  'mainSelectFirst',
-  'mainSelectLast',
-  'mainSelectSwapEnds',
-  'mainSelectFinish',
-  'mainSelectCancel',
+  'mainActivate',
   'mainNavDown',
   'mainNavUp',
   'mainNavFirst',
   'mainNavLast',
-  'mainActivate',
-  'switchTab',
-  'previousTab',
-  'nextTab',
   'mainTreeToggle',
   'mainTreeOpenOnly',
   'mainTreeCloseOnly',
@@ -145,18 +126,83 @@ const ACTION_IDS_LIST = [
   'mainTreeParent',
   'mainTreeExpandAll',
   'mainTreeCollapseAll',
-  'focusReaderSplitLeft',
-  'focusReaderSplitDown',
-  'focusReaderSplitUp',
-  'focusReaderSplitRight',
-  'toggleReaderSplitHorizontal',
-  'toggleReaderSplitVertical',
-  'toggleReaderSidebarOutline',
-  'focusReaderOutline',
-  'toggleMarksExplorer',
-  'focusReaderMarks',
-  'focusReaderAnnotations',
-  'focusReaderThumbnails',
+] as const);
+export const TAB_ACTIONS = Object.freeze([
+  'switchTab',
+  'closeCurrentTab',
+  'previousTab',
+  'nextTab',
+] as const);
+export const TAG_ITEM_ACTIONS = Object.freeze(['addTag', 'removeTag'] as const);
+export const TAG_MAIN_ACTIONS = Object.freeze([
+  ...TAG_ITEM_ACTIONS,
+  'toggleTagFilter',
+  'clearTagFilters',
+] as const);
+export const COLLECTION_MEMBERSHIP_ACTIONS = Object.freeze([
+  'addToCollection',
+  'removeFromCollection',
+] as const);
+export const COLLECTION_MAIN_ACTIONS = Object.freeze([
+  ...COLLECTION_MEMBERSHIP_ACTIONS,
+  'findCollections',
+  'addItemsToCurrentCollection',
+  'moveToCollection',
+  'moveCollection',
+  'createCollection',
+  'renameCollection',
+  'deleteCollection',
+] as const);
+export const WORKSETS_MAIN_ACTIONS = Object.freeze([
+  'manageSelection',
+  'mainToggleSelection',
+  'mainClearSelection',
+  'mainEnterSelect',
+] as const);
+export const WORKSETS_SELECT_ACTIONS = Object.freeze([
+  'mainSelectDown',
+  'mainSelectUp',
+  'mainSelectFirst',
+  'mainSelectLast',
+  'mainSelectSwapEnds',
+  'mainSelectFinish',
+  'mainSelectCancel',
+] as const);
+export const SHARED_COMMANDS = Object.freeze([
+  'openCommandPalette',
+  'openZoteroBases',
+  'openNeoSettings',
+  'openTutor',
+  'findNotes',
+  'navigateBack',
+  'navigateForward',
+] as const);
+
+export const ACTION_IDS = Object.freeze([
+  ...NAVIGATION,
+  ...READER_HINT_ACTIONS,
+  ...READER_SELECTION_NORMAL_ACTIONS,
+  ...READER_SELECTION_SELECT_ACTIONS,
+  ...READER_ANNOTATION_NORMAL_ACTIONS,
+  ...READER_ANNOTATION_SELECT_ACTIONS,
+  ...READER_WORKSPACE_ACTIONS,
+  ...LIBRARY_MAIN_ACTIONS,
+  ...TAG_MAIN_ACTIONS,
+  ...COLLECTION_MAIN_ACTIONS,
+  ...WORKSETS_MAIN_ACTIONS,
+  ...WORKSETS_SELECT_ACTIONS,
+  ...TAB_ACTIONS,
+  ...SHARED_COMMANDS,
+  'enterInsert',
+  'recolorBlue',
+  'mainCancelTarget',
+  'mainFocusTree',
+  'mainFocusLeft',
+  'mainFocusRight',
+  'mainFocusItems',
+  'managePlugins',
+  'openSettingsSnapshots',
+  'showInLibrary',
   'uiNext',
   'uiPrevious',
   'uiFirst',
@@ -186,11 +232,13 @@ const ACTION_IDS_LIST = [
   'pluginsHomepage',
   'pluginsReadme',
   'pluginsGitLog',
-] as const;
+] as const);
 
-export type ActionId = (typeof ACTION_IDS_LIST)[number];
+export type ActionId = (typeof ACTION_IDS)[number];
 
-export const ACTION_IDS = Object.freeze(ACTION_IDS_LIST);
+export function unhandledAction(value: never): never {
+  throw new Error(`Unhandled action: ${String(value)}`);
+}
 
 export type FocusDirection = 'left' | 'down' | 'up' | 'right';
 

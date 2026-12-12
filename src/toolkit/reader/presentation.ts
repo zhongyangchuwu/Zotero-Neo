@@ -1,25 +1,55 @@
+import { isDeadObject } from '../../platform/cross-compartment';
 import type { ReaderRuntime } from './contracts';
-import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
+import type {
+  InternalReaderRuntime,
+  NativeReaderRuntime,
+  NativeReaderViewRuntime,
+} from './private-types';
+
+function liveInternalReader(reader: ReaderRuntime): InternalReaderRuntime | undefined {
+  if (isDeadObject(reader)) return undefined;
+  const internal = (reader as NativeReaderRuntime)._internalReader;
+  return internal && !isDeadObject(internal) ? internal : undefined;
+}
+
+function displayedView(
+  internal: InternalReaderRuntime | undefined,
+  primary: boolean,
+): NativeReaderViewRuntime | undefined {
+  if (!internal) return undefined;
+  return primary
+    ? (internal._primarySDTView ??
+        (internal._state?.primaryReadingModeEnabled ? undefined : internal._primaryView))
+    : (internal._secondarySDTView ??
+        (internal._state?.secondaryReadingModeEnabled ? undefined : internal._secondaryView));
+}
 
 export function readerPresentationView(
   reader: ReaderRuntime,
   primary: boolean,
 ): NativeReaderViewRuntime | undefined {
-  const internal = (reader as NativeReaderRuntime)._internalReader;
-  const overlay = primary ? internal?._primarySDTView : internal?._secondarySDTView;
-  const enabled = primary
-    ? internal?._state?.primaryReadingModeEnabled
-    : internal?._state?.secondaryReadingModeEnabled;
-  return (
-    overlay ?? (enabled ? undefined : primary ? internal?._primaryView : internal?._secondaryView)
-  );
+  const view = displayedView(liveInternalReader(reader), primary);
+  return view && !isDeadObject(view) ? view : undefined;
+}
+
+export function readerHasPresentation(
+  reader: ReaderRuntime,
+  view: NativeReaderViewRuntime,
+): boolean {
+  if (isDeadObject(view)) return false;
+  const internal = liveInternalReader(reader);
+  return displayedView(internal, true) === view || displayedView(internal, false) === view;
 }
 
 /** Resolve each split's displayed presentation, including the native Reading Mode overlay. */
 export function readerPresentationViews(reader: ReaderRuntime): readonly NativeReaderViewRuntime[] {
-  return [readerPresentationView(reader, true), readerPresentationView(reader, false)].filter(
-    (view): view is NativeReaderViewRuntime => !!view,
-  );
+  const views: NativeReaderViewRuntime[] = [];
+  const internal = liveInternalReader(reader);
+  const primary = displayedView(internal, true);
+  const secondary = displayedView(internal, false);
+  if (primary && !isDeadObject(primary)) views.push(primary);
+  if (secondary && !isDeadObject(secondary)) views.push(secondary);
+  return views;
 }
 
 interface ViewLease {
@@ -43,7 +73,7 @@ export function leaseReaderPresentation(
 
 export function currentReaderPresentation(window: Window): NativeReaderViewRuntime | null {
   const lease = leases.get(window);
-  return lease?.current() ? lease.view : null;
+  return lease?.current() && leases.get(window) === lease ? lease.view : null;
 }
 
 export function readerReadingMode(window: Window): boolean {

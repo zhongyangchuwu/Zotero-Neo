@@ -14,20 +14,27 @@ export interface ModuleScope {
     action: ActionId,
     run: (request: Request) => void,
   ): (request: Request) => boolean;
+  /** One checked invoker for a whole family sharing a payload and lifetime. */
+  bindGroup<Action extends ActionId, Args extends unknown[]>(
+    groups: readonly [BindingContext, readonly Action[]][],
+    run: (action: Action, ...args: Args) => void,
+  ): (action: Action, ...args: Args) => boolean;
 }
+
+type ActionOwners = Map<BindingContext, Map<ActionId, BuiltinModuleId>>;
 
 class ModuleLifetime implements ModuleScope {
   readonly #cleanup = new CleanupScope();
   readonly #failure = new CleanupFailure();
   readonly #logger: Logger;
   readonly #ownerIsCurrent: () => boolean;
-  readonly #actions: Map<BindingContext, Set<ActionId>>;
+  readonly #actions: ActionOwners;
 
   constructor(
     readonly id: BuiltinModuleId,
     logger: Logger,
     ownerIsCurrent: () => boolean,
-    actions: Map<BindingContext, Set<ActionId>>,
+    actions: ActionOwners,
   ) {
     this.#logger = logger;
     this.#ownerIsCurrent = ownerIsCurrent;
@@ -56,26 +63,39 @@ class ModuleLifetime implements ModuleScope {
     return release;
   }
 
+  #claim(context: BindingContext, action: ActionId): void {
+    if (!this.isCurrent()) throw new Error(`Module is not attached: ${this.id}`);
+    let actions = this.#actions.get(context);
+    if (!actions) {
+      actions = new Map();
+      this.#actions.set(context, actions);
+    }
+    if (actions.has(action)) throw new Error(`Action already contributed: ${context}:${action}`);
+    actions.set(action, this.id);
+  }
+
   bind<Request>(
     context: BindingContext,
     action: ActionId,
     run: (request: Request) => void,
   ): (request: Request) => boolean {
-    if (!this.isCurrent()) throw new Error(`Module is not attached: ${this.id}`);
-    let actions = this.#actions.get(context);
-    if (!actions) {
-      actions = new Set();
-      this.#actions.set(context, actions);
-    }
-    if (actions.has(action)) throw new Error(`Action already contributed: ${context}:${action}`);
-    actions.add(action);
-    this.add(() => {
-      actions.delete(action);
-      if (!actions.size) this.#actions.delete(context);
-    });
+    this.#claim(context, action);
     return (request) => {
       if (!this.isCurrent()) return false;
       run(request);
+      return true;
+    };
+  }
+
+  bindGroup<Action extends ActionId, Args extends unknown[]>(
+    groups: readonly [BindingContext, readonly Action[]][],
+    run: (action: Action, ...args: Args) => void,
+  ): (action: Action, ...args: Args) => boolean {
+    for (const [context, actions] of groups)
+      for (const action of actions) this.#claim(context, action);
+    return (action, ...args) => {
+      if (!this.isCurrent()) return false;
+      run(action, ...args);
       return true;
     };
   }
@@ -92,7 +112,7 @@ class ModuleLifetime implements ModuleScope {
  */
 export class ModuleHost {
   readonly #modules = new Map<BuiltinModuleId, ModuleLifetime>();
-  readonly #actions = new Map<BindingContext, Set<ActionId>>();
+  readonly #actions: ActionOwners = new Map();
   readonly #logger: Logger;
   readonly #ownerIsCurrent: () => boolean;
   #disposed = false;
@@ -111,6 +131,8 @@ export class ModuleHost {
   }
 
   activate<Api>(id: BuiltinModuleId, activate: (scope: ModuleScope) => Api): Api {
+    if (this.#disposed || this.#modules.has(id))
+      throw new Error(`Cannot attach module ${id} to a retired or occupied host`);
     const scope = new ModuleLifetime(id, this.#logger, () => this.isCurrent(), this.#actions);
     this.#modules.set(id, scope);
     try {
@@ -125,8 +147,8 @@ export class ModuleHost {
     }
   }
 
-  hasAction(context: BindingContext, action: ActionId): boolean {
-    return this.#actions.get(context)?.has(action) ?? false;
+  actionOwner(context: BindingContext, action: ActionId): BuiltinModuleId | undefined {
+    return this.#actions.get(context)?.get(action);
   }
 
   /** Base lifecycle retirement when an owning host dependency disappears. */
@@ -134,6 +156,10 @@ export class ModuleHost {
     const scope = this.#modules.get(id);
     if (!scope) return;
     this.#modules.delete(id);
+    // Normal shutdown has already cleared the registry. Only partial rollback
+    // needs to revoke individual entries, before cleanup can re-enter the host.
+    for (const actions of this.#actions.values())
+      for (const [action, owner] of actions) if (owner === id) actions.delete(action);
     scope.dispose();
   }
 
