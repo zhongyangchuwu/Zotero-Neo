@@ -12,7 +12,7 @@ npm ci
 
 如果 npm 12 以 `EALLOWGIT` 拒绝锁定的 Git 依赖，在同一根目录改用 `npm ci --allow-git=all --ignore-scripts`。这只影响本次共享依赖安装，不修改全局 npm 策略。
 
-两种 XPI 构建入口都会调用 `npm run verify`，依次检查 Prettier、架构边界、严格 TypeScript、Vitest、包构建与 XPI 成员。
+两种 XPI 构建入口都会调用 `npm run verify`。除格式、架构边界、类型、Vitest 和打包检查外，CI 还核对历史缺陷对应的测试是否实际通过，并运行交互负载。修改相关行为时，查阅[缺陷清单、不变量和实机复测步骤](https://github.com/zhongyangchuwu/Zotero-Neo/blob/main/evidence/engineering/README.md)。`npm run bench` 用于本机对照，`npm run --silent architecture -- --graph` 输出依赖图。
 
 固定 PDF 的来源清单和历次核验记录见[解析质量评测](internal/QUALITY_EVALUATION.md)。其中旧解析器、云端、缓存及捕获命令是历史证据，不能据此推断当前实现或工具仍可运行。评测分别记录解析正确率和实际任务成功率；处理完成不能代替这两项结果。
 

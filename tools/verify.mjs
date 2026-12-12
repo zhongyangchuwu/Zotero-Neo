@@ -8,8 +8,21 @@ const npmRunner = process.env.npm_execpath
 const commands = [
   [npmRunner[0], [...npmRunner[1], 'format:check']],
   [npmRunner[0], [...npmRunner[1], 'lint']],
+  [node, ['tools/architecture.mjs']],
   [npmRunner[0], [...npmRunner[1], 'typecheck']],
-  [npmRunner[0], [...npmRunner[1], 'test']],
+  [
+    npmRunner[0],
+    [
+      ...npmRunner[1],
+      'test',
+      '--',
+      '--reporter=default',
+      '--reporter=json',
+      '--outputFile.json=build/contracts.json',
+    ],
+  ],
+  [node, ['tools/check-regressions.mjs', 'build/contracts.json']],
+  [node, ['tools/benchmark.mjs', '--smoke']],
   [npmRunner[0], [...npmRunner[1], 'build']],
   [node, ['tools/check-package.mjs']],
 ];

@@ -1,0 +1,83 @@
+B06	#124,7a5ee4771c	旧自定义 Outline 面板抢占组合输入、跨窗格输入并在 Reader 失活后残留	侧栏输入和焦点只能由当前视图持有，组合输入应透传	partial	tests/unit/reader-native-sidebar.test.ts::uses configurable context-local aliases for immediate native Outline navigation,tests/unit/reader-native-sidebar.test.ts::retires deferred focus when native pane changes or the Reader deactivates
+B07	#124,7a5ee4771c	PDF 尚未初始化时旧 Outline 把空树缓存为无目录或在新窗格过早发布缓存树	读取或发布目录必须等待对应视图的文档就绪	retired	-
+B08	#124,7a5ee4771c	旧 Outline 的销毁节点、过期计时器和导航回执可中断清理或影响新面板	面板退休先释放所有权，旧工作不得操作新实例	retired	-
+B09	#125,d24b5ceeff	旧 Marks 面板抢占组合输入和其他窗格按键，Reader 切换后面板仍打开	面板输入限定在来源窗格且 Reader 失活须退休临时界面	partial	tests/unit/reader-native-sidebar.test.ts::uses configurable context-local aliases for immediate native Outline navigation,tests/unit/reader-native-sidebar.test.ts::retires deferred focus when native pane changes or the Reader deactivates
+B10	#125,d24b5ceeff	旧 Marks 删除最后选中项后未选中剩余书签，Enter 无法跳转	删除行后应使剩余可确认目标保持有效	retired	-
+B11	#125,d24b5ceeff	旧 Marks 的死面板访问、清理失败和过期切换计时器会破坏释放或后继前缀	清理须先退休旧面板并隔离其排队工作	retired	-
+B12	#126,#128,932829924e	新 Main 窗口初始化前访问原生 Note 包装 getter 抛错，导致窗口挂载和快捷键中断	原生上下文发布前按不可用处理，发布后恢复聚焦 Note 的优先级	test	tests/unit/active-surface.test.ts::resolves Main before context initialization and focused Note after the native context is published
+B13	#127	关闭第二个 Main 后创建独立 Reader 曾出现已销毁对象的 Reader rescan 异常，原始抛出对象和根因未捕获	Reader 清点不能因退休视图的失效原生对象中断其他窗口	host	-
+B14	#129	诊断路径损坏中文、写入失败泄漏流或 Debug 异常逃逸并丢失原始异常栈	日志应独立隔离输出故障并保留 UTF-8 与原始 cause 栈	test	tests/unit/logging.test.ts::preserves Unicode error context in the profile file,tests/unit/logging.test.ts::closes the native stream after a failed write,tests/unit/logging.test.ts::keeps profile logging usable when the native Debug sink throws,tests/unit/logging.test.ts::preserves the cause stack even when the outer error cannot be inspected or printed
+B15	#130,b9b0fb8d97	一个 Reader 或 Main 清理抛错会使其他会话和所有者未退休	清理故障必须传播且不妨碍其他资源一次性退休	test	tests/unit/reader-controller.test.ts::retires the remaining Reader when an earlier live cleanup fails during shutdown,tests/unit/main-window.test.ts::retires every Main window after a live Selection style removal failure
+B16	#130,b9b0fb8d97	选区清理失败时后续视图资源与在途导航遗留	依次释放独立资源并保留原始清理错误	test	tests/unit/reader-controller.test.ts::retires later view resources and pending navigation after the first selection cleanup error
+B17	#131,1f713866bb	监听器移除失败或同一窗口复用后旧 PDF 视图事件仍可消费按键	回调必须验证精确注册身份和视图存活状态	partial	tests/unit/reader-view-lifecycle.test.ts::retires old registrations before same-window view and document replacements
+B18	#132,#127,4db4f9d4a3	已关闭 Reader 的延迟注入访问销毁的 PDF 包装，旧 ready 事件还可能复活会话	注入前检查原生关闭状态并退休定时器和待处理身份	test	tests/unit/reader-controller.test.ts::retires a closed Reader tab before the next pending injection attempt,tests/unit/reader-controller.test.ts::ignores a retired retry when a replacement Reader is waiting under the same instance ID
+B19	#136,da5e382a34	部分 PDF 原生书签指向前一页末尾，按标题导航落不到实际印刷标题	可信且唯一的标题几何应修正书签落点，歧义时保留原位置	partial	tests/unit/reader-navigation.test.ts::uses live PDF geometry without an Outline active-row or page-only fallback
+B20	#136,da5e382a34	图导航落在图注而非图像，图片可能不在可见区域	可信图像区域应作为图导航落点，不可靠时保留图注退路	test	tests/unit/reader-navigation.test.ts::lands a duplicate Figure identity at the supplied image region rather than its bookmark caption
+B21	#136	底部受限的书签目标因小数坐标取整反复命中同一标题	不可达的页底目标只访问一次并能继续或循环导航	test	tests/unit/reader-navigation.test.ts::advances to a bottom-clamped heading once
+B22	#136	选择器等待键盘前缀时鼠标接受另一个候选，旧确认仍可能执行	指针接受候选应退休旧的待确认输入	partial	tests/unit/fuzzy-picker.test.ts::cancels exact-prefix waits on focus
+B23	#138,#140,1b20a1d48a	Notes 隐式搜索整库导致选择到非当前条目的笔记，预览同名笔记的来源也可能误认	默认冻结当前来源，显式浏览时展示候选真实父项	test	tests/unit/notes-provider.test.ts::uses the active Reader item by default without searching or parsing other notes,tests/unit/notes-provider.test.ts::previews each same-title note with its actual parent and groups by owner
+B24	#138,#140,#165,#178,#179,1b20a1d48a	选区摘录的重复确认、迟到失败或重设父项可能把内容写入错误笔记	保存接纳时固定目标，变更归属前拒绝，已接纳保存的回执独立于界面寿命	retired	-
+B25	#143,251868e1aa	已替换 Reader 视图的选区或旧 Main 回调仍能影响新会话	异步结果按视图和会话身份校验，旧会话不得更新继任者	test	tests/unit/reader-controller.test.ts::does not transfer cached native geometry when a view object receives a new iframe,tests/unit/main-window.test.ts::leaves replacement input and Reader activation untouched by retired Main callbacks
+B26	#143,251868e1aa	退休一个原生输入桥失败会让其他桥未恢复	独立桥接应全部退休后再传播首个错误	test	tests/unit/reader-host-key-bridge.test.ts::retires all wrappers and restores independent patches before rethrowing a live restoration failure
+B27	#143,251868e1aa	恢复最近删除批次时可能恢复不属于 Neo 明确记录的回收站条目	恢复只作用于明确记录且仍符合条件的目标	test	tests/unit/main-window.test.ts::restores the valid Neo Trash targets and retries only failed items instead of using native Undo
+B28	#143,33ed4ea442	跨页文字批注误使用整页或画布矩形，导致高亮覆盖未选文字	跨页批注只保存选中文字节点的真实几何	test	tests/unit/reader-controller.test.ts::saves only selected text rectangles across pages
+B29	#143,33ed4ea442	Picker 对全部候选排序并在每次键盘移动重建行，输入热路径开销随候选增长	仅计算受限展示集合并避免无必要的行重建	partial	tests/unit/fuzzy-picker.test.ts::keeps ordinary ranking and the 100-candidate cap after an explicit switch
+B30	#143	发布前公开更新源可能指向尚未验证的候选包或发布资产不完整	公开 feed 和发布必须以已验证源码、标签及完整资产为准	test	tests/contract/prepare-promote-release.test.ts::emits deterministic JSON from official history,tests/contract/publish-release.test.ts::keeps a new release private until both admitted assets have been downloaded and verified
+B31	#143	Note 文档替换后旧输入、Plugin Manager 的异步选择或 Main 行回调仍可作用于新界面	输入和异步结果必须绑定精确文档及当前调用所有者	partial	tests/unit/main-window.test.ts::leaves replacement input and Reader activation untouched by retired Main callbacks
+B32	#145,4f94371557,c58dbb7935	中文交互术语混淆条目游标、选择集、文本选区和批注	不同交互概念的本地化术语应一致且可区分	partial	tests/unit/i18n.test.ts::keeps locale keys consistent
+B33	#145,39566597b3	冷启动时条目表尚未就绪就放弃焦点，首行未取得游标	等待当前条目表就绪后仅首次选中首行，并尊重明确的用户焦点意图	test	tests/unit/main-focus-ownership.test.ts::waits for the startup Items table and anchors its first row only once,tests/unit/main-focus-ownership.test.ts::preserves user search intent while the initial Items table is loading
+B34	#145,39566597b3	后台窗口的原生 Quick Search 未获得前台 CSS 焦点，启动焦点归属判断错误	应识别原生搜索所有者而非只依赖前台样式	test	tests/unit/main-focus-ownership.test.ts::recognizes the startup search owner before the native window receives foreground focus
+B35	#147,bd4e2fc5a4,43b62702a0	线上验收指南链接到未随站点发布的候选元数据导致 404	发布文档链接必须指向真实存在的来源，不能把未发布 feed 当站点资源	gap	-
+B36	#147,bd4e2fc5a4,43b62702a0	验收协议把候选绑定 schema 固定为旧版本，后续版本会得到错误步骤	可复用验收协议应引用当前候选源码中的真实 schema	gap	-
+B37	#146,0e5cffdb14	Reading Mode 隐藏的底层 PDF 仍被发现为复制或跟随目标	目标发现和确认都须验证其视图及父框架当前可见	partial	tests/unit/identifier-text.test.ts::filters hidden,tests/unit/reader-view-lifecycle.test.ts::retires hidden PDF callbacks immediately and leases only the displayed Reading Mode view
+B38	#146	狭窄窗格中的多个复制提示标签相互覆盖而不可选择	提示应保持标签可见且互不重叠，无法安全布局时取消	test	tests/unit/target-hints.test.ts::keeps every role visible without overlap when a short pane exhausts one label column
+B39	#148,#149,3dc2b43318	原生 SQL 已提交但共享提交回调失败时被误判为回滚，后续回滚回调可污染已提交对象	事务结果取决于所属 SQL 提交并正确隔离提交和回滚回调	test	tests/unit/collection-transactions.test.ts::discards held rollback callbacks before a commit callback error can unload committed objects
+B40	#148,#149,3dc2b43318	失败事务恢复与后续同条目操作竞争，使数据库和缓存结果不一致	将恢复生命周期纳入所属操作的串行边界	partial	tests/unit/collection-operations.test.ts::attempts library refresh even when an item cannot be reloaded after rollback
+B41	#148,#149,3dc2b43318	展开分类分支后丢失原出发位置，排队的 Enter 又会改用后来移动的游标	导航保留移动前历史并在接纳时冻结目标身份	partial	tests/unit/collection-host.test.ts::rejects a replaced item view and changed selected scope during asynchronous load
+B42	#160,#161	共享 Picker 清理期间仍可重入旧实例，或迟到获取和焦点影响替代实例	先退休并清空旧所有权，再完成资源释放，迟到工作不得影响新界面	test	tests/unit/fuzzy-picker.test.ts::retires and clears before draining cleanup failures and suppresses reentrant focus,tests/unit/fuzzy-picker.test.ts::blocks late focus and source results after the owning session retires
+B43	#162,#163	隐藏的 Note iframe 被当成当前编辑器绑定，导致 Palette 等待扫描或操作错误编辑器	只发现实际可见编辑器并绑定精确窗口和文档	test	tests/unit/main-host.test.ts::finds the visible Main and Reader notes without claiming unrelated editable frames
+B44	#185,#186,02b5cb7cf0	Reader 非 Space 前缀和 Select 前缀缺少指南，输入数字计数没有立即反馈	依据当前有效绑定显示前缀，计数每键及时刷新	partial	tests/unit/input-runtime.test.ts::keeps counts across backspace
+B45	#185,#186,02b5cb7cf0	Escape 或 Backspace 后旧待执行前缀定时器仍可能触发或复活操作	取消和编辑前缀必须退休原定时器并保持计数语义	test	tests/unit/input-runtime.test.ts::keeps counts across backspace,tests/unit/input-runtime.test.ts::expires a host-owned pending sequence and ignores stale replacement timers
+B46	#185,#186,02b5cb7cf0	动态书签接管时清除通用指南把已显示的书签缺失反馈一同隐藏	不同输入负责方的状态应独立清理，不能抹除当前反馈	gap	-
+B47	#144,#190,ac93577b8e,b43a0809c6	开发启动器把 Linux 原生路径强制转换成 Windows 路径，独立 profile 无法启动	根据实际宿主选择路径并支持未注册的独立 profile	host	-
+B48	#144,#190,ac93577b8e,b43a0809c6	发布站点的 README manifest 链接和开发指南标题链接失效	文档站链接应指向存在的源码和标题	gap	-
+B49	#184,#189,a97b917dba	PDF 文本层视觉分开的 span 被拼成一个 Flash 词元，紧邻片段则可能错误拆开	词边界应尊重真实视觉间隔，同时保持连续词跨 span 匹配	test	tests/unit/reader-flash-token.test.ts::uses visible span gaps to separate words without injecting synthetic search spaces,tests/unit/reader-flash-token.test.ts::still joins adjacent spans within one visually continuous word
+B50	#184,#189,ee65f2165b	逐字符 Unicode 小写转换破坏希腊文上下文，变长大小写映射还会错位来源坐标	匹配保持上下文大小写语义并映射到原始来源字符	test	tests/unit/reader-flash-token.test.ts::preserves contextual Greek lowercasing alongside length-changing mappings,tests/unit/reader-flash-token.test.ts::does not mistake Unicode case fold lengths for original source offsets
+B51	#184,#189,ee65f2165b	打开 Flash 查询框使原 PDF 选区消失，Escape 后无法恢复	显式取消应恢复原方向选区，不能覆盖后继选区或替换文档	test	tests/unit/flash.test.ts::restores the directed PDF selection on Escape after Gecko input focus clears it,tests/unit/flash.test.ts::does not replace a newer PDF selection while cancelling Flash
+B52	#184,#191,9b436b6a51	旧词元轮廓租约无节点时扫描并误删另一模块实例的新轮廓	释放只操作本租约实际拥有的节点	test	tests/unit/reader-selection-range.test.ts::does not scan a successor instance for markers when the old lease owns no outline
+B53	#192,7e8c409463	句子扩展停在纯空白结构段并产生无效来源端点	跳过空白句段且不虚构来源端点	test	tests/unit/reader-text-boundary-motion.test.ts::skips whitespace-only blocks and sentence segments without inventing a source endpoint
+B54	#192	Reading Mode 已显示语义视图，但 Reader 仍发现隐藏 PDF 视图并访问过期文字	只租用实际显示的视图并退休隐藏视图回调	test	tests/unit/reader-view-lifecycle.test.ts::retires hidden PDF callbacks immediately and leases only the displayed Reading Mode view
+B55	#217,46345f30d9	已采纳参考文献的发表刊物、DOI 和版本化 arXiv 标识未在详情明确显示	所选来源的真实字段应可见，缺失字段不得从其他文本编造	retired	-
+B56	#222,#224,ea0904d1e3	来源 Note 将内部 URN 写进 dc:relation，Zotero relatedItems 解析时报错	原生关系仅包含宿主支持的条目 URI，内部身份不得污染关系	retired	-
+B57	#223,#230,87912e557a	XHTML 主窗口的 template 无法解析合法原生笔记 HTML，读取嵌图来源抛 SyntaxError	解析原生 HTML 应使用惰性 HTML 文档，不能执行脚本或加载外部资源	retired	-
+B58	#225,#227	活跃自动标签被仅含名称的占位记录覆盖，Picker 错显示为 manual	标签候选不得将未知占位信息错误投影为已知类型，也不得改变宿主底层类型	partial	tests/unit/tag-actions.test.ts::deduplicates same-named tags across types and keeps the candidate actionable
+B59	#226,#227	普通标签移除可删除来源 Note 内部身份，重复采纳因失去身份而创建重复笔记	内部身份不得被普通业务标签操作删除或作为普通候选暴露	retired	-
+B60	#228,#229	阅读分组异步打开时关闭与前台激活竞争，折叠行可见性和宽度边界错误	分组异步操作应尊重当前窗口所有权及折叠状态	retired	-
+B61	#233,#234	离线刷新失败可能使可用的论文详情丢失，清缓存前的在途请求可能回填旧数据	显式刷新失败保留旧结果，清除或取消后的旧工作不得重建缓存	retired	-
+B62	#237,#240	Settings 按钮均不可用 Tab 到达，焦点可逃出模态界面	Tab 和 Shift+Tab 应在模态范围循环并保留输入法与录键所有权	test	tests/unit/main-window.test.ts::traps modal Tab in both directions but leaves the recorder and composition in control
+B63	#240	参考文献元数据刷新成功为候选或空结果后仍保留旧论文的导入权限	成功更新结果必须撤销旧记录的导入资格，失败时保留原结果	retired	-
+B64	#242,#244,5e58c0a21a	深色侧栏借用的原生工具栏保留浅色背景和不协调图标，停用后也有样式污染风险	借用工具栏须匹配侧栏主题，恢复宿主时撤销 Neo 样式	retired	-
+B65	#244,#245,afecf7768c	冷启动时主初始化完成但关联文库条目尚未加载，标签侧栏激活失败或为空	窗口就绪后仅等待引用文库加载，异步边界检查窗口与会话身份	retired	-
+B66	#249	共享搜索对话框主题应用失败后界面未清理，深色输入对比度不足	界面获取失败须释放已拥有资源，输入颜色应匹配当前主题	retired	-
+B67	#180,#181	旧核心模块关闭偏好使 Reader 基础导航等核心快捷键失效	旧的可选模块偏好不能关闭核心导航、选区和原生输入	test	tests/unit/reader-controller.test.ts::keeps core Reader selection,tests/unit/module-manifest-runtime.test.ts::reports core modules as applied despite legacy disabled preferences
+B68	#187	README 中许可证相对链接在发布文档站变成死链接	发布页面引用仓库文件时应指向实际可达资源	gap	-
+B69	#195	原生文件重命名移除缓存文件名前导点，导致隐藏解析缓存使用错误路径	缓存原子替换须保留精确文件名和原有可用数据	retired	-
+B70	#201,#209	PaddleOCR 页面边缘粗框覆盖摘要，正文过滤错误排除了真实文字	应依据文字墨迹几何而非粗区域或图表包围框排除辅助内容	partial	tests/unit/reader-body-selection.test.ts::keeps body text in overlapping exclusion boxes and never expands a mask to an object group
+B71	#205,#215,#231	实验问答在依据不包含相关机制时仍把保持宽高比的 padding 错说成动态分辨率	来源能定位不代表生成断言可信，缺少证据时不得把生成内容认证为事实	retired	-
+B72	#205,#215	只输入密码或勾选忘记密钥未固定原端点，另一 Reader 保存配置后可能对错误端点操作凭据	凭据草稿应绑定发起编辑时的端点，跨 Reader 变更不得迁移待提交操作	retired	-
+B73	#205,#215	隐藏 Reader 的裁图等待动画帧而卡住，打印图层可见性与屏幕不一致导致裁图错误	后台裁图应能完成并保留屏幕图层可见性而不修改原 Reader	retired	-
+B74	#205,#215	没有缓存原生证据时切换章节丢失用户已选证据	切换章节应保留已选证据，生成只能使用明确选择的来源	retired	-
+B75	#205,#215	未配置时取消配置表单后状态更新又自动展开表单	取消配置应保持关闭，后续状态刷新不能擅自重新打开	retired	-
+B76	#130,b9b0fb8d97	日志初始化或写入失败后关闭流也失败，后一个错误掩盖了原始异常	保留主错误栈并单独报告关闭失败	test	tests/unit/logging.test.ts::failure and the additional native close failure
+B77	#143	Tag Filter 的候选范围遗漏混合或跨文库的当前视图，计数又把文库标题和占位行算成条目	按完整当前视图投影标签，只统计真实对象行	partial	tests/unit/tag-actions.test.ts::reports matching items without counting native library headers and spacers
+B78	#152,#153	扩展管理面板关闭时主题清理抛错，面板仍保持打开并占用输入	先退休面板输入和可见状态，再尝试全部清理并传播错误	test	tests/unit/plugin-manager.test.ts::releases its overlay and input ownership even when theme cleanup fails
+B79	#154,#155	原生命名对话框嵌套事件循环期间模块已退休，返回后仍弹出最终确认	对话框返回后重新验证操作所有权，退休后不继续确认	test	tests/unit/collection-workflows.test.ts::retires inside the name prompt
+B80	#156,#157	链接导航失败与提示清理失败同时发生时原始原因被覆盖或产生未处理 rejection	操作错误和清理错误都应可观测，清理须继续释放其他资源	test	tests/unit/reader-hints-module.test.ts::diagnoses a failed native navigation even when cue cleanup fails,tests/unit/reader-hints-module.test.ts::keeps a copy geometry error observable when cancelling its badges also fails
+B81	#158,#159	Selection 面板的主题释放器挂在长期模块作用域，反复关闭后仍持有旧 DOM	每个面板负责自己的资源，关闭后不得由长期 scope 保留	partial	tests/unit/worksets-module.test.ts::releases a theme acquired during reentrant retirement without focusing the retired overlay
+B82	#158,#159	旧面板获取或晚到释放失败会关闭替换面板，旧清理还可能恢复过时焦点	面板获取、释放和焦点恢复都须绑定精确调用代次	test	tests/unit/worksets-module.test.ts::keeps a replacement open when the old theme acquisition throws after reentry,tests/unit/worksets-module.test.ts::keeps the replacement open when the late old theme disposer throws
+B83	#158,#159	旧行渲染 observer 或 renderer 在实例替换后返回，可能污染新 Selection 投影或泄漏资源	迟到资源必须立即释放，旧回调不得更改当前投影	test	tests/unit/item-state-decoration.test.ts::releases an appearance observer returned after its owner is replaced,tests/unit/item-state-decoration.test.ts::leaves current Selection rows untouched by retired renders
+B84	#166,#167	平滑滚动重复按键被交互 revision 误取消，持续按住不能继续移动	持续输入在所属视图和模块有效期间应保持，退休后才停止	partial	tests/unit/smooth-scroll.test.ts::owns follow hold repeat and keyup release state,tests/unit/reader-navigation-module.test.ts::stops a pending smooth hold when its owner retires
+B85	#168,#169	次视图的选中文本查找写入主视图查询框	查找查询必须写入发起选区的精确 ReaderView	test	tests/unit/reader-selection-search.test.ts::updates only the captured secondary Find query across the compartment boundary
+B86	#168,#169	忙碌选区动作收到重复或组合输入时丢失当前结果	忽略忙碌期间不接纳的按键，不得取消已接纳操作的结果	test	tests/unit/reader-controller.test.ts::keeps a pending action result across ignored busy
+B87	#170,#171	编辑批注评论后切换 Reader，旧界面提前释放而最终草稿未保存	已接纳的评论保存独立于界面焦点寿命，最终草稿不得丢失	host	-
+B88	#174,#175	Reader Navigation 原生获取失败时不在模块激活事务内，可能留下部分挂载或影响其他功能	获取失败应回滚本模块资源且保留独立 Reader 功能	test	tests/unit/reader-controller.test.ts::rolls back a Navigation acquisition failure without retiring independent Reader features

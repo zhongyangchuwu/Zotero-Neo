@@ -27,6 +27,11 @@ const assertionRules = ['TSAsExpression', 'TSTypeAssertion'].map((type) => ({
   selector: `${type}[typeAnnotation.type="TSAnyKeyword"]`,
   message: narrow,
 }));
+assertionRules.push({
+  selector:
+    'BinaryExpression[operator="instanceof"] > Identifier.right[name=/^(?:Node|Element|HTML\\w*Element|SVG\\w*Element|Document|Window|Range|Text|Event|KeyboardEvent|MouseEvent|PointerEvent|FocusEvent)$/]',
+  message: '[realm] DOM constructors belong to the target window. Use a realm-independent guard.',
+});
 
 const src = fileURLToPath(new URL('./src/', import.meta.url));
 const parent = String.raw`(?:\./)*\.\./`;
@@ -83,8 +88,8 @@ export default [
         'error',
         {
           'ts-ignore': true,
-          'ts-nocheck': false,
-          'ts-expect-error': false,
+          'ts-nocheck': true,
+          'ts-expect-error': true,
           'ts-check': false,
         },
       ],
