@@ -569,6 +569,8 @@ describe('Settings Appearance consumer contracts', () => {
     );
     test.appearance.dispatch({ type: 'edit', id: custom.id });
     test.appearance.dispatch({ type: 'hex', key: 'red', value: '#A' });
+    test.appearance.dispatch({ type: 'hex', key: 'yellow', value: '#E' });
+    test.appearance.dispatch({ type: 'name', value: '' });
     const updated = { ...custom, name: 'External', light: { ...custom.light, yellow: '#123456' } };
     test.preferences.set(
       CUSTOM,

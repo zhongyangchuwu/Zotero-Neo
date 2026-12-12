@@ -113,6 +113,7 @@ function selectionModule(source?: PdfWindow) {
     module,
     host,
     layout,
+    outer,
     ports,
     window,
     copied,
@@ -262,6 +263,68 @@ describe('Reader selection module isolation', () => {
     expect(f.input.dispatchEvent).toHaveBeenCalledOnce();
     expect(f.selection.removeAllRanges).toHaveBeenCalledOnce();
     expect(f.listeners.size + f.pdfListeners.size).toBe(0);
+    f.host.dispose();
+  });
+
+  it('reserves the next search before releasing the previous native input listeners', () => {
+    vi.useFakeTimers();
+    const f = selectionModule();
+    const find = (text: string) => {
+      f.ports.setMode('visual');
+      f.selection.toString = () => text;
+      f.module.executeAction('searchSelection', f.window);
+    };
+    find('previous');
+    const remove = f.window.document.removeEventListener.bind(f.window.document);
+    vi.spyOn(f.window.document, 'removeEventListener').mockImplementationOnce(
+      (type, listener, options) => {
+        remove(type, listener, options);
+        find('newest');
+      },
+    );
+    find('superseded during cleanup');
+    vi.advanceTimersByTime(200);
+    expect(f.input.value).toBe('newest');
+    expect(f.input.dispatchEvent).toHaveBeenCalledOnce();
+    expect(f.selection.removeAllRanges).toHaveBeenCalledTimes(2);
+    expect(f.listeners.size + f.pdfListeners.size).toBe(0);
+    f.host.dispose();
+  });
+
+  it('does not reopen Find if detaching the previous request retires its view', () => {
+    vi.useFakeTimers();
+    const f = selectionModule();
+    f.module.executeAction('searchSelection', f.window);
+    f.ports.setMode('visual');
+    const remove = f.window.document.removeEventListener.bind(f.window.document);
+    vi.spyOn(f.window.document, 'removeEventListener').mockImplementationOnce(
+      (type, listener, options) => {
+        remove(type, listener, options);
+        f.retireView();
+      },
+    );
+    f.module.executeAction('searchSelection', f.window);
+    vi.advanceTimersByTime(200);
+    expect(f.openSearch).toHaveBeenCalledOnce();
+    expect(f.selection.removeAllRanges).toHaveBeenCalledOnce();
+    expect(f.input.value).toBe('old query');
+    expect(f.listeners.size + f.pdfListeners.size).toBe(0);
+    f.host.dispose();
+  });
+
+  it('rolls back a partially installed input listener without consuming the selection', () => {
+    const f = selectionModule();
+    const failure = new Error('host registered and then threw');
+    const doc = f.outer.document;
+    const add = doc.addEventListener.bind(doc);
+    vi.spyOn(doc, 'addEventListener').mockImplementationOnce((type, listener, options) => {
+      add(type, listener, options);
+      throw failure;
+    });
+    expect(() => f.module.executeAction('searchSelection', f.window)).toThrow(failure);
+    expect(f.listeners.size + f.pdfListeners.size).toBe(0);
+    expect(f.mode()).toBe('visual');
+    expect(f.selection.removeAllRanges).not.toHaveBeenCalled();
     f.host.dispose();
   });
 

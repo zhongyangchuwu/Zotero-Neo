@@ -1,3 +1,4 @@
+import type { CleanupScope } from '../../core/cleanup';
 import { readerHasPresentation, readerPresentationView } from './presentation';
 import { readerTabIsActive, readerViewForWindow } from './host';
 import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
@@ -313,18 +314,17 @@ export class ReaderNavigationHost {
     return typeof view?.navigateToNextPage === 'function';
   }
 
-  navigatePage(direction: number, window?: PdfWindow, navigation?: ReaderNativeNavigation): void {
+  navigatePage(direction: number, window: PdfWindow, navigation: ReaderNativeNavigation): void {
     const internal = this.#reader._internalReader;
     if (!this.pageNavigationSupported(window)) {
       this.#dependencies.unavailable('page');
       return;
     }
     const method = direction > 0 ? internal?.navigateToNextPage : internal?.navigateToPreviousPage;
-    const step = (): void => {
-      for (let index = 0; index < Math.abs(direction); index += 1) method?.call(internal);
-    };
-    if (navigation) navigation.runNative(step);
-    else step();
+    navigation.runNative(() => {
+      for (let index = 0; index < Math.abs(direction) && navigation.isCurrent(); index++)
+        method?.call(internal);
+    });
   }
 
   navigateBoundary(
@@ -364,10 +364,8 @@ export class ReaderNavigationHost {
       bottom ? { dest: [pageIndex, { name: 'XYZ' }, bottom[0], bottom[1], null] } : { pageIndex },
       outer,
     );
-    if (navigation) {
-      navigation.bindRequest(request);
-      navigation.navigate(request);
-    } else internal.navigate(request);
+    if (navigation) navigation.navigate(request);
+    else internal.navigate(request);
   }
 
   openSearch(window: PdfWindow): void {
@@ -531,11 +529,12 @@ export function readerFindInputFocused(document: Document): boolean {
   return active?.tagName === 'INPUT' && !!active.closest('.find-popup');
 }
 
-/** Opens Find for the captured pane and returns a cancellable one-shot native write. */
+/** The caller owns the request. Any native edit retires both listeners and its delayed write. */
 export function prepareReaderSelectionSearch(
   reader: ReaderRuntime,
   window: PdfWindow,
-): { write(text: string): boolean; dispose(): void } | null {
+  request: CleanupScope,
+): ((text: string) => boolean) | null {
   const native = reader as NativeReaderRuntime;
   const internal = native._internalReader;
   const outer = native._iframeWindow;
@@ -546,49 +545,42 @@ export function prepareReaderSelectionSearch(
   const pdfDocument = window.document;
   const field = primary ? 'primaryViewFindState' : 'secondaryViewFindState';
   const selector = `${primary ? '.primary-view' : '.secondary-view'} .find-popup input`;
+  const { tabID, itemID } = reader;
+  const cancel = () => request.dispose();
+  request.addEventListener(document, 'input', cancel, true);
+  request.addEventListener(pdfDocument, 'input', cancel, true);
+  if (request.disposed) return null;
   internal.toggleFindPopup(cloneInto({ primary, open: true }, outer));
   const expected = internal._state?.[field];
   if (!expected?.popupOpen) return null;
-  let pending = true;
-  const dispose = (): void => {
-    if (!pending) return;
-    pending = false;
+  const query = expected.query ?? '';
+  return (text) => {
+    if (request.disposed) return false;
     try {
-      if (!isDeadObject(document)) document.removeEventListener('input', onInput, true);
-    } finally {
-      if (!isDeadObject(pdfDocument)) pdfDocument.removeEventListener('input', onInput, true);
-    }
-  };
-  const onInput = (): void => dispose();
-  document.addEventListener('input', onInput, true);
-  try {
-    pdfDocument.addEventListener('input', onInput, true);
-  } catch (error) {
-    dispose();
-    throw error;
-  }
-  return {
-    dispose,
-    write(text) {
-      if (!pending) return false;
-      dispose();
+      if (isDeadObject(outer) || isDeadObject(window) || isDeadObject(view)) return false;
+      const input = document.querySelector<HTMLInputElement>(selector);
+      if (!input || input.value !== query) return false;
+      const event = new outer.Event('input', cloneInto({ bubbles: true }, outer));
       if (
-        isDeadObject(outer) ||
-        isDeadObject(window) ||
-        isDeadObject(view) ||
+        reader.itemID !== itemID ||
+        reader.tabID !== tabID ||
         native._internalReader !== internal ||
         native._iframeWindow !== outer ||
         outer.document !== document ||
         window.document !== pdfDocument ||
         readerPresentationView(reader, primary) !== view ||
-        internal._state?.[field] !== expected
+        view._iframeWindow !== window ||
+        internal._state?.[field] !== expected ||
+        !expected.popupOpen ||
+        (expected.query ?? '') !== query ||
+        request.disposed
       )
         return false;
-      const input = document.querySelector<HTMLInputElement>(selector);
-      if (!input || input.value !== (expected.query ?? '')) return false;
       input.value = text;
-      input.dispatchEvent(new outer.Event('input', cloneInto({ bubbles: true }, outer)));
+      input.dispatchEvent(event);
       return true;
-    },
+    } finally {
+      request.dispose();
+    }
   };
 }

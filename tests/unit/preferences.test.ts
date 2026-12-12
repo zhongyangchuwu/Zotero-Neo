@@ -21,14 +21,13 @@ import {
   neoCommandLanguage,
   normalizeKeyGuideNumber,
   migrateReaderPreferences,
-  normalizeReaderScrollNumber,
   pickerMouseEnabled,
   readerDefaultHighlightColor,
   readerMarksPersist,
   readerVisualEnabled,
   readerScrollConfig,
+  readerScrollNumber,
   scrollModeFromPreferences,
-  smoothScrollConfig,
   tagSeparatorFromPreferences,
   type PreferenceWriter,
 } from '../../src/core/preferences';
@@ -133,7 +132,7 @@ describe('scroll preferences', () => {
     });
 
     expect(scrollModeFromPreferences(preferences)).toBe('trapezoid');
-    expect(smoothScrollConfig(preferences)).toEqual({
+    expect(readerScrollConfig(preferences)).toEqual({
       mode: 'trapezoid',
       initialSpeed: 900,
       maxSpeed: 2400,
@@ -141,6 +140,7 @@ describe('scroll preferences', () => {
       deceleration: 4700,
       stopOnRelease: true,
       followSpeed: 1800,
+      scrollStep: 60,
     });
   });
 
@@ -150,7 +150,7 @@ describe('scroll preferences', () => {
       'smoothScroll.maxSpeed': 1200,
     });
 
-    expect(smoothScrollConfig(preferences)).toEqual({
+    expect(readerScrollConfig(preferences)).toEqual({
       mode: 'follow',
       initialSpeed: 2000,
       maxSpeed: 2000,
@@ -158,6 +158,7 @@ describe('scroll preferences', () => {
       deceleration: 4200,
       stopOnRelease: false,
       followSpeed: 2000,
+      scrollStep: 60,
     });
   });
 
@@ -203,8 +204,10 @@ describe('scroll preferences', () => {
       deceleration: 12000,
       stopOnRelease: true,
     });
-    expect(normalizeReaderScrollNumber('scrollStep', Number.NaN)).toBe(60);
-    expect(normalizeReaderScrollNumber('followSpeed', 1234.9)).toBe(1234.9);
+    preferences.set('scrollStep', Number.NaN);
+    preferences.set('smoothScroll.followSpeed', 1234.9);
+    expect(readerScrollNumber(preferences, 'scrollStep')).toBe(60);
+    expect(readerScrollNumber(preferences, 'followSpeed')).toBe(1234.9);
   });
 
   it('normalizes Reader mode, marks, and highlight preferences', () => {

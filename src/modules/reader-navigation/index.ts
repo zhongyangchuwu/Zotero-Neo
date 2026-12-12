@@ -173,7 +173,7 @@ export function createReaderNavigationModule(
         }
         return promise;
       },
-      { admission: 'motion', onUnavailable: start },
+      'motion',
     );
   };
   return {

@@ -889,6 +889,38 @@ describe('native-first update source discovery', () => {
     expect(native.executed).toBe(false);
   });
 
+  it.each(['insecure-source', 'permission'] as const)(
+    'does not start a native download if admission changed during the owner check (%s)',
+    async (code) => {
+      const native = nativeInstall();
+      const addon = {
+        id,
+        type: 'extension',
+        updateURL: 'https://example.com/update',
+        permissions: 8,
+        findUpdates(listener: {
+          onUpdateAvailable(addon: unknown, install: unknown): void;
+          onUpdateFinished(addon: unknown, status: number): void;
+        }) {
+          listener.onUpdateAvailable(addon, native);
+          listener.onUpdateFinished(addon, 0);
+        },
+      };
+      const manager = host(native, addon);
+      Object.assign(manager, { PERM_CAN_UPGRADE: 8 });
+      manager.getAddonByID.mockResolvedValueOnce(addon).mockImplementationOnce(async () => {
+        if (code === 'insecure-source') native.sourceURI.spec = 'http://example.com/addon.xpi';
+        else addon.permissions = 0;
+        return addon;
+      });
+
+      await expect(updateMainPlugin({ ...options(), requireHTTPS: true })).rejects.toMatchObject({
+        code,
+      });
+      expect(native.install).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not fetch a non-HTTPS source in the panel paths', async () => {
     const native = nativeInstall();
     const findUpdates = vi.fn(

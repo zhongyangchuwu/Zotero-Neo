@@ -1,4 +1,4 @@
-import { actionContribution, isContextAction, type ActionFor, type ActionId } from './actions';
+import { actionContribution, type ActionFor, type ActionId } from './actions';
 import { BindingSnapshot, type BindingContext } from './binding-types';
 import type { Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
@@ -247,7 +247,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
     const contribution = actionContribution(context, action);
-    if (!contribution) return isContextAction(context, action);
+    if (!contribution) return contribution === null;
     let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
     if (contribution.host !== options.kind) {
       if (options.kind !== 'reader' || contribution.host !== 'main') return false;

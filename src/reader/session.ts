@@ -8,7 +8,7 @@ import type { ReaderJumpLocation } from '../core/navigation';
 import { reportDiagnosticError } from '../core/logging';
 import { sameNavigationLocation } from '../navigation/history';
 import type {
-  HistoryDecision,
+  NavigationAttempt,
   NavigationExecution,
   NavigationIntent,
   NavigationOperation,
@@ -105,7 +105,6 @@ import {
   flushReaderAnnotations,
   type ReaderNativeNavigation,
   type ReaderOwnedCompletion,
-  type ReaderOwnedNavigation,
 } from '../toolkit';
 import { READER_ITEM_TARGET } from './item-target';
 import { ReaderLocalLayout } from './local-layout';
@@ -395,8 +394,8 @@ export class ReaderSession {
               log: debug,
             },
             actions: {
-              executeNavigation: (window, intent, perform, options) =>
-                this.executeReaderNavigation(window, intent, perform, options),
+              executeNavigation: (window, intent, perform, admission) =>
+                this.executeReaderNavigation(window, intent, perform, admission),
               clearAnnotation: () => this.#annotationNavigation.clearAnnotation(),
               scrollStep: () => readerScrollStep(preferences),
               viewport: (window) => readerScrollContainer(window).clientHeight || 600,
@@ -581,120 +580,79 @@ export class ReaderSession {
     pdfWindow: PdfWindow,
     intent: NavigationIntent,
     perform: (navigation: ReaderNativeNavigation) => unknown,
-    options: {
-      readonly admission?: 'replace' | 'motion';
-      readonly onUnavailable?: () => void;
-    } = {},
+    admission: NavigationOperation['admission'] = 'replace',
   ): NavigationExecution | null {
     const { reader } = this;
     const presentation = this.#viewLifecycle.capture(pdfWindow);
-    if (!presentation) {
-      options.onUnavailable?.();
-      return null;
-    }
-
+    if (!presentation) return null;
     const { view } = presentation;
-    const parentCurrent = intent.isCurrent;
-    const tabID = reader.tabID;
-    const ownerWindow = readerOwnerWindow(reader);
+    const { tabID, itemID } = reader;
+    const ownerWindow = this.ownerWindow;
     const isCurrent = (): boolean => {
       try {
         return (
           !this.#scope.disposed &&
           presentation.current() &&
-          readerOwnerWindow(reader) === ownerWindow &&
+          this.ownerWindow === ownerWindow &&
           reader.tabID === tabID &&
+          reader.itemID === itemID &&
           canFilterReaderBody(reader) &&
-          (parentCurrent?.() ?? true)
+          (intent.isCurrent?.() ?? true)
         );
       } catch {
         return false;
       }
     };
-    const admission = options.admission ?? 'replace';
     const capture = (): ReaderJumpLocation | null =>
       tabID ? this.#dependencies.jumpHost.captureReader(reader, tabID, view) : null;
 
     const port = this.#dependencies.tutor
       ? null
-      : this.#dependencies.host.main.navigationForReader(ownerWindow ?? null);
-    if (port) {
-      const operation: NavigationOperation = {
+      : this.#dependencies.host.main.navigationForReader(ownerWindow);
+    const start = (owner: NavigationAttempt | (() => boolean)) =>
+      admission === 'motion' && (typeof owner === 'function' || owner.policy.kind === 'ignore')
+        ? this.#jumpHistoryBridge.runIgnoredMotion(view, owner, perform)
+        : this.#jumpHistoryBridge.runOwned(
+            view,
+            owner,
+            perform,
+            ReaderSession.finishReaderNavigation,
+          );
+    if (port)
+      return port.execute(Object.freeze({ ...intent, isCurrent }), {
         dispatch: 'inline',
         admission,
         capture,
-        start: (attempt) => {
-          if (!attempt.isCurrent()) return { kind: 'stale' };
-          if (attempt.policy.kind === 'ignore' && admission === 'motion')
-            return this.#jumpHistoryBridge.runIgnoredMotion(view, attempt, perform);
-          let navigation: ReaderOwnedNavigation | null = null;
-          return this.#jumpHistoryBridge.runOwned(
-            view,
-            attempt,
-            (owned) => {
-              navigation = owned;
-              return perform(owned);
-            },
-            (value, completion) =>
-              this.finishReaderNavigation(
-                value,
-                completion,
-                attempt.policy,
-                navigation,
-                attempt.isCurrent,
-              ),
-          );
-        },
-      };
-      return port.execute(Object.freeze({ ...intent, isCurrent }), operation);
-    }
+        start,
+      });
 
-    if (admission === 'motion') {
-      const outcome = this.#jumpHistoryBridge.runIgnoredMotion(view, isCurrent, perform);
-      return {
-        isCurrent,
-        result: { ...outcome, recorded: false },
-      };
-    }
-    let navigation: ReaderNativeNavigation | null = null;
-    const settled = this.#jumpHistoryBridge.runDetached(
-      view,
-      isCurrent,
-      (native) => {
-        navigation = native;
-        return perform(native);
-      },
-      (value, completion) =>
-        this.finishReaderNavigation(value, completion, { kind: 'ignore' }, navigation, isCurrent),
-    );
+    const unrecorded = (outcome: NavigationOutcome): NavigationResult => ({
+      ...outcome,
+      recorded: false,
+    });
+    const outcome = start(isCurrent);
     return {
       isCurrent,
-      result: settled.then((outcome): NavigationResult => ({ ...outcome, recorded: false })),
+      result: 'then' in outcome ? outcome.then(unrecorded) : unrecorded(outcome),
     };
   }
-  private finishReaderNavigation(
+  private static finishReaderNavigation(
     value: unknown,
     completion: ReaderOwnedCompletion,
-    policy: HistoryDecision,
-    navigation: ReaderNativeNavigation | null,
-    isCurrent: () => boolean,
   ): NavigationOutcome | Promise<NavigationOutcome> {
-    if (!completion.current || !isCurrent() || !navigation || !navigation.isCurrent())
-      return { kind: 'stale' };
-    if (completion.error !== null && completion.error !== undefined)
-      return { kind: 'failed', error: completion.error };
+    const { navigation } = completion;
+    const { policy } = navigation;
     const explicit = isNavigationOutcome(value) ? value : null;
     if (explicit && explicit.kind !== 'completed') return explicit;
     if (value === false) return { kind: 'unavailable' };
 
-    if (completion.ambiguous) return { kind: 'stale' };
     if (explicit?.kind === 'completed')
       return policy.kind === 'record' && policy.evidence === 'native-hard'
         ? { ...explicit, evidence: 'settled-change' }
         : explicit;
     return navigation.waitForView().then((settled): NavigationOutcome => {
-      if (!settled) return isCurrent() ? { kind: 'unchanged' } : { kind: 'stale' };
-      if (!isCurrent() || !navigation.isCurrent()) return { kind: 'stale' };
+      if (!navigation.isCurrent()) return { kind: 'stale' };
+      if (!settled) return { kind: 'unchanged' };
       const moved = navigation.hasMoved();
       if (moved !== true) return { kind: moved === false ? 'unchanged' : 'unavailable' };
       if (policy.kind !== 'record') return { kind: 'completed', evidence: 'settled-change' };
@@ -1260,12 +1218,11 @@ export class ReaderSession {
           void this.#annotations.recolor(pdfWindow, COLORS.blue);
           break;
         }
-        const scroll = (): boolean => this.scrollToPagePosition(pdfWindow, 'bottom');
         this.executeReaderNavigation(
           pdfWindow,
           { kind: 'action', action, surface: 'reader' },
-          () => scroll(),
-          { admission: 'motion', onUnavailable: scroll },
+          () => this.scrollToPagePosition(pdfWindow, 'bottom'),
+          'motion',
         );
         break;
       }
@@ -1513,7 +1470,7 @@ export class ReaderSession {
     revision: number | null = this.#interactionRevision,
   ): () => boolean {
     const { reader, ownerWindow } = this;
-    const { tabID } = reader;
+    const { tabID, itemID } = reader;
     const chrome = readerWindow(reader);
     if (chrome && isDeadObject(chrome)) return () => false;
     const document = chrome?.document;
@@ -1528,6 +1485,7 @@ export class ReaderSession {
       (!chrome || (!isDeadObject(chrome) && chrome.document === document)) &&
       this.ownerWindow === ownerWindow &&
       reader.tabID === tabID &&
+      reader.itemID === itemID &&
       canFilterReaderBody(reader);
   }
 

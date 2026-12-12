@@ -47,12 +47,9 @@ type PaletteText = NonNullable<AppearancePageModel['editor']>['hex'];
 interface Editor {
   theme: CustomInteractionTheme;
   readonly isNew: boolean;
-  name: string;
-  hex: PaletteText;
-}
-
-function paletteText(palettes: Pick<CustomInteractionTheme, 'light' | 'dark'>): PaletteText {
-  return { light: { ...palettes.light }, dark: { ...palettes.dark } };
+  // The theme holds admitted values. Keep only input text that may differ from them.
+  name?: string;
+  hex: { [Mode in AppearancePaletteMode]: Partial<PaletteText[Mode]> };
 }
 
 /** Appearance library and autosaving custom editor for one open Settings workspace. */
@@ -153,7 +150,7 @@ export class SettingsAppearance {
   }
 
   #showEditor(theme: CustomInteractionTheme | null, isNew = false): void {
-    this.#editor = theme && { theme, isNew, name: theme.name, hex: paletteText(theme) };
+    this.#editor = theme && { theme, isNew, hex: { light: {}, dark: {} } };
     this.#state.view = theme ? 'editor' : 'library';
     this.#state.editingThemeId = isNew ? null : (theme?.id ?? null);
     this.#status = '';
@@ -174,20 +171,26 @@ export class SettingsAppearance {
     if (!theme) return this.#showEditor(null);
     if (previous === theme) return;
     // Only replace text for fields changed externally; unfinished/uncommitted text stays local.
-    if (previous.name !== theme.name) editor.name = theme.name;
+    if (previous.name !== theme.name) delete editor.name;
     for (const mode of INTERACTION_PALETTE_MODES) {
       for (const key of INTERACTION_PALETTE_COLORS) {
-        if (previous[mode][key] !== theme[mode][key]) editor.hex[mode][key] = theme[mode][key];
+        if (previous[mode][key] !== theme[mode][key]) delete editor.hex[mode][key];
       }
     }
     editor.theme = theme;
   }
 
-  #canAdd(editor: Editor, name = interactionThemeName(editor.name.trim())): boolean {
+  #canAdd(
+    editor: Editor,
+    nameValid = !!interactionThemeName((editor.name ?? editor.theme.name).trim()),
+  ): boolean {
     return (
-      !!name &&
+      nameValid &&
       INTERACTION_PALETTE_MODES.every((mode) =>
-        INTERACTION_PALETTE_COLORS.every((key) => isInteractionHex(editor.hex[mode][key])),
+        INTERACTION_PALETTE_COLORS.every((key) => {
+          const text = editor.hex[mode][key];
+          return text === undefined || isInteractionHex(text);
+        }),
       )
     );
   }
@@ -197,15 +200,19 @@ export class SettingsAppearance {
     const resolved = this.#appearance.preview(editor.theme, mode);
     const { neutralStatusBackground, neutralStatusForeground, neutralStatusBorder } =
       resolved.colors;
-    const name = interactionThemeName(editor.name.trim());
+    const name = editor.name ?? editor.theme.name;
+    const nameValid = !!interactionThemeName(name.trim());
     return {
       isNew: editor.isNew,
-      name: editor.name,
-      nameValid: !!name,
+      name,
+      nameValid,
       mode,
       colors: editor.theme[mode],
-      hex: paletteText(editor.hex),
-      canAdd: this.#canAdd(editor, name),
+      hex: {
+        light: { ...editor.theme.light, ...editor.hex.light },
+        dark: { ...editor.theme.dark, ...editor.hex.dark },
+      },
+      canAdd: this.#canAdd(editor, nameValid),
       preview: {
         background: neutralStatusBackground,
         foreground: neutralStatusForeground,
@@ -276,7 +283,7 @@ export class SettingsAppearance {
         )
           return;
         editor.name = command.value;
-        const name = interactionThemeName(editor.name.trim());
+        const name = interactionThemeName(command.value.trim());
         if (!name) this.#status = this.#t('Enter a name (1–100 characters).');
         else if (name !== theme.name) this.#save(editor, { ...theme, name });
         else this.#status = '';
@@ -297,12 +304,12 @@ export class SettingsAppearance {
         if (color === theme[mode][key]) this.#status = '';
         else if (!this.#save(editor, { ...theme, [mode]: { ...theme[mode], [key]: color } }))
           return;
-        if (command.type === 'picker') editor.hex[mode][key] = color;
+        if (command.type === 'picker') delete editor.hex[mode][key];
         return;
       }
       case 'reset': {
         const next = seedCustomInteractionTheme(DEFAULT_INTERACTION_THEME, theme.id, theme.name);
-        if (this.#save(editor, next)) editor.hex = paletteText(next);
+        if (this.#save(editor, next)) editor.hex = { light: {}, dark: {} };
       }
     }
   }

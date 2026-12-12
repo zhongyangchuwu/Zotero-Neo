@@ -8,11 +8,7 @@ export { ReaderJumpHostAdapter } from './jump-host';
 export { ReaderJumpHistoryBridge } from './history-bridge';
 export { isTutorReader, startTutorReader } from './tutor';
 export type { AttachTutor, TutorMount, TutorNotice, TutorSave } from './tutor';
-export type {
-  ReaderNativeNavigation,
-  ReaderOwnedNavigation,
-  ReaderOwnedCompletion,
-} from './history-bridge';
+export type { ReaderNativeNavigation, ReaderOwnedCompletion } from './history-bridge';
 export * from './host';
 export * from './selection-geometry';
 export type {

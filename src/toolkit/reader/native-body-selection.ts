@@ -37,16 +37,13 @@ interface PdfTextPage {
   readonly chars: readonly PdfChar[];
   readonly viewBox: readonly number[];
 }
-interface NativeRange {
+interface NativeRange extends Pick<ReaderSelectionPart, 'position' | 'text' | 'sortIndex'> {
   readonly pageIndex: number;
   readonly anchorOffset: number;
   readonly headOffset: number;
   readonly anchor?: boolean;
   readonly head?: boolean;
   readonly collapsed?: boolean;
-  readonly position: ReaderSelectionPart['position'];
-  readonly text: string;
-  readonly sortIndex: string;
 }
 type NativeRanges = readonly NativeRange[];
 interface NativeProposal extends ReaderSelectionPart {
@@ -115,28 +112,24 @@ interface PopupPublication {
   readonly shown?: SelectionPopup;
   readonly proposal?: TaggedProposal;
   readonly fallback?: SelectionPopup;
+  readonly scope: CleanupScope;
+  canPublish(): boolean;
+  write(publication: PopupPublication, failure: CleanupFailure): void;
 }
-interface PopupWrite {
-  active: PopupPublication;
-  next?: {
-    readonly publication: PopupPublication;
-    readonly canPublish: () => boolean;
-    readonly write: (
-      publication: PopupPublication,
-      failure?: CleanupFailure,
-    ) => CleanupFailure | undefined;
-  };
+interface PopupSlot {
+  desired: PopupPublication | null;
+  writing?: boolean;
 }
 interface ClassifiedLayout {
   readonly admission: ReaderTextAdmission;
   readonly glyphs: WeakMap<readonly PdfChar[], Map<number, boolean>>;
-  releaseStyle?: () => void;
 }
 interface Gesture {
   readonly pointerId: number;
   readonly startedAt: number;
   baseline?: NativeRanges;
   layout?: ClassifiedLayout;
+  releaseStyle?: () => void;
   end?: 'pending' | ReaderSelectionEndpointsMatch | null;
   contextMenu?: boolean;
   selection?: SelectionCapture;
@@ -161,28 +154,27 @@ interface GestureLease {
 }
 const gestures = new WeakMap<Window, GestureLease>();
 const proposals = new WeakMap<object, TaggedProposal | null>();
-const popupWritesByPane: Record<PopupKey, WeakMap<object, PopupWrite>> = {
-  primaryViewSelectionPopup: new WeakMap(),
-  secondaryViewSelectionPopup: new WeakMap(),
-};
+const popupSlots = new WeakMap<object, Partial<Record<PopupKey, PopupSlot>>>();
 
 function positionToken(annotation: NativeProposal | null | undefined) {
   const position = annotation?.position;
   return position && typeof position === 'object' ? nativeObjectIdentity(position) : undefined;
 }
 
-function proposalRecord(annotation: NativeProposal | null | undefined) {
+function proposalRecord(annotation: NativeProposal | null | undefined, exact = false) {
   if (!annotation || typeof annotation !== 'object') return;
   if (isDeadObject(annotation)) return null;
   const direct = proposals.get(nativeObjectIdentity(annotation));
   if (direct !== undefined) return direct;
   const position = positionToken(annotation);
-  return position && proposals.get(position);
+  const inherited = position && proposals.get(position);
+  return inherited !== undefined && exact ? null : inherited;
 }
 
-function tagProposal(annotation: NativeProposal, proposal: TaggedProposal): void {
+function tagProposal(annotation: NativeProposal, proposal: TaggedProposal | null, shallow = true) {
   proposals.set(nativeObjectIdentity(annotation), proposal);
-  proposals.set(positionToken(annotation)!, proposal);
+  const position = shallow && positionToken(annotation);
+  if (position) proposals.set(position, proposal);
 }
 
 function sameRects(left: NativeProposal['position']['rects'] | undefined, right: typeof left) {
@@ -345,10 +337,6 @@ function projectSelection(
       let first = -1;
       const pieces: string[] = [];
       let gap = false;
-      const endRun = () => {
-        if (rect) fragments.push(rect);
-        rect = undefined;
-      };
       for (let offset = from; offset < to; offset += 1) {
         const char = chars[offset]!;
         const inline = char.inlineRect;
@@ -358,7 +346,7 @@ function projectSelection(
           !hasPositiveArea(inline)
         ) {
           gap = true;
-          endRun();
+          rect = undefined;
           continue;
         }
         if (first < 0) first = offset;
@@ -368,16 +356,15 @@ function projectSelection(
           pieces.push(char.c);
           if (char.spaceAfter || char.lineBreakAfter || char.paragraphBreakAfter) pieces.push(' ');
         }
-        if (!rect) rect = [...inline];
+        if (!rect) fragments.push((rect = [...inline]));
         else {
           rect[0] = Math.min(rect[0]!, inline[0]!);
           rect[1] = Math.min(rect[1]!, inline[1]!);
           rect[2] = Math.max(rect[2]!, inline[2]!);
           rect[3] = Math.max(rect[3]!, inline[3]!);
         }
-        if (char.lineBreakAfter || char.paragraphBreakAfter) endRun();
+        if (char.lineBreakAfter || char.paragraphBreakAfter) rect = undefined;
       }
-      endRun();
       if (first < 0) continue;
       const top = Math.max(0, Math.floor(page.viewBox[3]! - page.viewBox[1]! - fragments[0]![3]!));
       rects = fragments;
@@ -388,14 +375,10 @@ function projectSelection(
       changed = true;
       continue;
     }
-    source.body = {
-      pageIndex,
-      rects,
-      text,
-      sortIndex,
-      pageLabel: view._getPageLabel(pageIndex, true),
-    };
-    pages.push(source.body);
+    const pageLabel = view._getPageLabel(pageIndex, true);
+    const body = { pageIndex, rects, text, sortIndex, pageLabel };
+    source.body = body;
+    pages.push(body);
   }
   const parts = groupReaderSelectionPages(pages);
   return changed || parts.length > 1 ? parts : null;
@@ -462,8 +445,10 @@ function mountNativeBodySelection(
   const ownerDocument = owner.document;
   const primary = view._primary;
   const key: PopupKey = primary ? 'primaryViewSelectionPopup' : 'secondaryViewSelectionPopup';
-  const popupWrites = popupWritesByPane[key];
   const popupOwner = nativeObjectIdentity(internal);
+  let panes = popupSlots.get(popupOwner);
+  if (!panes) popupSlots.set(popupOwner, (panes = {}));
+  const slot: PopupSlot = (panes[key] ??= { desired: null });
   const popupSelector = `.${primary ? 'primary' : 'secondary'}-view .selection-popup`;
   const originalRender = view._render;
   const nativeProposal = view._getAnnotationFromSelectionRanges;
@@ -472,7 +457,6 @@ function mountNativeBodySelection(
   const paintMethods = new Map<PagePaint, () => void>();
   const emptyPaint = nativeObjectIdentity(cloneInto<NativeRanges>([], owner));
   let gesture: Gesture | undefined;
-  let popup: PopupPublication = {};
   let popupMethod: object | undefined;
   // One frame for native rendering, including the call that temporarily substitutes ranges.
   let paintFrame: SelectionCapture | null | 'substituting' | undefined;
@@ -513,7 +497,8 @@ function mountNativeBodySelection(
     attached();
   const restorable = () => attached() && (gestures.get(window) ?? lease) === lease;
   const canPublish = () => {
-    if (!restorable()) return false;
+    if (scope.disposed ? !restorable() : gestures.get(window) !== lease || !attached())
+      return false;
     const method = view._onSetSelectionPopup;
     return (
       typeof method === 'function' &&
@@ -525,60 +510,79 @@ function mountNativeBodySelection(
     const shown = internal._state?.[key];
     return shown ? nativeObjectIdentity(shown) : undefined;
   };
-  const writePopup = (
-    publication: PopupPublication,
-    failure?: CleanupFailure,
-  ): CleanupFailure | undefined => {
-    try {
-      setPopup.call(view, publication.shown);
-    } catch (error) {
-      (failure ??= new CleanupFailure()).record(error);
-    }
-    const selection = publication.proposal?.selection;
-    if (popup === publication && selection && canPublish()) {
-      if (!live() || !rawMatches(selection))
-        retire(false, undefined, gesture?.selection === selection ? gesture : null, publication);
-      else if (publication.shown !== publication.fallback) refresh(false);
-    }
-    return failure;
+  const ownedPopup = () => {
+    const publication = slot.desired;
+    return publication?.scope === scope && publication.proposal ? publication : undefined;
   };
-  const publish = (next: PopupPublication) => {
+  const visiblePopup = () => {
+    const publication = ownedPopup();
+    return publication?.shown &&
+      canPublish() &&
+      nativePopup() === publication.shown &&
+      slot.desired === publication
+      ? publication
+      : undefined;
+  };
+  const writePopup: PopupPublication['write'] = (publication, failure) => {
+    failure.run(() => setPopup.call(view, publication.shown));
+    const selection = publication.proposal?.selection;
+    if (slot.desired !== publication || !selection || !canPublish()) return;
+    if (!live() || !rawMatches(selection)) {
+      if (gesture?.selection === selection) retire(false);
+      else withdrawPopup(publication);
+    } else if (publication.shown !== publication.fallback) refresh(false);
+  };
+  const publish = (
+    shown?: SelectionPopup,
+    proposal?: TaggedProposal,
+    fallback?: SelectionPopup,
+    previous = slot.desired,
+  ) => {
     if (!canPublish()) return;
-    const pending = popupWrites.get(popupOwner);
     if (
-      next.shown === popup.shown &&
-      next.proposal === popup.proposal &&
-      (pending || nativePopup() === next.shown)
+      previous?.scope === scope &&
+      previous.shown === shown &&
+      previous.proposal === proposal &&
+      (slot.writing || nativePopup() === shown)
     )
       return;
-    popup = next;
-    if (pending) {
-      pending.next = { publication: next, canPublish, write: writePopup };
-      return;
-    }
-    // A native setter can install a new lease before assigning to this same Reader popup slot.
-    const write: PopupWrite = { active: next };
-    popupWrites.set(popupOwner, write);
+    if (slot.desired !== previous) return;
+    let active: PopupPublication = {
+      shown,
+      proposal,
+      fallback,
+      scope,
+      canPublish,
+      write: writePopup,
+    };
+    slot.desired = active;
+    if (slot.writing) return;
+    // A setter may finish after its lease retires. Drain only the latest intent for this pane,
+    // and only if the setter left its own value; an independent native write wins.
+    slot.writing = true;
+    const failure = new CleanupFailure();
     try {
-      let failure = writePopup(next);
-      // An independent native write wins; only drain work that displaces our own publication.
-      while (write.next?.canPublish() && nativePopup() === write.active.shown) {
-        const deferred = write.next;
-        write.next = undefined;
-        write.active = deferred.publication;
-        failure = deferred.write(deferred.publication, failure);
+      for (;;) {
+        active.write(active, failure);
+        const next: PopupPublication | null = slot.desired;
+        if (
+          !next ||
+          next === active ||
+          !next.canPublish() ||
+          nativePopup() !== active.shown ||
+          slot.desired !== next
+        )
+          break;
+        active = next;
       }
-      failure?.rethrow();
+      failure.rethrow();
     } finally {
-      popupWrites.delete(popupOwner);
+      slot.writing = false;
+      if (slot.desired?.scope.disposed) slot.desired = null;
     }
   };
   const ownsPopup = (target: EventTarget | null) =>
-    !!popup.proposal &&
-    canPublish() &&
-    !!popup.shown &&
-    nativePopup() === popup.shown &&
-    !!targetElement(target)?.closest(popupSelector);
+    !!visiblePopup() && !!targetElement(target)?.closest(popupSelector);
   const inViewer = (target: EventTarget | null) =>
     !!targetElement(target)?.closest('#viewerContainer') && !editable(target);
 
@@ -623,9 +627,9 @@ function mountNativeBodySelection(
     for (const source of sources.values()) if (!sourceMatches(source, raw[index++])) return false;
     return true;
   };
-  const releaseStyle = (layout: ClassifiedLayout | undefined) => {
-    const release = layout?.releaseStyle;
-    if (layout) layout.releaseStyle = undefined;
+  const releaseStyle = (intent: Gesture | undefined) => {
+    const release = intent?.releaseStyle;
+    if (intent) intent.releaseStyle = undefined;
     release?.();
   };
   const projectedParts = (selection: SelectionCapture | null | undefined) =>
@@ -639,41 +643,38 @@ function mountNativeBodySelection(
     attached() &&
     view._selectionRanges === ranges &&
     (!source || sourceMatches(source, selection.raw[source.index]));
+  const withdrawPopup = (publication: PopupPublication | undefined, handoff = false) => {
+    if (!publication) return;
+    const { shown, proposal, fallback } = publication;
+    if (
+      !proposal ||
+      slot.desired !== publication ||
+      !canPublish() ||
+      (!slot.writing && nativePopup() !== shown)
+    )
+      return;
+    const raw = fallback && rawMatches(proposal.selection) ? fallback : undefined;
+    // Revalidating ranges can itself run native code that replaces the popup.
+    const next =
+      !handoff && raw && raw === shown ? nativeObjectIdentity(cloneInto(raw, owner)) : raw;
+    if (slot.desired !== publication || (!slot.writing && nativePopup() !== shown)) return;
+    // Only passive loss can honor a click already dispatched from a displaced popup.
+    if (handoff && next) {
+      tagProposal(next.annotation, proposal);
+      publish(next, proposal, next, publication);
+    } else publish(next, undefined, undefined, publication);
+  };
   const retire = (
     repaint: boolean,
-    keep?: 'gesture' | 'popup',
-    intent: Gesture | null | undefined = gesture,
-    publication = popup,
+    loss?: 'layout' | 'dom',
+    intent = gesture,
+    publication = ownedPopup(),
   ) => {
-    const selection = intent?.selection;
-    const layout = intent?.layout;
-    const projected = layout && selection?.parts;
-    if (gesture === intent && keep !== 'gesture') gesture = undefined;
+    const projected = intent?.layout && intent.selection?.parts;
+    if (gesture === intent && loss !== 'layout') gesture = undefined;
     if (intent) intent.layout = undefined;
-    // Revoking the layout also revokes every projection derived from it.
-    cleanup(() => releaseStyle(layout));
-    cleanup(() => {
-      const { shown, fallback, proposal } = publication;
-      const write = popupWrites.get(popupOwner);
-      if (
-        !proposal ||
-        popup !== publication ||
-        !canPublish() ||
-        (write?.active !== publication &&
-          write?.next?.publication !== publication &&
-          nativePopup() !== shown)
-      )
-        return;
-      const raw = fallback && rawMatches(proposal.selection) ? fallback : undefined;
-      // Only passive loss can honor a click already dispatched from a displaced popup.
-      if (keep && raw) {
-        tagProposal(raw.annotation, proposal);
-        publish({ shown: raw, fallback: raw, proposal });
-      } else
-        publish({
-          shown: raw && (raw === shown ? nativeObjectIdentity(cloneInto(raw, owner)) : raw),
-        });
-    });
+    cleanup(() => releaseStyle(intent));
+    cleanup(() => withdrawPopup(publication, !!loss));
     if (
       repaint &&
       projected &&
@@ -689,12 +690,12 @@ function mountNativeBodySelection(
     try {
       const isLive = live();
       if (!isLive || !domMatches(intent)) {
-        if (gesture === intent) retire(repaint, isLive ? 'popup' : undefined);
+        if (gesture === intent) retire(repaint, isLive ? 'dom' : undefined);
         return null;
       }
       if (gesture !== intent) return null;
       if (intent.layout && !intent.layout.admission.current() && gesture === intent)
-        retire(repaint, 'gesture', intent);
+        retire(repaint, 'layout');
       if (gesture !== intent || !attached()) return null;
       if (old && rawMatches(old)) return intent.selection === old ? old : null;
       const raw = view._selectionRanges;
@@ -716,6 +717,7 @@ function mountNativeBodySelection(
         const range = raw[index]!;
         const { pageIndex, rects } = range.position;
         const page = view._pdfPages[pageIndex];
+        if (sources.has(pageIndex)) break;
         sources.set(pageIndex, {
           ...range,
           index,
@@ -768,6 +770,7 @@ function mountNativeBodySelection(
       const failure = new CleanupFailure();
       scope.dispose(failure);
       if (published) retire(true);
+      if (!slot.writing && slot.desired?.scope === scope) slot.desired = null;
       cleanup(() => failure.rethrow());
     },
   };
@@ -776,6 +779,10 @@ function mountNativeBodySelection(
     const { method, restore } = installMethod(object, key, owner, callback);
     scope.add(restore);
     return method;
+  };
+  const eventFailed = (intent: Gesture | undefined, error: unknown) => {
+    warn(error);
+    if (gesture === intent) retire(false);
   };
   const listen = (type: string, callback: EventListener, target: EventTarget = window) =>
     scope.addEventListener(
@@ -787,8 +794,7 @@ function mountNativeBodySelection(
         try {
           callback(event);
         } catch (error) {
-          warn(error);
-          if (gesture === intent) retire(false);
+          eventFailed(intent, error);
         }
       },
       true,
@@ -799,8 +805,7 @@ function mountNativeBodySelection(
       try {
         run();
       } catch (error) {
-        warn(error);
-        if (gesture === intent) retire(false);
+        eventFailed(intent, error);
       }
     });
   };
@@ -823,23 +828,12 @@ function mountNativeBodySelection(
         const { raw } = selection;
         const source = selection.sources.get(page.pageIndex);
         if (!canPaint(selection, raw, source)) return paint.call(page, items);
-        const body = source?.body;
-        const projected =
-          source && body
-            ? (source.paint ??= nativeObjectIdentity(
-                cloneInto<NativeRanges>(
-                  [
-                    {
-                      ...source.range,
-                      sortIndex: body.sortIndex,
-                      text: body.text,
-                      position: { pageIndex: body.pageIndex, rects: body.rects },
-                    },
-                  ],
-                  owner,
-                ),
-              ))
-            : emptyPaint;
+        if (source?.body && !source.paint) {
+          const { pageIndex, rects, text, sortIndex } = source.body;
+          const range = { ...source.range, text, sortIndex, position: { pageIndex, rects } };
+          source.paint = nativeObjectIdentity(cloneInto([range], owner));
+        }
+        const projected = source?.paint ?? emptyPaint;
         if (!canPaint(selection, raw, source)) return;
         const size = items.length;
         paintFrame = 'substituting';
@@ -869,7 +863,7 @@ function mountNativeBodySelection(
     const { id, type, color } = annotation;
     if (
       paintFrame === 'substituting' ||
-      popupWrites.has(popupOwner) ||
+      slot.writing ||
       id ||
       (type !== 'highlight' && type !== 'underline')
     )
@@ -878,12 +872,13 @@ function mountNativeBodySelection(
       if (!live() || !rawMatches(selection)) return false;
       const token = positionToken(annotation);
       if (save) {
-        const { shown, fallback, proposal: published } = popup;
-        if (published !== proposal || !shown || !canPublish() || nativePopup() !== shown)
-          return false;
-        // A click dispatched from the displaced projection or its native fallback can save
-        // the same selection; neither can commit through an unrelated native popup.
-        if (shown === fallback && token === positionToken(shown.annotation))
+        const publication = visiblePopup();
+        if (publication?.proposal !== proposal) return false;
+        // A displaced projection and its exact fallback can authorize the same selection.
+        if (
+          publication.shown === publication.fallback &&
+          token === positionToken(publication.shown?.annotation)
+        )
           return matchesPart(annotation, original, true);
       } else if (gesture?.selection !== selection) return false;
       // The active tool recomputes sortIndex after obtaining its proposal.
@@ -897,9 +892,9 @@ function mountNativeBodySelection(
     selection.saved = null; // Claim the selection, not an individual proposal object.
     refresh();
     if (!authorized()) return null;
-    const publication = popup;
+    const publication = ownedPopup();
     const layout = gesture?.layout;
-    const fallback = save ? publication.shown === publication.fallback : !layout;
+    const fallback = save ? publication?.shown === publication?.fallback : !layout;
     const parts = fallback ? [original] : projectedParts(selection);
     if (!parts) return null;
     const dispatch = save ?? onAdd;
@@ -909,7 +904,7 @@ function mountNativeBodySelection(
       if (
         (!fallback && !layout?.admission.current()) ||
         !authorized() ||
-        (save && popup !== publication) ||
+        (save && slot.desired !== publication) ||
         (!fallback && projectedParts(selection) !== parts) ||
         annotation.id ||
         annotation.type !== type ||
@@ -967,15 +962,9 @@ function mountNativeBodySelection(
       const parts = projectedParts(selection);
       const position = selection?.raw[0]?.position;
       const original = nativeProposal.call(view, raw, type, color);
-      if (!original || typeof original !== 'object') return original;
-      if (substituting) {
-        const token = positionToken(original);
-        proposals.set(nativeObjectIdentity(original), null);
-        if (token) proposals.set(token, null);
-        return original;
-      }
-      if (!parts) return original;
-      proposals.set(nativeObjectIdentity(original), null);
+      if (!original || typeof original !== 'object' || (!substituting && !parts)) return original;
+      tagProposal(original, null, substituting);
+      if (!parts || substituting) return original;
       // Native ranges arrive in page order, even for a reverse drag.
       if (
         !selection ||
@@ -1003,35 +992,31 @@ function mountNativeBodySelection(
   );
   popupMethod = patch(view, '_onSetSelectionPopup', (requested?: SelectionPopup) => {
     if (scope.disposed || !canPublish()) return;
-    const record = proposalRecord(requested?.annotation);
+    const previous = slot.desired;
+    const record = proposalRecord(requested?.annotation, true);
     if (record === null) return;
     if (!record || !requested)
-      return publish({ shown: requested ? nativeObjectIdentity(requested) : undefined });
-    if (
-      record.manager !== manager ||
-      record.commit !== commit ||
-      proposals.get(nativeObjectIdentity(requested.annotation)) !== record
-    )
-      return;
-    const previous = popup;
+      return publish(requested && nativeObjectIdentity(requested), undefined, undefined, previous);
+    if (record.commit !== commit) return;
     const previousNative = nativePopup();
     const selection = refresh(false);
     const unchanged = () =>
       canPublish() &&
       live() &&
-      popup === previous &&
+      slot.desired === previous &&
       nativePopup() === previousNative &&
       rawMatches(record.selection);
     if (!unchanged()) return;
     const parts = selection === record.selection ? projectedParts(selection) : null;
     if (!parts) {
+      const publication = ownedPopup();
       if (
-        popup.proposal === record &&
-        popup.shown === popup.fallback &&
-        requested.annotation === popup.shown?.annotation
+        publication?.proposal === record &&
+        publication.shown === publication.fallback &&
+        publication.fallback?.annotation === requested.annotation
       ) {
         const shown = nativeObjectIdentity(requested);
-        publish({ shown, fallback: shown, proposal: record });
+        publish(shown, record, shown, previous);
       }
       return;
     }
@@ -1043,7 +1028,11 @@ function mountNativeBodySelection(
       cloneInto({ ...requested, annotation: record.original }, owner),
     );
     const part = parts[0];
-    if (!part) return publish({ fallback, proposal: record });
+    if (!part) {
+      if (unchanged() && projectedParts(selection) === parts && matches())
+        publish(undefined, record, fallback, previous);
+      return;
+    }
     const { pageIndex, rects } = part.position;
     let rect: readonly number[] | undefined;
     try {
@@ -1058,25 +1047,19 @@ function mountNativeBodySelection(
       !matches()
     )
       return;
-    if (!Array.isArray(rect) || !hasPositiveArea(rect)) return publish({ shown: fallback });
+    if (!Array.isArray(rect) || !hasPositiveArea(rect))
+      return publish(fallback, undefined, undefined, previous);
     const shown = nativeObjectIdentity(cloneInto({ ...requested, rect }, owner));
     // SelectionPopup shallow-copies the annotation to apply the chosen type and color.
-    Object.defineProperty(shown, 'annotation', {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value: requested.annotation,
-    });
+    shown.annotation = requested.annotation;
     if (unchanged() && projectedParts(selection) === parts && matches())
-      publish({ shown, fallback, proposal: record });
+      publish(shown, record, fallback, previous);
   });
   patch(view, '_onAddAnnotation', (annotation: NativeProposal, select?: boolean) => {
     if (scope.disposed || !attached()) return null;
-    const record = proposalRecord(annotation);
+    const record = proposalRecord(annotation, true);
     if (record === undefined) return onAdd(annotation, select);
-    return record?.commit === commit && proposals.get(nativeObjectIdentity(annotation)) === record
-      ? commit(record, annotation, undefined, select)
-      : null;
+    return record?.commit === commit ? commit(record, annotation, undefined, select) : null;
   });
   scope.add(leasePopupCommit(manager, owner));
 
@@ -1090,7 +1073,7 @@ function mountNativeBodySelection(
       refresh();
     }
     if (pointer.button !== 0) return;
-    const publication = popup;
+    const publication = ownedPopup();
     const intent: Gesture = { pointerId: pointer.pointerId, startedAt: pointer.timeStamp };
     gesture = intent;
     let mayExtend = false;
@@ -1103,7 +1086,8 @@ function mountNativeBodySelection(
         previous.layout?.admission.current()
       );
     } finally {
-      retire(true, undefined, previous ?? null, publication);
+      if (previous) retire(true, undefined, previous, publication);
+      else cleanup(() => withdrawPopup(publication));
     }
     if (
       gesture !== intent ||
@@ -1144,8 +1128,8 @@ function mountNativeBodySelection(
       intent.layout = {
         admission,
         glyphs: new WeakMap([[nativeObjectIdentity(chars), new Map([[offset, true]])]]),
-        releaseStyle: release,
       };
+      intent.releaseStyle = release;
     } finally {
       if (!intent.layout) release();
     }
@@ -1178,7 +1162,7 @@ function mountNativeBodySelection(
     if (gesture !== intent || intent.end !== undefined) return;
     if (!selection) return retire(true);
     intent.end = 'pending';
-    releaseStyle(intent.layout);
+    releaseStyle(intent);
     later(intent, () => {
       if (intent.end !== 'pending') return;
       if (refresh() !== selection || gesture !== intent) return;

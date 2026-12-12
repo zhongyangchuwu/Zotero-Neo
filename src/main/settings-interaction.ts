@@ -1,13 +1,16 @@
 import type { MainWindow } from '../core/contracts';
 import {
   MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
+  MAIN_STARTUP_FOCUS_VALUES,
   PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
   mainStartupFocus,
   pickerMouseEnabled,
 } from '../core/preferences';
 import type { PreferenceStore } from '../core/preference-store';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
-import { setting, SettingsFormPage } from './settings-form';
+import { SettingsFormPage } from './settings-form';
+
+const FOCUS_LABELS = { items: 'Item list', quickSearch: 'Zotero Quick Search' } as const;
 
 /** Owns the Interaction preferences for one open Settings page. */
 export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
@@ -28,7 +31,7 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
             id: 'main-window',
             title: settingsText(language, 'Main window'),
             fields: [
-              setting({
+              {
                 key: MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
                 id: 'mainStartupFocus',
                 label: settingsText(language, 'Startup focus'),
@@ -37,12 +40,12 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
                   'Applies the next time Zotero starts in the library.',
                 ),
                 kind: 'choice',
-                options: [
-                  { value: 'items', label: settingsText(language, 'Item list') },
-                  { value: 'quickSearch', label: settingsText(language, 'Zotero Quick Search') },
-                ],
+                options: MAIN_STARTUP_FOCUS_VALUES.map((value) => ({
+                  value,
+                  label: settingsText(language, FOCUS_LABELS[value]),
+                })),
                 read: mainStartupFocus,
-              }),
+              },
             ],
           },
           {
@@ -52,7 +55,7 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
               ? '适用于条目、分类、标签、标签页和笔记等选择器。'
               : 'Applies to pickers for items, collections, tags, tabs, and notes.',
             fields: [
-              setting({
+              {
                 key: PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
                 id: 'pickerMouseEnabled',
                 label: zh ? '使用鼠标选择和确认' : 'Select and confirm with the mouse',
@@ -61,7 +64,7 @@ export class SettingsInteraction extends SettingsFormPage<PreferenceStore> {
                   : 'Click to select a row and double-click to confirm.',
                 kind: 'boolean',
                 read: pickerMouseEnabled,
-              }),
+              },
             ],
           },
         ],

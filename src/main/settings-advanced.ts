@@ -2,12 +2,15 @@ import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import {
   LANGUAGE_PREFERENCE_KEY,
+  NEO_LANGUAGES,
   TAG_SEPARATOR_PREFERENCE_KEY,
   configuredNeoLanguage,
   tagSeparatorFromPreferences,
 } from '../core/preferences';
 import { settingsText, type SettingsLanguage } from './settings-i18n';
-import { setting, SettingsFormPage } from './settings-form';
+import { SettingsFormPage } from './settings-form';
+
+const LANGUAGE_LABELS = { '': 'Follow Zotero', en: 'English', 'zh-CN': '中文' } as const;
 
 /** Final low-frequency settings that do not belong to a surface-specific page. */
 export class SettingsAdvanced extends SettingsFormPage<PreferenceStore> {
@@ -30,20 +33,19 @@ export class SettingsAdvanced extends SettingsFormPage<PreferenceStore> {
               ? '更改 Neo 设置、前缀指南、命令面板和快捷键中的命令名称。选择“跟随 Zotero”使用 Zotero 的语言。'
               : 'Changes Neo Settings and command labels in the Prefix Guide, Command Palette, and Keybindings. Follow Zotero uses Zotero’s language.',
             fields: [
-              setting({
+              {
                 key: LANGUAGE_PREFERENCE_KEY,
                 id: 'language',
                 label: settingsText(language, 'Language'),
                 description: zh ? '更改立即生效。' : 'Changes take effect immediately.',
                 kind: 'choice',
-                options: [
-                  { value: '', label: settingsText(language, 'Follow Zotero') },
-                  { value: 'en', label: settingsText(language, 'English') },
-                  { value: 'zh-CN', label: settingsText(language, '中文') },
-                ],
+                options: NEO_LANGUAGES.map((value) => ({
+                  value,
+                  label: settingsText(language, LANGUAGE_LABELS[value]),
+                })),
                 read: configuredNeoLanguage,
                 observe: false, // The workspace owns language changes for all pages.
-              }),
+              },
             ],
           },
           {
@@ -53,7 +55,7 @@ export class SettingsAdvanced extends SettingsFormPage<PreferenceStore> {
               ? '在标签选择器中按分隔符显示标签层级，不会修改 Zotero 中保存的标签。'
               : 'Show tags as a hierarchy in tag pickers without changing the tags saved in Zotero.',
             fields: [
-              setting({
+              {
                 key: TAG_SEPARATOR_PREFERENCE_KEY,
                 id: 'tagSeparator',
                 label: zh ? '层级分隔符' : 'Hierarchy separator',
@@ -62,7 +64,7 @@ export class SettingsAdvanced extends SettingsFormPage<PreferenceStore> {
                   : 'The default is /. Leave empty to match full tag names without a hierarchy. Applies when changed.',
                 kind: 'text',
                 read: tagSeparatorFromPreferences,
-              }),
+              },
             ],
           },
         ],

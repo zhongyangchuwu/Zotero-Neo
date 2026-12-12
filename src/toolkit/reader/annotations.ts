@@ -280,7 +280,7 @@ export function setAnnotationColorFilter(
 export function selectReaderAnnotation(
   reader: ReaderRuntime,
   key: string,
-  navigation?: ReaderNativeNavigation,
+  navigation: ReaderNativeNavigation,
 ): unknown {
   const window = readerWindow(reader);
   const internal = (reader as NativeReaderRuntime)._internalReader;
@@ -296,11 +296,8 @@ export function selectReaderAnnotation(
   }
   if (!internal.navigate) return { kind: 'unavailable' };
   const request = cloneInto({ annotationID: key }, window);
-  if (navigation) {
-    navigation.bindRequest(request);
-    return navigation.navigate(request);
-  }
-  return internal.navigate(request);
+  // Only the bridge can attest movement; a private return value is not a Neo receipt.
+  navigation.navigate(request);
 }
 
 type CommentFocusAttempt = HTMLElement | 'pending' | 'readOnly' | 'unavailable' | 'cancelled';

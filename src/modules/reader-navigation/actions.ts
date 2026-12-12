@@ -25,7 +25,7 @@ export interface ReaderNavigationActionPorts {
     window: PdfWindow,
     intent: NavigationIntent,
     perform: (navigation: ReaderNativeNavigation) => unknown,
-    options?: { readonly admission?: 'replace' | 'motion'; readonly onUnavailable?: () => void },
+    admission?: 'replace' | 'motion',
   ) => NavigationExecution | null;
   readonly clearAnnotation: () => void;
   readonly scrollStep: () => number;
@@ -68,19 +68,14 @@ export function bindReaderNavigationActions(
             'prevAnnotation' | 'nextAnnotation' | 'firstPage' | 'lastPage'
           >
         | Extract<NavigationIntent, { action: 'firstPage' | 'lastPage' }>,
-      perform: (native?: ReaderNativeNavigation) => unknown,
+      perform: (native: ReaderNativeNavigation) => unknown,
       admission: 'replace' | 'motion' = 'motion',
     ): void => {
       const intent: NavigationIntent =
         typeof request === 'string'
           ? { kind: 'action', action: request, surface: 'reader', isCurrent }
           : request;
-      ports.executeNavigation(window, intent, perform, {
-        admission,
-        onUnavailable: () => {
-          if (isCurrent()) perform();
-        },
-      });
+      ports.executeNavigation(window, intent, perform, admission);
     };
     switch (action) {
       case 'toggleReadingMode': {

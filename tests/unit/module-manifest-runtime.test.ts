@@ -9,7 +9,7 @@ import type { PreferenceReader } from '../../src/core/preferences';
 import { actionContribution } from '../../src/core/actions';
 import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import type { ModuleScope } from '../../src/core/module-host';
-import { DEFAULT_BINDING_SNAPSHOT } from '../../src/input/bindings';
+import { DEFAULT_BINDING_SNAPSHOT, resolveBindings } from '../../src/input/bindings';
 
 function setup(initial: Record<string, boolean> = {}) {
   const values = new Map(Object.entries(initial));
@@ -35,7 +35,8 @@ describe('static module ownership', () => {
     const owner = { module: 'library', host: 'main' };
     expect(actionContribution('main-normal', 'mainTrashItems')).toEqual(owner);
     expect(actionContribution('main-select', 'mainTrashItems')).toEqual(owner);
-    expect(actionContribution('reader-normal', 'mainTrashItems')).toBeNull();
+    expect(actionContribution('reader-normal', 'mainTrashItems')).toBeUndefined();
+    expect(actionContribution('main-normal', 'openSettingsSnapshots')).toBeNull();
   });
 });
 
@@ -107,6 +108,24 @@ describe('module runtime lifecycle', () => {
     first.dispose();
     expect(second.available('main-normal', 'addTag')).toBe(true);
     second.dispose();
+  });
+
+  it('rejects a saved command from another surface without hiding a valid unbound action', () => {
+    const { runtime } = setup();
+    const main = runtime.createScope({ kind: 'main', identity: {}, isCurrent: () => true });
+    main.activate('library', (scope) => scope.guard(() => {}));
+    const remapped = resolveBindings(
+      JSON.stringify({
+        'main-normal:<F1>': 'deleteAnnotation',
+        'main-normal:<F2>': 'openSettingsSnapshots',
+        'main-normal:<F3>': 'mainTrashItems',
+      }),
+    );
+    const keys = main.filterBindings(remapped).bindings;
+    expect(keys['main-normal:<F1>']).toBeUndefined();
+    expect(keys['main-normal:<F2>']).toBe('openSettingsSnapshots');
+    expect(keys['main-normal:<F3>']).toBe('mainTrashItems');
+    main.dispose();
   });
 
   it('routes exact contexts to the Reader owner or the separate opener for identifier lookup', () => {

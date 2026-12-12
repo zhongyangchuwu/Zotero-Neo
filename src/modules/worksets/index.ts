@@ -1,4 +1,4 @@
-import type { WORKSETS_SELECT_ACTIONS } from '../../core/actions';
+import type { WorksetSelectAction } from '../../core/actions';
 import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
@@ -24,7 +24,6 @@ export interface WorksetsModuleHost {
   readonly revealItem: (itemID: number, isCurrent: () => boolean) => NavigationExecution | null;
 }
 
-type VisualAction = (typeof WORKSETS_SELECT_ACTIONS)[number];
 const motions = {
   mainSelectDown: 1,
   mainSelectUp: -1,
@@ -59,7 +58,7 @@ export function createWorksetsModule(scope: ModuleScope, ports: WorksetsModuleHo
     if (scope.isCurrent()) panel.open();
   });
   const executeVisual = scope.guard(
-    (action: VisualAction, count: number, shouldDebounce?: boolean) => {
+    (action: WorksetSelectAction, count: number, shouldDebounce?: boolean) => {
       switch (action) {
         case 'mainSelectSwapEnds':
           return visual.swapEnds();

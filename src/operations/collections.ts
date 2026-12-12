@@ -12,16 +12,14 @@ import {
 const STRUCTURE_WRITE = { reportCommittedError: true };
 
 function pinParent(libraryID: number, parentID: number | false, collectionID?: number): () => void {
-  writableLibrary(libraryID);
-  const parent = parentID ? currentCollection(parentID, collectionID) : undefined;
-  if (parent && parent.libraryID !== libraryID)
-    throw new Error('Collection move requires one library');
-  return () => {
+  if (!parentID) {
     writableLibrary(libraryID);
-    if (
-      parentID &&
-      (currentCollection(parentID, collectionID) !== parent || parent?.libraryID !== libraryID)
-    )
+    return () => writableLibrary(libraryID);
+  }
+  const parent = currentCollection(parentID, collectionID);
+  if (parent.libraryID !== libraryID) throw new Error('Collection move requires one library');
+  return () => {
+    if (currentCollection(parentID, collectionID) !== parent || parent.libraryID !== libraryID)
       throw new Error('Collection parent changed');
   };
 }
@@ -149,9 +147,12 @@ function editCollection<K extends 'name' | 'parentID'>(
   const checkParent = typeof next === 'number' ? pinParent(libraryID, next, id) : undefined;
   // Zotero normalizes a falsy parent to the library root.
   const staged = () => (collection[field] || 0) === (next || 0);
-  return executeCollectionTransaction(async (mutation) => {
+  const validate = () => {
     check();
     checkParent?.();
+  };
+  return executeCollectionTransaction(async (mutation) => {
+    validate();
     if (staged()) return false;
     const previous = collection[field];
     mutation.restore(async () => {
@@ -161,8 +162,7 @@ function editCollection<K extends 'name' | 'parentID'>(
     });
     collection[field] = next;
     await mutation.save(collection, () => {
-      check();
-      checkParent?.();
+      validate();
       if (!staged()) throw new Error('Collection field changed');
     });
     return true;
@@ -184,7 +184,7 @@ export async function deleteCollection(
   }
   await executeCollectionTransaction(async (mutation) => {
     check();
-    validate();
+    checkOwners();
     for (const [id, child] of subtree) {
       const deleted = child.deleted;
       mutation.restore(async () => {
@@ -203,7 +203,7 @@ export async function deleteCollection(
     await mutation.save(collection, validate, options);
     if (!collection.deleted) throw new Error('Collection was not deleted');
 
-    function validate(stage?: 'before' | 'saved'): void {
+    function validate(stage: 'before' | 'saved'): void {
       checkCurrent(isCurrent);
       writableLibrary(libraryID);
       // Native trash may change enumeration after saving. Require the exact set only before it.
@@ -214,6 +214,10 @@ export async function deleteCollection(
           if (!remaining.delete(id)) throw new Error('Collection subtree changed');
         if (remaining.size) throw new Error('Collection subtree changed');
       }
+      checkOwners();
+    }
+
+    function checkOwners(): void {
       for (const [id, child] of subtree)
         if (!ownsCollection(id, libraryID, child)) throw new Error('Collection subtree changed');
     }

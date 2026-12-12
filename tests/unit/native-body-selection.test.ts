@@ -1271,6 +1271,31 @@ describe('native PDF Body-Only selection', () => {
     expect(t.state.primaryViewSelectionPopup).toBe(successor);
     expect(t.originalSave).not.toHaveBeenCalled();
   });
+
+  it('does not restore an old popup when reading its selected ranges publishes a successor', () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    const old = t.state.primaryViewSelectionPopup!;
+    const successor = structuredClone(old);
+    successor.annotation = { ...successor.annotation, text: 'new native selection' };
+    const read = Object.getOwnPropertyDescriptor(t.view, '_selectionRanges')!.get!;
+    let replaced = false;
+    Object.defineProperty(t.view, '_selectionRanges', {
+      get() {
+        if (!replaced) {
+          replaced = true;
+          t.view._onSetSelectionPopup(successor);
+        }
+        return read.call(t.view);
+      },
+    });
+    t.pointer('pointercancel');
+    expect(t.state.primaryViewSelectionPopup).toBe(successor);
+    expect(t.manager.addAnnotation({ ...old.annotation, type: 'highlight' })).toBeNull();
+    expect(t.originalSave).not.toHaveBeenCalled();
+  });
 });
 
 describe('legal annotation page grouping', () => {

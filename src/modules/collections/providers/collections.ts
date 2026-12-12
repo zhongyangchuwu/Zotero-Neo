@@ -4,10 +4,18 @@ import { fuzzyMatchScore } from '../../../ui/fuzzy';
 import type { PickerColumn, PickerItem } from '../../../main/picker/model';
 import type { PickerProvider } from '../../../main/picker/types';
 
-/** Numeric keys can overlap across steps; only the source that presented the row may accept it. */
+export interface NativePin {
+  readonly id: number;
+  readonly libraryID: number;
+  readonly native: object;
+}
+
+export type CollectionChoice = NativePin | { readonly id: 'root' | 'create' };
+
+/** A choice belongs to the source that presented it, independently of its display row. */
 export const nativeCandidates = new WeakMap<
   PickerItem,
-  { readonly source: PickerProvider; readonly native?: object }
+  CollectionChoice & { readonly source: PickerProvider }
 >();
 
 interface CollectionCandidateOptions {
@@ -22,6 +30,7 @@ interface CollectionCandidateOptions {
   readonly includeCreate?: boolean;
   readonly includeRoot?: boolean;
   readonly excludeIDs?: ReadonlySet<number>;
+  readonly excludeSubtree?: number;
   readonly preferredID?: number;
   readonly language?: AppLanguage;
 }
@@ -52,9 +61,26 @@ export function createCollectionCandidateProvider(
       for (const ids of memberships ?? []) {
         for (const id of new Set(ids)) coverage.set(id, (coverage.get(id) ?? 0) + 1);
       }
+      const refs = mainCollectionRefs(libraryID);
+      const excluded =
+        options.excludeSubtree === undefined ? undefined : new Set([options.excludeSubtree]);
+      if (excluded) {
+        let size = 0;
+        while (size !== excluded.size) {
+          size = excluded.size;
+          for (const ref of refs)
+            if (ref.parentID && excluded.has(ref.parentID)) excluded.add(ref.id);
+        }
+      }
       const candidates: PickerItem[] = [];
-      for (const { id, name: title, path: search, parentID } of mainCollectionRefs(libraryID)) {
-        if (options.excludeIDs?.has(id) || (options.present === false && !coverage.has(id)))
+      for (const ref of refs) {
+        const { id, name: title, path: search, parentID } = ref;
+        if (
+          ref.libraryID !== libraryID ||
+          excluded?.has(id) ||
+          options.excludeIDs?.has(id) ||
+          (options.present === false && !coverage.has(id))
+        )
           continue;
         const identity = mainCollectionIdentity(id);
         const first = markedIdentities?.get(id);
@@ -97,7 +123,7 @@ export function createCollectionCandidateProvider(
               .join('\n'),
           };
         }
-        nativeCandidates.set(row, { source, native: identity });
+        nativeCandidates.set(row, { id, libraryID, source, native: identity });
         candidates.push(row);
       }
       if (options.preferredID !== undefined)
@@ -121,7 +147,7 @@ export function createCollectionCandidateProvider(
               }
             : { preview: text('useLibraryRoot') }),
         };
-        nativeCandidates.set(row, { source });
+        nativeCandidates.set(row, { id: 'root', source });
         candidates.unshift(row);
       }
       if (options.includeCreate) {
@@ -140,7 +166,7 @@ export function createCollectionCandidateProvider(
               }
             : { preview: text('newCollectionSteps').replace('{count}', String(itemCount ?? 0)) }),
         };
-        nativeCandidates.set(row, { source });
+        nativeCandidates.set(row, { id: 'create', source });
         candidates.push(row);
       }
       return candidates;

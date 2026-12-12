@@ -2580,6 +2580,64 @@ describe('Reader native Find Enter ownership', () => {
 });
 
 describe('Reader per-view owner retirement', () => {
+  it('does not retry an unadmitted jump on a same-window replacement', () => {
+    const navigate = vi.fn();
+    const created = createHistorySession({ navigate });
+    const { reader, session, pdfWindow } = created;
+    const internal = reader._internalReader!;
+    const next = { _iframeWindow: pdfWindow, navigateToNextPage: vi.fn() };
+    Object.defineProperty(internal._primaryView!, 'navigateToNextPage', {
+      configurable: true,
+      get() {
+        Reflect.set(internal, '_primaryView', next);
+        return next.navigateToNextPage;
+      },
+    });
+    const jump = () => {
+      session.focusAndHandle(readerKey('2').event);
+      session.focusAndHandle(readerKey('G').event);
+    };
+    try {
+      jump();
+      expect(navigate).not.toHaveBeenCalled();
+      created.intervalTasks[0]!();
+      jump();
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ pageIndex: 1 });
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each(['attachment', 'view'] as const)(
+    'stops a counted page command if its %s changes during the first step',
+    (change) => {
+      const step = vi.fn();
+      const created = createHistorySession({ navigateToNextPage: step });
+      const { reader, session, pdfWindow } = created;
+      const internal = reader._internalReader!;
+      Reflect.set(internal._primaryView!, 'navigateToNextPage', step);
+      Reflect.set(reader, 'itemID', 41);
+      step.mockImplementationOnce(() => {
+        if (change === 'attachment') Reflect.set(reader, 'itemID', 42);
+        else
+          Reflect.set(internal, '_primaryView', {
+            _iframeWindow: pdfWindow,
+            navigateToNextPage: step,
+          });
+      });
+      try {
+        session.focusAndHandle(readerKey('3').event);
+        session.focusAndHandle(readerKey('l').event);
+        expect(step).toHaveBeenCalledOnce();
+        created.intervalTasks[0]!();
+        session.focusAndHandle(readerKey('l').event);
+        expect(step).toHaveBeenCalledTimes(2);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
   it('retires later view resources and pending navigation after the first selection cleanup error', async () => {
     const history = navigationHistoryPort();
     const execute = vi.spyOn(history.port, 'execute');

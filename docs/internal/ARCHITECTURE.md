@@ -20,11 +20,11 @@ Zotero Neo 在 Zotero 之上增加交互能力，不维护另一套文档、选�
 
 宿主判定原生输入、可编辑输入和输入法组合状态，并负责焦点、动作执行与生命周期。`BindingContext` 表示精确的输入处理方/能力契约，不是 Surface mode；上下文不继承其他模式的绑定，也不使用全局后备绑定。Main 和 Reader 具有 Normal/Visual 交互，Note 具有 Normal/Insert。Main Visual 的 `main-select` 上下文只在临时范围存在时适用，不取决于 Persistent Selection。批注评论输入和引用增强的局部控件由各自功能持有，Reader controller 通过共享 `featureInputFocused` / `_textAnnotationFocused` seam 让 Zotero 原生处理在精确视图获得焦点时让出按键；这不是额外 Reader mode。输入法与文本输入见[输入说明](../TROUBLESHOOTING.md#为什么输入中文时-enter-或-esc-没有执行命令)；完整上下文和按键清单由命令参考维护。
 
-持久化绑定迁移位于 `src/core/preferences.ts`，不创建运行时别名或继承 keymap。
+`src/input/bindings.ts` 迁移已保存的绑定，不创建运行时别名或继承 keymap。
 
 ### 2. 语义动作与能力
 
-`src/core/actions.ts` 的 `COMMAND_GROUPS` 决定每个上下文中有哪些动作、按什么顺序列出、由哪个宿主接收。`src/input/bindings.ts` 保存按键及迁移规则；没有默认键的动作也能在设置中重新绑定。
+`src/core/actions.ts` 的 `COMMAND_GROUPS` 按命令面板顺序列出各上下文的动作、默认键和接收动作的宿主。每行先写动作名，再列出零个或多个默认快捷键。没有默认键的动作仍能在设置中绑定。
 
 `src/core/module-runtime.ts` 在匹配输入前按已应用的开关和宿主实例筛选贡献。不可用的动作仍保留设置和用户绑定。独立 Reader 的标识符录入可使用打开它的主窗口，其他跨窗口请求只发给所属实例。
 
