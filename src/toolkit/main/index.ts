@@ -79,6 +79,7 @@ export {
 } from './rendered-items';
 export {
   mainInstalledPlugins,
+  isNewNeoInstallation,
   mainPluginActive,
   setMainPluginEnabled,
   installMainPlugin,

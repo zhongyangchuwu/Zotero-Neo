@@ -6,7 +6,7 @@ import {
   DEFAULT_BINDING_SNAPSHOT,
   resolveBindings,
 } from '../../src/input/bindings';
-import { MAIN_EXECUTABLE_ACTIONS } from '../../src/main/action-capabilities';
+import { MAIN_EXECUTABLE_ACTIONS, MAIN_NORMAL_ACTIONS } from '../../src/main/action-capabilities';
 import { READER_NORMAL_ACTIONS } from '../../src/reader/action-capabilities';
 import type { CommandPaletteContext, MainWindow } from '../../src/core/contracts';
 import type { MainWindowSession } from '../../src/main/session';
@@ -915,6 +915,39 @@ describe('command palette provider', () => {
     input.emit('input');
     expect(session.picker.filtered.map((candidate) => candidate.id)).toEqual(['mainOpenPDF']);
   });
+
+  it.each(['zh-CN', 'en'] as const)(
+    'reopens Tutor from either %s palette without a binding',
+    async (language) => {
+      for (const [mode, bindingMode, actions] of [
+        ['main', 'main-normal', MAIN_NORMAL_ACTIONS],
+        ['normal', 'reader-normal', READER_NORMAL_ACTIONS],
+      ] as const) {
+        const { window, session } = createPickerHarnessWithFocusStub();
+        const picker = createFuzzyPicker();
+        await picker.open(
+          window,
+          session,
+          'commands',
+          commandPickerOptions({
+            mode,
+            bindingMode,
+            actions,
+            language,
+            bindings: resolveBindings(''),
+            execute: vi.fn(),
+          }),
+        );
+        const input = session.picker.input as HTMLInputElement & EmittingElement;
+        for (const query of ['教程', 'Tutor']) {
+          input.value = query;
+          input.emit('input');
+          expect(session.picker.filtered[0]?.id).toBe('openTutor');
+        }
+        picker.close(session);
+      }
+    },
+  );
 
   it.each(['zh-CN', 'en'] as const)(
     'finds figure, table, and directory intents in the %s Reader palette',

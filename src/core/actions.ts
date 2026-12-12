@@ -82,6 +82,7 @@ const ACTION_IDS_LIST = [
   'yankAnnotationComment',
   'openCommandPalette',
   'openNeoSettings',
+  'openTutor',
   'openSettingsSnapshots',
   'findAllItems',
   'findCollectionItems',

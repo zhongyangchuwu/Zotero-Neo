@@ -43,6 +43,41 @@ function create() {
 }
 
 describe('Tutor document lifetime', () => {
+  it.each(['自己探索', '×', '开始练习'])('offers once without stealing focus: %s', (choice) => {
+    const tutor = create();
+    const search = document.createElement('input');
+    document.body.append(search);
+    search.focus();
+    const { win } = practice();
+    tutor.invite(window);
+    tutor.invite(win);
+    expect(document.activeElement).toBe(search);
+    expect(win.document.querySelector('aside')).toBeNull();
+    const buttons = Array.from(
+      document.querySelectorAll('aside button'),
+      (button) => button as HTMLButtonElement,
+    );
+    expect(buttons.map((item) => item.textContent)).toEqual(['开始练习', '自己探索', '×']);
+    buttons.find((item) => item.textContent === choice)!.click();
+    expect(window.open).toHaveBeenCalledTimes(choice === '开始练习' ? 1 : 0);
+    tutor.invite(window);
+    expect(document.querySelector('aside')).toBeNull();
+    tutor.close();
+  });
+
+  it('suppresses a late offer after opening Help and removes a visible offer on teardown', () => {
+    const tutor = create();
+    practice();
+    tutor.open(window);
+    tutor.invite(window);
+    expect(document.querySelector('aside')).toBeNull();
+    tutor.close();
+    const fresh = create();
+    fresh.invite(window);
+    fresh.close(window);
+    expect(document.querySelector('aside')).toBeNull();
+  });
+
   it.each([true, false])(
     'hands off an active owner only at window startup (active = %s)',
     async (active) => {

@@ -18,6 +18,7 @@ export const MAIN_NORMAL_ACTIONS = Object.freeze([
   ...EXTENSIONS_SURFACE_ACTIONS,
   'openZoteroBases',
   'openNeoSettings',
+  'openTutor',
   'openSettingsSnapshots',
   'manageSelection',
   'navigateBack',

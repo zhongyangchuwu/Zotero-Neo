@@ -211,16 +211,17 @@ export interface PreferenceWriter extends PreferenceReader {
   clear(key: string): void;
 }
 
-/** Runs before binding migration so existing installs retain even their implicit interaction defaults. */
+/** Before binding migration: preserve legacy defaults and identify the first start of a new profile. */
 export function migrateInteractionPreferences(
   preferences: PreferenceWriter & PreferencePresenceReader,
-): void {
-  if (preferences.get('interaction.defaultsVersion', 0) >= 1) return;
+): boolean {
+  if (preferences.get('interaction.defaultsVersion', 0) >= 1) return false;
   const existingInstall = preferences.has('bindings.schemaVersion') || preferences.has('bindings');
   if (!preferences.has(PICKER_MOUSE_ENABLED_PREFERENCE_KEY)) {
     preferences.set(PICKER_MOUSE_ENABLED_PREFERENCE_KEY, !existingInstall);
   }
   preferences.set('interaction.defaultsVersion', 1);
+  return !existingInstall;
 }
 
 export function scrollModeFromPreferences(preferences: PreferencePresenceReader): ScrollMode {

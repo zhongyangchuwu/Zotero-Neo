@@ -802,6 +802,10 @@ class MainWindowController implements MainWindowControllerApi {
     this.withReaderWindow(ownerWindow, 'openNeoSettings', (window) => this.openSettings(window));
   }
 
+  openTutorFromReader(ownerWindow: MainWindow | null): void {
+    this.withReaderWindow(ownerWindow, 'openTutor', this.#dependencies.openTutor);
+  }
+
   navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void {
     this.withReaderWindow(ownerWindow, 'navigateBack', (window, session) =>
       this.#navigationExecutor.traverse(window, session, 'navigateBack', 'reader', count),
@@ -1001,6 +1005,10 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     }
     const target = asElement(event.target);
+    if (target?.closest?.('#zotero-neo-invitation')) {
+      this.resetMainInput(window, session);
+      return;
+    }
     const targetWindow = target?.ownerDocument?.defaultView;
     if (targetWindow && noteFrames.get(targetWindow) === target?.ownerDocument) return;
     const active = window.document.activeElement;
@@ -1268,6 +1276,9 @@ class MainWindowController implements MainWindowControllerApi {
         });
         break;
       }
+      case 'openTutor':
+        this.#dependencies.openTutor(window);
+        break;
       case 'openSettingsSnapshots':
       case 'openNeoSettings':
         this.openSettings(window, action === 'openSettingsSnapshots');

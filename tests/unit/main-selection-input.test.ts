@@ -14,7 +14,10 @@ vi.mock('../../src/platform/native-ui', () => ({
 }));
 
 function createController(
-  dependencies: Omit<MainWindowControllerDependencies, 'modules' | 'mayClaimInitialLibraryFocus'>,
+  dependencies: Omit<
+    MainWindowControllerDependencies,
+    'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
+  >,
 ) {
   return composeMainWindowController({
     ...dependencies,
@@ -24,6 +27,7 @@ function createController(
       OPTIONAL_MODULE_DEFAULTS,
     ),
     mayClaimInitialLibraryFocus: () => false,
+    openTutor: vi.fn(),
   });
 }
 

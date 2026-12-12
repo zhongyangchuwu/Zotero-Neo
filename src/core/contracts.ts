@@ -68,6 +68,7 @@ export interface ReaderMainOperations {
     showStatus: (message: string) => void,
   ): void;
   openSettingsFromReader(ownerWindow: MainWindow | null): void;
+  openTutorFromReader(ownerWindow: MainWindow | null): void;
   navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void;
   navigateForwardFromReader(ownerWindow: MainWindow | null, count: number): void;
   navigationForReader(ownerWindow: MainWindow | null): NavigationPort | null;
@@ -125,4 +126,5 @@ export interface MainWindowControllerDependencies {
     'rescan' | 'deactivateInactive' | 'forwardKey' | 'captureJumpLocation' | 'restoreJumpLocation'
   >;
   readonly mayClaimInitialLibraryFocus: () => boolean;
+  readonly openTutor: (owner: MainWindow) => void;
 }

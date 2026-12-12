@@ -13,6 +13,8 @@ interface PracticeWindow {
 /** One disposable document. Never borrow a library tab, even when loading fails. */
 export class Tutor {
   #practice: PracticeWindow | null = null;
+  // undefined: not offered. null: dismissed or already opened manually.
+  #invitation: HTMLElement | null | undefined;
   readonly #attach: AttachTutor;
   readonly #language: () => KeyGuideLanguage;
   readonly #logger: Logger;
@@ -23,7 +25,61 @@ export class Tutor {
     this.#logger = logger;
   }
 
+  /** Take a row below the chrome content, without covering the library or moving focus. */
+  invite(owner: Window): void {
+    if (this.#invitation !== undefined || owner.closed) return;
+    const doc = owner.document;
+    const language = this.#language();
+    const html = 'http://www.w3.org/1999/xhtml';
+    const row = doc.createElementNS(html, 'aside');
+    row.id = 'zotero-neo-invitation';
+    row.setAttribute('aria-label', t('tutor.menu', language));
+    row.style.cssText =
+      'display:flex;flex:none;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 16px;border-top:1px solid color-mix(in srgb,currentColor 18%,transparent);background:Canvas;color:CanvasText;line-height:1.55';
+    const text = doc.createElementNS(html, 'div');
+    text.style.flex = '1 1 24em';
+    const title = doc.createElementNS(html, 'strong');
+    title.textContent = t('tutor.invite', language);
+    text.append(title, doc.createElementNS(html, 'br'), t('tutor.later', language));
+    row.append(text);
+    const button = (label: string, action: () => void) => {
+      const element = doc.createElementNS(html, 'button');
+      element.textContent = label;
+      element.style.cssText =
+        'margin:0;padding:6px 12px;font:inherit;cursor:pointer;border-radius:5px';
+      // A pointer click should not replace the search field or PDF we'll return to.
+      element.addEventListener('mousedown', (event) => event.preventDefault());
+      element.addEventListener('click', action);
+      row.append(element);
+      return element;
+    };
+    const start = button(t('tutor.start', language), () => this.open(owner));
+    start.style.background = 'AccentColor';
+    start.style.color = 'AccentColorText';
+    start.style.border = '1px solid AccentColor';
+    const dismiss = () => this.#dismiss();
+    button(t('tutor.explore', language), dismiss);
+    const close = button('×', dismiss);
+    close.title = t('tutor.dismiss', language);
+    close.setAttribute('aria-label', close.title);
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
+    });
+    doc.documentElement.append(row);
+    this.#invitation = row;
+  }
+
+  #dismiss(): void {
+    this.#invitation?.remove();
+    this.#invitation = null;
+  }
+
   open(owner: Window): void {
+    this.#dismiss();
     const active = this.#practice;
     if (active && !active.window.closed) {
       active.window.focus();
@@ -129,6 +185,7 @@ export class Tutor {
   }
 
   close(owner?: Window): void {
+    if (!owner || this.#invitation?.ownerDocument === owner.document) this.#dismiss();
     const practice = this.#practice;
     if (!practice || (owner && nativeObjectIdentity(owner) !== practice.owner)) return;
     try {

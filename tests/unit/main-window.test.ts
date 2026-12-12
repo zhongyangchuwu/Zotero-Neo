@@ -69,7 +69,7 @@ const defaultPreferences: MainWindowControllerDependencies['preferences'] = {
 
 type ControllerFixture = Omit<
   MainWindowControllerDependencies,
-  'modules' | 'mayClaimInitialLibraryFocus'
+  'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
 >;
 
 function createController(
@@ -88,6 +88,7 @@ function createController(
     ...dependencies,
     modules,
     mayClaimInitialLibraryFocus: () => false,
+    openTutor: vi.fn(),
   });
 }
 

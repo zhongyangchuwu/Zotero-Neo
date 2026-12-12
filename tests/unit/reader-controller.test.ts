@@ -124,6 +124,7 @@ const noopReaderMainOperations: ReaderMainOperations = {
   openPluginManager: () => {},
   openZoteroBasesFromReader: () => {},
   openSettingsFromReader: () => {},
+  openTutorFromReader: () => {},
   navigateBackFromReader: () => {},
   navigateForwardFromReader: () => {},
   navigationForReader: () => null,

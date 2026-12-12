@@ -1,5 +1,10 @@
 {
   "tutor.menu": "Zotero Neo Tutor",
+  "tutor.invite": "Try Neo: find figures and annotate a short paper",
+  "tutor.later": "Practice offline without changing your library. Come back anytime via Help → Zotero Neo Tutor.",
+  "tutor.start": "Start practice",
+  "tutor.explore": "Explore on my own",
+  "tutor.dismiss": "Dismiss practice invitation",
   "tutor.scope": "Practice with default keys. Closing or restarting discards these annotations.",
   "tutor.exit": "Exit tutorial",
   "tutor.reset": "Start over",
@@ -331,6 +336,7 @@
   "action.yankAnnotationComment": "Copy annotation comment text",
   "action.openCommandPalette": "Open command palette",
   "action.openNeoSettings": "Neo: Settings",
+  "action.openTutor": "Open Neo Tutor",
   "action.findAllItems": "Find an item in the library",
   "action.findCollectionItems": "Find an item in the current collection",
   "action.findNotes": "Find and open a note",

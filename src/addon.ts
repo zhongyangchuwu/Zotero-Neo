@@ -7,6 +7,8 @@ import type {
 import { NEO_READER_API_CHANGED } from './core/contracts';
 import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
+import { reportDiagnosticError } from './core/logging';
+import { isNewNeoInstallation } from './toolkit/main';
 import type { BuiltinModuleRuntime } from './core/module-runtime';
 import { createBuiltinModuleRuntime } from './modules/runtime';
 import {
@@ -57,6 +59,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #mainWindows = new Map<Window, MainWindow>();
   readonly #reader: ReaderController;
   readonly #tutor: Tutor;
+  #offerTutor = false;
   #tutorMenu: string | false = false;
   readonly #main: MainWindowControllerApi;
   readonly api: ZoteroNeoPublicApi;
@@ -90,6 +93,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       preferences: this.#preferences,
       logger: this.#logger,
       reader: this.#reader,
+      openTutor: (owner) => this.#tutor.open(owner),
       mayClaimInitialLibraryFocus: () => this.#context?.mayClaimInitialLibraryFocus === true,
     });
     this.#main = main;
@@ -106,7 +110,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#context = context;
     // Bootstrap initializes both early and after Zotero initialization completes.
     this.#releaseNativeUI ??= registerNativeUIResources(context.rootURI);
-    migrateInteractionPreferences(this.#preferences);
+    if (migrateInteractionPreferences(this.#preferences)) void this.#inviteOnFirstInstall();
     migrateAppearancePreferences(this.#preferences);
     migrateBindingPreferences(this.#preferences);
     migrateReaderPreferences(this.#preferences);
@@ -145,6 +149,23 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     );
   }
 
+  async #inviteOnFirstInstall(): Promise<void> {
+    try {
+      await Zotero.initializationPromise;
+      if (!(await isNewNeoInstallation()) || !this.#context) return;
+      this.#offerTutor = true;
+      for (const owner of this.#mainWindows.values()) {
+        if (!owner.closed) {
+          this.#offerTutor = false;
+          this.#tutor.invite(owner);
+          break;
+        }
+      }
+    } catch (error) {
+      reportDiagnosticError(this.#logger, 'Could not offer Neo Tutor', error);
+    }
+  }
+
   shutdown(): void {
     const host = Zotero as ZoteroWithNeo;
     if (host.Neo === this.api) {
@@ -152,6 +173,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
     }
     this.#context = null;
+    this.#offerTutor = false;
     const failure = new CleanupFailure();
     this.#mainWindows.clear();
     const menu = this.#tutorMenu;
@@ -173,6 +195,10 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     const owner = this.#mainWindows.get(identity) ?? window;
     this.#mainWindows.set(identity, owner);
     this.#main.addWindow(owner);
+    if (this.#offerTutor) {
+      this.#offerTutor = false;
+      this.#tutor.invite(owner);
+    }
   }
 
   removeFromWindow(window: MainWindow): void {

@@ -1355,6 +1355,9 @@ export class ReaderSession {
       case 'openNeoSettings':
         main.openSettingsFromReader(ownerWindow);
         return;
+      case 'openTutor':
+        main.openTutorFromReader(readerMainWindow(this.#dependencies.reader) ?? null);
+        return;
       case 'navigateBack':
         main.navigateBackFromReader(ownerWindow, number);
         return;

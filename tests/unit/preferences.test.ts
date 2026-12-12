@@ -786,9 +786,9 @@ describe('key guide preferences', () => {
 describe('interaction preference migration', () => {
   it('keeps a new installation mouse-friendly after binding initialization and later reloads', () => {
     const preferences = new TestPreferences({});
-    migrateInteractionPreferences(preferences);
+    expect(migrateInteractionPreferences(preferences)).toBe(true);
     migrateBindingPreferences(preferences);
-    migrateInteractionPreferences(preferences);
+    expect(migrateInteractionPreferences(preferences)).toBe(false);
     expect(pickerMouseEnabled(preferences)).toBe(true);
     preferences.set(PICKER_MOUSE_ENABLED_PREFERENCE_KEY, false);
     migrateInteractionPreferences(preferences);
@@ -800,7 +800,7 @@ describe('interaction preference migration', () => {
     { bindings: '{}' },
   ])('preserves implicit legacy behavior when upgrading %j', (existing) => {
     const preferences = new TestPreferences(existing);
-    migrateInteractionPreferences(preferences);
+    expect(migrateInteractionPreferences(preferences)).toBe(false);
     migrateBindingPreferences(preferences);
     migrateInteractionPreferences(preferences);
     expect(pickerMouseEnabled(preferences)).toBe(false);
