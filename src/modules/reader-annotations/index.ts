@@ -73,6 +73,7 @@ export interface ReaderAnnotationsModule {
   recolor(window: PdfWindow, color: AnnotationColor): Promise<void>;
   openComment(window: PdfWindow): boolean;
   cancelCommentFocus(window?: PdfWindow): void;
+  ownsPendingSelection(window: PdfWindow): boolean;
   selectionActions(
     window: PdfWindow,
     language: KeyGuideLanguage,
@@ -104,6 +105,24 @@ const ACTION_COLOR = {
 
 export function normalizeAnnotationText(value: string): string {
   return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
+}
+
+// Gecko may deliver selectionchange *after* the user has acted on the selection.
+// Range is live: identity alone misses motion, endpoints alone miss replacement.
+function captureRange(window: PdfWindow, selection: Selection): () => boolean {
+  const range = selection.getRangeAt(0);
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  return () => {
+    const active = window.getSelection();
+    return (
+      active?.rangeCount === 1 &&
+      active.getRangeAt(0) === range &&
+      active.anchorNode === anchorNode &&
+      active.anchorOffset === anchorOffset &&
+      active.focusNode === focusNode &&
+      active.focusOffset === focusOffset
+    );
+  };
 }
 
 /** Owns annotation operations; the Surface owns target and view identity. */
@@ -242,6 +261,7 @@ export function createReaderAnnotationsModule(
         finish('comment.unavailable');
       }
     };
+    let pendingSelection: ((candidate: PdfWindow) => boolean) | null = null;
     const highlight = async (
       window: PdfWindow,
       color: AnnotationColor,
@@ -297,18 +317,23 @@ export function createReaderAnnotationsModule(
         if (current()) statusText('reader.annotation.noAttachment', 2000);
         return;
       }
-      if (filtered) {
-        const valid = await validateReaderSelection(window);
-        if (!current()) return;
-        if (!valid) {
-          ports.showStatus(t('bodySelection.changed', ports.language()), 2000);
-          return;
-        }
-      }
+      const unchanged =
+        hasDomSelection && selection.rangeCount === 1 ? captureRange(window, selection) : null;
+      const present = unchanged ? () => current() && unchanged() : current;
+      const owns = unchanged && ((candidate: PdfWindow) => candidate === window && present());
+      pendingSelection = owns;
       let key: string | undefined;
       try {
+        if (filtered) {
+          const valid = await validateReaderSelection(window);
+          if (!present()) return;
+          if (!valid) {
+            ports.showStatus(t('bodySelection.changed', ports.language()), 2000);
+            return;
+          }
+        }
         for (const { text = '', position, sortIndex, pageLabel } of drafts) {
-          if (target.save && !current()) return;
+          if (target.save && !present()) return;
           const savedKey = await save({
             type: annotationType,
             color,
@@ -321,10 +346,12 @@ export function createReaderAnnotationsModule(
         }
       } catch (error) {
         ports.debug(`create Reader annotation failed: ${String(error)}`);
-        if (current()) statusText('reader.annotation.createFailed', 4000);
+        if (present()) statusText('reader.annotation.createFailed', 4000);
         return;
+      } finally {
+        if (pendingSelection === owns) pendingSelection = null;
       }
-      if (!key || !current()) return;
+      if (!key || !present()) return;
       ports.clearNativeSelection();
       ports.rememberAnnotation(key);
       if (!useNativeParams) {
@@ -543,6 +570,7 @@ export function createReaderAnnotationsModule(
       recolor,
       openComment,
       cancelCommentFocus,
+      ownsPendingSelection: (window) => pendingSelection?.(window) ?? false,
       selectionActions: (window, language) => [
         {
           id: 'neo.underline',

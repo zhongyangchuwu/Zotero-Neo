@@ -14,7 +14,7 @@ A13	7e5b8b18f2,66bf16b930,#10	旧 Cursor 提示中按 Escape 未直接离开旧�
 A14	298a558aa8	旧条目选择器拉入子条目，出现重复行且顶层范围不稳定。	文献条目候选只包含该来源允许的顶层常规条目，不把笔记、附件和批注重复列出。	test	tests/unit/fuzzy-picker.test.ts::keeps regular parent items and excludes notes
 A15	8a577dd6b1,3702ae3d43,#2	重启恢复的 PDF 可能不发 toolbar 事件；Zotero 9 又不再有旧 `Zotero_Tabs.tabs` 枚举，恢复的 Reader 没有 Neo 键监听，重开才可用。	启动应通过受支持的宿主清单发现并注入已打开和随后出现的 Reader；不依赖单一 toolbar 通知或数据库已经就绪。	host	-
 A16	3702ae3d43,46ce5c0357	恢复 PDF 已完成注入但内容仍加载时，`hjkl` 会短暂无可见响应（ZV-004）；焦点可能仍停在外层浏览器。	加载时的输入归属与状态应明确；实际 PDF window 就绪或替换后不需要重开 Reader 才有动作。	host	-
-A17	71ef61d4e6	Visual `za/i` 批注流程创建后没有可靠进入对应评论字段；部分环境仍要手动按 Enter 才显示输入。	Select 添加批注评论要聚焦被创建的那条记录，且仅允许在发起动作的 PDF 视图仍有效时转移焦点。	test	tests/unit/reader-controller.test.ts::creates through Select %s and focuses only that native comment
+A17	71ef61d4e6,#377	Visual `za/i` 批注流程创建后没有可靠进入对应评论字段；迟到的同一选区通知也会打断聚焦。	创建后只聚焦发起视图的目标评论；区分同一 Range 的迟到通知与同文、同坐标的替换。	test	tests/unit/reader-controller.test.ts::creates through Select %s and focuses only that native comment,tests/unit/reader-controller.test.ts::keeps comment focus only for the admitted selection across %s
 A18	07f0021d7f	旧独立 Cursor 模式的插入点移出视口后不跟随；手动滚动也不刷新指标。	若提供独立 Cursor 模式，活动插入点应与当前视口同步，指标不能停留在旧坐标。	retired	-
 A19	84a72fc428,4d19c5871a	`ff` 和 `bj` 选择器的 Ctrl+j/k 可能被宿主捷径抢先消费或因按键表示变化不匹配。	选择器拥有焦点时，导航按键作用于候选，且不被同一窗口的宿主绑定抢占或重复处理。	partial	tests/unit/fuzzy-picker.test.ts::navigates and confirms the highlighted target while leaving domain keys unclaimed
 A20	9a847be4fe	README 的垂直分屏快捷键含未转义的 `|`，拆坏了 Markdown 表格列。	快捷键文档中的竖线等保留字符不能改变表格结构。	gap	-
