@@ -230,13 +230,11 @@ export class ReaderNavigation {
         : direction > 0
           ? (entries.find((entry) => relative(entry) > 0) ?? entries[0])
           : (entries.findLast((entry) => relative(entry) < 0) ?? entries.at(-1));
-    if (!target?.entry.location || !isCurrent() || this.#host.activePdfWindow() !== pdfWindow)
-      return false;
+    if (!target?.entry.location || !outline.isCurrent()) return false;
     if (category !== 'heading' && !this.#dependencies.captions.sourceCurrent()) return false;
-    if (!outline.isCurrent() || !isCurrent() || this.#host.activePdfWindow() !== pdfWindow)
-      return false;
+    if (!outline.isCurrent()) return false;
     await this.#host.navigatePosition(outline.view, target.entry.location);
-    if (!isCurrent() || this.#host.activePdfWindow() !== pdfWindow) return false;
+    if (!outline.isCurrent()) return false;
     if (category !== 'heading' && target.label)
       this.#reportLanding(pdfWindow, category, target.label, target.page);
     return true;

@@ -147,8 +147,7 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
       return () => captured === revision;
     },
     captureView: () => () => true,
-    selectionParams: () => null,
-    itemForReader: () => item,
+    target: { selectionParams: () => null, itemForReader: () => item },
     selectedAnnotationKey: () => state.selectedAnnotationIDs[0] ?? selected,
     rememberAnnotation: vi.fn(),
     clearAnnotation,
@@ -185,6 +184,43 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
     erased: () => erased,
   };
 }
+
+it('commits a color filter only through a live host capability in its own realm', () => {
+  const f = annotationFixture();
+  const cloneInto = vi.fn((value: object) => structuredClone(value));
+  const setFilter = vi.fn();
+  let dead: object | undefined;
+  vi.stubGlobal('Components', {
+    utils: { cloneInto, isDeadWrapper: (value: object) => value === dead },
+  });
+  const native = { setFilter };
+  const reader = f.ports.reader;
+  try {
+    Reflect.set(reader, '_internalReader', native);
+    f.module.executeAction('filterRed', f.window);
+    expect(f.module.filterColor()).toBeNull();
+    expect(f.status.mock.lastCall?.[0]).toBe('Annotation filter unavailable');
+    Reflect.set(reader, '_iframeWindow', window);
+    f.module.executeAction('filterBlue', f.window);
+    expect(f.module.filterColor()).toBe(COLORS.blue);
+    expect(cloneInto).toHaveBeenCalledExactlyOnceWith({ colors: [COLORS.blue] }, window);
+    expect(setFilter.mock.calls[0]![0]).toBe(cloneInto.mock.results[0]!.value);
+    for (const missing of [undefined, {}, { setFilter: true }, native, window]) {
+      dead = missing === native || missing === window ? missing : undefined;
+      Reflect.set(reader, '_internalReader', dead ? native : missing);
+      f.module.executeAction('filterClear', f.window);
+      expect(f.module.filterColor()).toBe(COLORS.blue);
+      expect(f.status.mock.lastCall?.[0]).toBe('Annotation filter unavailable');
+    }
+    expect(setFilter).toHaveBeenCalledOnce();
+    dead = undefined;
+    f.module.executeAction('filterClear', f.window);
+    expect(f.module.filterColor()).toBeNull();
+    expect(setFilter).toHaveBeenLastCalledWith({ colors: [] });
+  } finally {
+    f.host.dispose();
+  }
+});
 
 describe('Reader native comment surfaces', () => {
   afterEach(() => {
@@ -464,7 +500,7 @@ describe('Reader annotation operation retirement', () => {
       const f = annotationFixture();
       Object.assign(f.window, t.window);
       Reflect.set(t.selection, 'removeAllRanges', vi.fn());
-      Reflect.set(f.ports, 'itemForReader', () => ({ id: 7, libraryID: 1 }));
+      Reflect.set(f.ports.target, 'itemForReader', () => ({ id: 7, libraryID: 1 }));
       const saves: { annotationText: string; annotationPosition: string }[] = [];
       vi.stubGlobal('Zotero', {
         Item: class {

@@ -18,9 +18,9 @@ import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';
 import {
   buildTokenTextIndex,
-  mappedTextRange,
   indexedTokenBoundaries,
   tokenRangeCovering,
+  type TokenBoundary,
   type TokenTextIndex,
 } from './token-boundaries';
 
@@ -32,7 +32,15 @@ export interface FlashTextSegment {
   readonly rect?: FlashRect;
 }
 
-interface FlashTextIndex extends TokenTextIndex {}
+interface FoldedText {
+  readonly text: string;
+  readonly sourceOffsets?: readonly number[];
+}
+
+interface FlashTextIndex extends TokenTextIndex {
+  readonly folded: FoldedText;
+  readonly tokens: readonly TokenBoundary[];
+}
 
 interface FlashMatch {
   readonly index: number;
@@ -61,13 +69,17 @@ interface FlashRect {
 
 interface FlashCandidate extends FlashMatch {
   readonly rect: FlashRect;
+  readonly distance: number;
 }
 
 interface FlashTarget extends FlashSelectionTarget {
-  readonly pointer: Pointer;
-  readonly rect: FlashRect;
   readonly label: string;
   readonly element: HTMLElement;
+}
+
+interface FlashViewport {
+  readonly width: number;
+  readonly height: number;
 }
 
 interface ReaderFlashHost {
@@ -93,9 +105,13 @@ function isTextNode(node: Node | null): node is Text {
 
 function validRect(rect: FlashRect): boolean {
   return (
-    [rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
-      Number.isFinite,
-    ) && rect.height > 0
+    rect.height > 0 &&
+    Number.isFinite(rect.left) &&
+    Number.isFinite(rect.right) &&
+    Number.isFinite(rect.top) &&
+    Number.isFinite(rect.bottom) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height)
   );
 }
 
@@ -104,138 +120,118 @@ export function normalizeFlashText(value: string): string {
   return value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
 }
 
-/** Builds a normalized search index while retaining exact DOM source endpoints. */
-export function buildFlashTextIndex(segments: readonly FlashTextSegment[]): FlashTextIndex {
-  return buildTokenTextIndex(segments);
-}
+function foldText(source: string): FoldedText {
+  // Default Unicode lowercasing retains the whole-string context (e.g. final Greek sigma).
+  const text = source.toLowerCase();
+  // Default lowercasing can expand a code point but never contracts its UTF-16 width.
+  if (text.length === source.length) return { text };
 
-interface FlashLiteralRange {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** Return exact offsets in the normalized index even when Unicode case folding changes length. */
-function flashLiteralRanges(index: FlashTextIndex, rawQuery: string): FlashLiteralRange[] {
-  const query = normalizeFlashText(rawQuery);
-  if (!query) return [];
-  const caseSensitive = /[A-Z]/.test(query);
-  let haystack = index.text;
-  let needle = query;
-  const foldedStarts: number[] = [];
-  const foldedEnds: number[] = [];
-  if (!caseSensitive) {
-    let sourceOffset = 0;
-    for (const character of index.text) {
-      const folded = character.toLocaleLowerCase('en-US');
-      for (let unit = 0; unit < folded.length; unit += 1) {
-        foldedStarts.push(sourceOffset);
-        foldedEnds.push(sourceOffset + character.length);
-      }
-      sourceOffset += character.length;
-    }
-    // en-US contextual lowercasing changes Sigma's value, not its UTF-16 width.
-    // Keep the per-code-point width map, but preserve whole-string casing context.
-    haystack = index.text.toLocaleLowerCase('en-US');
-    needle = query.toLocaleLowerCase('en-US');
+  const sourceOffsets: number[] = [];
+  let offset = 0;
+  for (const character of source) {
+    const width = character.toLowerCase().length;
+    for (let unit = 0; unit < width; unit += 1) sourceOffsets.push(offset);
+    offset += character.length;
   }
+  return { text, sourceOffsets };
+}
 
-  const matches: FlashLiteralRange[] = [];
+/** Builds a source snapshot; query-independent analyses are lazy and never outlive this index. */
+export function buildFlashTextIndex(segments: readonly FlashTextSegment[]): FlashTextIndex {
+  const index = buildTokenTextIndex(segments);
+  let folded: FoldedText | undefined;
+  let tokens: readonly TokenBoundary[] | undefined;
+  return {
+    ...index,
+    get folded() {
+      return (folded ??= foldText(index.text));
+    },
+    get tokens() {
+      return (tokens ??= indexedTokenBoundaries(index));
+    },
+  };
+}
+
+function codePointStart(text: string, offset: number): number {
+  return (text.codePointAt(offset - 1) ?? 0) > 0xffff ? offset - 1 : offset;
+}
+
+/** Overlapping literal hits in normalized source order, unique by DOM start position. */
+function* flashLiteralRanges(index: FlashTextIndex, query: string) {
+  const folded = /[A-Z]/.test(query) ? undefined : index.folded;
+  const haystack = folded?.text ?? index.text;
+  const needle = folded ? query.toLowerCase() : query;
   const seen = new Map<Text, Set<number>>();
-  let from = 0;
-  while (from <= haystack.length - needle.length) {
+  for (let from = 0; from <= haystack.length - needle.length; ) {
     const found = haystack.indexOf(needle, from);
     if (found < 0) break;
-    const start = caseSensitive ? found : foldedStarts[found];
-    const end = caseSensitive ? found + needle.length : foldedEnds[found + needle.length - 1];
-    const pointer = start === undefined ? undefined : index.pointers[start];
-    if (start !== undefined && end !== undefined && end > start && pointer) {
-      let offsets = seen.get(pointer.textNode);
-      if (!offsets) {
-        offsets = new Set<number>();
-        seen.set(pointer.textNode, offsets);
-      }
-      if (!offsets.has(pointer.offset)) {
-        offsets.add(pointer.offset);
-        matches.push({ start, end });
-      }
-    }
     from = found + 1;
+    let start = found;
+    let end = found + needle.length;
+    if (folded) {
+      const offsets = folded.sourceOffsets;
+      start = offsets?.[start] ?? codePointStart(index.text, start);
+      const last = offsets?.[end - 1] ?? codePointStart(index.text, end - 1);
+      end = last + (index.text.codePointAt(last)! > 0xffff ? 2 : 1);
+    }
+    const pointer = index.pointers[start]!;
+    let offsets = seen.get(pointer.textNode);
+    if (!offsets) {
+      offsets = new Set<number>();
+      seen.set(pointer.textNode, offsets);
+    }
+    if (offsets.has(pointer.offset)) continue;
+    offsets.add(pointer.offset);
+    yield { start, end };
   }
-  return matches;
 }
 
-/** Literal substring matches used by Flash query continuation and compatibility callers. */
+function sourceMatch(index: FlashTextIndex, start: number, end: number): FlashMatch {
+  return { index: start, pointer: index.pointers[start]!, end: index.ends[end - 1]! };
+}
+
+/** Literal substring matches before expansion to full tokens. */
 export function flashMatches(index: FlashTextIndex, rawQuery: string): FlashMatch[] {
-  const matches: FlashMatch[] = [];
-  for (const { start, end } of flashLiteralRanges(index, rawQuery)) {
-    const range = mappedTextRange(index, start, end);
-    if (range) matches.push({ index: start, pointer: range.start, end: range.end });
-  }
-  return matches;
+  const query = normalizeFlashText(rawQuery);
+  if (!query) return [];
+  return Array.from(flashLiteralRanges(index, query), ({ start, end }) =>
+    sourceMatch(index, start, end),
+  );
 }
 
-/** Deduplicates partial matches that target the same complete token or token phrase. */
-export function flashTokenMatches(index: FlashTextIndex, rawQuery: string): FlashMatch[] {
-  const tokens = indexedTokenBoundaries(index);
-  const seen = new Set<string>();
-  const matches: FlashMatch[] = [];
-  for (const { start, end } of flashLiteralRanges(index, rawQuery)) {
-    const covered = tokenRangeCovering(tokens, start, end);
-    if (!covered) continue;
-    const key = `${covered.start}:${covered.end}`;
-    if (seen.has(key)) continue;
-    const range = mappedTextRange(index, covered.start, covered.end);
-    if (!range) continue;
-    seen.add(key);
-    matches.push({ index: covered.start, pointer: range.start, end: range.end });
-  }
-  return matches;
-}
-
-/**
- * Returns label letters that would also be valid one-character continuations of the current query.
- * Flash must not use these as first label characters, so search input and jump input stay unambiguous.
- */
-export function flashContinuationLabels(
+/** Collects continuation letters from all literal hits unless the target limit is exceeded. */
+export function analyzeFlashQuery(
   index: FlashTextIndex,
   rawQuery: string,
-  matches: readonly FlashMatch[],
-): ReadonlySet<string> {
+  limit = Infinity,
+): { readonly matches: FlashMatch[]; readonly excluded: ReadonlySet<string> } | null {
   const query = normalizeFlashText(rawQuery);
+  if (!query) return null;
+  const matches: FlashMatch[] = [];
   const excluded = new Set<string>();
-  if (!query) return excluded;
-  const ends = new Map(flashLiteralRanges(index, rawQuery).map(({ start, end }) => [start, end]));
-  for (const match of matches) {
-    const position = ends.get(match.index) ?? match.index + query.length;
-    const codePoint = index.text.codePointAt(position);
-    if (codePoint === undefined) continue;
-    const character = String.fromCodePoint(codePoint);
-    if (/^[a-z]$/i.test(character)) excluded.add(character.toUpperCase());
+  let previous: { readonly start: number; readonly end: number } | undefined;
+  for (const { start, end } of flashLiteralRanges(index, query)) {
+    const next = index.text[end];
+    if (next && /^[a-z]$/i.test(next)) excluded.add(next.toUpperCase());
+
+    const covered = tokenRangeCovering(index.tokens, start, end);
+    if (!covered || (covered.start === previous?.start && covered.end === previous.end)) continue;
+    previous = covered;
+    matches.push(sourceMatch(index, covered.start, covered.end));
+    if (matches.length > limit) break;
   }
-  return excluded;
+  return { matches, excluded };
 }
 
-function flashLabelPool(count: number, firstAlphabet: string): string[] {
-  if (count <= 0 || !firstAlphabet) return [];
-  let suffixWidth = 0;
-  let capacity = firstAlphabet.length;
-  while (capacity < count) {
-    suffixWidth += 1;
-    capacity *= HINT_ALPHABET.length;
+function flashLabelAt(index: number, firstAlphabet: string, suffixCapacity: number): string {
+  let label = firstAlphabet[Math.floor(index / suffixCapacity)]!;
+  let remainder = index % suffixCapacity;
+  while (suffixCapacity > 1) {
+    suffixCapacity /= HINT_ALPHABET.length;
+    label += HINT_ALPHABET[Math.floor(remainder / suffixCapacity)]!;
+    remainder %= suffixCapacity;
   }
-  return Array.from({ length: capacity }, (_, index) => {
-    const suffixCapacity = HINT_ALPHABET.length ** suffixWidth;
-    const firstIndex = Math.floor(index / suffixCapacity);
-    let remainder = index % suffixCapacity;
-    let suffix = '';
-    for (let position = suffixWidth - 1; position >= 0; position -= 1) {
-      const divisor = HINT_ALPHABET.length ** position;
-      const digit = Math.floor(remainder / divisor);
-      suffix += HINT_ALPHABET[digit] ?? HINT_ALPHABET[0]!;
-      remainder %= divisor;
-    }
-    return `${firstAlphabet[firstIndex] ?? firstAlphabet[0]!}${suffix}`;
-  });
+  return label;
 }
 
 /**
@@ -251,7 +247,6 @@ export class ReaderFlash {
   #viewCurrent: (() => boolean) | null = null;
   #intent: FlashIntent | null = null;
   #index: FlashTextIndex | null = null;
-  #query = '';
   #labelBuffer = '';
   #targets: FlashTarget[] = [];
   #root: HTMLElement | null = null;
@@ -304,7 +299,7 @@ export class ReaderFlash {
     try {
       const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow));
       if (generation !== this.#generation || !this.#host.isCurrent(pdfWindow) || !current()) return;
-      if (!index.text.trim()) {
+      if (!index.text) {
         this.#host.showStatus(t('reader.flash.noText', this.#host.language()), 1200);
         return;
       }
@@ -457,7 +452,6 @@ export class ReaderFlash {
     this.#intent = null;
     this.#index = null;
     this.#selectionBeforeInput = null;
-    this.#query = '';
     this.#labelBuffer = '';
     this.#labelCache.clear();
     const failure = new CleanupFailure();
@@ -491,7 +485,7 @@ export class ReaderFlash {
     if (exact) this.#activate(exact);
   }
 
-  #refreshTargets(): void {
+  #refreshTargets(rawQuery: string): void {
     const pdfWindow = this.#window;
     const index = this.#index;
     const root = this.#root;
@@ -509,15 +503,14 @@ export class ReaderFlash {
       return;
     }
     if (!pdfWindow || !index || !root || !this.#current(pdfWindow, generation)) return;
-    const query = normalizeFlashText(this.#query);
-    if (!query) {
-      this.#refreshPrompt();
-      return;
-    }
 
     try {
-      const rawMatches = flashMatches(index, this.#query);
-      const matches = flashTokenMatches(index, this.#query);
+      const analysis = analyzeFlashQuery(index, rawQuery, FLASH_TARGET_LIMIT);
+      if (!analysis) {
+        this.#refreshPrompt();
+        return;
+      }
+      const { matches, excluded } = analysis;
       if (!matches.length) {
         this.#refreshPrompt('reader.flash.noMatch');
         return;
@@ -527,7 +520,6 @@ export class ReaderFlash {
         return;
       }
 
-      const excluded = flashContinuationLabels(index, this.#query, rawMatches);
       const firstAlphabet = Array.from(HINT_ALPHABET)
         .filter((letter) => !excluded.has(letter))
         .join('');
@@ -536,18 +528,7 @@ export class ReaderFlash {
         return;
       }
 
-      const origin = this.#originPoint(pdfWindow);
-      const candidates = matches
-        .map((match) => {
-          const rect = this.#pointerRect(pdfWindow, match.pointer);
-          return rect && this.#rectVisible(pdfWindow, rect) ? { ...match, rect } : null;
-        })
-        .filter((value): value is FlashCandidate => value !== null)
-        .sort((left, right) => {
-          const leftDistance = this.#distanceSquared(left.rect, origin.x, origin.y);
-          const rightDistance = this.#distanceSquared(right.rect, origin.x, origin.y);
-          return leftDistance - rightDistance || left.index - right.index;
-        });
+      const candidates = this.#visibleCandidates(pdfWindow, matches);
 
       if (!candidates.length) {
         this.#refreshPrompt('reader.flash.noVisibleMatch');
@@ -567,9 +548,7 @@ export class ReaderFlash {
         element.style.top = `${candidate.rect.top}px`;
         const target = {
           start: candidate.pointer,
-          pointer: candidate.pointer,
           end: candidate.end,
-          rect: candidate.rect,
           label,
           element,
         };
@@ -605,32 +584,38 @@ export class ReaderFlash {
   }
 
   #assignLabels(candidates: readonly FlashCandidate[], firstAlphabet: string): string[] {
-    const pool = flashLabelPool(candidates.length, firstAlphabet);
-    if (!pool.length) return [];
-    const width = pool[0]!.length;
-    const allowed = new Set(pool);
+    let width = 1;
+    let suffixCapacity = 1;
+    while (firstAlphabet.length * suffixCapacity < candidates.length) {
+      width += 1;
+      suffixCapacity *= HINT_ALPHABET.length;
+    }
     const used = new Set<string>();
-    const assigned: (string | null)[] = Array.from({ length: candidates.length }, () => null);
+    const assigned: (string | undefined)[] = Array.from({ length: candidates.length });
 
     candidates.forEach((candidate, index) => {
       const cached = this.#cachedLabel(candidate.pointer);
-      if (!cached || cached.length !== width || !allowed.has(cached) || used.has(cached)) return;
+      if (
+        !cached ||
+        cached.length !== width ||
+        !firstAlphabet.includes(cached[0]!) ||
+        used.has(cached)
+      )
+        return;
       assigned[index] = cached;
       used.add(cached);
     });
 
     let poolIndex = 0;
-    candidates.forEach((candidate, index) => {
-      if (assigned[index]) return;
-      while (poolIndex < pool.length && used.has(pool[poolIndex]!)) poolIndex += 1;
-      const label = pool[poolIndex];
-      if (!label) return;
-      poolIndex += 1;
-      assigned[index] = label;
-      used.add(label);
-      this.#cacheLabel(candidate.pointer, label);
+    return assigned.map((cached, index) => {
+      if (cached) return cached;
+      let label: string;
+      do {
+        label = flashLabelAt(poolIndex++, firstAlphabet, suffixCapacity);
+      } while (used.has(label));
+      this.#cacheLabel(candidates[index]!.pointer, label);
+      return label;
     });
-    return assigned.map((label) => label ?? '');
   }
 
   #cachedLabel(pointer: Pointer): string | null {
@@ -789,9 +774,8 @@ export class ReaderFlash {
       if (current()) composition.active = false;
     };
     const inputHandler = (event: Event): void => {
-      if (!current() || isDeadObject(input) || !isCommittedInput(event, composition.active)) return;
-      this.#query = input.value;
-      this.#refreshTargets();
+      if (!current() || !isCommittedInput(event, composition.active)) return;
+      this.#refreshTargets(input.value);
     };
     const cleanup = (): void => {
       composition.active = false;
@@ -891,44 +875,50 @@ export class ReaderFlash {
   }
 
   #visibleSegments(pdfWindow: PdfWindow): FlashTextSegment[] {
+    const viewport = this.#viewport(pdfWindow);
     const segments: FlashTextSegment[] = [];
-    for (const { textNode, text, rect } of readerTextSpans(pdfWindow)) {
-      if (this.#rectVisible(pdfWindow, rect)) segments.push({ textNode, text, rect });
+    for (const span of readerTextSpans(pdfWindow)) {
+      if (this.#rectVisible(viewport, span.rect)) segments.push(span);
     }
     return segments;
   }
 
-  #pointerRect(pdfWindow: PdfWindow, pointer: Pointer): FlashRect | null {
-    try {
-      const range = pdfWindow.document.createRange();
-      const offset = Math.min(pointer.offset, pointer.textNode.length);
-      range.setStart(pointer.textNode, offset);
-      range.setEnd(pointer.textNode, Math.min(pointer.textNode.length, offset + 1));
-      let rect = range.getBoundingClientRect();
-      if (!validRect(rect)) {
-        const parent = pointer.textNode.parentElement;
-        if (!parent) return null;
-        rect = parent.getBoundingClientRect();
+  #visibleCandidates(pdfWindow: PdfWindow, matches: readonly FlashMatch[]): FlashCandidate[] {
+    const document = pdfWindow.document;
+    let range: Range | undefined;
+    const pointerRect = ({ textNode, offset }: Pointer): FlashRect | null => {
+      try {
+        range ??= document.createRange();
+        const length = textNode.length;
+        const start = Math.min(offset, length);
+        range.setStart(textNode, start);
+        range.setEnd(textNode, Math.min(length, start + 1));
+        const rect = range.getBoundingClientRect();
+        if (validRect(rect)) return rect;
+        const parentRect = textNode.parentElement?.getBoundingClientRect();
+        return parentRect && validRect(parentRect) ? parentRect : null;
+      } catch {
+        return null;
       }
-      return validRect(rect) ? rect : null;
-    } catch {
-      return null;
-    }
-  }
+    };
 
-  #originPoint(pdfWindow: PdfWindow): { readonly x: number; readonly y: number } {
+    const viewport = this.#viewport(pdfWindow);
     const selection = pdfWindow.getSelection();
-    const focus = selection?.focusNode ?? null;
-    if (isTextNode(focus)) {
-      const rect = this.#pointerRect(pdfWindow, {
-        textNode: focus,
-        offset: selection?.focusOffset ?? 0,
-      });
-      if (rect) return { x: rect.left, y: (rect.top + rect.bottom) / 2 };
+    const origin =
+      selection && isTextNode(selection.focusNode)
+        ? pointerRect({ textNode: selection.focusNode, offset: selection.focusOffset })
+        : null;
+    const x = origin?.left ?? viewport.width / 2;
+    const y = origin ? (origin.top + origin.bottom) / 2 : viewport.height / 2;
+    const candidates: FlashCandidate[] = [];
+    for (const match of matches) {
+      const rect = pointerRect(match.pointer);
+      if (rect && this.#rectVisible(viewport, rect))
+        candidates.push({ ...match, rect, distance: this.#distanceSquared(rect, x, y) });
     }
-    const width = pdfWindow.innerWidth || pdfWindow.document.documentElement.clientWidth;
-    const height = pdfWindow.innerHeight || pdfWindow.document.documentElement.clientHeight;
-    return { x: width / 2, y: height / 2 };
+    return candidates.sort(
+      (left, right) => left.distance - right.distance || left.index - right.index,
+    );
   }
 
   #distanceSquared(rect: FlashRect, x: number, y: number): number {
@@ -937,9 +927,14 @@ export class ReaderFlash {
     return (centerX - x) ** 2 + (centerY - y) ** 2;
   }
 
-  #rectVisible(pdfWindow: PdfWindow, rect: FlashRect): boolean {
-    const width = pdfWindow.innerWidth || pdfWindow.document.documentElement.clientWidth;
-    const height = pdfWindow.innerHeight || pdfWindow.document.documentElement.clientHeight;
+  #viewport(pdfWindow: PdfWindow): FlashViewport {
+    return {
+      width: pdfWindow.innerWidth || pdfWindow.document.documentElement.clientWidth,
+      height: pdfWindow.innerHeight || pdfWindow.document.documentElement.clientHeight,
+    };
+  }
+
+  #rectVisible({ width, height }: FlashViewport, rect: FlashRect): boolean {
     return rect.right >= 0 && rect.bottom >= 0 && rect.left <= width && rect.top <= height;
   }
 }

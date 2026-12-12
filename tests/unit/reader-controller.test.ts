@@ -345,6 +345,61 @@ describe('Reader failure diagnostics', () => {
 });
 
 describe('Reader event lifecycle', () => {
+  it('keeps stable inventory scans silent and replaces only the exact retired Reader', async () => {
+    const old = createUnstartedHistorySession();
+    const next = createUnstartedHistorySession();
+    const { service, dependencies } = createReaderRegistryHarness();
+    const gate = Promise.withResolvers<void>();
+    const persistence = configureAnnotationPersistence([old, next], () => gate.promise);
+    const diagnostic = vi.fn();
+    const debug = vi.fn();
+    const controller = new ReaderController({ ...dependencies, logger: { debug, diagnostic } });
+    Reflect.set(next.reader, '_instanceID', old.reader._instanceID);
+    Reflect.set(service, 'getByTabID', () => next.reader);
+    service._readers = [old.reader];
+    const original = old.reader._internalReader!._primaryView!._onKeyDown;
+    const popup = (created: typeof old, text: string) =>
+      service.dispatch('renderTextSelectionPopup', {
+        reader: created.reader,
+        params: {
+          annotation: { text, position: { pageIndex: 0, rects: [[1, 2, 3, 4]] } },
+          onAddAnnotation: () => {},
+        },
+      });
+    controller.start('zotero-neo@zotero-neo');
+    try {
+      controller.rescan(old.ownerWindow);
+      popup(old, 'old selection');
+      debug.mockClear();
+      diagnostic.mockClear();
+      for (let i = 0; i < 64; i++) controller.rescan(old.ownerWindow);
+      expect(debug).not.toHaveBeenCalled();
+      expect(diagnostic).not.toHaveBeenCalled();
+      // Tab lookup can change before inventory does. Never feed the new keys to the old session.
+      const premature = readerKey('z');
+      controller.forwardKey(premature.event, next.ownerWindow);
+      expect(premature.preventDefault).not.toHaveBeenCalled();
+      service._readers = [next.reader];
+      controller.rescan(next.ownerWindow);
+      expect(old.reader._internalReader!._primaryView!._onKeyDown).toBe(original);
+      popup(next, 'current selection');
+      service.dispatch('renderToolbar', { reader: old.reader });
+      popup(old, 'stale');
+      for (const key of ['z', 'y']) controller.forwardKey(readerKey(key).event, next.ownerWindow);
+      controller.shutdown();
+      gate.resolve();
+      await settleReaderMicrotasks();
+      expect(persistence.saved).toMatchObject([
+        { parentID: 42, annotationText: 'current selection' },
+      ]);
+    } finally {
+      gate.resolve();
+      controller.shutdown();
+      old.session.dispose();
+      next.session.dispose();
+    }
+  });
+
   it('does not inject an already closed Reader tab', () => {
     const closed = createHistorySession();
     const { service, dependencies } = createReaderRegistryHarness();
@@ -1453,6 +1508,96 @@ function recordReaderDocumentEvents(document: Document) {
 }
 
 describe('isolated Reader Tutor session', () => {
+  it('isolates every pair of practice, destructive and cross-surface commands across reattachment', async () => {
+    vi.useFakeTimers();
+    const palette = vi.fn();
+    const tags = vi.fn();
+    const created = createUnstartedHistorySession(
+      {},
+      {},
+      DEFAULT_BINDINGS,
+      palette,
+      {
+        'scroll.mode': 'step',
+      },
+      tags,
+    );
+    created.session.dispose();
+    const { controller, reader } = created;
+    const { service } = createReaderRegistryHarness();
+    const persistence = configureAnnotationPersistence([created]);
+    const reads = vi.spyOn(Reflect.get(globalThis, 'Zotero').Items, 'get');
+    const { selection, node } = configureAnnotationSelection(created);
+    const emit = recordReaderDocumentEvents(created.readerWindow.document);
+    const save = vi.fn<TutorSave>(() => 'LOCAL');
+    isolatedTutorReaders.set(reader, save);
+    service._readers = [reader];
+    const alphabet = ['j', 'dd', 'zy', ':', ' ta', 'vzy', 'vzr'];
+    const press = (key: string) => emit('keydown', readerKey(key).event);
+    controller.start('zotero-neo@zotero-neo');
+    try {
+      for (const first of alphabet)
+        for (const second of alphabet) {
+          const detach = controller.attachTutor(reader, save);
+          controller.rescan(created.ownerWindow);
+          save.mockClear();
+          const colors: string[] = [];
+          for (const keys of [first, second]) {
+            selection.setBaseAndExtent(node, 0, node, 5);
+            for (const key of keys) press(key);
+            await settleReaderMicrotasks();
+            if (keys === 'vzy') colors.push('#ffd400');
+            if (keys === 'vzr') colors.push('#ff6666');
+            expect(controller.getSelection()).toBeNull();
+          }
+          detach();
+          service.dispatch('renderToolbar', { reader });
+          selection.setBaseAndExtent(node, 0, node, 5);
+          for (const key of 'vzy') press(key);
+          expect(
+            save.mock.calls.map(([draft]) => draft.color),
+            `${first}/${second}`,
+          ).toEqual(colors);
+          expect(persistence.drafts).toEqual([]);
+          expect(reads).not.toHaveBeenCalled();
+          expect(tags).not.toHaveBeenCalled();
+          expect(palette).not.toHaveBeenCalled();
+        }
+    } finally {
+      controller.shutdown();
+    }
+  });
+
+  it('keeps Tutor prefixes across the ordinary idle deadline and still honors explicit cancellation', () => {
+    vi.useFakeTimers();
+    const created = createUnstartedHistorySession();
+    created.session.dispose();
+    const { controller, reader } = created;
+    const { selection, node } = configureAnnotationSelection(created);
+    const emit = recordReaderDocumentEvents(created.readerWindow.document);
+    const press = (key: string) => emit('keydown', readerKey(key).event);
+    const save = vi.fn<TutorSave>(() => 'LOCAL');
+    isolatedTutorReaders.set(reader, save);
+    const detach = controller.attachTutor(reader, save);
+    try {
+      press('v');
+      press('z');
+      vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs * 2);
+      press('Escape');
+      press('r');
+      expect(save).not.toHaveBeenCalled();
+      selection.setBaseAndExtent(node, 0, node, 5);
+      press('z');
+      vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs * 2);
+      press('r');
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: 'alpha', color: '#ff6666' }),
+      );
+    } finally {
+      detach();
+    }
+  });
+
   it('rejects a missing, foreign, or mismatched save capability before attaching Reader input', () => {
     const created = createUnstartedHistorySession();
     created.session.dispose();
@@ -2046,7 +2191,7 @@ describe('Reader annotation creation ownership', () => {
       expect(selection.removeAllRanges).not.toHaveBeenCalled();
       expect(created.session.mode).toBe('visual');
       expect(created.session.input.keyBuffer).toEqual(['z']);
-      expect(created.session.state.selectionParams?.annotation.text).toBe('beta');
+      expect(created.session.state.nativeSelection?.params.annotation.text).toBe('beta');
       expect(native.select).not.toHaveBeenCalled();
       expect(native.open).not.toHaveBeenCalled();
       expect(created.pdfWindow.focus).toHaveBeenCalledTimes(focusCount);
@@ -2777,7 +2922,7 @@ describe('Reader module configuration', () => {
     const created = createHistorySession({}, {}, DEFAULT_BINDINGS, () => {}, disabled);
     created.session.acceptSelectionParams({ annotation: { text: 'text' } });
     expect(created.session.mode).toBe('visual');
-    expect(created.session.state.selectionParams?.annotation.text).toBe('text');
+    expect(created.session.state.nativeSelection?.params.annotation.text).toBe('text');
     created.session.focusAndHandle(readerKey('Escape').event);
     expect(created.session.mode).toBe('normal');
     const navigation = readerKey('j');

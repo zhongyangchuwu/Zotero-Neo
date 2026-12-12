@@ -67,6 +67,7 @@ import {
 import { isReaderSelectionAction } from '../modules/reader-selection/actions';
 import {
   createReaderAnnotationsModule,
+  normalizeAnnotationText,
   type ReaderAnnotationsModule,
 } from '../modules/reader-annotations';
 import { isReaderAnnotationAction } from '../modules/reader-annotations/actions';
@@ -153,10 +154,6 @@ type ReaderSessionDependencies = SessionDependencies &
     | { readonly selection?: never; readonly tutor: { readonly save: TutorSave } }
   );
 
-function annotationText(value: string): string {
-  return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
-}
-
 function canFilterReaderBody(reader: ReaderRuntime): boolean {
   return reader.tabID ? readerTabIsActive(reader) : !readerIsClosed(reader);
 }
@@ -214,15 +211,13 @@ export class ReaderSession {
   #markJumpRevision = 0;
   #surfaceMode: ReaderMode = 'normal';
   #interactionRevision = 0;
-  #selectionView: ReaderViewRuntime | null = null;
-  #selectionWindow: PdfWindow | null = null;
   readonly state: ReaderSessionState;
 
   constructor(dependencies: ReaderSessionDependencies) {
     this.#dependencies = dependencies;
     const tutor = dependencies.tutor;
     this.state = {
-      selectionParams: null,
+      nativeSelection: null,
       indicator: null,
       indicatorThemeCleanup: null,
     };
@@ -266,7 +261,16 @@ export class ReaderSession {
       this.#annotations = this.#modules.activate('reader-annotations', () =>
         createReaderAnnotationsModule(this.#modules.host, {
           reader: dependencies.reader,
-          tutor,
+          target: tutor ?? {
+            itemForReader: () => this.itemForReader(dependencies.reader),
+            selectionParams: (window) => {
+              const selection = this.state.nativeSelection;
+              return selection?.window === window &&
+                selection.view === this.readerViewForWindow(window)
+                ? selection.params
+                : null;
+            },
+          },
           capturePresentation: (window) => this.invocationCurrent(window),
           captureView: (pdfWindow) => {
             const current = this.invocationCurrent(pdfWindow, null);
@@ -278,12 +282,6 @@ export class ReaderSession {
               readerWindow(dependencies.reader) === window &&
               (!window || (!isDeadObject(window) && window.document === document));
           },
-          selectionParams: (window) =>
-            this.#selectionWindow === window &&
-            this.#selectionView === this.readerViewForWindow(window)
-              ? this.state.selectionParams
-              : null,
-          itemForReader: () => this.itemForReader(dependencies.reader),
           selectedAnnotationKey: () =>
             this.#annotationNavigation.selectedAnnotationKey(dependencies.reader),
           rememberAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
@@ -528,7 +526,10 @@ export class ReaderSession {
         },
         onSelectionChange: (pdfWindow) => {
           this.#interactionRevision += 1;
-          if (this.#selectionWindow === pdfWindow && pdfWindow.getSelection()?.isCollapsed)
+          if (
+            this.state.nativeSelection?.window === pdfWindow &&
+            pdfWindow.getSelection()?.isCollapsed
+          )
             this.clearNativeSelection();
         },
         onScroll: (pdfWindow) => {
@@ -555,7 +556,7 @@ export class ReaderSession {
         releaseView: (pdfWindow) => {
           this.#annotations?.cancelCommentFocus(pdfWindow);
           this.#interactionRevision += 1;
-          if (this.#selectionWindow === pdfWindow) this.clearNativeSelection();
+          if (this.state.nativeSelection?.window === pdfWindow) this.clearNativeSelection();
           const selection = this.#selection;
           const failure = new CleanupFailure();
           failure.run(() => selection?.releaseView(pdfWindow));
@@ -592,10 +593,6 @@ export class ReaderSession {
       }
       throw error;
     }
-  }
-
-  get itemID(): number | undefined {
-    return this.#dependencies.reader.itemID;
   }
 
   get reader(): ReaderRuntime {
@@ -868,9 +865,7 @@ export class ReaderSession {
     if ((!this.#selection && !this.#annotations) || !view || !this.readerViewCurrent(pdfWindow))
       return;
     this.#interactionRevision += 1;
-    this.#selectionView = view;
-    this.#selectionWindow = pdfWindow;
-    this.state.selectionParams = params;
+    this.state.nativeSelection = { window: pdfWindow, view, params };
     if (
       this.#selection &&
       this.mode === 'normal' &&
@@ -883,9 +878,7 @@ export class ReaderSession {
   }
 
   private clearNativeSelection(): void {
-    this.state.selectionParams = null;
-    this.#selectionView = null;
-    this.#selectionWindow = null;
+    this.state.nativeSelection = null;
   }
 
   activateInteraction(): void {
@@ -1587,7 +1580,7 @@ export class ReaderSession {
     }
     const pending = `${countBuffer}${keyBuffer.join('')}`;
     if (this.mode === 'visual') {
-      const selected = annotationText(pdfWindow?.getSelection()?.toString() ?? '');
+      const selected = normalizeAnnotationText(pdfWindow?.getSelection()?.toString() ?? '');
       const language = this.keyGuideLanguage();
       const label = t(
         pdfWindow && readerSelectionIsFiltered(pdfWindow)

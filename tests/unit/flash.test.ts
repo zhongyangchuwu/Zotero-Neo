@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FLASH_TARGET_LIMIT,
   ReaderFlash,
+  analyzeFlashQuery,
   buildFlashTextIndex,
-  flashContinuationLabels,
   flashMatches,
   normalizeFlashText,
   type FlashSelectionTarget,
@@ -104,9 +104,7 @@ describe('Flash text index', () => {
   it('excludes every letter that can continue the current query', () => {
     const node = textNode('taste table tax');
     const index = buildFlashTextIndex([segment(node)]);
-    const matches = flashMatches(index, 'ta');
-
-    expect([...flashContinuationLabels(index, 'ta', matches)].sort()).toEqual(['B', 'S', 'X']);
+    expect([...analyzeFlashQuery(index, 'ta')!.excluded].sort()).toEqual(['B', 'S', 'X']);
   });
 });
 
@@ -585,11 +583,57 @@ describe('Reader Flash lifecycle', () => {
     );
     const { flash } = createFlash();
     flash.open(created.pdfWindow, 'visual-start');
+    const createRange = vi.spyOn(created.pdfWindow.document, 'createRange');
     for (const key of 'target') typeFlashKey(flash, created, key);
 
     expect(flashHints(created.bodyChildren)).toHaveLength(0);
+    expect(createRange).not.toHaveBeenCalled();
     expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Keep typing');
     expect(flashPrompt(created.bodyChildren)?.textContent).not.toContain('Enter');
+  });
+
+  it('shares a geometry range within a query but reads fresh badge positions on the next edit', () => {
+    const first = { value: 'target', left: 20, top: 20 };
+    const second = { value: 'target', left: 20, top: 50 };
+    const created = createFlashWindow([first, second]);
+    const { flash } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    const createRange = vi.spyOn(created.pdfWindow.document, 'createRange');
+
+    setFlashQuery(created.bodyChildren, 'tar');
+    expect(flashHints(created.bodyChildren).map((hint) => hint.style.top)).toEqual([
+      '20px',
+      '50px',
+    ]);
+    expect(createRange).toHaveBeenCalledTimes(1);
+
+    second.top = 80;
+    setFlashQuery(created.bodyChildren, 'target');
+    expect(flashHints(created.bodyChildren).map((hint) => hint.style.top)).toEqual([
+      '20px',
+      '80px',
+    ]);
+    expect(createRange).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a fresh text snapshot on reopening even when the view and text node are unchanged', () => {
+    const created = createFlashWindow([{ value: 'old target', left: 20, top: 20 }]);
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'old');
+    flash.cancel();
+
+    const node = created.spans[0]!.node;
+    node.data = 'new target';
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'old');
+    expect(flashHints(created.bodyChildren)).toHaveLength(0);
+    setFlashQuery(created.bodyChildren, 'new');
+    flash.handleKey(flashKey('Enter'), created.pdfWindow);
+    expect(activations[0]?.target).toEqual({
+      start: { textNode: node, offset: 0 },
+      end: { textNode: node, offset: 3 },
+    });
   });
 
   it('supports fixed-width multi-character labels and Backspace out of label input', () => {
@@ -615,6 +659,28 @@ describe('Reader Flash lifecycle', () => {
     flash.handleKey(flashKey('Backspace'), created.pdfWindow);
     expect(flashHints(created.bodyChildren).filter((hint) => !hint.hidden)).toHaveLength(30);
     expect(flashPrompt(created.bodyChildren)?.textContent).toContain('30 matches');
+  });
+
+  it('assigns unique three-letter labels when only one first letter cannot extend the query', () => {
+    const words = [...'bcdefghijklmnopqrstuvwxyz'].map((letter) => `zx${letter}`);
+    words.push('zx', 'zx');
+    const created = createFlashWindow(
+      words.map((value, index) => ({
+        value,
+        left: 20 + (index % 6) * 90,
+        top: 20 + Math.floor(index / 6) * 24,
+      })),
+    );
+    const { flash, activations } = createFlash();
+    flash.open(created.pdfWindow, 'visual-start');
+    setFlashQuery(created.bodyChildren, 'zx');
+
+    const labels = flashHints(created.bodyChildren).map((hint) => hint.textContent!);
+    expect(labels).toHaveLength(27);
+    expect(new Set(labels).size).toBe(27);
+    for (const label of labels) expect(label).toMatch(/^A[A-Z]{2}$/);
+    for (const key of labels[26]!) flash.handleKey(flashKey(key), created.pdfWindow);
+    expect(activations).toHaveLength(1);
   });
 
   it('lets Enter choose the nearest currently labeled endpoint', () => {

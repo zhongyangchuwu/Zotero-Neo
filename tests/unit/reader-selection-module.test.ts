@@ -29,20 +29,34 @@ function selectionModule(source?: PdfWindow) {
     toString: () => 'Cafe\u0301\n selected',
     removeAllRanges: vi.fn(),
   };
+  const pdfListeners = new Set<EventListener>();
   const window =
     source ??
     ({
-      document: {},
+      document: {
+        addEventListener: (_type: string, listener: EventListener) => pdfListeners.add(listener),
+        removeEventListener: (_type: string, listener: EventListener) =>
+          pdfListeners.delete(listener),
+      },
       getSelection: () => selection,
       focus: vi.fn(),
     } as unknown as PdfWindow);
   const input = { value: 'old query', dispatchEvent: vi.fn() };
+  const listeners = new Set<EventListener>();
+  const emitInput = (): void => {
+    for (const listener of [...listeners]) listener({ target: input } as unknown as Event);
+  };
   const findState = { primaryViewFindState: { popupOpen: false, query: 'old query' } };
   const openSearch = vi.fn(() => {
     findState.primaryViewFindState = { ...findState.primaryViewFindState, popupOpen: true };
   });
   const outer = {
-    document: { getElementById: () => null, querySelector: () => input },
+    document: {
+      getElementById: () => null,
+      querySelector: () => input,
+      addEventListener: (_type: string, listener: EventListener) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: EventListener) => listeners.delete(listener),
+    },
     Event: class {
       constructor(readonly type: string) {}
     },
@@ -100,6 +114,9 @@ function selectionModule(source?: PdfWindow) {
     copied,
     selection,
     input,
+    listeners,
+    pdfListeners,
+    emitInput,
     openSearch,
     findState,
     mode: () => mode,
@@ -220,4 +237,58 @@ describe('Reader selection module isolation', () => {
     );
     fixture.host.dispose();
   });
+
+  it('only writes the last selection even when Find reuses the same native state', () => {
+    vi.useFakeTimers();
+    const f = selectionModule();
+    f.module.executeAction('searchSelection', f.window);
+    vi.advanceTimersByTime(100);
+    f.openSearch.mockImplementation(() => {});
+    f.ports.setMode('visual');
+    f.selection.toString = () => 'new selection';
+    f.module.executeAction('searchSelection', f.window);
+    vi.advanceTimersByTime(100);
+    expect(f.input.value).toBe('old query');
+    vi.advanceTimersByTime(100);
+    expect(f.input.value).toBe('new selection');
+    expect(f.input.dispatchEvent).toHaveBeenCalledOnce();
+    expect(f.listeners.size).toBe(0);
+    expect(f.pdfListeners.size).toBe(0);
+    f.host.dispose();
+  });
+
+  it('preserves newer Find input even when it is restored before the delayed selection write', () => {
+    vi.useFakeTimers();
+    const fixture = selectionModule();
+    fixture.module.executeAction('searchSelection', fixture.window);
+    fixture.input.value = 'new query';
+    fixture.emitInput();
+    fixture.input.value = 'old query';
+    fixture.emitInput();
+    vi.advanceTimersByTime(200);
+    expect(fixture.input.value).toBe('old query');
+    expect(fixture.input.dispatchEvent).not.toHaveBeenCalled();
+    expect(fixture.listeners.size).toBe(0);
+    expect(fixture.pdfListeners.size).toBe(0);
+    fixture.host.dispose();
+  });
+
+  it.each(['view', 'module'] as const)(
+    'immediately releases pending Find input listeners on %s disposal',
+    (owner) => {
+      vi.useFakeTimers();
+      const fixture = selectionModule();
+      fixture.module.executeAction('searchSelection', fixture.window);
+      expect(fixture.listeners.size).toBe(1);
+      expect(fixture.pdfListeners.size).toBe(1);
+      if (owner === 'view') fixture.module.releaseView(fixture.window);
+      else fixture.host.dispose();
+      expect(fixture.listeners.size).toBe(0);
+      expect(fixture.pdfListeners.size).toBe(0);
+      vi.advanceTimersByTime(200);
+      expect(fixture.input.value).toBe('old query');
+      expect(fixture.input.dispatchEvent).not.toHaveBeenCalled();
+      fixture.host.dispose();
+    },
+  );
 });

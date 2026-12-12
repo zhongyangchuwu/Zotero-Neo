@@ -323,6 +323,32 @@ describe('ReaderJumpHostAdapter capture', () => {
 
     expect(fixture.adapter.captureReader(reader, requestedTabID)).toBeNull();
   });
+
+  it('treats inaccessible Reader snapshot getters as unavailable', () => {
+    const fixture = createFixture();
+    addItem(fixture, 42);
+    const primary = createPdfView({ pageIndex: 1, top: 10, left: 20 });
+    const { reader } = addReader(fixture, 42, 'live-reader', { primary });
+    const origin = fixture.adapter.captureViewPosition(reader, primary.view);
+    const viewer = primary.pdfWindow.PDFViewerApplication?.pdfViewer;
+    if (!origin || !viewer) throw new Error('Expected a readable Reader snapshot');
+    const inaccessible = () => {
+      throw new TypeError('cannot access dead object');
+    };
+    Object.defineProperty(viewer, '_location', { get: inaccessible });
+    expect(fixture.adapter.captureJumpLocation('live-reader', 42)).toBeNull();
+    expect(fixture.adapter.hasViewMoved(reader, primary.view, origin)).toBeNull();
+    expect(
+      fixture.adapter.captureHardLocation(reader, primary.view, {
+        get dest() {
+          return inaccessible();
+        },
+      }),
+    ).toBeNull();
+
+    Object.defineProperty(reader, 'itemID', { get: inaccessible });
+    expect(fixture.adapter.captureJumpLocation('live-reader', 42)).toBeNull();
+  });
 });
 
 describe('ReaderJumpHostAdapter restore', () => {

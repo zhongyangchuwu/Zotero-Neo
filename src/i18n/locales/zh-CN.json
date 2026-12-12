@@ -554,6 +554,7 @@
   "reader.annotation.selectFirst": "请先选择批注",
   "reader.annotation.filterSet": "✓ 已应用批注筛选",
   "reader.annotation.filterCleared": "✓ 已清除批注筛选",
+  "reader.annotation.filterUnavailable": "批注筛选暂不可用",
   "reader.annotation.navigationEmpty": "没有可跳转的批注",
   "reader.annotation.navigationUnavailable": "无法跳转到批注",
   "reader.annotation.navigationPosition": "→ 批注 {index}/{total}",

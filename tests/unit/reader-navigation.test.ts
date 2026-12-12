@@ -316,6 +316,151 @@ describe('ReaderNavigation', () => {
     expect(test.showStatus).toHaveBeenCalledWith('No active search — press / to search', 1500);
   });
 
+  it('clears Find with only current host closers and never dispatches synthetic Escape', () => {
+    const test = harness();
+    const blur = vi.fn();
+    const input = { blur };
+    const dispatchOuter = vi.fn();
+    const dispatchDocument = vi.fn();
+    const dispatchPdf = vi.fn();
+    const dispatchPdfDocument = vi.fn();
+    const outerDocument = {
+      activeElement: input as unknown,
+      querySelector: vi.fn(() => input),
+      dispatchEvent: dispatchDocument,
+    };
+    const outer = { document: outerDocument, dispatchEvent: dispatchOuter };
+    Reflect.set(test.reader, '_iframeWindow', outer);
+    Reflect.set(test.primary, 'dispatchEvent', dispatchPdf);
+    Reflect.set(test.primary.document, 'dispatchEvent', dispatchPdfDocument);
+
+    test.navigation.clearSearch();
+    expect(test.toggleFindPopup).toHaveBeenCalledExactlyOnceWith({ open: false });
+    expect(blur).not.toHaveBeenCalled();
+
+    const replacementClose = vi.fn();
+    const replacement = { ...test.internal, toggleFindPopup: replacementClose };
+    Reflect.set(test.reader, '_internalReader', replacement);
+    test.navigation.clearSearch();
+    expect(replacementClose).toHaveBeenCalledExactlyOnceWith({ open: false });
+    expect(test.toggleFindPopup).toHaveBeenCalledOnce();
+
+    Reflect.deleteProperty(replacement, 'toggleFindPopup');
+    test.navigation.clearSearch();
+    expect(blur).toHaveBeenCalledOnce();
+    outerDocument.activeElement = null;
+    test.navigation.clearSearch();
+    expect(blur).toHaveBeenCalledOnce();
+
+    const otherBlur = vi.fn();
+    const otherInput = { blur: otherBlur };
+    const otherDocument = {
+      activeElement: otherInput,
+      querySelector: vi.fn(() => otherInput),
+      dispatchEvent: dispatchDocument,
+    };
+    Reflect.set(test.reader, '_iframeWindow', {
+      document: otherDocument,
+      dispatchEvent: dispatchOuter,
+    });
+    test.navigation.clearSearch();
+    expect(otherBlur).toHaveBeenCalledOnce();
+    expect(blur).toHaveBeenCalledOnce();
+
+    Reflect.set(test.reader, '_iframeWindow', undefined);
+    Reflect.set(replacement, 'toggleFindPopup', replacementClose);
+    test.navigation.clearSearch();
+    expect(replacementClose).toHaveBeenCalledOnce();
+    expect(test.toggleFindPopup).toHaveBeenCalledOnce();
+    expect(dispatchOuter).not.toHaveBeenCalled();
+    expect(dispatchDocument).not.toHaveBeenCalled();
+    expect(dispatchPdf).not.toHaveBeenCalled();
+    expect(dispatchPdfDocument).not.toHaveBeenCalled();
+  });
+
+  it('does not load an outline on a replacement reader after view initialization', async () => {
+    const test = harness();
+    const pending = Promise.withResolvers<void>();
+    const oldView = test.internal._primaryView;
+    Reflect.set(oldView, 'navigate', vi.fn());
+    Reflect.set(oldView, 'initializedPromise', pending.promise);
+    Reflect.set(test.internal, '_state', { outline: null });
+    const oldLoad = vi.fn();
+    Reflect.set(oldView, 'setSidebarView', oldLoad);
+    const result = test.host.prepareOutline(test.primary, () => true);
+
+    const newLoad = vi.fn();
+    Reflect.set(test.reader, '_internalReader', {
+      ...test.internal,
+      _primaryView: { _iframeWindow: test.primary, navigate: vi.fn(), setSidebarView: newLoad },
+      _state: { outline: null },
+    });
+    pending.resolve();
+    await expect(result).resolves.toBeNull();
+    expect(oldLoad).not.toHaveBeenCalled();
+    expect(newLoad).not.toHaveBeenCalled();
+  });
+
+  it('uses the latest native outline after delayed heading metadata', async () => {
+    const test = harness();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<unknown>();
+    Reflect.set(globalThis, 'Zotero', {
+      SDT: {
+        getReader: () => {
+          started.resolve();
+          return pending.promise;
+        },
+      },
+    });
+    const state = {
+      outline: [
+        { title: 'Old', location: { position: { pageIndex: 1, rects: [[0, 70, 0, 70]] } } },
+      ],
+    };
+    Reflect.set(test.internal, '_state', state);
+    Reflect.set(test.primary, 'PDFViewerApplication', {
+      pdfViewer: { _location: { pageNumber: 1, top: 100 } },
+    });
+    const navigate = vi.fn();
+    Reflect.set(test.internal._primaryView, 'navigate', navigate);
+    const traversal = test.navigation.traverseOutline('heading', 1, test.primary, () => true);
+    await started.promise;
+    const current = { position: { pageIndex: 2, rects: [[0, 60, 0, 60]] } };
+    state.outline = [{ title: 'Current', location: current }];
+    pending.resolve({ getTopLevelBlockCount: () => 0, getBlocks: () => [] });
+    await expect(traversal).resolves.toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(current, {
+      block: 'start',
+      behavior: 'instant',
+    });
+  });
+
+  it('retires a heading landing when its view is replaced during native navigation', async () => {
+    const test = harness();
+    Reflect.set(test.internal, '_state', {
+      outline: [
+        { title: 'Results', location: { position: { pageIndex: 1, rects: [[0, 70, 0, 70]] } } },
+      ],
+    });
+    Reflect.set(test.primary, 'PDFViewerApplication', {
+      pdfViewer: { _location: { pageNumber: 1, top: 100 } },
+    });
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const navigate = vi.fn(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    Reflect.set(test.internal._primaryView, 'navigate', navigate);
+    const traversal = test.navigation.traverseOutline('heading', 1, test.primary, () => true);
+    await started.promise;
+    Reflect.set(test.internal, '_primaryView', { _iframeWindow: test.primary, navigate: vi.fn() });
+    pending.resolve();
+    await expect(traversal).resolves.toBe(false);
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
   it('fails closed for unavailable navigation and uses the injected document fallback', () => {
     const test = harness();
     const internal = test.reader._internalReader;

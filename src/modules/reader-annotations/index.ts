@@ -39,11 +39,15 @@ export type { ReaderAnnotationAction } from './actions';
 
 export interface ReaderAnnotationsModulePorts {
   readonly reader: ReaderRuntime;
-  readonly tutor?: { readonly save: TutorSave };
+  readonly target:
+    | { readonly save: TutorSave; readonly itemForReader?: never; readonly selectionParams?: never }
+    | {
+        readonly save?: never;
+        readonly itemForReader: () => ItemRuntime | null;
+        readonly selectionParams: (window: PdfWindow) => AnnotationSelectionParams | null;
+      };
   readonly capturePresentation: (window: PdfWindow) => () => boolean;
   readonly captureView: (window: PdfWindow) => () => boolean;
-  readonly selectionParams: (window: PdfWindow) => AnnotationSelectionParams | null;
-  readonly itemForReader: () => ItemRuntime | null;
   readonly selectedAnnotationKey: () => string | null;
   readonly rememberAnnotation: (key: string) => void;
   readonly clearAnnotation: (key?: string) => void;
@@ -81,7 +85,24 @@ type RecolorTarget = AnnotationRuntime & {
   saveTx(options?: { readonly skipSelect: true }): Promise<unknown>;
 };
 
-function annotationText(value: string): string {
+const ACTION_COLOR = {
+  filterYellow: COLORS.yellow,
+  highlightYellow: COLORS.yellow,
+  recolorYellow: COLORS.yellow,
+  filterRed: COLORS.red,
+  highlightRed: COLORS.red,
+  recolorRed: COLORS.red,
+  filterGreen: COLORS.green,
+  highlightGreen: COLORS.green,
+  recolorGreen: COLORS.green,
+  filterBlue: COLORS.blue,
+  highlightBlue: COLORS.blue,
+  filterPurple: COLORS.purple,
+  highlightPurple: COLORS.purple,
+  recolorPurple: COLORS.purple,
+} as const;
+
+export function normalizeAnnotationText(value: string): string {
   return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
 }
 
@@ -92,12 +113,12 @@ export function createReaderAnnotationsModule(
 ): ReaderAnnotationsModule {
   return host.activate('reader-annotations', (scope) => {
     let filter: AnnotationColor | null = null;
-    const tutor = ports.tutor;
+    const { target } = ports;
     const prepareSave = ():
       | ((draft: Parameters<TutorSave>[0]) => string | Promise<string>)
       | null => {
-      if (tutor) return tutor.save;
-      const attachment = ports.itemForReader();
+      if (target.save) return target.save;
+      const attachment = target.itemForReader();
       if (!attachment?.id || attachment.libraryID === undefined) return null;
       const { id, libraryID } = attachment;
       return (draft) => saveReaderAnnotation(libraryID, id, draft);
@@ -120,8 +141,8 @@ export function createReaderAnnotationsModule(
     const selectedAnnotation = (): AnnotationRuntime | null => {
       const key = ports.selectedAnnotationKey();
       return key
-        ? (ports
-            .itemForReader()
+        ? (target
+            .itemForReader?.()
             ?.getAnnotations?.()
             .find((item) => item.key === key) ?? null)
         : null;
@@ -146,7 +167,7 @@ export function createReaderAnnotationsModule(
         if (!keys.size) return [];
 
         const byKey = new Map<string, AnnotationRuntime>();
-        for (const annotation of ports.itemForReader()?.getAnnotations?.() ?? []) {
+        for (const annotation of target.itemForReader?.()?.getAnnotations?.() ?? []) {
           try {
             const key = annotation.key;
             if (keys.has(key)) byKey.set(key, annotation);
@@ -230,7 +251,7 @@ export function createReaderAnnotationsModule(
       const current = capturePresentation(window);
       if (!current()) return;
       const focusCurrent = focusComment ? captureView(window) : null;
-      const params = tutor ? null : ports.selectionParams(window);
+      const params = target.selectionParams?.(window);
       const selection = window.getSelection();
       const hasDomSelection = selection && !selection.isCollapsed;
       const filtered = readerSelectionIsFiltered(window);
@@ -254,8 +275,8 @@ export function createReaderAnnotationsModule(
         !filtered &&
         params?.annotation &&
         (!hasDomSelection ||
-          annotationText(params.annotation.text ?? '') ===
-            annotationText(readerSelectionText(window, selection)));
+          normalizeAnnotationText(params.annotation.text ?? '') ===
+            normalizeAnnotationText(readerSelectionText(window, selection)));
       let drafts: readonly {
         readonly text?: string;
         readonly position?: unknown;
@@ -287,11 +308,11 @@ export function createReaderAnnotationsModule(
       let key: string | undefined;
       try {
         for (const { text = '', position, sortIndex, pageLabel } of drafts) {
-          if (tutor && !current()) return;
+          if (target.save && !current()) return;
           const savedKey = await save({
             type: annotationType,
             color,
-            text: annotationText(text),
+            text: normalizeAnnotationText(text),
             position,
             sortIndex,
             pageLabel,
@@ -317,7 +338,7 @@ export function createReaderAnnotationsModule(
       }
     };
     const deleteAnnotation = async (window: PdfWindow): Promise<void> => {
-      if (tutor) return;
+      if (ports.target.save) return;
       const current = capturePresentation(window);
       if (!current()) return;
       const language = ports.language();
@@ -366,7 +387,7 @@ export function createReaderAnnotationsModule(
       }
     };
     const recolor = async (window: PdfWindow, color: AnnotationColor): Promise<void> => {
-      if (tutor) return;
+      if (target.save) return;
       const current = capturePresentation(window);
       if (!current()) return;
       const result: BatchOutcome = { done: 0 };
@@ -421,7 +442,7 @@ export function createReaderAnnotationsModule(
             continue;
           }
           const raw = comment ? annotation.annotationComment : annotation.annotationText;
-          const text = raw ? annotationText(raw) : '';
+          const text = raw ? normalizeAnnotationText(raw) : '';
           if (text) parts.push(text);
           else result.missingData = (result.missingData ?? 0) + 1;
         } catch (error) {
@@ -470,31 +491,17 @@ export function createReaderAnnotationsModule(
             void deleteAnnotation(window);
             return;
           case 'recolorYellow':
-            void recolor(window, COLORS.yellow);
-            return;
           case 'recolorRed':
-            void recolor(window, COLORS.red);
-            return;
           case 'recolorGreen':
-            void recolor(window, COLORS.green);
-            return;
           case 'recolorPurple':
-            void recolor(window, COLORS.purple);
+            void recolor(window, ACTION_COLOR[action]);
             return;
           case 'highlightYellow':
-            void highlight(window, COLORS.yellow);
-            return;
           case 'highlightRed':
-            void highlight(window, COLORS.red);
-            return;
           case 'highlightGreen':
-            void highlight(window, COLORS.green);
-            return;
           case 'highlightBlue':
-            void highlight(window, COLORS.blue);
-            return;
           case 'highlightPurple':
-            void highlight(window, COLORS.purple);
+            void highlight(window, ACTION_COLOR[action]);
             return;
           case 'underlineSelection':
             void highlight(window, ports.defaultHighlightColor(), false, 'underline');
@@ -512,19 +519,11 @@ export function createReaderAnnotationsModule(
           case 'filterBlue':
           case 'filterPurple':
           case 'filterClear': {
-            const color =
-              action === 'filterYellow'
-                ? COLORS.yellow
-                : action === 'filterRed'
-                  ? COLORS.red
-                  : action === 'filterGreen'
-                    ? COLORS.green
-                    : action === 'filterBlue'
-                      ? COLORS.blue
-                      : action === 'filterPurple'
-                        ? COLORS.purple
-                        : null;
-            setAnnotationColorFilter(ports.reader, color ? [color] : []);
+            const color = action === 'filterClear' ? null : ACTION_COLOR[action];
+            if (!setAnnotationColorFilter(ports.reader, color ? [color] : [])) {
+              statusText('reader.annotation.filterUnavailable', 2000);
+              return;
+            }
             filter = color;
             statusText(
               color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared',

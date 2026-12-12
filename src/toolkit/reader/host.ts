@@ -2,7 +2,7 @@ import type { MainWindow } from '../../core/contracts';
 import type { ReaderEventRuntime, ReaderRuntime, ReaderViewRuntime } from './contracts';
 import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
 import { isDeadObject } from '../../platform/cross-compartment';
-import { readerPresentationViews } from './presentation';
+import { readerHasPresentation, readerPresentationViews } from './presentation';
 
 type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup';
 export type ReaderEventListener = (event: ReaderEventRuntime) => void;
@@ -139,7 +139,7 @@ export function readerViewIsLive(
 ): boolean {
   const nativeView = view as NativeReaderViewRuntime;
   return (
-    readerPresentationViews(reader).includes(nativeView) &&
+    readerHasPresentation(reader, nativeView) &&
     (window === undefined || nativeView._iframeWindow === window)
   );
 }
