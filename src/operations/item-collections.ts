@@ -1,7 +1,10 @@
 import { reportDiagnosticError } from '../core/logging';
 import type { BatchOutcome } from '../i18n/batch-result';
 import { ZoteroLogger } from '../platform/zotero-logger';
-import { executeCollectionTransaction } from '../toolkit/main/collection-transactions';
+import {
+  type CollectionMutation,
+  executeCollectionTransaction,
+} from '../toolkit/main/collection-transactions';
 
 export interface CollectionBatchOutcome extends BatchOutcome {
   collectionID?: number;
@@ -16,12 +19,15 @@ type MembershipScope =
     }
   | {
       readonly libraryID: number;
-      readonly createTarget: () => Promise<Zotero.Collection>;
+      readonly parentID: number | false;
+      readonly createTarget: (
+        mutation: CollectionMutation,
+        validate: () => void,
+      ) => Promise<Zotero.Collection>;
       readonly checkParent: () => void;
-      readonly recoverCreation: () => Promise<void>;
     };
 
-type MembershipChange = 'done' | 'unchanged' | 'unavailable' | 'missingData';
+type CollectionTarget = { readonly id: number; readonly collection: Zotero.Collection };
 
 const logger = new ZoteroLogger();
 
@@ -31,17 +37,30 @@ export function writableLibrary(libraryID: number): void {
     throw new Error('Collection library is read-only');
 }
 
-export function writableCollection(collectionID: number): Zotero.Collection {
+export function writableCollection(
+  collectionID: number,
+  excludedAncestor?: number,
+): Zotero.Collection {
   const collection = Zotero.Collections.get(collectionID);
-  if (!collection || collection.deleted) throw new Error('Collection target is unavailable');
+  if (!collection || collection.id !== collectionID || collection.deleted)
+    throw new Error('Collection target is unavailable');
+  if (collectionID === excludedAncestor)
+    throw new Error('Cannot move a collection into itself or its descendants');
   writableLibrary(collection.libraryID);
   const seen = new Set<number>([collection.id]);
   let parentID = collection.parentID;
   while (parentID) {
+    if (parentID === excludedAncestor)
+      throw new Error('Cannot move a collection into itself or its descendants');
     if (seen.has(parentID)) throw new Error('Collection ancestry is invalid');
     seen.add(parentID);
     const parent = Zotero.Collections.get(parentID);
-    if (!parent || parent.deleted || parent.libraryID !== collection.libraryID)
+    if (
+      !parent ||
+      parent.id !== parentID ||
+      parent.deleted ||
+      parent.libraryID !== collection.libraryID
+    )
       throw new Error('Collection target is unavailable');
     parentID = parent.parentID;
   }
@@ -74,22 +93,30 @@ export async function applyCollectionMembership(
 ): Promise<CollectionBatchOutcome> {
   const creation = 'createTarget' in scope ? scope : undefined;
   const source = 'source' in scope ? scope.source : undefined;
+  const sourceID = source?.id;
   const present = 'present' in scope ? scope.present : true;
   const libraryID = 'target' in scope ? scope.target.libraryID : scope.libraryID;
-  let target = 'target' in scope ? scope.target : undefined;
+  let target: CollectionTarget | undefined =
+    'target' in scope ? { id: scope.target.id, collection: scope.target } : undefined;
   if (source && source.libraryID !== libraryID)
     throw new Error('Collection move requires one library');
 
-  function checkScope(destination: Zotero.Collection | undefined): void {
+  function checkScope(destination: CollectionTarget | undefined): void {
     if (!isCurrent()) throw new Error('Collection action is no longer current');
     writableLibrary(libraryID);
     creation?.checkParent();
     if (
       destination &&
-      (writableCollection(destination.id) !== destination || destination.libraryID !== libraryID)
+      (writableCollection(destination.id) !== destination.collection ||
+        destination.collection.libraryID !== libraryID ||
+        (creation && (destination.collection.parentID || false) !== creation.parentID))
     )
       throw new Error('Collection target changed');
-    if (source && (writableCollection(source.id) !== source || source.libraryID !== libraryID))
+    if (
+      source &&
+      sourceID !== undefined &&
+      (writableCollection(sourceID) !== source || source.libraryID !== libraryID)
+    )
       throw new Error('Source collection changed');
   }
 
@@ -101,117 +128,111 @@ export async function applyCollectionMembership(
     if (!unique.has(key)) unique.set(key, item);
   }
   let remaining = unique.size;
-  for (const item of unique.values()) {
-    let destination: Zotero.Collection | undefined = target;
-    let scopeInvalid = false;
-    let itemUnavailable = false;
-    let committed = false;
-    let attemptedCreation = false;
-    let original: number[] | null | undefined;
-    function validateScope(): void {
-      scopeInvalid = true;
-      checkScope(destination);
-      scopeInvalid = false;
-    }
+  for (const [id, item] of unique) {
+    let invalid: 'scope' | 'item' | undefined;
     try {
-      const outcome = await executeCollectionTransaction<MembershipChange>(
-        async () => {
-          validateScope();
-          if (!writableCollectionItem(item, libraryID)) return 'unavailable';
-          if (destination) {
-            const collections = item.getCollections();
-            if (source && !collections.includes(source.id)) return 'missingData';
-            if (source ? source === destination : collections.includes(destination.id) === present)
-              return 'unchanged';
-          }
-          // This owned hook precedes item.save's cache hooks. If a later hook throws, the
-          // toolkit still rejects, but the batch can report the durable write separately.
-          const db = Zotero.DB as unknown as {
-            addCurrentCallback(type: 'commit', callback: () => void): void;
-          };
-          db.addCurrentCallback('commit', () => {
-            committed = true;
-          });
-          if (!destination) {
-            attemptedCreation = true;
-            destination = await creation!.createTarget();
-            validateScope();
-            if (!writableCollectionItem(item, libraryID)) {
-              itemUnavailable = true;
+      const outcome = await executeCollectionTransaction(
+        async (mutation) => {
+          let destination = target;
+          const sameItem = () =>
+            item.id === id && item.libraryID === libraryID && Zotero.Items.get(id) === item;
+          function validate(itemMayHaveChanged = false): void {
+            invalid = 'scope';
+            checkScope(destination);
+            invalid = undefined;
+            if (itemMayHaveChanged && !(writableCollectionItem(item, libraryID) && sameItem())) {
+              invalid = 'item';
               throw new Error('Item target changed');
             }
           }
-          original = attemptedCreation ? null : allCollectionIDs(item);
-          if (present) item.addToCollection(destination.id);
-          else item.removeFromCollection(destination.id);
-          if (source) item.removeFromCollection(source.id);
-          if ((await item.save()) === false) throw new Error('Collection membership was not saved');
-          validateScope();
-          if (!writableCollectionItem(item, libraryID)) {
-            itemUnavailable = true;
-            throw new Error('Item target changed');
+          validate();
+          if (!(writableCollectionItem(item, libraryID) && sameItem()))
+            return 'unavailable' as const;
+          if (!destination) {
+            const collection = await creation!.createTarget(mutation, () => validate(true));
+            destination = { id: collection.id, collection };
+            validate(true);
           }
-          return 'done';
+          const before = allCollectionIDs(item);
+          if (sourceID !== undefined) {
+            if (!before.includes(sourceID)) return 'missingData' as const;
+            if (sourceID === destination.id) return 'unchanged' as const;
+          }
+          const changeDestination = before.includes(destination.id) !== present;
+          if (!changeDestination && sourceID === undefined) {
+            if (!target) throw new Error('New collection already contains the item');
+            return 'unchanged' as const;
+          }
+
+          const wasClean = !item.hasChanged();
+          const changed: number[] = [];
+          mutation.restore(async () => {
+            if (!sameItem()) return;
+            const current = allCollectionIDs(item);
+            // Reload staged native data only if it won't discard another membership change.
+            const untouched = wasClean ? before.filter((id) => !changed.includes(id)) : undefined;
+            const remaining = untouched && current.filter((id) => !changed.includes(id));
+            const reload =
+              untouched &&
+              !item.deleted &&
+              remaining?.length === untouched.length &&
+              remaining.every((id, i) => id === untouched[i]);
+            try {
+              for (const id of changed) {
+                if (!sameItem()) break;
+                const wasPresent = before.includes(id);
+                if (current.includes(id) !== wasPresent) changeMembership(item, id, wasPresent);
+              }
+            } finally {
+              if (reload && sameItem()) await item.reload(['primaryData', 'collections'], true);
+            }
+          });
+
+          function change(id: number, keep: boolean): void {
+            validate(true);
+            mutation.assertActive();
+            changed.push(id);
+            changeMembership(item, id, keep);
+          }
+          if (changeDestination) change(destination.id, present);
+          if (sourceID !== undefined) change(sourceID, false);
+          await mutation.save(item, () => validate(true));
+          return destination;
         },
         {
           reportCommittedError: true,
-          onRollback: async () => {
-            const recovery: Promise<void>[] = [];
-            if (original !== undefined) {
-              const memberships = original;
-              recovery.push(
-                Promise.resolve().then(async () => {
-                  // A rolled-back creation has already been unloaded by native callbacks.
-                  // Reload without inspecting its ID through native membership methods.
-                  try {
-                    if (memberships) {
-                      const current = allCollectionIDs(item);
-                      for (const id of current)
-                        if (!memberships.includes(id)) item.removeFromCollection(id);
-                      for (const id of memberships)
-                        if (!current.includes(id)) item.addToCollection(id);
-                    }
-                  } finally {
-                    await item.reload(['primaryData', 'collections'], true);
-                  }
-                }),
-              );
-            }
-            if (attemptedCreation) recovery.push(Promise.resolve().then(creation!.recoverCreation));
-            for (const outcome of await Promise.allSettled(recovery))
-              if (outcome.status === 'rejected')
-                reportDiagnosticError(
-                  logger,
-                  'Collection rollback state restoration failed',
-                  outcome.reason,
-                );
+          onCommittedError: () => {
+            result.cacheWarning = true;
           },
+          onRecoveryError: (error) =>
+            reportDiagnosticError(logger, 'Collection rollback state restoration failed', error),
         },
       );
-      if (outcome === 'done') {
-        result.done += 1;
-        target = destination;
-      } else result[outcome] = (result[outcome] ?? 0) + 1;
+      if (typeof outcome === 'string') result[outcome] = (result[outcome] ?? 0) + 1;
+      else {
+        result.done++;
+        target = outcome;
+      }
     } catch (error) {
-      if (committed) {
-        result.done += 1;
-        result.cacheWarning = true;
-        target = destination;
-      } else if (scopeInvalid) {
+      if (invalid === 'scope') {
         if (!result.done) throw error;
         result.unavailable = (result.unavailable ?? 0) + remaining;
         break;
-      } else if (itemUnavailable) {
-        result.unavailable = (result.unavailable ?? 0) + 1;
-      } else {
-        reportDiagnosticError(logger, 'Collection membership could not be saved', error);
-        result.failed = (result.failed ?? 0) + 1;
       }
+      const outcome = invalid === 'item' ? 'unavailable' : 'failed';
+      if (outcome === 'failed')
+        reportDiagnosticError(logger, 'Collection membership could not be saved', error);
+      result[outcome] = (result[outcome] ?? 0) + 1;
     }
     remaining -= 1;
   }
   if (creation && target) result.collectionID = target.id;
   return result;
+}
+
+function changeMembership(item: Zotero.Item, id: number, present: boolean): void {
+  if (present) item.addToCollection(id);
+  else item.removeFromCollection(id);
 }
 
 /** Apply changed direct memberships only, after identity and permission revalidation. */

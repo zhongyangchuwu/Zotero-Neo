@@ -19,7 +19,8 @@ export function isWritableTagItem(item: Zotero.Item): boolean {
     library.editable &&
     !library.archived &&
     library.libraryType !== 'feed' &&
-    item.isEditable()
+    item.isEditable() &&
+    Zotero.Items.get(item.id) === item
   );
 }
 
@@ -34,71 +35,89 @@ export async function setItemTag(
   if (!name) throw new Error('Tag name is empty');
 
   const result: BatchOutcome = { done: 0 };
-  for (const item of items) {
-    const { id, libraryID } = item;
-    let previousType: number | null | undefined;
-    let wasClean = false;
-    let committed = false;
+  for (const { item, id, libraryID } of items.map((item) => ({
+    item,
+    id: item.id,
+    libraryID: item.libraryID,
+  }))) {
+    const sameItem = () =>
+      item.id === id && item.libraryID === libraryID && Zotero.Items.get(id) === item;
+    // Closing the UI revokes the next admission, not a save already handed
+    // to Zotero. Identity and write permission must hold through settlement.
+    const current = (stage?: 'before' | 'saved') =>
+      (stage === 'saved' || request.isCurrent()) &&
+      isWritableTagItem(item) &&
+      item.id === id &&
+      item.libraryID === libraryID;
+    let unavailable = false;
+    function validate(stage?: 'before' | 'saved'): void {
+      if (current(stage)) return;
+      unavailable = true;
+      throw new Error('Tag item changed');
+    }
     try {
-      if (!request.isCurrent() || !isWritableTagItem(item)) {
-        result.unavailable = (result.unavailable ?? 0) + 1;
-        continue;
-      }
-      const outcome = await executeCollectionTransaction<'done' | 'unchanged' | 'unavailable'>(
-        async () => {
-          // The native transaction can queue behind other writes.
-          if (!request.isCurrent() || item.id !== id || item.libraryID !== libraryID)
-            return 'unavailable';
-          if (!isWritableTagItem(item)) return 'unavailable';
-          const hadTag = item.hasTag(name);
-          if (hadTag === present) return 'unchanged';
-          wasClean = !item.hasChanged();
-          previousType = hadTag ? (item.getTagType(name) ?? 0) : null;
-          const db = Zotero.DB as unknown as {
-            addCurrentCallback(type: 'commit', callback: () => void): void;
-          };
-          db.addCurrentCallback('commit', () => {
-            committed = true;
-          });
-          const changed = present ? item.addTag(name, 0) : item.removeTag(name);
-          if (!changed) return 'unchanged';
-          await item.save();
-          return 'done';
-        },
-        {
-          reportCommittedError: true,
-          onRollback: async () => {
-            if (previousType === undefined) return;
-            try {
-              if (Zotero.Items.get(id) !== item) return;
-              // Native save can load staged data before SQL rolls back. Reload
-              // that baseline before reversing any cache mutation still visible.
-              try {
-                if (wasClean) await item.reload(['primaryData', 'tags'], true);
-              } finally {
-                if (Zotero.Items.get(id) === item) {
-                  if (previousType === null) {
-                    if (item.hasTag(name)) item.removeTag(name);
-                  } else if (!item.hasTag(name)) {
-                    item.addTag(name, previousType);
+      const outcome = current()
+        ? await executeCollectionTransaction<'done' | 'unchanged' | 'unavailable'>(
+            async (mutation) => {
+              if (!current()) return 'unavailable';
+              const hadTag = item.hasTag(name);
+              if (hadTag === present) return 'unchanged';
+              const type = hadTag ? (item.getTagType(name) ?? 0) : null;
+              const before = item.hasChanged() ? undefined : item.getTags();
+              validate();
+              mutation.restore(async () => {
+                try {
+                  if (!before || !sameItem() || item.deleted) return;
+                  const oldTags = before.filter((tag) => tag.tag !== name);
+                  const tags = item.getTags().filter((tag) => tag.tag !== name);
+                  if (
+                    tags.length === oldTags.length &&
+                    tags.every(
+                      (tag, i) => tag.tag === oldTags[i]!.tag && tag.type === oldTags[i]!.type,
+                    ) &&
+                    sameItem()
+                  )
+                    await item.reload(['primaryData', 'tags'], true);
+                } finally {
+                  if (sameItem()) {
+                    if (type === null) {
+                      if (item.hasTag(name)) item.removeTag(name);
+                    } else if (!item.hasTag(name) || item.getTagType(name) !== type) {
+                      item.addTag(name, type);
+                    }
                   }
                 }
+              });
+              const changed = present ? item.addTag(name, 0) : item.removeTag(name);
+              validate();
+              const hasTag = item.hasTag(name);
+              if (changed === true && hasTag === present) {
+                await mutation.save(item, validate);
+                return 'done';
               }
-            } catch (error) {
-              reportDiagnosticError(request.logger, `Tag rollback failed for item ${id}`, error);
-            }
-          },
-        },
-      );
+              validate();
+              if (changed === false && hasTag === hadTag) return 'unchanged';
+              throw new Error('Invalid native tag mutation result');
+            },
+            {
+              reportCommittedError: true,
+              onCommittedError: (error) =>
+                reportDiagnosticError(
+                  request.logger,
+                  `Tag saved for item ${id}; refresh failed`,
+                  error,
+                ),
+              onRecoveryError: (error) =>
+                reportDiagnosticError(request.logger, `Tag rollback failed for item ${id}`, error),
+            },
+          )
+        : 'unavailable';
       result[outcome] = (result[outcome] ?? 0) + 1;
     } catch (error) {
-      if (committed) {
-        result.done++;
-        reportDiagnosticError(request.logger, `Tag saved for item ${id}; refresh failed`, error);
-      } else {
-        result.failed = (result.failed ?? 0) + 1;
+      const outcome = unavailable ? 'unavailable' : 'failed';
+      result[outcome] = (result[outcome] ?? 0) + 1;
+      if (!unavailable)
         reportDiagnosticError(request.logger, `Tag save failed for item ${id}`, error);
-      }
     }
   }
   return result;

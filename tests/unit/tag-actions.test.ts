@@ -42,7 +42,7 @@ function tagItem(id: number, initial: Array<{ tag: string; type: number }> = [])
       return true;
     },
     removeTag: (tag: string) => tags.delete(tag),
-    save: vi.fn(async () => undefined),
+    save: vi.fn(async () => true),
   } as unknown as Zotero.Item;
 }
 
@@ -757,7 +757,7 @@ describe('semantic Tag actions', () => {
       started.resolve();
       await barrier.promise;
       saved = true;
-      return item.id;
+      return true;
     });
     const h = harness({ items: [item, later] });
     h.actions.add(MAIN_ITEM_TARGET.resolve(h.window, h.selection));

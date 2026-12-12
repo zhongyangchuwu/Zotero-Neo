@@ -443,4 +443,187 @@ describe('owned native collection transaction callbacks', () => {
     expect(body).not.toHaveBeenCalled();
     expect(db.addCurrentCallback).toBe(previous);
   });
+
+  it('does not let early, reordered or late hooks attest a refused SQL commit', async () => {
+    const db = host();
+    const commit = vi.fn();
+    const rollback = vi.fn();
+    const restore = vi.fn();
+    const failure = new Error('SQL refused the transaction');
+    let late: CollectionTestTransactionCallback | undefined;
+    db.executeTransaction.mockImplementationOnce(async (body, options) => {
+      const id = (db._transactionID = 'refused-owner');
+      late = options!.onCommit;
+      await late!('older-native-drainer');
+      await body();
+      await options!.onRollback!(id);
+      await late!(id);
+      db._transactionID = null;
+      await late!(id);
+      throw failure;
+    });
+    await expect(
+      executeCollectionTransaction(async (mutation) => {
+        mutation.restore(restore);
+        db.addCurrentCallback('commit', commit);
+        db.addCurrentCallback('rollback', rollback);
+      }),
+    ).rejects.toBe(failure);
+    expect(commit).not.toHaveBeenCalled();
+    expect(rollback.mock.calls).toEqual([['refused-owner']]);
+    expect(restore.mock.calls).toEqual([[failure]]);
+    await db.executeTransaction(async () => undefined);
+    await late!('refused-owner');
+    expect(commit).not.toHaveBeenCalled();
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['dropped', 'reordered'] as const)(
+    'accepts the owned SQL receipt when native outcome hooks are %s and never replays them',
+    async (mode) => {
+      const db = host();
+      const native = db.executeTransaction.getMockImplementation()!;
+      const commit = vi.fn();
+      const unload = vi.fn();
+      let late: CollectionTestTransactionCallback | undefined;
+      let ownerID = '';
+      db.executeTransaction.mockImplementationOnce(async (body, options) => {
+        late = options!.onCommit;
+        await native(body);
+        if (mode === 'reordered') {
+          await options!.onRollback!('foreign-drainer');
+          await late!('foreign-drainer');
+        }
+        return { substitute: 'not the body receipt' };
+      });
+      await expect(
+        executeCollectionTransaction(async (mutation) => {
+          ownerID = db._transactionID!;
+          db.addCurrentCallback('commit', commit);
+          db.addCurrentCallback('rollback', unload);
+          mutation.restore(unload);
+          return 'committed';
+        }),
+      ).resolves.toBe('committed');
+      expect(commit.mock.calls).toEqual([[ownerID]]);
+      expect(unload).not.toHaveBeenCalled();
+      await db.executeTransaction(async () => undefined);
+      await late!(ownerID);
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(unload).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([NaN, Infinity, 2])(
+    'rejects an unproven transaction result with counter %s',
+    async (value) => {
+      const db = host();
+      const restore = vi.fn();
+      const commit = vi.fn();
+      db.executeTransaction.mockImplementationOnce(async (body, options) => {
+        const id = (db._transactionID = 'unproven-owner');
+        await body();
+        db._commitCount = value;
+        db._transactionID = null;
+        await options!.onCommit!(id);
+        return true;
+      });
+      await expect(
+        executeCollectionTransaction(async (mutation) => {
+          mutation.restore(restore);
+          db.addCurrentCallback('commit', commit);
+        }),
+      ).rejects.toThrow('did not commit');
+      expect(commit).not.toHaveBeenCalled();
+      expect(restore).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('cannot run a body or native callback from a retired transaction again', async () => {
+    const db = host();
+    const native = db.executeTransaction.getMockImplementation()!;
+    const notify = vi.fn();
+    const body = vi.fn(async () => {
+      db.addCurrentCallback('commit', notify);
+      return 'saved';
+    });
+    let retained: (() => Promise<unknown>) | undefined;
+    db.executeTransaction.mockImplementationOnce(async (callback, options) => {
+      retained = callback;
+      return native(callback, options);
+    });
+    await expect(executeCollectionTransaction(body)).resolves.toBe('saved');
+    await db.executeTransaction(async () => {
+      await expect(retained!()).rejects.toThrow('body was already entered');
+    });
+    expect(body).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'does not destructively recover when the SQL observer is replaced and native promises %s',
+    async (mode) => {
+      const db = host();
+      const refresh = vi.fn();
+      const unload = vi.fn();
+      const restore = vi.fn();
+      const failure = new Error('external post-SQL error');
+      if (mode === 'reject')
+        db._callbacks.current.commit.push(() => {
+          throw failure;
+        });
+      const write = executeCollectionTransaction(async (mutation) => {
+        db.addCurrentCallback('commit', refresh);
+        db.addCurrentCallback('rollback', unload);
+        mutation.restore(restore);
+        Object.defineProperty(db, '_commitCount', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: db._commitCount,
+        });
+        return 'accepted';
+      });
+      if (mode === 'resolve') {
+        await expect(write).resolves.toBe('accepted');
+        expect(refresh).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(write).rejects.toMatchObject({ cause: failure });
+        expect(refresh).not.toHaveBeenCalled();
+      }
+      expect(db._commitCount).toBe(1);
+      expect(unload).not.toHaveBeenCalled();
+      expect(restore).not.toHaveBeenCalled();
+      await db.executeTransaction(async () => undefined);
+      expect(refresh).toHaveBeenCalledTimes(mode === 'resolve' ? 1 : 0);
+    },
+  );
+
+  it('rejects a resolved native transaction that neither enters nor commits the body', async () => {
+    const db = host();
+    db.executeTransaction.mockResolvedValueOnce({ fake: 'receipt' });
+    const mutate = vi.fn(async () => 'changed');
+    await expect(executeCollectionTransaction(mutate)).rejects.toThrow('body was not entered');
+    expect(mutate).not.toHaveBeenCalled();
+    expect(db._commitCount).toBe(0);
+  });
+
+  it('will not run destructive rollback after an observed commit even without a completed body', async () => {
+    const db = host();
+    const restore = vi.fn();
+    const failure = new Error('body rejected');
+    db.executeTransaction.mockImplementationOnce(async (body) => {
+      db._transactionID = 'partial-owner';
+      await expect(body()).rejects.toBe(failure);
+      db._commitCount++;
+      db._transactionID = null;
+    });
+    await expect(
+      executeCollectionTransaction(async (mutation) => {
+        mutation.restore(restore);
+        throw failure;
+      }),
+    ).rejects.toThrow('SQL committed without a completed');
+    expect(restore).not.toHaveBeenCalled();
+  });
 });
