@@ -15,22 +15,32 @@ export const INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY =
 
 type InteractionColorPreset = 'zotero' | 'catppuccin' | 'tokyo-night' | 'gruvbox';
 type InteractionMarkerWeight = 'compact' | 'balanced' | 'strong';
-export type InteractionStatusStyle = 'neutral' | 'tinted';
+export const INTERACTION_MARKER_WIDTHS: readonly number[] = [1, 2, 3, 4];
+export const INTERACTION_STATUS_STYLES = ['neutral', 'tinted'] as const;
+export type InteractionStatusStyle = (typeof INTERACTION_STATUS_STYLES)[number];
+export const INTERACTION_PALETTE_MODES = [
+  'light',
+  'dark',
+] as const satisfies readonly ResolvedTheme[];
 
-export const DEFAULT_INTERACTION_COLOR_PRESET: InteractionColorPreset = 'zotero';
 const DEFAULT_INTERACTION_MARKER_WEIGHT: InteractionMarkerWeight = 'balanced';
 const DEFAULT_INTERACTION_STATUS_STYLE: InteractionStatusStyle = 'neutral';
 
-export interface InteractionPalette8 {
-  readonly black: string;
-  readonly red: string;
-  readonly green: string;
-  readonly yellow: string;
-  readonly blue: string;
-  readonly magenta: string;
-  readonly cyan: string;
-  readonly white: string;
-}
+export const INTERACTION_PALETTE_LABELS = {
+  black: 'Black',
+  red: 'Red',
+  green: 'Green',
+  yellow: 'Yellow',
+  blue: 'Blue',
+  magenta: 'Magenta',
+  cyan: 'Cyan',
+  white: 'White',
+} as const;
+type PaletteColor = keyof typeof INTERACTION_PALETTE_LABELS;
+export type InteractionPalette8 = Readonly<Record<PaletteColor, string>>;
+export const INTERACTION_PALETTE_COLORS = Object.keys(
+  INTERACTION_PALETTE_LABELS,
+) as readonly PaletteColor[];
 
 /** Semantic roles always select the same slot in either palette mode. */
 export const INTERACTION_SEMANTIC_SLOTS = {
@@ -105,40 +115,46 @@ export interface InteractionStatusColors {
   readonly visualPrefix: string;
   readonly shadow: string;
 }
-/** Canonical built-in catalog for palette resolution and future Settings presentation. */
-export const INTERACTION_THEME_CATALOG: readonly {
+type BuiltInTheme = Omit<CustomInteractionTheme, 'id' | 'version'> & {
   readonly id: InteractionColorPreset;
-  readonly name: string;
-  readonly light: InteractionPalette8;
-  readonly dark: InteractionPalette8;
-}[] = [
-  {
-    id: 'zotero',
-    name: 'Zotero',
-    light: {
-      black: '#3B4252',
-      red: '#B42318',
-      green: '#287A43',
-      yellow: '#9A6700',
-      blue: '#2563EB',
-      magenta: '#7C3AED',
-      cyan: '#0E7490',
-      white: '#ECEFF4',
-    },
-    dark: {
-      black: '#2E3440',
-      red: '#FF7B72',
-      green: '#56D364',
-      yellow: '#E3B341',
-      blue: '#58A6FF',
-      magenta: '#BC8CFF',
-      cyan: '#39C5CF',
-      white: '#D8DEE9',
-    },
+  readonly flavor: string;
+};
+
+export const DEFAULT_INTERACTION_THEME = {
+  id: 'zotero',
+  name: 'Zotero',
+  flavor: 'Snow / Dark',
+  light: {
+    black: '#3B4252',
+    red: '#B42318',
+    green: '#287A43',
+    yellow: '#9A6700',
+    blue: '#2563EB',
+    magenta: '#7C3AED',
+    cyan: '#0E7490',
+    white: '#ECEFF4',
   },
+  dark: {
+    black: '#2E3440',
+    red: '#FF7B72',
+    green: '#56D364',
+    yellow: '#E3B341',
+    blue: '#58A6FF',
+    magenta: '#BC8CFF',
+    cyan: '#39C5CF',
+    white: '#D8DEE9',
+  },
+} as const satisfies BuiltInTheme;
+export const DEFAULT_INTERACTION_COLOR_PRESET: InteractionColorPreset =
+  DEFAULT_INTERACTION_THEME.id;
+
+/** The built-in library and the palette resolver use the same catalog. */
+export const INTERACTION_THEME_CATALOG: readonly BuiltInTheme[] = [
+  DEFAULT_INTERACTION_THEME,
   {
     id: 'catppuccin',
     name: 'Catppuccin',
+    flavor: 'Latte / Mocha',
     light: {
       black: '#4C4F69',
       red: '#D20F39',
@@ -163,6 +179,7 @@ export const INTERACTION_THEME_CATALOG: readonly {
   {
     id: 'tokyo-night',
     name: 'Tokyo Night',
+    flavor: 'Day / Night',
     light: {
       black: '#3760BF',
       red: '#F52A65',
@@ -187,6 +204,7 @@ export const INTERACTION_THEME_CATALOG: readonly {
   {
     id: 'gruvbox',
     name: 'Gruvbox',
+    flavor: 'Light / Dark',
     light: {
       black: '#3C3836',
       red: '#9D0006',
@@ -210,19 +228,52 @@ export const INTERACTION_THEME_CATALOG: readonly {
   },
 ];
 
-const COLOR_PRESETS: Readonly<
-  Record<InteractionColorPreset, Readonly<Record<ResolvedTheme, InteractionPalette8>>>
-> = Object.fromEntries(
-  INTERACTION_THEME_CATALOG.map(({ id, light, dark }) => [id, { light, dark }]),
-) as Record<InteractionColorPreset, Record<ResolvedTheme, InteractionPalette8>>;
 const LEGACY_PRESETS: Readonly<Record<string, InteractionColorPreset>> = {
-  'primer-neutral': 'zotero',
-  'soft-academic': 'zotero',
+  'primer-neutral': DEFAULT_INTERACTION_COLOR_PRESET,
+  'soft-academic': DEFAULT_INTERACTION_COLOR_PRESET,
   'yazi-like': 'catppuccin',
 };
 const EMPTY_CUSTOM_THEMES: CustomInteractionThemeStore = { version: 2, themes: [] };
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 const THEME_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const INTERACTION_THEME_NAME_LIMIT = 100;
+
+export function isInteractionHex(value: unknown): value is string {
+  return typeof value === 'string' && HEX_COLOR.test(value);
+}
+
+export function interactionThemeName(value: unknown): string | undefined {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) return;
+  const name = value.trim();
+  if (name && name.length <= INTERACTION_THEME_NAME_LIMIT) return name;
+}
+
+export function isInteractionMarkerWidth(value: unknown): value is number {
+  return typeof value === 'number' && INTERACTION_MARKER_WIDTHS.includes(value);
+}
+
+export function isInteractionStatusStyle(value: unknown): value is InteractionStatusStyle {
+  return INTERACTION_STATUS_STYLES.some((style) => style === value);
+}
+
+function builtInTheme(id: unknown): BuiltInTheme | undefined {
+  if (typeof id !== 'string') return;
+  const canonical = Object.hasOwn(LEGACY_PRESETS, id) ? LEGACY_PRESETS[id] : id;
+  return INTERACTION_THEME_CATALOG.find((theme) => theme.id === canonical);
+}
+
+function isCustomThemeId(id: unknown): id is string {
+  return typeof id === 'string' && THEME_ID.test(id) && !builtInTheme(id);
+}
+
+export function resolveInteractionTheme(
+  id: string,
+  customThemes: () => readonly CustomInteractionTheme[],
+): BuiltInTheme | CustomInteractionTheme {
+  return (
+    builtInTheme(id) ?? customThemes().find((theme) => theme.id === id) ?? DEFAULT_INTERACTION_THEME
+  );
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -230,93 +281,59 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-const PALETTE_KEYS = [
-  'black',
-  'red',
-  'green',
-  'yellow',
-  'blue',
-  'magenta',
-  'cyan',
-  'white',
+function readPalette<K extends string>(
+  value: unknown,
+  keys: readonly K[],
+): Record<K, string> | null {
+  const fields = record(value);
+  if (!fields) return null;
+  const colors = {} as Record<K, string>;
+  for (const key of keys) {
+    const color = fields[key];
+    if (!isInteractionHex(color)) return null;
+    colors[key] = color.toUpperCase();
+  }
+  return colors;
+}
+
+const LEGACY_COLORS = [
+  'selection',
+  'visual',
+  'statusBackground',
+  'statusForeground',
+  'statusBorder',
 ] as const;
 
-function palette(value: unknown): InteractionPalette8 | null {
-  const fields = record(value);
-  if (
-    !fields ||
-    PALETTE_KEYS.some((key) => typeof fields[key] !== 'string' || !HEX_COLOR.test(fields[key]))
-  )
-    return null;
-  return Object.fromEntries(
-    PALETTE_KEYS.map((key) => [key, (fields[key] as string).toUpperCase()]),
-  ) as unknown as InteractionPalette8;
-}
-
-function validIdentity(
-  fields: Record<string, unknown> | null,
-): fields is Record<string, unknown> & { id: string; name: string } {
-  return (
-    !!fields &&
-    typeof fields.id === 'string' &&
-    THEME_ID.test(fields.id) &&
-    !Object.prototype.hasOwnProperty.call(COLOR_PRESETS, fields.id) &&
-    !Object.prototype.hasOwnProperty.call(LEGACY_PRESETS, fields.id) &&
-    typeof fields.name === 'string' &&
-    !!fields.name.trim() &&
-    fields.name.trim().length <= 100 &&
-    !/[\x00-\x1f\x7f]/.test(fields.name)
-  );
-}
-
-function validTheme(value: unknown): CustomInteractionTheme | null {
-  const fields = record(value);
-  if (!validIdentity(fields) || fields.version !== 2) return null;
-  const light = palette(fields.light);
-  const dark = palette(fields.dark);
-  return light && dark
-    ? { id: fields.id, name: fields.name.trim(), version: 2, light, dark }
-    : null;
-}
-
-/** Converts only valid v1 records in memory; former geometry and style belong to preferences. */
-function legacyTheme(value: unknown): CustomInteractionTheme | null {
-  const fields = record(value);
-  if (
-    !validIdentity(fields) ||
-    fields.version !== 1 ||
-    !Number.isInteger(fields.markerWidth) ||
-    (fields.markerWidth as number) < 1 ||
-    (fields.markerWidth as number) > 4 ||
-    (fields.statusStyle !== 'neutral' && fields.statusStyle !== 'tinted')
-  )
-    return null;
-  const convert = (mode: ResolvedTheme): InteractionPalette8 | null => {
-    const old = record(fields[mode]);
-    if (
-      !old ||
-      ['selection', 'visual', 'statusBackground', 'statusForeground', 'statusBorder'].some(
-        (key) => typeof old[key] !== 'string' || !HEX_COLOR.test(old[key]),
-      )
-    )
-      return null;
-    return {
-      ...COLOR_PRESETS.zotero[mode],
-      yellow: (old.selection as string).toUpperCase(),
-      green: (old.visual as string).toUpperCase(),
-      black: (
-        old[mode === 'light' ? 'statusForeground' : 'statusBackground'] as string
-      ).toUpperCase(),
-      white: (
-        old[mode === 'light' ? 'statusBackground' : 'statusForeground'] as string
-      ).toUpperCase(),
-    };
+function legacyPalette(value: unknown, mode: ResolvedTheme): InteractionPalette8 | null {
+  const colors = readPalette(value, LEGACY_COLORS);
+  if (!colors) return null;
+  return {
+    ...DEFAULT_INTERACTION_THEME[mode],
+    [INTERACTION_SEMANTIC_SLOTS.selection]: colors.selection,
+    [INTERACTION_SEMANTIC_SLOTS.visual]: colors.visual,
+    black: mode === 'light' ? colors.statusForeground : colors.statusBackground,
+    white: mode === 'light' ? colors.statusBackground : colors.statusForeground,
   };
+}
+
+function decodeTheme(value: unknown, version: 1 | 2 = 2): CustomInteractionTheme | null {
+  const fields = record(value);
+  if (!fields || fields.version !== version || !isCustomThemeId(fields.id)) return null;
+  const name = interactionThemeName(fields.name);
+  if (!name) return null;
+  // A v1 record still needs valid former geometry, style and border before conversion.
+  if (
+    version === 1 &&
+    (!isInteractionMarkerWidth(fields.markerWidth) || !isInteractionStatusStyle(fields.statusStyle))
+  )
+    return null;
+  const convert = (mode: ResolvedTheme) =>
+    version === 1
+      ? legacyPalette(fields[mode], mode)
+      : readPalette(fields[mode], INTERACTION_PALETTE_COLORS);
   const light = convert('light');
   const dark = convert('dark');
-  return light && dark
-    ? { id: fields.id, name: fields.name.trim(), version: 2, light, dark }
-    : null;
+  return light && dark ? { id: fields.id, name, version: 2, light, dark } : null;
 }
 
 /** Parses untrusted preference data; invalid entries are skipped, keeping the first valid ID. */
@@ -329,27 +346,24 @@ export function parseCustomInteractionThemes(raw: unknown): CustomInteractionThe
       return EMPTY_CUSTOM_THEMES;
     }
   }
-  const data = record(input);
-  if ((data?.version !== 1 && data?.version !== 2) || !Array.isArray(data.themes))
-    return EMPTY_CUSTOM_THEMES;
-  const themes: CustomInteractionTheme[] = [];
-  const seen = new Set<string>();
-  for (const value of data.themes) {
-    const theme = data.version === 1 ? legacyTheme(value) : validTheme(value);
-    if (!theme || seen.has(theme.id)) continue;
-    themes.push(theme);
-    seen.add(theme.id);
-  }
-  return { version: 2, themes };
+  return decodeStore(input, false);
 }
 
-function checkedStore(store: CustomInteractionThemeStore): CustomInteractionThemeStore {
-  if (store?.version !== 2 || !Array.isArray(store.themes)) throw new Error('Invalid theme store');
+function decodeStore(input: unknown, strict: boolean): CustomInteractionThemeStore {
+  const store = record(input);
+  const version = store?.version;
+  if (!store || (version !== 2 && (strict || version !== 1)) || !Array.isArray(store.themes)) {
+    if (strict) throw new Error('Invalid theme store');
+    return EMPTY_CUSTOM_THEMES;
+  }
   const themes: CustomInteractionTheme[] = [];
   const seen = new Set<string>();
   for (const entry of store.themes) {
-    const theme = validTheme(entry);
-    if (!theme || seen.has(theme.id)) throw new Error('Invalid custom theme');
+    const theme = decodeTheme(entry, version);
+    if (!theme || seen.has(theme.id)) {
+      if (strict) throw new Error('Invalid custom theme');
+      continue;
+    }
     themes.push(theme);
     seen.add(theme.id);
   }
@@ -357,64 +371,16 @@ function checkedStore(store: CustomInteractionThemeStore): CustomInteractionThem
 }
 
 export function serializeCustomInteractionThemes(store: CustomInteractionThemeStore): string {
-  return JSON.stringify(checkedStore(store));
-}
-
-export function listCustomInteractionThemes(
-  store: CustomInteractionThemeStore,
-): readonly CustomInteractionTheme[] {
-  return checkedStore(store).themes;
-}
-
-export function findCustomInteractionTheme(
-  store: CustomInteractionThemeStore,
-  id: string,
-): CustomInteractionTheme | undefined {
-  return listCustomInteractionThemes(store).find((theme) => theme.id === id);
-}
-
-export function upsertCustomInteractionTheme(
-  store: CustomInteractionThemeStore,
-  value: CustomInteractionTheme,
-): CustomInteractionThemeStore {
-  const current = checkedStore(store);
-  const theme = validTheme(value);
-  if (!theme) throw new Error('Invalid custom theme');
-  const index = current.themes.findIndex((entry) => entry.id === theme.id);
-  if (index < 0) return { version: 2, themes: [...current.themes, theme] };
-  const themes = [...current.themes];
-  themes[index] = theme;
-  return { version: 2, themes };
-}
-
-export function deleteCustomInteractionTheme(
-  store: CustomInteractionThemeStore,
-  id: string,
-): CustomInteractionThemeStore {
-  const current = checkedStore(store);
-  return { version: 2, themes: current.themes.filter((theme) => theme.id !== id) };
+  return JSON.stringify(decodeStore(store, true));
 }
 
 /** Copies all eight colors in both modes, never appearance settings. */
 export function seedCustomInteractionTheme(
-  preferences: PreferenceReader,
-  sourceId: string,
+  source: Pick<CustomInteractionTheme, 'light' | 'dark'>,
   id: string,
   name: string,
 ): CustomInteractionTheme {
-  const custom = findCustomInteractionTheme(
-    parseCustomInteractionThemes(preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, '')),
-    sourceId,
-  );
-  if (custom) return { ...custom, id, name, light: { ...custom.light }, dark: { ...custom.dark } };
-  const preset = normalizeInteractionColorPreset(sourceId);
-  return {
-    id,
-    name,
-    version: 2,
-    light: { ...COLOR_PRESETS[preset].light },
-    dark: { ...COLOR_PRESETS[preset].dark },
-  };
+  return { id, name, version: 2, light: { ...source.light }, dark: { ...source.dark } };
 }
 
 /** Tries an opaque candidate, then uses a deterministic unused valid ID. */
@@ -423,19 +389,14 @@ export function generateCustomInteractionThemeId(
   generate: () => string,
 ): string {
   const taken = new Set(existing);
-  const available = (id: string): boolean =>
-    THEME_ID.test(id) &&
-    !Object.prototype.hasOwnProperty.call(COLOR_PRESETS, id) &&
-    !Object.prototype.hasOwnProperty.call(LEGACY_PRESETS, id) &&
-    !taken.has(id);
-  let candidate = '';
+  let candidate: unknown;
   try {
     candidate = generate();
   } catch {}
-  if (available(candidate)) return candidate;
+  if (isCustomThemeId(candidate) && !taken.has(candidate)) return candidate;
   for (let index = 1; ; index++) {
     const fallback = `custom:theme-${index}`;
-    if (available(fallback)) return fallback;
+    if (!taken.has(fallback)) return fallback;
   }
 }
 
@@ -447,7 +408,7 @@ function markerGeometry(width: number): InteractionMarkerGeometry {
 
 function blend(foreground: string, background: string, strength: number): string {
   let result = '#';
-  for (const offset of [1, 3, 5]) {
+  for (let offset = 1; offset < 6; offset += 2) {
     const mixed = Math.round(
       Number.parseInt(foreground.slice(offset, offset + 2), 16) * strength +
         Number.parseInt(background.slice(offset, offset + 2), 16) * (1 - strength),
@@ -465,26 +426,17 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
 }
 
-function readableForeground(
-  background: string,
-  neutral: string,
-  palette: InteractionPalette8,
-): string {
+function readableForeground(background: string, foreground: string, other: string): string {
   const backgroundLuminance = relativeLuminance(background);
-  let best = neutral;
-  let bestRatio = 0;
-  for (const candidate of [neutral, palette.black, palette.white, '#000000', '#FFFFFF']) {
+  for (const candidate of [foreground, other, '#000000']) {
     const luminance = relativeLuminance(candidate);
     const ratio =
       (Math.max(backgroundLuminance, luminance) + 0.05) /
       (Math.min(backgroundLuminance, luminance) + 0.05);
     if (ratio >= 4.5) return candidate;
-    if (ratio > bestRatio) {
-      best = candidate;
-      bestRatio = ratio;
-    }
   }
-  return best;
+  // For every luminance, either black or white meets 4.5:1.
+  return '#FFFFFF';
 }
 
 function paletteColors(
@@ -504,28 +456,17 @@ function paletteColors(
     neutralStatusForeground: foreground,
     neutralStatusBorder: blend(foreground, background, 0.22),
     selectionTintBackground,
-    selectionTintForeground: readableForeground(selectionTintBackground, foreground, palette),
+    selectionTintForeground: readableForeground(selectionTintBackground, foreground, background),
     selectionTintBorder: blend(selectionColor, background, 0.55),
     visualTintBackground,
-    visualTintForeground: readableForeground(visualTintBackground, foreground, palette),
+    visualTintForeground: readableForeground(visualTintBackground, foreground, background),
     visualTintBorder: blend(visualColor, background, 0.55),
     shadow: theme === 'light' ? 'rgba(31,35,40,0.12)' : 'rgba(0,0,0,0.35)',
   };
 }
 
-/** Resolves legacy aliases without rewriting the stored preference. */
-export function normalizeInteractionColorPreset(value: string): InteractionColorPreset {
-  if (Object.prototype.hasOwnProperty.call(COLOR_PRESETS, value))
-    return value as InteractionColorPreset;
-  return LEGACY_PRESETS[value] ?? DEFAULT_INTERACTION_COLOR_PRESET;
-}
-
-export function interactionColorPresetFromPreferences(
-  preferences: PreferenceReader,
-): InteractionColorPreset {
-  return normalizeInteractionColorPreset(
-    preferences.get(INTERACTION_COLOR_PRESET_PREFERENCE_KEY, DEFAULT_INTERACTION_COLOR_PRESET),
-  );
+export function interactionThemePreference(preferences: PreferenceReader): string {
+  return preferences.get(INTERACTION_COLOR_PRESET_PREFERENCE_KEY, DEFAULT_INTERACTION_COLOR_PRESET);
 }
 function interactionMarkerWeightFromPreferences(
   preferences: PreferenceReader,
@@ -536,12 +477,19 @@ function interactionMarkerWeightFromPreferences(
   );
   return value === 'compact' || value === 'strong' ? value : 'balanced';
 }
+const LEGACY_MARKER_WIDTH = { compact: 2, balanced: 3, strong: 4 };
+
+function explicitMarkerWidth(preferences: PreferenceReader): number | undefined {
+  const width = preferences.get(INTERACTION_MARKER_WIDTH_PREFERENCE_KEY, 0);
+  if (isInteractionMarkerWidth(width)) return width;
+}
+
 /** Uses an explicit integer preference when valid, otherwise the legacy weight mapping. */
 export function interactionMarkerWidthFromPreferences(preferences: PreferenceReader): number {
-  const width = preferences.get(INTERACTION_MARKER_WIDTH_PREFERENCE_KEY, 0);
-  if (Number.isInteger(width) && width >= 1 && width <= 4) return width;
-  const legacy = interactionMarkerWeightFromPreferences(preferences);
-  return { compact: 2, balanced: 3, strong: 4 }[legacy];
+  return (
+    explicitMarkerWidth(preferences) ??
+    LEGACY_MARKER_WIDTH[interactionMarkerWeightFromPreferences(preferences)]
+  );
 }
 
 function interactionStatusStyleFromPreferences(
@@ -551,7 +499,7 @@ function interactionStatusStyleFromPreferences(
     INTERACTION_STATUS_STYLE_PREFERENCE_KEY,
     DEFAULT_INTERACTION_STATUS_STYLE,
   );
-  return value === 'tinted' ? 'tinted' : 'neutral';
+  return isInteractionStatusStyle(value) ? value : DEFAULT_INTERACTION_STATUS_STYLE;
 }
 
 export function resolveInteractionAppearance(
@@ -559,73 +507,60 @@ export function resolveInteractionAppearance(
   theme: ResolvedTheme,
   draft: CustomInteractionTheme | null = null,
 ): InteractionAppearance {
-  const activeId = preferences.get(
-    INTERACTION_COLOR_PRESET_PREFERENCE_KEY,
-    DEFAULT_INTERACTION_COLOR_PRESET,
-  );
-  const builtIn =
-    Object.prototype.hasOwnProperty.call(COLOR_PRESETS, activeId) ||
-    Object.prototype.hasOwnProperty.call(LEGACY_PRESETS, activeId);
-  const custom = draft
-    ? validTheme(draft)
-    : builtIn
-      ? null
-      : (parseCustomInteractionThemes(
-          preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, ''),
-        ).themes.find((entry) => entry.id === activeId) ?? null);
-  const colorPreset = custom?.id ?? normalizeInteractionColorPreset(activeId);
+  return resolveAppearance(preferences, theme, draft ? decodeTheme(draft) : undefined);
+}
+
+function resolveAppearance(
+  preferences: PreferenceReader,
+  theme: ResolvedTheme,
+  draft?: CustomInteractionTheme | null,
+): InteractionAppearance {
+  const palette =
+    draft ??
+    resolveInteractionTheme(interactionThemePreference(preferences), () =>
+      // An invalid supplied draft falls back to a built-in, not a stored custom theme.
+      draft === null
+        ? EMPTY_CUSTOM_THEMES.themes
+        : parseCustomInteractionThemes(
+            preferences.get(INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY, ''),
+          ).themes,
+    );
   const markerWeight = interactionMarkerWeightFromPreferences(preferences);
   return {
     theme,
-    colorPreset,
+    colorPreset: palette.id,
     markerWeight,
     statusStyle: interactionStatusStyleFromPreferences(preferences),
-    colors: paletteColors(
-      custom ? custom[theme] : COLOR_PRESETS[normalizeInteractionColorPreset(activeId)][theme],
-      theme,
-    ),
-    marker: markerGeometry(interactionMarkerWidthFromPreferences(preferences)),
+    colors: paletteColors(palette[theme], theme),
+    marker: markerGeometry(explicitMarkerWidth(preferences) ?? LEGACY_MARKER_WIDTH[markerWeight]),
   };
 }
+
+const STATUS_FIELDS = {
+  neutral: ['neutralStatusBackground', 'neutralStatusForeground', 'neutralStatusBorder'],
+  selection: ['selectionTintBackground', 'selectionTintForeground', 'selectionTintBorder'],
+  visual: ['visualTintBackground', 'visualTintForeground', 'visualTintBorder'],
+} as const;
+
 export function interactionStatusColors(
   appearance: InteractionAppearance,
   kind: InteractionStatusKind,
 ): InteractionStatusColors {
   const { colors } = appearance;
-  if (appearance.statusStyle === 'tinted' && kind === 'selection') {
-    return {
-      background: colors.selectionTintBackground,
-      foreground: colors.selectionTintForeground,
-      border: colors.selectionTintBorder,
-      selectionPrefix: colors.selectionTintForeground,
-      visualPrefix: colors.visualTintForeground,
-      shadow: colors.shadow,
-    };
-  }
-  if (appearance.statusStyle === 'tinted' && kind === 'visual') {
-    return {
-      background: colors.visualTintBackground,
-      foreground: colors.visualTintForeground,
-      border: colors.visualTintBorder,
-      selectionPrefix: colors.selectionTintForeground,
-      visualPrefix: colors.visualTintForeground,
-      shadow: colors.shadow,
-    };
-  }
+  const tint = appearance.statusStyle === 'tinted' && (kind === 'selection' || kind === 'visual');
+  const fields = STATUS_FIELDS[tint ? kind : 'neutral'];
   return {
-    background: colors.neutralStatusBackground,
-    foreground: colors.neutralStatusForeground,
-    border: colors.neutralStatusBorder,
-    selectionPrefix: colors.selectionMarker,
-    visualPrefix: colors.visualMarker,
+    background: colors[fields[0]],
+    foreground: colors[fields[1]],
+    border: colors[fields[2]],
+    selectionPrefix: tint ? colors.selectionTintForeground : colors.selectionMarker,
+    visualPrefix: tint ? colors.visualTintForeground : colors.visualMarker,
     shadow: colors.shadow,
   };
 }
 function sameAppearance(left: InteractionAppearance, right: InteractionAppearance): boolean {
   const a = left.colors;
   const b = right.colors;
-  const x = left.marker;
-  const y = right.marker;
   return (
     left.theme === right.theme &&
     left.colorPreset === right.colorPreset &&
@@ -635,18 +570,7 @@ function sameAppearance(left: InteractionAppearance, right: InteractionAppearanc
     a.visualMarker === b.visualMarker &&
     a.neutralStatusBackground === b.neutralStatusBackground &&
     a.neutralStatusForeground === b.neutralStatusForeground &&
-    a.neutralStatusBorder === b.neutralStatusBorder &&
-    a.selectionTintBackground === b.selectionTintBackground &&
-    a.selectionTintBorder === b.selectionTintBorder &&
-    a.visualTintBorder === b.visualTintBorder &&
-    a.selectionTintForeground === b.selectionTintForeground &&
-    a.visualTintBackground === b.visualTintBackground &&
-    a.visualTintForeground === b.visualTintForeground &&
-    a.shadow === b.shadow &&
-    x.width === y.width &&
-    x.selectionLeft === y.selectionLeft &&
-    x.visualLeft === y.visualLeft &&
-    x.radius === y.radius
+    left.marker.width === right.marker.width
   );
 }
 
@@ -690,28 +614,24 @@ export class InteractionAppearanceManager {
   /** Previews one validated theme in this Main session without writing preferences. */
   setDraft(draft: CustomInteractionTheme | null): void {
     if (this.#disposed) return;
-    if (draft === null) {
-      this.clearDraft();
-      return;
-    }
-    const validated = validTheme(draft);
-    if (!validated) throw new Error('Invalid interaction appearance draft');
+    if (draft === null && !this.#draft) return;
+    const validated = draft && decodeTheme(draft);
+    if (draft && !validated) throw new Error('Invalid interaction appearance draft');
     this.#draft = validated;
     this.refresh();
   }
 
   clearDraft(): void {
-    if (this.#disposed || !this.#draft) return;
-    this.#draft = null;
-    this.refresh();
+    this.setDraft(null);
   }
 
   refresh(): void {
     if (this.#disposed) return;
-    const next = resolveInteractionAppearance(this.#preferences, this.#theme.theme, this.#draft);
+    const next = resolveAppearance(this.#preferences, this.#theme.theme, this.#draft ?? undefined);
     if (sameAppearance(next, this.#appearance)) return;
     this.#appearance = next;
     for (const listener of this.#listeners) {
+      if (this.#appearance !== next || this.#disposed) break;
       try {
         listener(next);
       } catch {}

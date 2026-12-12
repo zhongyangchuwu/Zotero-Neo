@@ -8,10 +8,12 @@ import type { PreferenceStore } from '../../src/core/preference-store';
 import {
   INTERACTION_COLOR_PRESET_PREFERENCE_KEY as PRESET,
   INTERACTION_CUSTOM_THEMES_PREFERENCE_KEY as CUSTOM,
+  INTERACTION_THEME_CATALOG,
   InteractionAppearanceManager,
   interactionStatusColors,
   parseCustomInteractionThemes,
   resolveInteractionAppearance,
+  resolveInteractionTheme,
   seedCustomInteractionTheme,
   serializeCustomInteractionThemes,
   type CustomInteractionTheme,
@@ -101,12 +103,13 @@ function mount(
   initial: Record<string, boolean | number | string> = {},
   state: SettingsAppearanceState = { view: 'library', editingThemeId: null, paletteMode: 'light' },
   mode: 'light' | 'dark' = 'light',
+  randomUUID: () => unknown = () => 'opaque-123',
 ) {
   const preferences = new Preferences(initial);
   const source = { theme: mode, observe: () => () => {} };
   const manager = new InteractionAppearanceManager(preferences, source);
   const window = {
-    document: { defaultView: { crypto: { randomUUID: () => 'opaque-123' } } },
+    document: { defaultView: { crypto: { randomUUID } } },
   } as never;
   const changed = vi.fn();
   const open = () => new SettingsAppearance(window, preferences, manager, state, 'en', changed);
@@ -225,6 +228,16 @@ describe('Settings Appearance consumer contracts', () => {
       custom: true,
       palette: custom.dark,
     });
+    const prototypeId = { ...custom, id: 'toString' };
+    test.preferences.set(
+      CUSTOM,
+      serializeCustomInteractionThemes({ version: 2, themes: [prototypeId] }),
+    );
+    test.appearance.dispatch({ type: 'select', id: prototypeId.id });
+    expect(test.appearance.model().themes.find(({ id }) => id === prototypeId.id)).toMatchObject({
+      flavor: 'Custom',
+      selected: true,
+    });
     test.appearance.dispose();
     test.manager.dispose();
   });
@@ -260,8 +273,7 @@ describe('Settings Appearance consumer contracts', () => {
     expect(test.state).toMatchObject({ view: 'editor', editingThemeId: null });
     test.appearance.dispatch({ type: 'hex', key: 'yellow', value: '#112233' });
     const seeded = seedCustomInteractionTheme(
-      test.preferences,
-      'catppuccin',
+      resolveInteractionTheme('catppuccin', () => []),
       'custom:preview',
       'New theme',
     );
@@ -338,8 +350,7 @@ describe('Settings Appearance consumer contracts', () => {
     expect(test.manager.appearance).toMatchObject({ marker: { width: 2 }, statusStyle: 'tinted' });
     test.appearance.dispatch({ type: 'copy', id: 'catppuccin' });
     const seeded = seedCustomInteractionTheme(
-      test.preferences,
-      'catppuccin',
+      resolveInteractionTheme('catppuccin', () => []),
       'custom:other',
       'New theme',
     );
@@ -468,6 +479,7 @@ describe('Settings Appearance consumer contracts', () => {
       true,
     );
     test.appearance.dispatch({ type: 'edit', id: custom.id });
+    test.appearance.dispatch({ type: 'hex', key: 'red', value: '#A' });
     const updated = { ...custom, name: 'External', light: { ...custom.light, yellow: '#123456' } };
     test.preferences.set(
       CUSTOM,
@@ -476,7 +488,7 @@ describe('Settings Appearance consumer contracts', () => {
     expect(test.appearance.model().editor).toMatchObject({
       name: 'External',
       colors: { yellow: '#123456' },
-      hex: { light: { yellow: '#123456' } },
+      hex: { light: { yellow: '#123456', red: '#A' } },
     });
     test.appearance.dispatch({ type: 'picker', key: 'blue', value: '#654321' });
     expect(themes(test.preferences)[0]).toMatchObject({
@@ -504,5 +516,152 @@ describe('Settings Appearance consumer contracts', () => {
     expect(test.changed).not.toHaveBeenCalled();
     test.manager.dispose();
     expect(test.preferences.listenerCount()).toBe(0);
+  });
+
+  it('rejects invalid commands and leaves the last accepted appearance after rejected writes', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id, [WIDTH]: 2, [STYLE]: 'tinted' });
+    for (const command of [
+      { type: 'marker-width', value: '4' },
+      { type: 'marker-width', value: 2.5 },
+      { type: 'status-style', value: 'constructor' },
+      { type: 'appearance-custom-css', value: true },
+      { type: 'select', id: 'toString' },
+      { type: 'copy', id: 'yazi-like' },
+      { type: 'edit', id: 'zotero' },
+      { type: 'delete', id: 'zotero' },
+      { type: 'name', value: 'Old editor' },
+    ]) {
+      test.appearance.dispatch(command as never);
+    }
+    expect(test.preferences.writes).toEqual([]);
+    expect(test.appearance.model()).toMatchObject({ view: 'library', confirmedDelete: null });
+
+    const set = vi.spyOn(test.preferences, 'set');
+    for (const command of [
+      { type: 'marker-width', value: 4 },
+      { type: 'status-style', value: 'neutral' },
+      { type: 'appearance-preset', value: 'terminal' },
+      { type: 'appearance-custom-css', value: '.neo-settings {}' },
+      { type: 'select', id: 'gruvbox' },
+    ] as const) {
+      set.mockImplementationOnce(() => {
+        throw new Error('Pref rejected');
+      });
+      test.appearance.dispatch(command);
+      expect(test.appearance.model().status).toMatch(/^Could not/);
+    }
+    expect(test.preferences.writes).toEqual([]);
+    expect(test.appearance.model()).toMatchObject({
+      markerWidth: 2,
+      statusStyle: 'tinted',
+      appearancePreset: 'classic',
+      appearanceCustomCss: '',
+    });
+    expect(test.manager.appearance.colorPreset).toBe(custom.id);
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('uses a valid unused fallback ID when the native UUID result is not a string', () => {
+    const stringify = vi.fn(() => 'host-object');
+    const existing = { ...custom, id: 'custom:theme-1' };
+    const test = mount(
+      { [CUSTOM]: serializeCustomInteractionThemes({ version: 2, themes: [existing] }) },
+      undefined,
+      'light',
+      () => ({ toString: stringify }),
+    );
+    test.appearance.dispatch({ type: 'create' });
+    const initial = test.appearance.model().editor;
+    for (const command of [
+      { type: 'mode', value: 'constructor' },
+      { type: 'picker', key: 'yellow', value: 'rgb(0,0,0)' },
+      { type: 'hex', key: '__proto__', value: '#123456' },
+      { type: 'name', value: 'x'.repeat(101) },
+    ]) {
+      test.appearance.dispatch(command as never);
+    }
+    expect(test.appearance.model().editor).toEqual(initial);
+    test.appearance.dispatch({ type: 'add' });
+    expect(test.preferences.get(PRESET, '')).toBe('custom:theme-2');
+    expect(themes(test.preferences).map(({ id }) => id)).toEqual([
+      'custom:theme-1',
+      'custom:theme-2',
+    ]);
+    expect(stringify).not.toHaveBeenCalled();
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('cannot let a disposed Add overwrite its replacement’s selection or editor', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id });
+    test.appearance.dispatch({ type: 'create' });
+    const replacements: SettingsAppearance[] = [];
+    const stop = test.preferences.observe(CUSTOM, () => {
+      stop();
+      test.appearance.dispose();
+      const replacement = test.open();
+      replacements.push(replacement);
+      replacement.dispatch({ type: 'select', id: 'gruvbox' });
+      replacement.dispatch({ type: 'create' });
+      replacement.dispatch({ type: 'mode', value: 'dark' });
+      replacement.dispatch({ type: 'name', value: 'Replacement' });
+    });
+    test.appearance.dispatch({ type: 'add' });
+    test.appearance.dispatch({ type: 'back' });
+    test.appearance.dispatch({ type: 'select', id: 'catppuccin' });
+    expect(test.preferences.get(PRESET, '')).toBe('gruvbox');
+    expect(test.preferences.get(CUSTOM, '')).toBe(stored);
+    const replacement = replacements[0]!;
+    expect(replacement.model().editor).toMatchObject({ mode: 'dark', name: 'Replacement' });
+    expect(test.state).toMatchObject({ view: 'editor', paletteMode: 'dark' });
+    replacement.dispose();
+    test.manager.dispose();
+  });
+
+  it('keeps newer catalog writes when a reentrant host rejects activation', () => {
+    const external = {
+      ...custom,
+      name: 'External update',
+      light: { ...custom.light, red: '#123456' },
+    };
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id });
+    test.appearance.dispatch({ type: 'create' });
+    test.appearance.dispatch({ type: 'name', value: 'Draft' });
+    const write = test.preferences.set.bind(test.preferences);
+    vi.spyOn(test.preferences, 'set').mockImplementation((key, value) => {
+      if (key === PRESET) {
+        write(CUSTOM, serializeCustomInteractionThemes({ version: 2, themes: [external] }));
+        throw new Error('Selection rejected');
+      }
+      write(key, value);
+    });
+    test.appearance.dispatch({ type: 'add' });
+    expect(themes(test.preferences)).toEqual([external]);
+    expect(test.preferences.get(PRESET, '')).toBe(custom.id);
+    expect(test.appearance.model()).toMatchObject({
+      editor: { name: 'Draft', canAdd: true },
+      status: 'Could not add theme. Your edits are still here.',
+    });
+    test.appearance.dispose();
+    test.manager.dispose();
+  });
+
+  it('resets both palettes without resetting the editor’s name or other preferences', () => {
+    const test = mount({ [CUSTOM]: stored, [PRESET]: custom.id, [WIDTH]: 1, [STYLE]: 'tinted' });
+    test.appearance.dispatch({ type: 'edit', id: custom.id });
+    test.appearance.dispatch({ type: 'mode', value: 'dark' });
+    test.appearance.dispatch({ type: 'hex', key: 'red', value: '#bad' });
+    test.appearance.dispatch({ type: 'reset' });
+    const { light, dark } = INTERACTION_THEME_CATALOG[0]!;
+    expect(themes(test.preferences)).toEqual([{ ...custom, light, dark }]);
+    expect(test.appearance.model()).toMatchObject({
+      markerWidth: 1,
+      statusStyle: 'tinted',
+      editor: { name: custom.name, mode: 'dark', colors: dark, hex: { light, dark } },
+    });
+    expect(test.preferences.get(PRESET, '')).toBe(custom.id);
+    test.appearance.dispose();
+    test.manager.dispose();
   });
 });
