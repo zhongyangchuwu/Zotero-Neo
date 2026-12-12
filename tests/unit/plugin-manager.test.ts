@@ -14,11 +14,11 @@ import type { BindingSnapshot } from '../../src/core/binding-types';
 import { ZOTERO_NEO_PLUGIN_ID } from '../../src/modules/extensions/host';
 import {
   ExtensionSourceWriteError,
-  forgetExtensionSource,
   installExtension,
   updateExtension,
 } from '../../src/modules/extensions/operations';
 import type * as ExtensionOperations from '../../src/modules/extensions/operations';
+import { readExtensionSource, writeExtensionSource } from '../../src/modules/extensions/sources';
 import { createPickerHarness, pickerKey } from './feature-panel-harness';
 import type {
   ExtensionsReactCommand,
@@ -31,7 +31,6 @@ vi.mock('../../src/modules/extensions/operations', async (importOriginal) => {
     ...actual,
     installExtension: vi.fn(actual.installExtension),
     updateExtension: vi.fn(actual.updateExtension),
-    forgetExtensionSource: vi.fn(),
   };
 });
 
@@ -232,6 +231,15 @@ function installManagerHost() {
   };
   const openPreferences = vi.fn();
   const launchURL = vi.fn();
+  const profile = new Map<string, string>();
+  vi.stubGlobal('Services', {
+    prefs: {
+      getPrefType: (key: string) => (profile.has(key) ? 32 : 0),
+      getStringPref: (key: string) => profile.get(key),
+      setStringPref: (key: string, value: string) => profile.set(key, value),
+      clearUserPref: (key: string) => profile.delete(key),
+    },
+  });
   vi.stubGlobal('ChromeUtils', { importESModule: () => ({ AddonManager: manager }) });
   vi.stubGlobal('Zotero', {
     locale: 'en-US',
@@ -606,6 +614,114 @@ describe('configurable plugin manager contexts', () => {
     panel.close();
   });
 
+  it.each(['cancelling', 'reopening'] as const)(
+    'discards an old install lookup when %s before its candidate is delivered',
+    async (retirement) => {
+      installManagerHost();
+      const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
+      const { state, panel } = createPanelFixture();
+      panel.open();
+      await vi.waitFor(() => expect(state.loading).toBe(false));
+      panel.handleKey(pickerKey('i', state.overlay));
+      state.sourceInput!.value = 'https://example.test/retired.xpi';
+      panel.handleKey(pickerKey('Enter', state.sourceInput));
+      if (retirement === 'reopening') {
+        panel.close();
+        panel.open();
+      } else {
+        panel.handleKey(pickerKey('Escape', state.sourceInput));
+        await vi.waitFor(() => expect(state.busy).toBe(false));
+        expect(state.inline).toBeNull();
+      }
+      panel.handleKey(pickerKey('i', state.overlay));
+      const approved = 'https://example.test/approved.xpi';
+      state.sourceInput!.value = approved;
+      panel.handleKey(pickerKey('Enter', state.sourceInput));
+      await vi.waitFor(() => expect(state.busy).toBe(false));
+      expect(state.inline).toMatchObject({ kind: 'install', candidate: { url: approved } });
+      expect(install).not.toHaveBeenCalled();
+      panel.handleKey(pickerKey('Enter', state.overlay));
+      await vi.waitFor(() => expect(state.busy).toBe(false));
+      expect(install).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ url: approved }),
+        expect.anything(),
+      );
+      panel.close();
+    },
+  );
+
+  it('reserves the confirmed install before focus can enter another plugin action', async () => {
+    const { alpha } = installManagerHost();
+    const install = vi.mocked(installExtension).mockResolvedValueOnce({ pendingRestart: false });
+    const { state, panel } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(state.loading).toBe(false));
+    const overlay = state.overlay!;
+    panel.handleKey(pickerKey('i', overlay));
+    const url = 'https://example.test/approved.xpi';
+    state.sourceInput!.value = url;
+    panel.handleKey(pickerKey('Enter', state.sourceInput));
+    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    const reenter = () => {
+      overlay.removeEventListener('focus', reenter);
+      panel.handleKey(pickerKey('x', overlay));
+    };
+    overlay.addEventListener('focus', reenter);
+    panel.handleKey(pickerKey('Enter', overlay));
+    await vi.waitFor(() => expect(state.busy).toBe(false));
+    expect(state.inline).toBeNull();
+    expect(alpha.uninstall).not.toHaveBeenCalled();
+    expect(install).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url }),
+      expect.anything(),
+    );
+    panel.close();
+  });
+
+  it('does not interpret Enter on a child of a native button as install consent', async () => {
+    installManagerHost();
+    const { window, state, panel } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(state.loading).toBe(false));
+    const overlay = state.overlay!;
+    panel.handleKey(pickerKey('i', overlay));
+    state.sourceInput!.value = 'https://example.test/approved.xpi';
+    panel.handleKey(pickerKey('Enter', state.sourceInput));
+    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    const button = window.document.createElementNS('http://www.w3.org/1999/xhtml', 'button');
+    const label = window.document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
+    button.append(label);
+    overlay.append(button);
+    const key = pickerKey('Enter', label);
+    panel.handleKey(key);
+    expect(key.preventDefault).not.toHaveBeenCalled();
+    expect(installExtension).not.toHaveBeenCalled();
+    expect(state.inline?.kind).toBe('install');
+    panel.close();
+  });
+
+  it('does not put a rejected install notice into a panel reopened by the diagnostic callback', async () => {
+    installManagerHost();
+    vi.mocked(installExtension).mockRejectedValueOnce(new Error('native install rejected'));
+    const { state, panel, logger } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(state.loading).toBe(false));
+    const old = state.overlay;
+    panel.handleKey(pickerKey('i', old));
+    state.sourceInput!.value = 'https://example.test/approved.xpi';
+    panel.handleKey(pickerKey('Enter', state.sourceInput));
+    await vi.waitFor(() => expect(state.inline?.kind).toBe('install'));
+    logger.diagnostic.mockImplementationOnce(() => {
+      panel.close();
+      panel.open();
+    });
+    panel.handleKey(pickerKey('Enter', old));
+    await vi.waitFor(() => expect(state.overlay).not.toBe(old));
+    expect(state.notice).toBe('');
+    expect(state.inline).toBeNull();
+    panel.close();
+  });
+
   it('confirms a direct XPI without prefetch and distinguishes source-save failure from failed installation', async () => {
     installManagerHost();
     const fetch = vi.fn();
@@ -633,6 +749,9 @@ describe('configurable plugin manager contexts', () => {
 
   it('requires one uninstall confirmation and protects Neo and non-uninstallable plugins', async () => {
     const native = installManagerHost();
+    const source = { kind: 'github' as const, owner: 'example', repo: 'alpha' };
+    writeExtensionSource(native.alpha.id, source);
+    writeExtensionSource(native.beta.id, { ...source, repo: 'beta' });
     const { state, panel } = createPanelFixture();
     panel.open();
     await vi.waitFor(() => expect(state.loading).toBe(false));
@@ -652,12 +771,13 @@ describe('configurable plugin manager contexts', () => {
     key('Escape');
     expect(state.open).toBe(true);
     expect(state.inline).toBeNull();
-    expect(forgetExtensionSource).not.toHaveBeenCalled();
+    expect(readExtensionSource(native.alpha.id)).toEqual(source);
     key('x');
     key('Enter');
     await vi.waitFor(() => expect(state.busy).toBe(false));
     expect(native.alpha.uninstall).toHaveBeenCalledOnce();
-    expect(forgetExtensionSource).toHaveBeenCalledExactlyOnceWith(native.alpha.id);
+    expect(readExtensionSource(native.alpha.id)).toBeUndefined();
+    expect(readExtensionSource(native.beta.id)).toEqual({ ...source, repo: 'beta' });
     expect(state.plugins.map(({ id }) => id)).not.toContain(native.alpha.id);
     panel.close();
   });
