@@ -14,6 +14,7 @@ export type ReaderSidebarViewModel =
       readonly kind: 'captions';
       readonly label: string;
       readonly cost: string;
+      readonly scanLabel: string | null;
       readonly status: string;
       readonly open: boolean;
       readonly groups: readonly {
@@ -30,4 +31,5 @@ export type ReaderSidebarViewModel =
 
 export type ReaderSidebarCommand =
   | { readonly type: 'jump-mark' | 'delete-mark'; readonly char: string }
+  | { readonly type: 'scan-captions' }
   | { readonly type: 'caption'; readonly index: number };

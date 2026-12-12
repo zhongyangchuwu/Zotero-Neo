@@ -51,10 +51,18 @@ export interface PickerOpenOptions {
   readonly onClose?: (reason: PickerCloseReason) => void;
 }
 
+export interface PickerTarget {
+  readonly summary: string;
+  readonly names: string;
+  readonly workset: boolean;
+}
+
 /** Candidate data/presentation contract for the shared search/list/preview surface. */
 export interface PickerProvider {
   readonly title: string;
+  readonly target?: PickerTarget;
   readonly placeholder: string;
+  readonly confirmLabel?: string;
   readonly initialFocusPane?: PickerPane;
   readonly loadingText?: string;
   readonly help?: { readonly query: string; readonly list: string };

@@ -8,7 +8,7 @@ import type {
 import type { ReaderJumpLocation } from '../core/navigation';
 import { CleanupFailure } from '../core/cleanup';
 import { reportDiagnosticError } from '../core/logging';
-import { resolveBindings } from '../input/bindings';
+import { DEFAULT_BINDING_SNAPSHOT, resolveBindings } from '../input/bindings';
 import { ReaderSelectionActionRegistry } from '../modules/reader-selection/registry';
 import { isDeadObject } from '../platform/cross-compartment';
 import {
@@ -26,7 +26,12 @@ import {
 } from '../toolkit';
 import { ReaderSession } from './session';
 import type { ReaderRuntime } from './types';
-import type { ReaderEventRuntime, ReaderTimer } from '../toolkit/reader';
+import {
+  isTutorReader,
+  type ReaderEventRuntime,
+  type ReaderTimer,
+  type TutorSave,
+} from '../toolkit/reader';
 
 interface PendingInjection {
   timer: ReaderTimer | undefined;
@@ -36,6 +41,8 @@ export class ReaderController implements ReaderControllerApi {
   readonly #dependencies: ReaderControllerDependencies;
   readonly #jumpHost = new ReaderJumpHostAdapter();
   readonly #sessions = new Map<string, ReaderSession>();
+  readonly #tutorReaders = new WeakSet<ReaderRuntime>();
+  readonly #tutors = new Map<ReaderRuntime, { session?: ReaderSession }>();
   readonly #pending = new Map<string, PendingInjection>();
   readonly #failedReaders = new WeakSet<ReaderRuntime>();
   #toolbarListener: ReaderEventListener | null = null;
@@ -76,6 +83,52 @@ export class ReaderController implements ReaderControllerApi {
     }
   }
 
+  /** Attaches only a live native Tutor Reader and its own isolated save capability. */
+  attachTutor(reader: ReaderRuntime, save: TutorSave): () => void {
+    if (typeof save !== 'function' || !isTutorReader(reader, save))
+      throw new Error('Isolated Tutor Reader required');
+    if (this.#tutors.has(reader)) throw new Error('Tutor Reader already attached');
+    this.#tutorReaders.add(reader);
+    const pdfWindow = readerPrimaryWindow(reader);
+    const uiWindow = readerWindow(reader);
+    if (!pdfWindow || !uiWindow || isDeadObject(uiWindow) || !uiWindow.document?.documentElement)
+      throw new Error('Tutor Reader is not ready');
+    const attachment: { session?: ReaderSession } = {};
+    this.#tutors.set(reader, attachment);
+    const release = (): void => {
+      if (this.#tutors.get(reader) === attachment) this.#tutors.delete(reader);
+    };
+    try {
+      const session = (attachment.session = new ReaderSession({
+        host: this.#dependencies,
+        reader,
+        firstPdfWindow: pdfWindow,
+        bindings: () => DEFAULT_BINDING_SNAPSHOT,
+        release,
+        jumpHost: this.#jumpHost,
+        tutor: { save },
+      }));
+      if (this.#tutors.get(reader) !== attachment)
+        throw new Error('Tutor Reader retired during attachment');
+      session.start();
+      if (this.#tutors.get(reader) !== attachment)
+        throw new Error('Tutor Reader retired during startup');
+      return () => session.dispose();
+    } catch (error) {
+      release();
+      try {
+        attachment.session?.dispose();
+      } catch (cleanupError) {
+        reportDiagnosticError(
+          this.#dependencies.logger,
+          'Tutor Reader cleanup failed',
+          cleanupError,
+        );
+      }
+      throw error;
+    }
+  }
+
   shutdown(): void {
     const toolbarListener = this.#toolbarListener;
     const selectionPopupListener = this.#selectionPopupListener;
@@ -85,6 +138,8 @@ export class ReaderController implements ReaderControllerApi {
     this.#pluginID = null;
     const pending = [...this.#pending.values()];
     this.#pending.clear();
+    const tutors = [...this.#tutors.values()];
+    this.#tutors.clear();
     const failure = new CleanupFailure();
     if (toolbarListener) {
       try {
@@ -101,6 +156,7 @@ export class ReaderController implements ReaderControllerApi {
       }
     }
     for (const { timer } of pending) clearTimeout(timer);
+    for (const { session } of tutors) failure.run(() => session?.dispose());
     for (const session of this.#sessions.values()) failure.run(() => session.dispose());
     this.#sessions.clear();
     this.#selectionOwner = null;
@@ -203,7 +259,7 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   #ensure(reader: ReaderRuntime): void {
-    if (!this.#pluginID) return;
+    if (!this.#pluginID || this.#tutorReaders.has(reader)) return;
     const instanceID = readerInstanceID(reader);
     if (
       !instanceID ||

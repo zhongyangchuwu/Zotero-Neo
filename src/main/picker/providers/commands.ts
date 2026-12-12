@@ -8,6 +8,7 @@ import {
   actionGroup,
   contextLabel,
   groupLabel,
+  searchAliasesForAction,
   shortcutsForAction,
 } from '../../../input/shortcut-catalog';
 import type { PickerItem } from '../model';
@@ -43,6 +44,7 @@ function commandItems(context: CommandPaletteContext): PickerItem[] {
         title,
         search:
           `${action} ${title} ${keyHint} ${owner} ${context.bindingMode} ${group}`.toLowerCase(),
+        searchAliases: searchAliasesForAction(action),
         kind: 'command',
         meta: keyHint,
       };

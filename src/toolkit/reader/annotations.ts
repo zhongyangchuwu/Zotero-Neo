@@ -38,6 +38,33 @@ export async function saveReaderAnnotation(
   return item.key;
 }
 
+interface NativeSaveQueue {
+  readonly _unsavedAnnotations?: { readonly size: number };
+  _lastSaveTime?: number;
+  _triggerSaving?(): Promise<void>;
+}
+
+/**
+ * Zotero 10 debounces comment edits inside the disposable iframe; closing the
+ * tab flushes reading position only. Expire this batch's debounce, leaving
+ * serialization, permissions, notifications and the actual write to Zotero.
+ */
+export async function flushReaderAnnotations(reader: ReaderRuntime): Promise<void> {
+  const internal = (reader as NativeReaderRuntime)._internalReader;
+  if (!internal || isDeadObject(internal)) return;
+  const queue = (internal as { readonly _annotationManager?: NativeSaveQueue })._annotationManager;
+  if (
+    !queue?._unsavedAnnotations?.size ||
+    typeof queue._lastSaveTime !== 'number' ||
+    !queue._triggerSaving
+  )
+    return;
+  // The native manager resets the clock when it accepts the batch. If busy,
+  // its own completion triggers the queued batch without another one-second wait.
+  queue._lastSaveTime = 0;
+  await queue._triggerSaving();
+}
+
 export function selectedAnnotationIDs(reader: ReaderRuntime): readonly string[] {
   return (reader as NativeReaderRuntime)._internalReader?._state?.selectedAnnotationIDs ?? [];
 }

@@ -32,6 +32,7 @@ import {
   type MainCollectionRef,
 } from '../../toolkit/main';
 import type { PickerItem } from '../../main/picker/model';
+import { pickerTarget } from '../../main/picker/item-target';
 import { createCollectionCandidateProvider } from './providers/collections';
 import { createCollectionItemsProvider } from './providers/items';
 import type {
@@ -44,32 +45,6 @@ import { t, type AppLanguage } from '../../i18n';
 import { batchStatus } from '../../i18n/batch-result';
 
 const compactLayout = { panes: 1, compact: true } as const;
-
-function targetContext(targets: ItemTargetSet, language: AppLanguage): string {
-  if (targets.source === 'main') {
-    const { origin } = targets.presentation;
-    return t(
-      `workflow.itemTarget.main.${origin === 'native-selection' ? 'nativeSelection' : origin}`,
-      language,
-    );
-  }
-  return t('workflow.itemTarget.reader', language);
-}
-
-function targetLabel(targets: ItemTargetSet, count: number, language: AppLanguage): string {
-  const context = targetContext(targets, language);
-  const countText = String(count);
-  if (targets.source === 'main') {
-    const outside = String(Math.min(count, Math.max(0, targets.presentation.outsideCurrentList)));
-    return t('workflow.itemTarget.main.summary', language)
-      .replace('{context}', context)
-      .replace('{count}', countText)
-      .replace('{outside}', outside);
-  }
-  return t('workflow.itemTarget.context.summary', language)
-    .replace('{context}', context)
-    .replace('{count}', countText);
-}
 
 export interface CollectionTargetRequest {
   readonly source: 'main' | 'reader';
@@ -134,9 +109,13 @@ function membershipInventory(
 ): {
   libraryID: number | undefined;
   matching: readonly (readonly number[])[];
+  examples: readonly Zotero.Item[];
   failed: number;
 } {
-  const groups = new Map<number, { memberships: number[][]; assigned: boolean }>();
+  const groups = new Map<
+    number,
+    { memberships: number[][]; examples: Zotero.Item[]; assigned: boolean }
+  >();
   let failed = 0;
   for (const item of items) {
     try {
@@ -146,26 +125,39 @@ function membershipInventory(
       const group = groups.get(id);
       if (group) {
         group.memberships.push(memberships);
+        if (group.examples.length < 2) group.examples.push(item);
         group.assigned ||= memberships.length > 0;
       } else {
-        groups.set(id, { memberships: [memberships], assigned: memberships.length > 0 });
+        groups.set(id, {
+          memberships: [memberships],
+          examples: [item],
+          assigned: memberships.length > 0,
+        });
       }
     } catch (error) {
       failed += 1;
       reportDiagnosticError(logger, 'Collection item eligibility could not be read', error);
     }
   }
+  let libraryID = preferredID;
   const preferred = preferredID === undefined ? undefined : groups.get(preferredID);
-  if (preferred && (present || preferred.assigned))
-    return { libraryID: preferredID, matching: preferred.memberships, failed };
-  if (!present)
-    for (const [id, group] of groups)
-      if (group.assigned) return { libraryID: id, matching: group.memberships, failed };
-  if (preferred) return { libraryID: preferredID, matching: preferred.memberships, failed };
-  const first = groups.entries().next();
-  if (!first.done)
-    return { libraryID: first.value[0], matching: first.value[1].memberships, failed };
-  return { libraryID: undefined, matching: [], failed };
+  if (!preferred || (!present && !preferred.assigned)) {
+    libraryID = preferred ? preferredID : groups.keys().next().value;
+    if (!present) {
+      for (const [id, group] of groups) {
+        if (!group.assigned) continue;
+        libraryID = id;
+        break;
+      }
+    }
+  }
+  const chosen = libraryID === undefined ? undefined : groups.get(libraryID);
+  return {
+    libraryID,
+    matching: chosen?.memberships ?? [],
+    examples: chosen?.examples ?? [],
+    failed,
+  };
 }
 
 function scopeTitle(title: string, library: string, locale: AppLanguage): string {
@@ -228,7 +220,7 @@ export class CollectionMembershipActions {
       const report = (result: CollectionBatchOutcome) =>
         this.#host.status(membershipMessage(action, result, initial.missing, locale));
       const active = mainActiveCollection(window);
-      const { libraryID, matching, failed } = membershipInventory(
+      const { libraryID, matching, examples, failed } = membershipInventory(
         items,
         active?.libraryID ?? mainCollectionLibrary(window)?.libraryID,
         present,
@@ -240,7 +232,6 @@ export class CollectionMembershipActions {
       }
       const libraryName = mainCollectionLibraryName(libraryID) || String(libraryID);
       const count = items.length + initial.missing;
-      const target = targetLabel(initial, count, locale);
       if (!present && matching.every((ids) => ids.length === 0)) {
         report({
           done: 0,
@@ -254,30 +245,19 @@ export class CollectionMembershipActions {
         count === 1 ? 'workflow.collections.oneTarget' : 'workflow.collections.manyTargets',
         locale,
       ).replace('{count}', String(count));
-      const showContext = initial.source !== 'main' || initial.presentation.origin !== 'cursor';
-      const outside = initial.source === 'main' ? initial.presentation.outsideCurrentList : 0;
-      const outsideHint =
-        outside > 0
-          ? t('workflow.collections.outsideCurrentList', locale).replace(
-              '{count}',
-              String(Math.min(count, outside)),
-            )
-          : '';
+      const target = pickerTarget(initial, locale, examples, matching.length);
       const showLibrary =
         libraryID !== zoteroUserLibraryID() || items.some((item) => item.libraryID !== libraryID);
-      const help = [
-        outsideHint,
-        showContext ? targetContext(initial, locale) : '',
-        showLibrary ? t('picker.libraryLabel', locale).replace('{library}', () => libraryName) : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
+      const help = showLibrary
+        ? t('picker.libraryLabel', locale).replace('{library}', () => libraryName)
+        : '';
       let memberships = matching;
       const source = createCollectionCandidateProvider(libraryID, {
         title: t(
           present ? 'workflow.collections.addTitle' : 'workflow.collections.removeTitle',
           locale,
         ).replace('{target}', () => titleTarget),
+        target,
         presentation: 'compact',
         help: help ? { query: help, list: help } : undefined,
         libraryName,
@@ -305,6 +285,7 @@ export class CollectionMembershipActions {
             multiSelect: false,
             source: createCollectionCandidateProvider(libraryID, {
               title: scopeTitle(t('picker.chooseCollectionParent', locale), libraryName, locale),
+              target,
               presentation: 'compact',
               libraryName,
               language: locale,
@@ -335,7 +316,7 @@ export class CollectionMembershipActions {
               t('workflow.collections.createAndAddConfirmMessage', locale)
                 .replace('{name}', () => name)
                 .replace('{parent}', () => parentPath)
-                .replace('{target}', () => target),
+                .replace('{target}', () => `${target.summary} — ${target.names}`),
             )
           )
             return back();
@@ -435,7 +416,7 @@ export class CollectionMembershipActions {
       const items = [...resolved.items];
       const initial = { ...resolved, items };
       const locale = this.#host.language();
-      const target = targetLabel(initial, items.length + initial.missing, locale);
+      const target = pickerTarget(initial, locale);
       const report = (result: CollectionBatchOutcome) =>
         this.#host.status(membershipMessage('collectionMove', result, initial.missing, locale));
       if (!items.length) {
@@ -445,10 +426,9 @@ export class CollectionMembershipActions {
       const libraryName = mainCollectionLibraryName(source.libraryID) || String(source.libraryID);
       this.openPicker(
         createCollectionCandidateProvider(source.libraryID, {
+          target,
           title: scopeTitle(
-            t('workflow.collections.moveItemsTitle', locale)
-              .replace('{target}', () => target)
-              .replace('{source}', () => source.path),
+            t('workflow.collections.moveItemsTitle', locale).replace('{source}', () => source.path),
             libraryName,
             locale,
           ),

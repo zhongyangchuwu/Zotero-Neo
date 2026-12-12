@@ -69,7 +69,7 @@ const defaultPreferences: MainWindowControllerDependencies['preferences'] = {
 
 type ControllerFixture = Omit<
   MainWindowControllerDependencies,
-  'modules' | 'mayClaimInitialLibraryFocus'
+  'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
 >;
 
 function createController(
@@ -88,6 +88,7 @@ function createController(
     ...dependencies,
     modules,
     mayClaimInitialLibraryFocus: () => false,
+    openTutor: vi.fn(),
   });
 }
 
@@ -2441,7 +2442,7 @@ describe('Reader to Main integration', () => {
     await vi.waitFor(() => expect(pickerParts(owner).model.rows.length).toBeGreaterThan(0));
     const mainCommands = await selectCommand('all items', 'findAllItems');
     owner.keydown(key('Enter', mainCommands));
-    await vi.waitFor(() => expect(pickerParts(owner).model.title).toBe('All items'));
+    await vi.waitFor(() => expect(pickerParts(owner).model.title).toBe('My Library'));
     expect(overlayFor(other)).toBeNull();
 
     main.removeWindow(owner.window);

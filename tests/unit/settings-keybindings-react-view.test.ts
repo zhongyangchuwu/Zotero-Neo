@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import type { Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { resolveBindings } from '../../src/input/bindings';
+import { contextLabel, shortcutCatalog } from '../../src/input/shortcut-catalog';
 import type {
   KeybindingsPageCommand,
   KeybindingsPageModel,
@@ -74,6 +76,83 @@ function keydown(target: HTMLElement, key: string, options?: KeyboardEventInit) 
 }
 
 const marker = 'data-neo-ui-record-next';
+
+it('finds Reader intents and shows current keys within the chosen context', () => {
+  const language = 'zh-CN';
+  const contexts = ['reader-normal', 'reader-outline', 'main-normal'] as const;
+  const catalog = shortcutCatalog(
+    resolveBindings(
+      JSON.stringify({
+        'reader-normal:]f': null,
+        'reader-normal:zx': 'nextFigure',
+        'reader-normal:]t': null,
+      }),
+    ),
+    language,
+  );
+  const host = document.createElement('div');
+  document.body.append(host);
+  const view = (root = createRoot(host));
+  flushSync(() =>
+    view.render(
+      React.createElement(KeybindingsPage, {
+        model: {
+          ...model,
+          groups: [{ value: 'reader', label: '阅读器' }],
+          contexts: contexts.map((value) => ({ value, label: contextLabel(value, language) })),
+          catalog: catalog.filter((entry) => contexts.some((value) => value === entry.context)),
+        },
+        dispatch: vi.fn(),
+      }),
+    ),
+  );
+  const input = host.querySelector<HTMLInputElement>('input[type=search]')!;
+  const context = host.querySelector<HTMLSelectElement>('select[aria-label="All contexts"]')!;
+  const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  const search = (query: string) => {
+    setInputValue.call(input, query);
+    flushSync(() => input.dispatchEvent(new Event('input', { bubbles: true })));
+  };
+  const selectContext = (value: (typeof contexts)[number]) => {
+    context.value = value;
+    flushSync(() => context.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+  const actionRow = (id: string) =>
+    Array.from(host.querySelectorAll('details.kb-action')).find(
+      (row): row is HTMLDetailsElement =>
+        row instanceof HTMLDetailsElement && row.querySelector('summary code')?.textContent === id,
+    );
+
+  selectContext('reader-normal');
+  search('下一张图');
+  expect(actionRow('nextFigure')?.querySelector('.kb-row kbd')?.textContent).toBe('zx');
+  expect(actionRow('nextFigure')?.textContent).not.toContain('下一张图');
+  expect(actionRow('prevFigure')).toBeUndefined();
+
+  search('图表');
+  expect(actionRow('nextFigure')).toBeDefined();
+  expect(actionRow('focusReaderOutline')?.querySelector('.kb-row kbd')?.textContent).toBe(
+    '<Space>ro',
+  );
+
+  search('下一张表');
+  expect(actionRow('nextTable')?.textContent).toContain('No shortcut is assigned in this context.');
+  expect(actionRow('nextTable')?.querySelector('.kb-row kbd')).toBeNull();
+  search('Previous table');
+  expect(actionRow('nextTable')).toBeUndefined();
+  expect(actionRow('prevTable')?.querySelector('.kb-row kbd')?.textContent).toBe('[t');
+
+  search('图表目录');
+  selectContext('reader-outline');
+  expect(actionRow('focusReaderOutline')?.querySelector('.kb-row kbd')?.textContent).toBe(
+    '<Space>ro',
+  );
+  search('下一张图');
+  expect(actionRow('nextFigure')).toBeUndefined();
+  search('图表目录');
+  selectContext('main-normal');
+  expect(actionRow('focusReaderOutline')).toBeUndefined();
+});
 
 it('records editor command keys one at a time and retains the focused button across draft updates', () => {
   const { button, dispatch, render, target } = mount();

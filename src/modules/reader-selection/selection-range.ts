@@ -37,7 +37,6 @@ interface ReaderSelectionRangeHost {
   readonly invalidateNativeSelection: () => void;
   readonly noteOwner: () => void;
   readonly updateIndicator: () => void;
-  readonly showStatus: (message: string, duration?: number) => void;
   readonly scrollContainer: (pdfWindow: PdfWindow) => HTMLElement;
   readonly scrollBy: (pdfWindow: PdfWindow, x: number, y: number) => void;
   readonly openFlash: (pdfWindow: PdfWindow, intent: FlashIntent) => void;
@@ -147,13 +146,6 @@ export class ReaderSelectionRange {
         target.end.offset,
       );
       this.refresh(pdfWindow, true);
-      if (
-        this.#current(pdfWindow) &&
-        this.#revision === revision &&
-        current() &&
-        this.#anchorWindow === pdfWindow
-      )
-        this.#host.showStatus('✓ selection started', 650);
       return;
     }
 
@@ -189,13 +181,6 @@ export class ReaderSelectionRange {
       nextFocus.offset,
     );
     this.refresh(pdfWindow, true);
-    if (
-      this.#current(pdfWindow) &&
-      current() &&
-      this.#revision === revision &&
-      this.#anchor === nextAnchor
-    )
-      this.#host.showStatus('✓ selection updated', 650);
   }
 
   /** Moves the active token while retaining the whole anchor token when crossing it. */

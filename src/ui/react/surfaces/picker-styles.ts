@@ -89,6 +89,32 @@ export const PICKER_REACT_CSS = `
   width: 100%;
   height: 100%;
 }
+.picker-container:has(> .picker-target) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.picker-target {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px clamp(8px, 2%, 18px);
+  border-block-end: 1px solid var(--picker-border);
+  line-height: 1.5;
+}
+.picker-target-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.picker-target-names { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.picker-target-hint { font-size: .9em; color: var(--picker-muted); }
+.picker-inspect {
+  appearance: none;
+  max-width: 35%;
+  padding: 5px 9px;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--picker-border);
+  background: var(--picker-preview-bg);
+  border-radius: var(--picker-card-radius);
+  cursor: pointer;
+}
+.picker-inspect:hover { border-color: var(--picker-focus); }
+.picker-inspect:disabled { color: var(--picker-muted); cursor: not-allowed; }
 :where(.picker-root[data-picker-panes='1'][data-picker-compact='true']) .picker-container {
   height: auto;
   max-height: calc(min(var(--picker-height), 90vh) - 2 * var(--picker-frame-width));

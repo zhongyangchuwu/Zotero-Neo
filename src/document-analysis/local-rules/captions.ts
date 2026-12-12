@@ -21,10 +21,12 @@ export function captionsFromLines(
   const separators = graphics.filter(
     (r) => valid(r) && height(r) <= unit * 0.3 && width(r) >= unit * 6,
   );
-  const sameParagraphBaseline = (previous: Line, next: Line): boolean => {
+  const sameParagraphBaseline = (previous: Line, next: Line, allowIndent = false): boolean => {
+    const indent = previous.rect[0] - next.rect[0];
     if (
       Math.abs(previous.fontSize - next.fontSize) > unit * 0.05 ||
-      Math.abs(previous.rect[0] - next.rect[0]) > unit ||
+      indent < -unit ||
+      indent > (allowIndent ? 2 : 1) * unit ||
       !sameColumn(previous.rect, next.rect, unit)
     )
       return false;
@@ -51,12 +53,13 @@ export function captionsFromLines(
     // An unpunctuated label followed by a sentence predicate can start a prose paragraph.
     // Require a matching body-text baseline too: the identity alone remains valid for captions.
     const paragraphReference =
-      /^\s*(?:fig(?:ure)?\.?|table)\s*\S+(?<![.:：,，])\s+(?:also\s+)?(?:shows?|displays?|illustrates?|summari[sz]es?|presents?|compares?|reports?|describes?|demonstrates?|contains?)\b/iu.test(
+      /^\s*(?:fig(?:ure)?\.?|table)\s*\S+(?<![.:：,，])(?:\s*\([^().:：]{1,40}\))?\s+(?:also\s+)?(?:shows?|displays?|illustrates?|summari[sz]es?|presents?|compares?|reports?|describes?|demonstrates?|contains?)\b/iu.test(
         seed.text,
       ) &&
       Math.abs(seed.fontSize - unit) <= unit * 0.05 &&
       lines.some(
-        (next) => !seeds.has(next) && proseLine(next, unit) && sameParagraphBaseline(seed, next),
+        (next) =>
+          !seeds.has(next) && proseLine(next, unit) && sameParagraphBaseline(seed, next, true),
       );
     if (paragraphReference) continue;
     // A numbered reference on the next normal paragraph baseline is not a caption lead.
@@ -65,7 +68,7 @@ export function captionsFromLines(
         (previous) =>
           !seeds.has(previous) &&
           proseLine(previous, unit) &&
-          sameParagraphBaseline(previous, seed) &&
+          sameParagraphBaseline(previous, seed, !/[.!?。！？]\s*$/u.test(previous.text)) &&
           (proseLine(seed, unit) ||
             // A short reference can be the final words of an unfinished prose sentence.
             (Math.abs(seed.fontSize - unit) <= unit * 0.05 &&

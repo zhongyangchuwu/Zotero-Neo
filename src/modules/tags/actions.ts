@@ -9,36 +9,13 @@ import { isWritableTagItem, setItemTag } from '../../operations/item-tags';
 import { zoteroLocale } from '../../platform/zotero-app';
 import { zoteroLibraryTags } from '../../platform/zotero-tags';
 import type { PickerOpenOptions } from '../../main/picker/types';
+import { pickerTarget } from '../../main/picker/item-target';
 import { createTagCandidateProvider, type TagRecord } from '../../main/picker/providers/tags';
 import { t, type AppLanguage } from '../../i18n';
 import { batchStatus, type BatchOutcome } from '../../i18n/batch-result';
 
 function sameTag(left: string, right: string): boolean {
   return left.toLocaleLowerCase() === right.toLocaleLowerCase();
-}
-
-function targetContext(targets: ItemTargetSet, language: string): string {
-  if (targets.source === 'reader') return t('workflow.itemTarget.reader', language);
-  const origin = targets.presentation.origin;
-  const context = origin === 'native-selection' ? 'nativeSelection' : origin;
-  return t(`workflow.itemTarget.main.${context}`, language);
-}
-
-function targetLabel(targets: ItemTargetSet, language: string): string {
-  const count = String(targets.items.length);
-  const context = targetContext(targets, language);
-  if (targets.source === 'main') {
-    const outside = String(
-      Math.min(targets.items.length, Math.max(0, targets.presentation.outsideCurrentList)),
-    );
-    return t('workflow.itemTarget.main.summary', language)
-      .replace('{context}', context)
-      .replace('{count}', count)
-      .replace('{outside}', outside);
-  }
-  return t('workflow.itemTarget.context.summary', language)
-    .replace('{context}', context)
-    .replace('{count}', count);
 }
 
 function countTags(counts: Map<string, number>, item: Zotero.Item): void {
@@ -193,10 +170,8 @@ export class TagActions {
     const tags = [...assigned.keys()].map((tag) => ({ tag }));
 
     const source = createTagCandidateProvider({
-      title: t(present ? 'workflow.tags.addTitle' : 'workflow.tags.removeTitle', language).replace(
-        '{target}',
-        targetLabel(targets, language),
-      ),
+      title: t(present ? 'workflow.tags.addTitle' : 'workflow.tags.removeTitle', language),
+      target: pickerTarget(targets, language, items),
       placeholder: t(present ? 'picker.searchOrCreateTag' : 'picker.searchAssignedTags', language),
       language,
       separator: tagSeparatorFromPreferences(this.#host.preferences),

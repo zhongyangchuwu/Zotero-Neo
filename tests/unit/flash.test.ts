@@ -291,6 +291,7 @@ function typeFlashKey(
 function createFlash(
   isCurrent: (view: PdfWindow) => boolean = () => true,
   captureView: (view: PdfWindow) => () => boolean = () => () => true,
+  language: 'en' | 'zh-CN' = 'en',
 ) {
   const activations: { intent: string; target: FlashSelectionTarget }[] = [];
   const statuses: string[] = [];
@@ -306,6 +307,7 @@ function createFlash(
     isCurrent,
     captureView,
     themeRoot,
+    language: () => language,
     activate: (intent, _window, target) => activations.push({ intent, target }),
     showStatus: (message) => statuses.push(message),
     debug: (message) => debug.push(message),
@@ -348,6 +350,33 @@ function createSelectedFlashWindow() {
 }
 
 describe('Reader Flash lifecycle', () => {
+  it.each([
+    ['en', 'Type a word you can see', 'No matches', 'letters beside', 'Esc to cancel'],
+    ['zh-CN', '输入页面上看得到的词', '没有匹配', '位置旁的字母', '按 Esc 取消'],
+  ] as const)(
+    'explains the word-selection flow in %s and does not confirm without a match',
+    (language, type, noMatch, letters, cancel) => {
+      const created = createFlashWindow([{ value: 'target target', left: 20, top: 20 }]);
+      const { flash, activations } = createFlash(undefined, undefined, language);
+      const prompt = () => flashPrompt(created.bodyChildren)?.textContent;
+      flash.open(created.pdfWindow, 'visual-start');
+      expect(prompt()).toContain(type);
+      expect(prompt()).toContain('Enter');
+      expect(prompt()).toContain(cancel);
+      setFlashQuery(created.bodyChildren, 'absent');
+      expect(prompt()).toContain(noMatch);
+      expect(prompt()).not.toContain('Enter');
+      flash.handleKey(flashKey('Enter'), created.pdfWindow);
+      expect(activations).toEqual([]);
+      setFlashQuery(created.bodyChildren, 'target');
+      expect(prompt()).toContain(letters);
+      expect(prompt()).toContain('Enter');
+      flash.handleKey(flashKey('Escape'), created.pdfWindow);
+      expect(prompt()).toBeUndefined();
+      expect(activations).toEqual([]);
+    },
+  );
+
   it('registers one themed PDF root for the input, prompt and changing badges until its view retires', () => {
     const source = createFlashWindow([{ value: 'first target', left: 20, top: 20 }]);
     const other = createFlashWindow([{ value: 'other target', left: 20, top: 20 }]);
@@ -483,10 +512,10 @@ describe('Reader Flash lifecycle', () => {
     expect(hints.every((hint) => hint.textContent?.length === 1)).toBe(true);
     expect(activations).toHaveLength(0);
 
-    flash.handleKey(flashKey(hints[0]!.textContent!), created.pdfWindow);
+    flash.handleKey(flashKey(hints[1]!.textContent!), created.pdfWindow);
     expect(activations).toHaveLength(1);
     expect(activations[0]?.intent).toBe('visual-start');
-    expect(activations[0]?.target.start.textNode).toBe(created.spans[1]?.node);
+    expect(activations[0]?.target.start.textNode).toBe(created.spans[0]?.node);
     expect(activations[0]?.target.start.offset).toBe(0);
     expect(activations[0]?.target.end.offset).toBe(6);
     expect(flash.isOpen).toBe(false);
@@ -499,7 +528,7 @@ describe('Reader Flash lifecycle', () => {
     setFlashQuery(created.bodyChildren, 'ana');
 
     expect(flashHints(created.bodyChildren)).toHaveLength(2);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('ana (2)');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('2 matches');
     flash.handleKey(flashKey('Enter'), created.pdfWindow);
     expect(activations).toHaveLength(1);
     expect(activations[0]?.target).toEqual({
@@ -521,7 +550,7 @@ describe('Reader Flash lifecycle', () => {
     setFlashQuery(created.bodyChildren, 'ana');
 
     expect(flashHints(created.bodyChildren)).toHaveLength(30);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('ana (30)');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('30 matches');
   });
 
   it('keeps continuation letters for the query and reserves other letters for labels', () => {
@@ -539,7 +568,8 @@ describe('Reader Flash lifecycle', () => {
     expect(labels).not.toContain('B');
     typeFlashKey(flash, created, 's');
     expect(activations).toHaveLength(0);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('tas (1)');
+    expect(flashInput(created.bodyChildren)?.value).toBe('tas');
+    expect(flashHints(created.bodyChildren)).toHaveLength(1);
 
     flash.handleKey(flashKey('A'), created.pdfWindow);
     expect(activations).toHaveLength(1);
@@ -558,9 +588,8 @@ describe('Reader Flash lifecycle', () => {
     for (const key of 'target') typeFlashKey(flash, created, key);
 
     expect(flashHints(created.bodyChildren)).toHaveLength(0);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(
-      `(${FLASH_TARGET_LIMIT + 1}) — type more`,
-    );
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Keep typing');
+    expect(flashPrompt(created.bodyChildren)?.textContent).not.toContain('Enter');
   });
 
   it('supports fixed-width multi-character labels and Backspace out of label input', () => {
@@ -580,11 +609,12 @@ describe('Reader Flash lifecycle', () => {
     const firstKey = firstLabel![0]!;
     flash.handleKey(flashKey(firstKey), created.pdfWindow);
     expect(activations).toHaveLength(0);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('→ ' + firstKey);
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(`${firstKey}…`);
+    expect(flashPrompt(created.bodyChildren)?.textContent).not.toContain('Enter');
 
     flash.handleKey(flashKey('Backspace'), created.pdfWindow);
     expect(flashHints(created.bodyChildren).filter((hint) => !hint.hidden)).toHaveLength(30);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('target (30)');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('30 matches');
   });
 
   it('lets Enter choose the nearest currently labeled endpoint', () => {
@@ -627,7 +657,7 @@ describe('Reader Flash lifecycle', () => {
     input.value = '机器';
     input.emit('compositionend');
     input.emit('input', { isComposing: false } as unknown as Partial<Event>);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('机器 (1)');
+    expect(flashInput(created.bodyChildren)?.value).toBe('机器');
     expect(flashHints(created.bodyChildren)).toHaveLength(1);
   });
 
@@ -644,7 +674,7 @@ describe('Reader Flash lifecycle', () => {
     expect(backspace.preventDefault).not.toHaveBeenCalled();
     input.value = '';
     input.emit('input', { isComposing: false } as unknown as Partial<Event>);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('SELECT START: …');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Type a word you can see');
   });
 
   it('cancels instead of reindexing when the viewport changes', () => {
@@ -709,7 +739,7 @@ describe('Reader Flash lifecycle', () => {
 
   it('ignores retired input and composition callbacks after a new invocation opens', () => {
     const retired = createFlashWindow([{ value: 'old', left: 20, top: 20 }]);
-    const current = createFlashWindow([{ value: 'target', left: 20, top: 20 }]);
+    const current = createFlashWindow([{ value: 'target taro', left: 20, top: 20 }]);
     const { flash, activations } = createFlash();
     flash.open(retired.pdfWindow, 'visual-start');
     const oldInput = flashInput(retired.bodyChildren)!;
@@ -721,10 +751,10 @@ describe('Reader Flash lifecycle', () => {
 
     oldInput.value = 'old';
     queuedInput({ target: oldInput } as unknown as Event);
-    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('target (1)');
+    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('Enter to select the match');
     queuedComposition({ target: oldInput } as unknown as Event);
     setFlashQuery(current.bodyChildren, 'tar');
-    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('tar (1)');
+    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('2 matches');
     flash.handleKey(flashKey('Enter'), current.pdfWindow);
     expect(activations[0]?.target.start.textNode).toBe(current.spans[0]?.node);
     expect(activations[0]?.target.end.offset).toBe(6);
@@ -827,7 +857,7 @@ describe('Reader Flash lifecycle', () => {
       return element;
     });
     flash.open(created.pdfWindow, 'visual-start');
-    expect(statuses).toContain('Flash unavailable');
+    expect(statuses).toContain('Word selection is unavailable');
     expect(flash.isOpen).toBe(false);
     expect(created.bodyChildren).toHaveLength(0);
     expect(input).not.toBeNull();
@@ -870,7 +900,9 @@ describe('Reader Flash lifecycle', () => {
     flash.handleKey(flashKey('Escape'), created.pdfWindow);
     expect(created.pdfWindow.focus).not.toHaveBeenCalled();
     expect(flash.isOpen).toBe(true);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('SELECT END: …');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(
+      'Choose where the selection ends',
+    );
   });
 
   it('does not publish a failed refresh status after cleanup opens a successor', () => {
@@ -890,7 +922,9 @@ describe('Reader Flash lifecycle', () => {
       return create(tag);
     });
     setFlashQuery(created.bodyChildren, 'target');
-    expect(statuses).not.toContain('Flash unavailable');
-    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('SELECT END: …');
+    expect(statuses).not.toContain('Word selection is unavailable');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(
+      'Choose where the selection ends',
+    );
   });
 });

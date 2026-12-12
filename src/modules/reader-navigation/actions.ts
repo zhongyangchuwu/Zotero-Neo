@@ -15,7 +15,6 @@ import {
 import type { ReaderNavigation } from './navigation';
 import type { ReaderMarks } from './marks';
 import type { ReaderNativeSidebar } from './native-sidebar';
-import type { ReaderCaptionTargets } from './caption-targets';
 
 import { READER_NAVIGATION_ACTIONS } from './capabilities';
 export type ReaderNavigationAction = (typeof READER_NAVIGATION_ACTIONS)[number];
@@ -44,7 +43,6 @@ export interface ReaderNavigationActionPorts {
   readonly filterColor: () => string | null;
   readonly rememberAnnotation: (key: string | null) => void;
   readonly invocationCurrent: (window: PdfWindow) => () => boolean;
-  readonly captionsLoading: () => void;
   readonly showStatus: (message: string, duration?: number) => void;
   readonly debug: (message: string) => void;
 }
@@ -56,9 +54,8 @@ interface Request {
 export function bindReaderNavigationActions(
   scope: ModuleScope,
   navigation: ReaderNavigation,
-  marks: ReaderMarks,
+  marks: ReaderMarks | null,
   sidebar: ReaderNativeSidebar,
-  captions: ReaderCaptionTargets,
   ports: ReaderNavigationActionPorts,
   language: () => string,
 ): (action: ReaderNavigationAction, window: PdfWindow, count: number) => boolean {
@@ -324,7 +321,6 @@ export function bindReaderNavigationActions(
                 ? 'figure'
                 : 'table';
             const invocationCurrent = ports.invocationCurrent(window);
-            if (category !== 'heading' && captions.state === 'idle') ports.captionsLoading();
             void navigation
               .traverseOutline(
                 category,
@@ -340,6 +336,7 @@ export function bindReaderNavigationActions(
           }
           case 'prevBookmark':
           case 'nextBookmark':
+            if (!marks) break;
             void marks
               .traverse(
                 ports.reader,

@@ -93,13 +93,17 @@ export function createReaderSelectionModule(
       isCurrent: () => scope.isCurrent(),
       captureView: ports.captureView,
       debug: ports.debug,
-      onChange: ports.updateIndicator,
+      onChange: () => {
+        // A newly rendered text layer changes the selection label, not a pending jump notice.
+        if (ports.mode() === 'visual') ports.updateIndicator();
+      },
     });
     scope.add(() => body.dispose());
     const flash = new ReaderFlash({
       isCurrent,
       captureView: ports.captureView,
       themeRoot: ports.themeRoot,
+      language: ports.language,
       activate: (intent, window, target) => range.activateFlashTarget(intent, window, target),
       showStatus,
       debug: ports.debug,
@@ -114,7 +118,6 @@ export function createReaderSelectionModule(
       invalidateNativeSelection: ports.invalidateNativeSelection,
       noteOwner: ports.noteOwner,
       updateIndicator: ports.updateIndicator,
-      showStatus,
       scrollContainer: ports.scrollContainer,
       scrollBy: ports.scrollBy,
       openFlash: (window, intent) => flash.open(window, intent),

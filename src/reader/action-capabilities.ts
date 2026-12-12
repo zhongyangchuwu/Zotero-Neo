@@ -170,6 +170,7 @@ export const READER_NORMAL_ACTIONS = Object.freeze([
   ...EXTENSIONS_SURFACE_ACTIONS,
   'openZoteroBases',
   'openNeoSettings',
+  'openTutor',
   'navigateBack',
   'navigateForward',
   'switchTab',

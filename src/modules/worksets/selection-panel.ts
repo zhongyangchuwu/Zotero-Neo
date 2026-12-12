@@ -1,6 +1,8 @@
 import type { MainWindow } from '../../core/contracts';
 import { CleanupFailure, type Cleanup } from '../../core/cleanup';
 import { keyString } from '../../input/keys';
+import { t, type AppLanguage } from '../../i18n';
+import { itemTargetTitle } from '../../main/picker/item-target';
 import { CENTERED_MONOSPACE_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { mainItem, mainItemRowForRef } from '../../toolkit/main';
 import type { ItemRef } from '../../core/item-ref';
@@ -19,8 +21,6 @@ interface PanelState {
 }
 
 const H = 'http://www.w3.org/1999/xhtml';
-const DEFAULT_FOOTER =
-  'j/k move · gg/G ends · x remove · c clear · Enter reveal · r refresh · q close';
 
 type SelectionEntryState = 'visible' | 'hidden' | 'unavailable';
 
@@ -40,15 +40,6 @@ function itemForRef(ref: ItemRef): Zotero.Item | undefined {
   return item && item.libraryID === ref.libraryID ? item : undefined;
 }
 
-function itemTitle(item: Zotero.Item | undefined, ref: ItemRef): string {
-  if (!item) return `Item ${ref.itemID}`;
-  try {
-    const title = String(item.getField?.('title') ?? '').trim();
-    if (title) return title;
-  } catch {}
-  return `Item ${ref.itemID}`;
-}
-
 export function selectionPanelEntries(
   window: MainWindow,
   refs: readonly ItemRef[],
@@ -57,7 +48,7 @@ export function selectionPanelEntries(
     const item = itemForRef(ref);
     return {
       ref,
-      title: itemTitle(item, ref),
+      title: itemTargetTitle(item, ref.itemID),
       state:
         mainItemRowForRef(window, ref) !== undefined ? 'visible' : item ? 'hidden' : 'unavailable',
     };
@@ -77,6 +68,7 @@ export class SelectionPanel {
   readonly #navigation: SelectionNavigation;
   readonly #isCurrent: () => boolean;
   readonly #onSelectionChange: SelectionPanelChangeListener;
+  readonly #language: () => AppLanguage;
   readonly #views = new WeakMap<
     SelectionPanelRuntime,
     {
@@ -90,8 +82,10 @@ export class SelectionPanel {
     navigation: SelectionNavigation,
     onSelectionChange: SelectionPanelChangeListener,
     isCurrent: () => boolean,
+    language: () => AppLanguage = () => 'en',
   ) {
     this.#logger = logger;
+    this.#language = language;
     this.#navigation = navigation;
     this.#onSelectionChange = onSelectionChange;
     this.#isCurrent = isCurrent;
@@ -139,15 +133,26 @@ export class SelectionPanel {
         return;
       }
       state.themeCleanup = themeCleanup;
-      const model: SelectionPanelReactModel = { entries: [], selected: 0, footer: DEFAULT_FOOTER };
+      const language = this.#language();
+      const model: SelectionPanelReactModel = {
+        language,
+        entries: [],
+        selected: 0,
+        footer: t('workset.footer', language),
+      };
       const view = mountNativeReactView<SelectionPanelReactModel, SelectionPanelReactCommand>({
         surface: 'selection-panel',
         root: content,
         model,
-        dispatch: () => {},
+        dispatch: (command) => {
+          if (!isOpeningCurrent()) return;
+          if (command === 'close') this.close(session);
+          else if (command === 'clear') this.clear(session);
+          else this.select(session, command.select);
+        },
         isCurrent: isOpeningCurrent,
-        loadingText: 'Loading selection…',
-        errorText: 'Selection panel unavailable.',
+        loadingText: t('picker.loading', language),
+        errorText: t('workset.unavailable', language),
         onError: (error) => this.#logger.debug(`Selection panel failed: ${String(error)}`),
       });
       if (!isOpeningCurrent()) {
@@ -246,12 +251,12 @@ export class SelectionPanel {
       this.refresh(window, session);
       return;
     }
-    if (key === 'j') {
+    if (key === 'j' || key === 'arrowdown') {
       consume();
       this.select(session, Math.min(state.refs.length - 1, state.selected + 1));
       return;
     }
-    if (key === 'k') {
+    if (key === 'k' || key === 'arrowup') {
       consume();
       this.select(session, Math.max(0, state.selected - 1));
       return;
@@ -285,7 +290,7 @@ export class SelectionPanel {
             this.clearCommand(session);
         }, 700);
         state.commandTimer = timer;
-        this.renderFooter(session, 'g … (gg top)');
+        this.renderFooter(session, t('workset.top', this.#language()));
       }
       return;
     }
@@ -352,7 +357,7 @@ export class SelectionPanel {
     if (!ref) return;
     const item = itemForRef(ref);
     if (!item) {
-      this.renderFooter(session, 'Unavailable item cannot be revealed');
+      this.renderFooter(session, t('workset.missing', this.#language()));
       return;
     }
     const invocationOverlay = session.selectionPanel.overlay;
@@ -363,7 +368,7 @@ export class SelectionPanel {
     try {
       const execution = this.#navigation(item.id, isInvocationCurrent);
       if (!execution) {
-        this.renderFooter(session, 'Reveal is unavailable in this Zotero view');
+        this.renderFooter(session, t('workset.noReveal', this.#language()));
         return;
       }
       const result = execution.pending ? execution.result : Promise.resolve(execution.result);
@@ -376,18 +381,18 @@ export class SelectionPanel {
           ) {
             if (outcome.kind === 'failed')
               this.#logger.debug(`Selection reveal failed: ${String(outcome.error)}`);
-            this.renderFooter(session, 'Reveal failed · check Library selection');
+            this.renderFooter(session, t('workset.revealFailed', this.#language()));
           }
         })
         .catch((error) => {
           this.#logger.debug(`Selection reveal failed: ${String(error)}`);
           if (isInvocationCurrent())
-            this.renderFooter(session, 'Reveal failed · check Library selection');
+            this.renderFooter(session, t('workset.revealFailed', this.#language()));
         });
     } catch (error) {
       this.#logger.debug(`Selection reveal failed: ${String(error)}`);
       if (isInvocationCurrent())
-        this.renderFooter(session, 'Reveal failed · check Library selection');
+        this.renderFooter(session, t('workset.revealFailed', this.#language()));
     }
   }
 
@@ -396,6 +401,7 @@ export class SelectionPanel {
     const mounted = this.#views.get(state);
     if (!mounted) return;
     mounted.model = {
+      language: mounted.model.language,
       entries: selectionPanelEntries(window, state.refs).map((entry) => ({
         title: entry.title,
         state: entry.state,
@@ -403,7 +409,7 @@ export class SelectionPanel {
         itemID: entry.ref.itemID,
       })),
       selected: state.selected,
-      footer: DEFAULT_FOOTER,
+      footer: t('workset.footer', mounted.model.language),
     };
     mounted.view.update(mounted.model);
     mounted.view.getElement('selected')?.scrollIntoView?.({ block: 'nearest' });
@@ -412,7 +418,10 @@ export class SelectionPanel {
   private renderFooter(session: PanelState, override?: string): void {
     const mounted = this.#views.get(session.selectionPanel);
     if (!mounted) return;
-    mounted.model = { ...mounted.model, footer: override ?? DEFAULT_FOOTER };
+    mounted.model = {
+      ...mounted.model,
+      footer: override ?? t('workset.footer', mounted.model.language),
+    };
     mounted.view.update(mounted.model);
   }
 }

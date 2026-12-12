@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { compileBindings } from '../../src/input/bindings';
 import { ReaderNavigation } from '../../src/modules/reader-navigation/navigation';
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
 import { ReaderNavigationHost } from '../../src/toolkit';
@@ -142,6 +143,8 @@ function harness(itemID = 42) {
     reader,
     captions,
     host,
+    bindings: () => compileBindings({ 'reader-normal:gb': 'navigateBack' }),
+    language: () => 'zh-CN',
     showStatus,
     debug,
   });
@@ -591,10 +594,18 @@ describe('ReaderNavigation', () => {
       { block: 'start', behavior: 'instant' },
     );
     expect(primaryNavigate).not.toHaveBeenCalled();
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      '→ 图 1 · 第 3 页 · gb 后退',
+      expect.any(Number),
+    );
     await expect(
       test.navigation.traverseOutline('table', 1, test.secondary, () => true),
     ).resolves.toBe(false);
     expect(secondaryNavigate).toHaveBeenCalledTimes(2);
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      expect.stringMatching(/表题.*Table.*缩略图/),
+      expect.any(Number),
+    );
   });
 
   it.each([
@@ -778,6 +789,51 @@ describe('ReaderNavigation', () => {
     expect(getReader).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1])(
+    'visits both numbered columns with %i point separation, then follows manual scrolling',
+    async (offset) => {
+      const test = harness();
+      const internal = test.reader._internalReader!;
+      Reflect.set(internal, '_state', { outline: [] });
+      test.localFigures.mockResolvedValue([
+        figureRegion('previous', 1, [40, 530, 550, 550], 'Table 8: Previous'),
+        figureRegion('right', 2, [310, 580, 550, 600 + offset], 'Table 10: Right'),
+        figureRegion('left', 2, [40, 580, 280, 600], 'Table 9: Left'),
+      ]);
+      const viewer = { _location: { pageNumber: 1, top: 700, left: 0 } };
+      Reflect.set(test.primary, 'PDFViewerApplication', { pdfViewer: viewer });
+      const stops: number[] = [];
+      Reflect.set(
+        internal._primaryView!,
+        'navigate',
+        ({ position }: { position: ReaderLinkPosition }) => {
+          const rect = position.rects[0];
+          viewer._location = { pageNumber: position.pageIndex + 1, top: rect[3], left: 0 };
+          stops.push(rect[0]);
+        },
+      );
+      const step = (direction: -1 | 1) =>
+        test.navigation.traverseOutline('table', direction, test.primary, () => true);
+      await step(-1);
+      await step(-1);
+      await step(-1);
+      expect(stops).toEqual([310, 40, 40]);
+      expect(viewer._location.pageNumber).toBe(2);
+      const rows = test.captions.entries;
+      expect(rows.map((entry) => entry.label)).toEqual(['8', '9', '10']);
+      await test.navigation.navigateCaption(rows[1], test.primary, () => true);
+      await step(1);
+      expect(stops.at(-1)).toBe(310);
+      viewer._location = { pageNumber: 2, top: 700, left: 0 };
+      await step(1);
+      expect(viewer._location.pageNumber).toBe(2);
+      expect(test.showStatus).toHaveBeenLastCalledWith(
+        expect.stringContaining('表 8 ·'),
+        expect.any(Number),
+      );
+    },
+  );
+
   it('lands a duplicate Figure identity at the supplied image region rather than its bookmark caption', async () => {
     const test = harness();
     const internal = test.reader._internalReader!;
@@ -840,7 +896,11 @@ describe('ReaderNavigation', () => {
     expect(nativeRect(caption)[1] - container.scrollTop).toBe(300);
     container.scrollTop = 0;
     viewer._location = { pageNumber: 1, top: 900, left: 0 };
-    await test.navigation.navigateCaption(target, test.primary);
+    await test.navigation.navigateCaption(target, test.primary, () => true);
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      '→ 图 1 · 第 2 页 · gb 后退',
+      expect.any(Number),
+    );
     expect(nativeRect(region)[1] - container.scrollTop).toBe(0);
   });
 

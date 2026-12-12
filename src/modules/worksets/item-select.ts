@@ -1,6 +1,7 @@
 import type { MainWindow } from '../../core/contracts';
 import { CleanupFailure } from '../../core/cleanup';
 import type { Logger } from '../../core/logging';
+import { t, type AppLanguage } from '../../i18n';
 import {
   currentMainItemCursorRef,
   mainTreeFocused,
@@ -67,8 +68,15 @@ export class MainItemSelect {
   #nextVisualRevision = 0;
   readonly #refreshDecorations: () => void;
   readonly #isCurrent: () => boolean;
+  readonly #language: () => AppLanguage;
 
-  constructor(logger: Logger, refreshDecorations: () => void, isCurrent: () => boolean) {
+  constructor(
+    logger: Logger,
+    refreshDecorations: () => void,
+    isCurrent: () => boolean,
+    language: () => AppLanguage = () => 'en',
+  ) {
+    this.#language = language;
     this.#logger = logger;
     this.#refreshDecorations = refreshDecorations;
     this.#isCurrent = isCurrent;
@@ -334,6 +342,11 @@ export class MainItemSelect {
     );
   }
 
+  setStatusVisible(window: MainWindow, visible: boolean): void {
+    const badge = this.#ui.get(window)?.badge;
+    if (badge && badge.hidden !== !visible) badge.hidden = !visible;
+  }
+
   removeWindow(window: MainWindow): void {
     const ui = this.#ui.get(window);
     this.#ui.delete(window);
@@ -353,7 +366,8 @@ export class MainItemSelect {
   clearSelection(window: MainWindow, selection: SelectionStore): boolean {
     const changed = selection.clear();
     this.#refreshDecorations();
-    if (changed) this.show(window, { kind: 'message', text: 'Selection cleared' }, false);
+    if (changed)
+      this.show(window, { kind: 'message', text: t('workset.cleared', this.#language()) }, false);
     else this.hide(window);
     this.#logger.debug(`main selection cleared changed=${changed}`);
     return changed;
@@ -417,6 +431,7 @@ export class MainItemSelect {
   private renderBadge(window: MainWindow, ui: ItemSelectUi, status: ItemSelectStatus): void {
     const kind: InteractionStatusKind = status.kind === 'message' ? 'neutral' : status.kind;
     const model: MainStatusReactModel = {
+      language: this.#language(),
       status,
       tinted: kind !== 'neutral' && ui.appearance.appearance.statusStyle === 'tinted',
       colors: interactionStatusColors(ui.appearance.appearance, kind),

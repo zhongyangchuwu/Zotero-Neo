@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml" id="neo-tutor" windowtype="neo:tutor"
+        title="Zotero Neo Tutor" width="1080" height="900" orient="vertical">
+  <html:style>
+    :root { color-scheme: light dark; background: Canvas; color: CanvasText; }
+    #bar { padding: 6px 14px; gap: 10px; border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
+    #brand { font-weight: 650; font-size: 1.1em; }
+    #scope { opacity: .85; min-width: 0; }
+    #notice { margin: 16px; text-align: center; }
+    #stage { min-height: 0; }
+  </html:style>
+  <hbox id="bar" align="center">
+    <label id="brand" value="Neo Tutor"/>
+    <html:span id="scope" role="status"/>
+    <spacer flex="1"/>
+    <button id="reset"/>
+    <button id="exit"/>
+  </hbox>
+  <html:div id="notice" role="status"/>
+  <vbox id="stage" flex="1"/>
+</window>

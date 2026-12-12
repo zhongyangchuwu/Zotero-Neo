@@ -2,20 +2,20 @@
 layout: home
 hero:
   name: Zotero Neo
-  text: Zotero 的模块化增强工具链
-  tagline: 灵感来自 LazyVim 和 snacks.nvim。用键盘顺手完成查找、阅读和整理，按需管理扩展与同步工作区配置。
+  text: 找到图表，回到原文
+  tagline: 在 Zotero 里找图表、对照原文、留下批注。可以先用一篇离线论文练习。本站跟随 main 分支，部分功能尚未发布。
   actions:
     - theme: brand
-      text: 3 分钟快速上手
+      text: 快速上手：找图和批注
       link: /docs/GETTING_STARTED
 features:
-  - title: 一把选择器，找遍文献库
-    details: 条目、分类和笔记用同一套按键查找。浏览时先标记几篇，切换分类也不丢，挑完再一起整理。
+  - title: 找到上次读过的论文
+    details: 按标题或第一位作者的姓查找文献，预览附件，回到条目列表打开 PDF。
     link: /docs/MAIN_GUIDE#开始浏览文库
     linkText: 浏览和整理文库
-  - title: 读 PDF，眼睛不用离开正文
-    details: Flash 按屏幕上的词句选中文字，不必拖过整段。按需跳转带题注的图表，沿批注定位上下文。
-    link: /docs/READER_GUIDE#从一段文字开始
+  - title: 对照图表和原文
+    details: 按图号或表号跳转，再回到刚才读的段落。选中一句话，写下准备在组会上问的问题。
+    link: /docs/READER_GUIDE#搜索正文-跳到标题和图表
     linkText: 阅读和批注 PDF
   - title: 切换阅读标签页，换设备不用重配
     details: 用选择器查找已打开的标签页，沿跳转历史回到阅读位置。集中管理已装扩展，用本地 JSON 文件把 Neo 设置带到另一台设备。

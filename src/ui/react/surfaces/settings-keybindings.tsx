@@ -198,7 +198,7 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
     const bound = entry.keys.length > 0;
     return (
       (availability === 'all' || (availability === 'bound') === bound) &&
-      matches([
+      (matches([
         entry.label,
         entry.action,
         entry.group,
@@ -207,7 +207,8 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
         contextName(entry.context),
         ...entry.keys,
         ...entry.defaultKeys,
-      ])
+      ]) ||
+        (entry.searchAliases !== undefined && matches(entry.searchAliases)))
     );
   });
   const native = model.native.filter(

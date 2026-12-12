@@ -6,7 +6,7 @@ import {
   DEFAULT_BINDING_SNAPSHOT,
   resolveBindings,
 } from '../../src/input/bindings';
-import { MAIN_EXECUTABLE_ACTIONS } from '../../src/main/action-capabilities';
+import { MAIN_EXECUTABLE_ACTIONS, MAIN_NORMAL_ACTIONS } from '../../src/main/action-capabilities';
 import { READER_NORMAL_ACTIONS } from '../../src/reader/action-capabilities';
 import type { CommandPaletteContext, MainWindow } from '../../src/core/contracts';
 import type { MainWindowSession } from '../../src/main/session';
@@ -138,8 +138,9 @@ describe('fuzzy picker bibliographic items', () => {
     await provider.load();
 
     expect(getAll).toHaveBeenCalledWith(7, true, false);
-    expect(provider.title).toBe('All items');
-    expect(provider.placeholder).toBe('Search all items…');
+    expect(provider.title).toBe('My Library');
+    expect(provider.placeholder).toContain('first author');
+    expect(provider.emptyText?.('')).toContain('standalone PDFs');
   });
 
   it('keeps a long citation key out of the highlighted title cell', () => {
@@ -271,6 +272,7 @@ describe('bibliographic picker previews', () => {
     expect(session.picker.items.map((candidate) => candidate.id)).toEqual([item.id]);
 
     expect(pickerModel(session)).toMatchObject({
+      shortcutHelp: expect.stringContaining('Enter Show in library'),
       rows: [{ cells: { title: 'Preview item', author: 'Author', year: '2026', icon } }],
       previewTitle: 'Preview item',
       previewMeta: 'Author · 2026',
@@ -916,6 +918,102 @@ describe('command palette provider', () => {
     expect(session.picker.filtered.map((candidate) => candidate.id)).toEqual(['mainOpenPDF']);
   });
 
+  it.each(['zh-CN', 'en'] as const)(
+    'reopens Tutor from either %s palette without a binding',
+    async (language) => {
+      for (const [mode, bindingMode, actions] of [
+        ['main', 'main-normal', MAIN_NORMAL_ACTIONS],
+        ['normal', 'reader-normal', READER_NORMAL_ACTIONS],
+      ] as const) {
+        const { window, session } = createPickerHarnessWithFocusStub();
+        const picker = createFuzzyPicker();
+        await picker.open(
+          window,
+          session,
+          'commands',
+          commandPickerOptions({
+            mode,
+            bindingMode,
+            actions,
+            language,
+            bindings: resolveBindings(''),
+            execute: vi.fn(),
+          }),
+        );
+        const input = session.picker.input as HTMLInputElement & EmittingElement;
+        for (const query of ['教程', 'Tutor']) {
+          input.value = query;
+          input.emit('input');
+          expect(session.picker.filtered[0]?.id).toBe('openTutor');
+        }
+        picker.close(session);
+      }
+    },
+  );
+
+  it.each(['zh-CN', 'en'] as const)(
+    'finds figure, table, and directory intents in the %s Reader palette',
+    async (language) => {
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker();
+      const execute = vi.fn<CommandPaletteContext['execute']>();
+      const context: CommandPaletteContext = {
+        mode: 'normal',
+        bindingMode: 'reader-normal',
+        actions: READER_NORMAL_ACTIONS,
+        language,
+        bindings: resolveBindings(
+          JSON.stringify({ 'reader-normal:]f': null, 'reader-normal:zx': 'nextFigure' }),
+        ),
+        execute,
+      };
+      await picker.open(window, session, 'commands', commandPickerOptions(context));
+      const input = session.picker.input as HTMLInputElement & EmittingElement;
+      const search = (query: string) => {
+        input.value = query;
+        input.emit('input');
+      };
+      const intents =
+        language === 'zh-CN'
+          ? [
+              ['图表', 'nextFigure', 'zx'],
+              ['图表', 'focusReaderOutline', '<Space>ro'],
+              ['图表目录', 'focusReaderOutline', '<Space>ro'],
+              ['图片', 'nextFigure', 'zx'],
+              ['上一张图', 'prevFigure', '[f'],
+              ['表格', 'nextTable', ']t'],
+              ['下一张表', 'nextTable', ']t'],
+              ['上一张表', 'prevTable', '[t'],
+            ]
+          : [
+              ['figure', 'nextFigure', 'zx'],
+              ['figure directory', 'focusReaderOutline', '<Space>ro'],
+              ['image', 'nextFigure', 'zx'],
+              ['previous picture', 'prevFigure', '[f'],
+              ['Tables', 'nextTable', ']t'],
+              ['next table', 'nextTable', ']t'],
+              ['previous table', 'prevTable', '[t'],
+            ];
+      for (const [query, action, key] of intents) {
+        search(query);
+        const index = session.picker.filtered.findIndex((item) => item.id === action);
+        expect(pickerModel(session).rows[index]?.text, query).toContain(key);
+      }
+
+      const directionalIntent = language === 'zh-CN' ? '下一张图' : 'next picture';
+      search(directionalIntent);
+      expect(session.picker.filtered[0]?.id).toBe('nextFigure');
+      const row = pickerModel(session).rows[0]?.text;
+      expect(row).toContain('zx');
+      expect(row).not.toContain(']f');
+      expect(row).not.toContain(directionalIntent);
+      expect(pickerModel(session).previewBody).toContain('zx');
+      picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
+      await session.picker.queue;
+      expect(execute).toHaveBeenCalledWith('nextFigure', 0);
+    },
+  );
+
   it('keeps Reader and Main command catalogs context-specific', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
     const picker = createFuzzyPicker();
@@ -943,7 +1041,7 @@ describe('command palette provider', () => {
     const mainContext: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
-      actions: MAIN_EXECUTABLE_ACTIONS,
+      actions: [...MAIN_EXECUTABLE_ACTIONS, 'nextFigure', 'focusReaderOutline'],
       language: 'en',
       bindings: compileBindings({
         'main-normal:x': 'findAllItems',
@@ -958,6 +1056,11 @@ describe('command palette provider', () => {
     expect(mainIds).toContain('switchTab');
     expect(mainIds).not.toContain('toggleMarksExplorer');
     expect(mainIds).not.toContain('highlightYellow');
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = '图表';
+    input.emit('input');
+    expect(session.picker.filtered.map((item) => item.id)).not.toContain('nextFigure');
+    expect(session.picker.filtered.map((item) => item.id)).not.toContain('focusReaderOutline');
   });
 
   it('closes on Escape and restores the prior focus target', async () => {
@@ -1621,6 +1724,25 @@ describe('pointer activation lifecycle', () => {
   });
 });
 describe('tag candidate chooser', () => {
+  it('offers the first tag as one result even when there are no stored tags', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const source = createTagCandidateProvider({
+      title: 'Add Tag',
+      placeholder: 'Tag',
+      separator: '/',
+      allowCreate: true,
+      loadTags: async () => [],
+    });
+    await picker.open(window, session, 'tags', { source });
+    expect(pickerModel(session).empty).toContain('+ Create');
+    const input = session.picker.input as HTMLInputElement & { emit(type: string): void };
+    input.value = 'replicate';
+    input.emit('input');
+    expect(pickerModel(session)).toMatchObject({ count: '1 result', previewBody: 'New tag' });
+    picker.close(session);
+  });
+
   it('refines virtual namespaces and confirms a create candidate without a tag mini-grammar', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();
@@ -1743,6 +1865,31 @@ describe('citation-key lookup', () => {
 });
 
 describe('configurable picker contexts', () => {
+  it('shows only active post-cancel workset bindings while filtering a tag choice', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const bindings = resolveBindings(
+      JSON.stringify({
+        'main-normal:<Space>ss': null,
+        'main-normal:<Space>sc': null,
+        'main-normal:zx': 'manageSelection',
+      }),
+    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
+    const source = createTagCandidateProvider({
+      title: 'Add tag',
+      placeholder: 'Tag',
+      separator: '/',
+      loadTags: async () => [],
+      target: { summary: 'Neo work set', names: 'Hidden paper', workset: true },
+    });
+    await picker.open(window, session, 'tags', { source });
+    const hint = pickerModel(session).worksetHint;
+    expect(hint).toContain('zx');
+    expect(hint).not.toContain('<Space>');
+    expect(hint).not.toContain('Clear');
+    picker.close(session);
+  });
+
   it('rebinds execution and discovery while leaving query letters, editing and unrelated events native', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();

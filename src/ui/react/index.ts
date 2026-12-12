@@ -79,10 +79,8 @@ const runtime: NativeUIRuntime = {
           model as ReaderStatusReactModel,
         ) as ReactView<unknown>;
       case 'selection-panel':
-        return mountSelectionPanelReactView(
-          root,
-          model as SelectionPanelReactModel,
-          () => {},
+        return mountSelectionPanelReactView(root, model as SelectionPanelReactModel, (command) =>
+          dispatch(command),
         ) as ReactView<unknown>;
       case 'local-find':
         return mountLocalFindReactView(
@@ -98,7 +96,7 @@ const runtime: NativeUIRuntime = {
         return mountSelectionActionsReactView(
           root,
           model as SelectionActionsReactModel,
-          () => {},
+          dispatch,
         ) as ReactView<unknown>;
       default:
         throw new Error(`Unsupported native UI surface: ${String(surface)}`);

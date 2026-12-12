@@ -3,7 +3,9 @@ import {
   PDF_FLASH_HINT_STYLE,
   PDF_FLASH_INPUT_STYLE,
   PDF_FLASH_PROMPT_STYLE,
+  PDF_FLASH_ROOT_STYLE,
 } from '../../ui/react/shells/reader';
+import { t, type AppLanguage, type TranslationKey } from '../../i18n';
 import { readerTextSpans } from '../../toolkit/reader';
 import {
   compositionOwnsKey,
@@ -72,6 +74,7 @@ interface ReaderFlashHost {
   readonly isCurrent: (pdfWindow: PdfWindow) => boolean;
   readonly captureView: (pdfWindow: PdfWindow) => () => boolean;
   readonly themeRoot: (root: HTMLElement) => () => void;
+  readonly language: () => AppLanguage;
   readonly activate: (
     intent: FlashIntent,
     pdfWindow: PdfWindow,
@@ -258,7 +261,6 @@ export class ReaderFlash {
   #inputCleanup: (() => void) | null = null;
   #composition: CompositionState = { active: false };
   #selectionBeforeInput: FlashSelectionSnapshot | null = null;
-  #matchCount = 0;
   #labelCache = new Map<Text, Map<number, string>>();
 
   constructor(host: ReaderFlashHost) {
@@ -303,7 +305,7 @@ export class ReaderFlash {
       const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow));
       if (generation !== this.#generation || !this.#host.isCurrent(pdfWindow) || !current()) return;
       if (!index.text.trim()) {
-        this.#host.showStatus('No visible text', 1200);
+        this.#host.showStatus(t('reader.flash.noText', this.#host.language()), 1200);
         return;
       }
       this.#window = pdfWindow;
@@ -313,12 +315,12 @@ export class ReaderFlash {
       this.#selectionBeforeInput = this.#captureSelection(pdfWindow);
       const root = this.#mountHintRoot(pdfWindow, generation);
       if (!root) return;
-      this.#createPrompt(pdfWindow, generation, root);
+      this.#createInput(pdfWindow, generation, root);
       if (!this.#current(pdfWindow, generation)) {
         if (generation === this.#generation) this.cancel();
         return;
       }
-      this.#createInput(pdfWindow, generation, root);
+      this.#createPrompt(pdfWindow, generation, root);
       if (!this.#current(pdfWindow, generation)) {
         if (generation === this.#generation) this.cancel();
         return;
@@ -343,7 +345,7 @@ export class ReaderFlash {
       ) {
         this.#host.debug(`reader Flash open failed: ${String(error)}`);
         if (this.#generation === generation + 1 && current() && this.#host.isCurrent(pdfWindow))
-          this.#host.showStatus('Flash unavailable', 1500);
+          this.#host.showStatus(t('reader.flash.unavailable', this.#host.language()), 1500);
       }
       failure.rethrow();
     }
@@ -457,7 +459,6 @@ export class ReaderFlash {
     this.#selectionBeforeInput = null;
     this.#query = '';
     this.#labelBuffer = '';
-    this.#matchCount = 0;
     this.#labelCache.clear();
     const failure = new CleanupFailure();
     failure.run(() => this.#clearTargets());
@@ -510,7 +511,6 @@ export class ReaderFlash {
     if (!pdfWindow || !index || !root || !this.#current(pdfWindow, generation)) return;
     const query = normalizeFlashText(this.#query);
     if (!query) {
-      this.#matchCount = 0;
       this.#refreshPrompt();
       return;
     }
@@ -518,13 +518,12 @@ export class ReaderFlash {
     try {
       const rawMatches = flashMatches(index, this.#query);
       const matches = flashTokenMatches(index, this.#query);
-      this.#matchCount = matches.length;
       if (!matches.length) {
-        this.#refreshPrompt();
+        this.#refreshPrompt('reader.flash.noMatch');
         return;
       }
       if (matches.length > FLASH_TARGET_LIMIT) {
-        this.#refreshPrompt(' — type more');
+        this.#refreshPrompt('reader.flash.narrow');
         return;
       }
 
@@ -533,7 +532,7 @@ export class ReaderFlash {
         .filter((letter) => !excluded.has(letter))
         .join('');
       if (!firstAlphabet) {
-        this.#refreshPrompt(' — type more');
+        this.#refreshPrompt('reader.flash.narrow');
         return;
       }
 
@@ -551,7 +550,7 @@ export class ReaderFlash {
         });
 
       if (!candidates.length) {
-        this.#refreshPrompt(' — no visible targets');
+        this.#refreshPrompt('reader.flash.noVisibleMatch');
         return;
       }
 
@@ -599,7 +598,7 @@ export class ReaderFlash {
       ) {
         this.#host.debug(`reader Flash refresh failed: ${String(error)}`);
         if (this.#generation === generation + 1 && current() && this.#host.isCurrent(pdfWindow))
-          this.#host.showStatus('Flash unavailable', 1500);
+          this.#host.showStatus(t('reader.flash.unavailable', this.#host.language()), 1500);
       }
       failure.rethrow();
     }
@@ -671,7 +670,7 @@ export class ReaderFlash {
         current?.() &&
         this.#host.isCurrent(pdfWindow)
       )
-        this.#host.showStatus('Flash target unavailable', 1200);
+        this.#host.showStatus(t('reader.flash.targetUnavailable', this.#host.language()), 1200);
       return;
     }
     const selectionTarget = { start: target.start, end: target.end };
@@ -694,21 +693,29 @@ export class ReaderFlash {
     }
   }
 
-  #promptPrefix(): string {
-    return this.#intent === 'visual-end' ? 'SELECT END' : 'SELECT START';
-  }
-
-  #refreshPrompt(suffix = ''): void {
+  #refreshPrompt(hint?: TranslationKey): void {
     const prompt = this.#prompt;
     if (!prompt) return;
-    const prefix = this.#promptPrefix();
+    const language = this.#host.language();
+    const title = t(
+      this.#intent === 'visual-end' ? 'reader.flash.end' : 'reader.flash.start',
+      language,
+    );
+    let instructions: string;
     if (this.#labelBuffer) {
-      prompt.textContent = `${prefix}: ${this.#query} → ${this.#labelBuffer}`;
-      return;
+      instructions = t('reader.flash.label', language).replace('{label}', this.#labelBuffer);
+    } else if (this.#targets.length > 1) {
+      instructions = t('reader.flash.multiple', language).replace(
+        '{count}',
+        String(this.#targets.length),
+      );
+    } else {
+      instructions = t(
+        hint ?? (this.#targets.length === 1 ? 'reader.flash.single' : 'reader.flash.type'),
+        language,
+      );
     }
-    prompt.textContent = this.#query
-      ? `${prefix}: ${this.#query} (${this.#matchCount})${suffix}`
-      : `${prefix}: …`;
+    prompt.textContent = `${title} · ${instructions} · ${t('reader.flash.cancel', language)}`;
   }
 
   #refreshLabels(): void {
@@ -733,7 +740,7 @@ export class ReaderFlash {
     if (!body) throw new Error('PDF Flash root unavailable');
     const root = document.createElement('div');
     root.className = 'neo-appearance neo-hints';
-    root.style.display = 'contents';
+    root.style.cssText = PDF_FLASH_ROOT_STYLE;
     this.#root = root;
     try {
       body.appendChild(root);
@@ -763,7 +770,8 @@ export class ReaderFlash {
     input.type = 'text';
     input.autocomplete = 'off';
     input.spellcheck = false;
-    input.placeholder = 'Type visible text…';
+    input.placeholder = t('reader.flash.placeholder', this.#host.language());
+    input.ariaLabel = input.placeholder;
     input.style.cssText = PDF_FLASH_INPUT_STYLE;
     const composition: CompositionState = { active: false };
     this.#composition = composition;

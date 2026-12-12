@@ -7,6 +7,7 @@ export type TagRecord = { readonly tag: string; readonly type?: number };
 
 interface TagCandidateSourceOptions {
   readonly title: string;
+  readonly target?: PickerProvider['target'];
   readonly placeholder: string;
   readonly separator: string;
   readonly allowCreate?: boolean;
@@ -56,7 +57,6 @@ function createItem(name: string, language: AppLanguage): PickerItem {
     search: name,
     tagName: name,
     tagCandidate: 'create',
-    meta: t('picker.newTag', language),
   };
 }
 
@@ -68,6 +68,7 @@ export function createTagCandidateProvider(options: TagCandidateSourceOptions): 
   const language = options.language ?? 'en';
   return {
     title: options.title,
+    target: options.target,
     placeholder: options.placeholder,
     async load() {
       const byName = new Map<string, TagRecord>();
@@ -131,9 +132,15 @@ export function createTagCandidateProvider(options: TagCandidateSourceOptions): 
           .join('\n'),
       };
     },
+    // Virtual namespaces and the create row are results, not stored tags.
+    countText: (count) =>
+      t(count === 1 ? 'picker.oneResult' : 'picker.resultCount', language).replace(
+        '{count}',
+        String(count),
+      ),
     emptyText: (query) =>
       query
         ? t('picker.noMatchingTags', language).replace('{query}', () => query)
-        : t('picker.noTags', language),
+        : t(options.allowCreate ? 'picker.firstTag' : 'picker.noTags', language),
   };
 }

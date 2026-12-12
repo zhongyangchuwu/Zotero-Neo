@@ -186,6 +186,26 @@ function selectedIDs(store: SelectionStore): number[] {
 const themeRoot = () => () => {};
 
 describe('Main Selection retirement ownership', () => {
+  it('hides the library badge in Reader, including during refresh, without discarding the work set', () => {
+    const host = harness();
+    const store = new SelectionStore();
+    const feature = new MainItemSelect(
+      logger,
+      () => {},
+      () => true,
+    );
+    feature.addWindow(host.window, store, appearanceSource(), themeRoot);
+    feature.toggleCurrentTarget(host.window, store);
+    feature.setStatusVisible(host.window, false);
+    feature.refresh(host.window, store);
+    expect(host.badge.hidden).toBe(true);
+    feature.setStatusVisible(host.window, true);
+    expect(host.badge.hidden).toBe(false);
+    expect(badgeStatus(host.badge)).toEqual({ kind: 'selection', total: 1, visible: 1 });
+    expect(selectedIDs(store)).toEqual([10]);
+    feature.removeWindow(host.window);
+  });
+
   it('keeps persistent Selection visible when an older transient status timer is delivered', () => {
     const host = harness();
     const store = new SelectionStore();

@@ -59,6 +59,36 @@ function mount(initialModel: PickerReactModel) {
 }
 
 describe('shared picker React presentation', () => {
+  it('keeps the batch target readable with no tag matches and blocks inspection during submission', () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const target = {
+      summary: 'Neo work set · Outside current list: 1',
+      names: 'Paper A <notes>',
+      workset: true,
+    };
+    const pending = {
+      ...model,
+      rows: [],
+      target,
+      inspectLabel: 'Cancel and inspect',
+      sourceDisabled: true,
+    };
+    const actions: string[] = [];
+    view = mountPickerReactView(root, pending, (action) => actions.push(action));
+    const input = root.querySelector('input')!;
+    const description = document.getElementById(input.getAttribute('aria-describedby')!)!;
+    expect(description.textContent).toContain('Paper A <notes>');
+    expect(description.textContent).toContain('Outside current list: 1');
+    description.querySelector('button')!.click();
+    expect(actions).toEqual([]);
+    view.update({ ...pending, sourceDisabled: false });
+    description.querySelector('button')!.click();
+    expect(actions).toEqual(['inspect-workset']);
+    view.update(model);
+    expect(root.textContent).not.toContain('Paper A');
+  });
+
   it('preserves direct plain and bibliographic rows and the two-pane preview', () => {
     const picker = mount(model);
     const results = picker.getElement('results')!;

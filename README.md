@@ -1,12 +1,14 @@
 # Zotero Neo
 
-Zotero Neo 是 **Zotero 的模块化增强工具链**，灵感来自 [LazyVim](https://www.lazyvim.org/) 和 [snacks.nvim](https://github.com/folke/snacks.nvim)。它把找论文、读 PDF、做批注和切换工作现场串成键盘优先的日常操作；每项工具也可以单独使用，文献和笔记仍留在原有 Zotero 文库。
+Zotero Neo 让你在 Zotero 里用键盘找论文、读 PDF 和做批注，也可以随时改用鼠标。按键设计受 [LazyVim](https://www.lazyvim.org/) 和 [snacks.nvim](https://github.com/folke/snacks.nvim) 启发，不需要先学 Vim。
+
+**[快速上手：找回一张图，给原文留个问题](docs/GETTING_STARTED.md)**。第一次使用可以先读七页离线练习论文，不改动文库。在线指南跟随 `main` 分支；正式包中还没有教程时，可直接用自己的 PDF。
 
 - **找文献，不离开键盘**：用统一选择器查找条目、分类和笔记，边浏览边标记，挑完再批量整理。
 - **读 PDF，不反复拖选和翻页**：用 Flash 按词句选中文字，在批注、带题注的图表和引用之间跳转，随时回到刚才的位置；图表目标按需在会话内计算。
 - **少找标签页，少重配一遍**：用选择器切换打开的文献，用 Neo 管理已装扩展；换设备时，用本地 JSON 文件带走 Neo 设置。
 
-[3 分钟快速上手](docs/GETTING_STARTED.md) · [文档站](https://zhongyangchuwu.github.io/Zotero-Neo/) · [更新记录](CHANGELOG.md) · [开发指南](docs/DEVELOPMENT.md)
+[获取安装包](docs/GETTING_STARTED.md#获取-xpi-安装包) · [文档站](https://zhongyangchuwu.github.io/Zotero-Neo/) · [更新记录](CHANGELOG.md) · [开发指南](docs/DEVELOPMENT.md)
 
 ## 来源与许可证
 

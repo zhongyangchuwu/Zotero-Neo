@@ -11,5 +11,4 @@ export interface SelectionActionsReactModel {
   resultText: string;
 }
 
-// The Reader keyboard controller owns all actions.
-export type SelectionActionsReactCommand = never;
+export type SelectionActionsReactCommand = { type: 'activate'; index: number };

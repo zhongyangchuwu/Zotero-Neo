@@ -79,6 +79,8 @@ export function createItemsProvider(
     get placeholder() {
       return t(inCollection ? 'picker.searchCollection' : 'picker.searchLibrary', language);
     },
+    confirmLabel: t('picker.locateItem', language),
+    emptyText: (query) => t(query ? 'picker.noMatchingItem' : 'picker.noRegularItem', language),
     async load() {
       const collection = scope === 'collection' ? mainSelectedCollection(window) : undefined;
       inCollection = Boolean(collection);

@@ -318,6 +318,10 @@ describe('Selection Panel React bridge', () => {
       { title: 'First', state: 'visible', libraryID: 1, itemID: 1 },
       { title: 'Second', state: 'hidden', libraryID: 1, itemID: 2 },
     ]);
+    h.panel.handleKey(h.key('ArrowDown'), h.window, h.session);
+    expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(1);
+    h.panel.handleKey(h.key('ArrowUp'), h.window, h.session);
+    expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(0);
     h.panel.handleKey(h.key('j'), h.window, h.session);
     expect((bridge.models.at(-1) as SelectionPanelReactModel).selected).toBe(1);
     h.panel.handleKey(h.key('x'), h.window, h.session);

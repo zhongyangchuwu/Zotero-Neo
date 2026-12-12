@@ -24,6 +24,12 @@ function headingText(title: string): string {
     .toLowerCase();
 }
 
+/** The top of a right-hand panel can be slightly higher than its left-hand sibling. */
+export function captionOrdinal(label: string): number {
+  const number = Number.parseInt(label, 10);
+  return Number.isNaN(number) ? Number.MAX_SAFE_INTEGER : number;
+}
+
 /** PDF-local caption targets and the independent native heading precision path. */
 export class ReaderCaptionTargets {
   readonly #itemID: number | undefined;
@@ -149,7 +155,11 @@ export class ReaderCaptionTargets {
         });
       }
     }
-    return targets;
+    return targets.sort(
+      (a, b) =>
+        a.location.position.pageIndex - b.location.position.pageIndex ||
+        captionOrdinal(a.label) - captionOrdinal(b.label),
+    );
   }
 
   private async readHeadings(): Promise<void> {

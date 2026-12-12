@@ -4,6 +4,9 @@ type AddonLike = {
   readonly version?: string;
   readonly type?: string;
   readonly isActive?: boolean;
+  readonly temporarilyInstalled?: boolean;
+  readonly installDate?: Date;
+  readonly updateDate?: Date;
   readonly permissions?: number;
   readonly description?: string;
   readonly homepageURL?: string;
@@ -187,6 +190,17 @@ export function compareMainPluginVersions(left: string, right: string): number {
 export async function mainPluginActive(pluginID: string): Promise<boolean | null> {
   const addon = await addonManager().getAddonByID(pluginID);
   return addon?.type === 'extension' ? addon.isActive !== false : null;
+}
+
+/** An update can also fire Zotero's install hook. Never invite on reloads or uncertain provenance. */
+export async function isNewNeoInstallation(): Promise<boolean> {
+  const addon = await addonManager().getAddonByID(NEO_ID);
+  const installed = addon?.installDate?.getTime();
+  return (
+    addon?.temporarilyInstalled === false &&
+    installed !== undefined &&
+    installed === addon.updateDate?.getTime()
+  );
 }
 
 /** AddonManager is the platform registry; preference pane discovery remains a private seam. */

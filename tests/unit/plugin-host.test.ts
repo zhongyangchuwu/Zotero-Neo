@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isNewNeoInstallation } from '../../src/toolkit/main';
 
 import {
   githubRepositoryURL,
@@ -47,6 +48,25 @@ afterEach(() => {
 });
 
 describe('Plugin Manager host adapter', () => {
+  it('only invites permanent first installs, not upgrades, development loads or missing metadata', async () => {
+    installHost([]);
+    const fresh = {
+      temporarilyInstalled: false,
+      installDate: new Date(123),
+      updateDate: new Date(123),
+    };
+    for (const [addon, shouldOffer] of [
+      [fresh, true],
+      [{ ...fresh, temporarilyInstalled: true }, false],
+      [{ ...fresh, updateDate: new Date(456) }, false],
+      [{ temporarilyInstalled: false }, false],
+      [null, false],
+    ] as const) {
+      getAddonByID.mockResolvedValueOnce(addon);
+      expect(await isNewNeoInstallation()).toBe(shouldOffer);
+    }
+  });
+
   it('projects lifecycle permissions and registered settings panes', async () => {
     const plugin = {
       id: 'example@example.test',

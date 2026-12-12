@@ -34,7 +34,7 @@ const guides = [
   {
     text: '开始使用',
     items: [
-      { text: '3 分钟快速上手', link: '/docs/GETTING_STARTED' },
+      { text: '快速上手：找图和批注', link: '/docs/GETTING_STARTED' },
       { text: '文献库与工作区', link: '/docs/MAIN_GUIDE' },
       { text: 'PDF 阅读与批注', link: '/docs/READER_GUIDE' },
     ],
@@ -88,7 +88,7 @@ export default defineConfig({
   themeConfig: {
     siteTitle: 'Zotero Neo',
     nav: [
-      { text: '使用指南', link: '/docs/MAIN_GUIDE' },
+      { text: '使用指南', link: '/docs/GETTING_STARTED' },
       {
         text: '项目',
         items: [

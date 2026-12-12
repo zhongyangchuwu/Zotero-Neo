@@ -98,6 +98,7 @@ export class FuzzyPicker {
   readonly #bindings: () => BindingSnapshot;
   readonly #isSessionCurrent: (session: MainWindowSession) => boolean;
   readonly #language: () => AppLanguage;
+  readonly #inspectWorkset?: (session: MainWindowSession) => void;
   readonly #projectedRows = new WeakMap<PickerItem[], readonly PickerReactRow[]>();
   readonly #sessions = new WeakSet<MainWindowSession>();
 
@@ -108,6 +109,7 @@ export class FuzzyPicker {
     bindings: () => BindingSnapshot = () => DEFAULT_BINDING_SNAPSHOT,
     isSessionCurrent: (session: MainWindowSession) => boolean,
     language: () => AppLanguage = () => 'en',
+    inspectWorkset?: (session: MainWindowSession) => void,
   ) {
     this.#logger = logger;
     this.#navigation = navigation;
@@ -115,6 +117,7 @@ export class FuzzyPicker {
     this.#bindings = bindings;
     this.#isSessionCurrent = isSessionCurrent;
     this.#language = language;
+    this.#inspectWorkset = inspectWorkset;
   }
 
   async open(
@@ -201,7 +204,19 @@ export class FuzzyPicker {
         surface: 'picker',
         root: modal,
         model: this.viewModel(session),
-        dispatch: () => undefined,
+        dispatch: () => {
+          if (
+            !this.isCurrent(session, generation) ||
+            !this.#mouseEnabled() ||
+            !session.picker.provider?.target?.workset ||
+            session.picker.confirming ||
+            session.picker.composition.active
+          )
+            return;
+          this.close(session, 'cancel');
+          if (session.picker.generation === generation + 1 && this.#isSessionCurrent(session))
+            this.#inspectWorkset?.(session);
+        },
         isCurrent: () => this.isCurrent(session, generation),
         loadingText: provider.loadingText || this.text('loading'),
         errorText: this.text('openFailed'),
@@ -599,9 +614,18 @@ export class FuzzyPicker {
       filtered = session.picker.items.slice(0, 100);
     } else {
       const ranked: Array<{ item: PickerItem; score: number }> = [];
+      const lowerNeedle = needle.toLowerCase();
       matches = 0;
       for (const item of session.picker.items) {
-        const score = fuzzyMatchScore(item.search, needle);
+        let score = fuzzyMatchScore(item.search, needle);
+        if (item.searchAliases) {
+          for (const alias of item.searchAliases) {
+            // Intent terms are literal matches; don't create new fuzzy subsequences.
+            if (!alias.includes(lowerNeedle)) continue;
+            const aliasScore = fuzzyMatchScore(alias, needle);
+            if (aliasScore !== null && (score === null || aliasScore > score)) score = aliasScore;
+          }
+        }
         if (score === null) continue;
         matches += 1;
         if (ranked.length === 100 && score <= ranked[99]!.score) continue;
@@ -703,6 +727,7 @@ export class FuzzyPicker {
       searching ? 'picker-input' : 'picker-list',
       picker.panes,
       picker.marked !== null,
+      provider?.confirmLabel,
     );
     const marked: number[] = [];
     if (picker.marked?.size) {
@@ -717,11 +742,17 @@ export class FuzzyPicker {
         ? '—'
         : (provider?.countText?.(picker.filtered.length, picker.items.length) ??
           `${picker.filtered.length}/${picker.items.length}`);
+    const workset = provider?.target?.workset;
+    const mouseEnabled = this.#mouseEnabled();
     return {
       panes: picker.panes,
       multiSelect: picker.marked !== null,
       marked,
       title: provider?.title ?? '',
+      target: provider?.target,
+      inspectLabel:
+        workset && mouseEnabled && this.#inspectWorkset ? this.text('inspectWorkset') : undefined,
+      worksetHint: workset ? this.worksetHint() : undefined,
       placeholder: provider?.placeholder ?? '',
       sourceLabel: provider?.alternateSource?.label ?? null,
       sourceDisabled: picker.confirming || picker.composition.active,
@@ -744,7 +775,7 @@ export class FuzzyPicker {
       shortcutHelp: sourceHelp ? `${shortcuts} · ${sourceHelp}` : shortcuts,
       status: picker.status,
       focusPane: picker.focusPane,
-      mouseEnabled: this.#mouseEnabled(),
+      mouseEnabled,
     };
   }
 
@@ -1110,7 +1141,25 @@ export class FuzzyPicker {
     return this.text('markedCount').replace('{count}', String(count));
   }
 
-  private shortcutReference(context: BindingContext, panes: 1 | 2, multiSelect: boolean): string {
+  private worksetHint(): string {
+    const bindings = this.#bindings();
+    const inspect = shortcutsForAction(bindings, 'main-normal', 'manageSelection')[0];
+    const clear = shortcutsForAction(bindings, 'main-normal', 'mainClearSelection')[0];
+    const keys = [
+      inspect && `${inspect} ${this.text('inspect')}`,
+      clear && `${clear} ${this.text('clearWorkset')}`,
+    ].filter(Boolean);
+    return keys.length
+      ? `${this.text('afterCancel')} ${keys.join(' · ')}`
+      : this.text('findWorkset');
+  }
+
+  private shortcutReference(
+    context: BindingContext,
+    panes: 1 | 2,
+    multiSelect: boolean,
+    confirmLabel?: string,
+  ): string {
     const bindings = this.#bindings();
     const key = (action: ActionId, preferred: string): string => {
       const sequence =
@@ -1132,7 +1181,7 @@ export class FuzzyPicker {
     return [
       move && `${move} ${this.text('shortcutMove')}`,
       multiSelect && `Tab ${this.text('shortcutMultiSelect')}`,
-      confirm && `${confirm} ${this.text('shortcutConfirm')}`,
+      confirm && `${confirm} ${confirmLabel ?? this.text('shortcutConfirm')}`,
       !multiSelect && panes === 2 && `Tab ${this.text('shortcutFocus')}`,
       close && `${close} ${this.text('shortcutClose')}`,
     ]

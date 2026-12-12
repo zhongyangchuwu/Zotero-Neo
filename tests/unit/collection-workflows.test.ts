@@ -305,8 +305,12 @@ describe('collection workflows', () => {
       }),
     );
     expect(h.session.picker.provider?.title).toBe('Add to collection · 1 item');
-    expect(pickerModel(h.session).shortcutHelp).toContain('Current Reader item');
-    expect(pickerModel(h.session).shortcutHelp).not.toContain('Neo work set');
+    expect(pickerModel(h.session).target).toMatchObject({
+      summary: expect.stringContaining('Current Reader item'),
+      names: 'Paper 2',
+      workset: false,
+    });
+    expect(pickerModel(h.session).worksetHint).toBeUndefined();
     await h.confirm(20);
     expect(h.second.getCollections()).toEqual([11, 20]);
     expect(h.first.getCollections()).toEqual([10]);
@@ -339,7 +343,11 @@ describe('collection workflows', () => {
 
     await h.start(() => h.actions.add(h.request));
     expect(h.session.picker.provider?.title).toBe('Add to collection · 2 items selected');
-    expect(pickerModel(h.session).shortcutHelp).toContain('Outside current list: 1 · Neo work set');
+    expect(pickerModel(h.session).target).toEqual({
+      summary: 'Neo work set · Items: 2 · Outside current list: 1',
+      names: 'Paper 1 · Paper 2',
+      workset: true,
+    });
     await h.confirm(20);
 
     expect(h.first.getCollections()).toEqual([10, 20]);
@@ -366,8 +374,10 @@ describe('collection workflows', () => {
     h.targets(targets);
     await h.start(() => h.actions.add(h.request));
     expect(h.session.picker.provider?.title).toBe('Add to collection · 1 item');
-    expect(pickerModel(h.session).shortcutHelp).toContain('Neo work set');
-    expect(pickerModel(h.session).shortcutHelp).not.toContain('Outside current list:');
+    expect(pickerModel(h.session).target).toMatchObject({
+      summary: 'Neo work set · Items: 1 · Outside current list: 0',
+      names: 'Paper 1',
+    });
     await h.confirm(20);
 
     expect(h.first.getCollections()).toEqual([10, 20]);
@@ -384,7 +394,10 @@ describe('collection workflows', () => {
 
     await h.start(() => h.actions.remove(h.request));
     expect(h.session.picker.provider?.title).toBe('Remove from collection · 2 items selected');
-    expect(pickerModel(h.session).shortcutHelp).toContain('Outside current list: 1 · Neo work set');
+    expect(pickerModel(h.session).target).toMatchObject({
+      summary: 'Neo work set · Items: 2 · Outside current list: 1',
+      names: 'Paper 1 · Paper 2',
+    });
     await h.confirm(20);
 
     expect(h.first.getCollections()).toEqual([10]);
@@ -590,6 +603,10 @@ describe('collection workflows', () => {
     });
     await h.start(() => h.actions.add(h.request));
     expect(pickerModel(h.session).shortcutHelp).toContain('Library: My library');
+    expect(pickerModel(h.session).target).toMatchObject({
+      summary: expect.stringContaining('Eligible: 1'),
+      names: 'Paper 1',
+    });
     await h.confirm(20);
     expect(h.first.getCollections()).toEqual([10, 20]);
     expect(h.second.getCollections()).toEqual([11]);
@@ -683,11 +700,12 @@ describe('collection workflows', () => {
     const h = workflowHarness();
     await h.start(() => h.actions.add(h.request));
     await h.confirm('create');
+    expect(pickerModel(h.session).target?.names).toBe('Paper 1');
     await h.confirm(20);
     expect(h.nativeConfirm).toHaveBeenCalledWith(
       h.window,
       expect.any(String),
-      expect.stringContaining('Neo work set · Items: 1 · Outside current list: 0'),
+      expect.stringContaining('Neo work set · Items: 1 · Outside current list: 0 — Paper 1'),
     );
     const created = [...h.collections.values()].find(
       (collection) => collection.name === 'Created collection',
@@ -951,9 +969,11 @@ describe('collection workflows', () => {
     const h = workflowHarness();
     h.first.addToCollection(11);
     await h.start(() => h.actions.moveItems(h.request));
-    expect(h.session.picker.provider?.title).toContain(
-      'Move to collection · Neo work set · Items: 1 · Outside current list: 0',
-    );
+    expect(h.session.picker.provider?.title).toContain('Move to collection · from Source');
+    expect(pickerModel(h.session).target).toMatchObject({
+      summary: 'Neo work set · Items: 1 · Outside current list: 0',
+      names: 'Paper 1',
+    });
     await h.confirm(20);
     expect(h.first.getCollections()).toEqual([11, 20]);
     expect(h.second.getCollections()).toEqual([11]);
