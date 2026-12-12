@@ -229,6 +229,64 @@ describe('Neo settings JSON', () => {
     });
   });
 
+  it('preserves effective portable bindings over export and repeated import from every supported schema', () => {
+    for (let version = 0; version <= BINDING_SCHEMA_VERSION; version++) {
+      const overrides = JSON.stringify({
+        'reader-normal:gc': 'copyIdentifier',
+        'reader-normal:yy': null,
+        'main-normal:<Space>ff': null,
+        'main-normal:<C-F10>': 'findNotes',
+        'reader-select:h': null,
+      });
+      const source = preferences({ 'bindings.schemaVersion': version, bindings: overrides });
+      const direct = preferences();
+      const throughExport = preferences();
+      const input = prepareSettingsImport(neo(bindings(version, overrides)));
+      expect(input.apply(direct.port)).toEqual({ applied: 1 });
+      const exported = exportSettingsJSON(versions, source.port);
+      expect(prepareSettingsImport(exported).apply(throughExport.port)).toEqual({ applied: 1 });
+      expect(throughExport.values).toEqual(direct.values);
+      const once = new Map(direct.values);
+      expect(
+        prepareSettingsImport(exportSettingsJSON(versions, direct.port)).apply(direct.port),
+      ).toEqual({ applied: 1 });
+      expect(direct.values).toEqual(once);
+      expect(JSON.parse(String(direct.values.get('bindings')))).toMatchObject({
+        'main-normal:<C-F10>': 'findNotes',
+        'reader-normal:gc': 'copyTarget',
+      });
+      expect(source.writes).toEqual([]);
+    }
+  });
+
+  it.each(['set', 'reset'])(
+    'retains the prior binding pair on failed schema %s without undoing earlier entries',
+    (mode) => {
+      const original = { bindings: '{"main: enter":"findNotes"}', 'bindings.schemaVersion': 11 };
+      const dest = preferences(original);
+      const apply = prepareSettingsImport(
+        neo(
+          set('keyGuide.enabled', false),
+          mode === 'reset'
+            ? reset('bindings')
+            : bindings(BINDING_SCHEMA_VERSION, '{"reader-normal:j":null}'),
+        ),
+      );
+      const write = dest.port.write;
+      const clear = dest.port.clear;
+      dest.port.write = (key, value) => {
+        if (key === 'bindings.schemaVersion') throw new Error('locked');
+        write(key, value);
+      };
+      dest.port.clear = (key) => {
+        if (key === 'bindings.schemaVersion') throw new Error('locked');
+        clear(key);
+      };
+      expect(apply.apply(dest.port)).toEqual({ applied: 1, failedKey: 'bindings' });
+      expect(Object.fromEntries(dest.values)).toEqual({ ...original, 'keyGuide.enabled': false });
+    },
+  );
+
   it.each(['bindings', 'bindings.schemaVersion'])(
     'stops after a write to %s fails readback',
     (blocked) => {
@@ -247,7 +305,7 @@ describe('Neo settings JSON', () => {
       );
       expect(prepared.apply(dest.port)).toEqual({ applied: 1, failedKey: 'bindings' });
       expect(dest.values.get('keyGuide.enabled')).toBe(false);
-      expect(dest.values.get('bindings')).toBe(blocked === 'bindings' ? undefined : '');
+      expect(dest.values.has('bindings')).toBe(false);
       expect(dest.values.has('bindings.schemaVersion')).toBe(false);
       expect(dest.values.has('tags.separator')).toBe(false);
     },

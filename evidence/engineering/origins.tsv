@@ -141,7 +141,7 @@ A140	4225e210a2,#123	Link hints 的活徽章移除抛错会留下键盘占用，
 A141	4225e210a2,#123	旧 Link destination cue 的待执行 RAF／到期回调会删除或重绘后来一轮 cue。	帧和到期回调只作用于捕获的 cue 身份；不能清掉替换轮次或其计时器。	test	tests/unit/reader-controller.test.ts::ignores a retired destination RAF and timer while a new cue awaits its own frame
 A142	4225e210a2,#123	旧 Link 导航拒绝能向较新一轮提示报错。	异步导航错误只向仍存活、仍当前的 invocation 发布，不得覆盖新提示。	test	tests/unit/reader-controller.test.ts::does not report a retired navigation failure into a newer hint invocation
 A143	270ae21e62,#123	失活 Reader 的周期性扫描反复关闭已经退休的 Link hints，产生无用的空 badge 数组分配。	无资源可释放的 inactive scan 不分配 Link hints 临时集合；有实际资源时才执行正常 teardown。	gap	-
-A144	a6922c41ff,#18	切到另一分屏后，旧 smooth hold 用当前视图取消旧视图创建的帧，导致之前的 PDF 继续滚动。	RAF 应由创建它的视图负责；切换分屏、失焦、释放或停用时取消这个 owner 的帧。	test	tests/unit/smooth-scroll.test.ts::moves RAF ownership to a new split view and cancels on the owning view
+A144	a6922c41ff,#18	切到另一分屏后，旧 smooth hold 用当前视图取消旧视图创建的帧，导致之前的 PDF 继续滚动。	RAF 应由创建它的视图负责；切换分屏、失焦、释放或停用时取消这个 owner 的帧。	test	tests/unit/smooth-scroll.test.ts::moves RAF ownership to a new split view and cancels on the owning view,tests/unit/smooth-scroll.test.ts::does not schedule a retired split after scrollBy replaces it during %s
 A145	a6922c41ff,#18	提取 smooth-scroll 时一度提交不可解析的迁移脚本，临时验证无法执行。	提交自动化迁移脚本前应验证脚本可解析并可在受保护的目标分支完整执行。	retired	-
 A146	e35ea1ca12,#19	条目列表选中行时，Neo 在原生 `TreeSelection.select()` 自带滚动之外重复调用 `ensureRowIsVisible()`。	一次行移动只由一个 owner 滚动到目标，不叠加重复的宿主滚动。	test	tests/unit/main-window.test.ts::uses Zotero repeat debouncing and native selection scrolling for held j/k
 A147	549fcff67f	早期 Reader 注入保留了临时诊断跟踪，在正常注入流中产生不应发行的调试输出。	生产诊断按有用状态变化或异常记录，不能保留调试期的无条件追踪。	gap	-

@@ -6,6 +6,16 @@ import {
 import {
   BINDINGS_PREFERENCE_KEY as BINDINGS,
   BINDING_SCHEMA_VERSION,
+  BINDING_VERSION_KEY,
+  KEY_GUIDE_ENABLED_PREFERENCE_KEY,
+  LANGUAGE_PREFERENCE_KEY,
+  PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
+  READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
+  READER_MARKS_PERSIST_PREFERENCE_KEY,
+  READER_SCROLL_MODE_PREFERENCE_KEY,
+  READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
+  READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
+  TAG_SEPARATOR_PREFERENCE_KEY,
   KEY_GUIDE_NUMBER_SPECS,
   MAIN_STARTUP_FOCUS_PREFERENCE_KEY,
   READER_SCROLL_NUMBER_SPECS,
@@ -38,7 +48,6 @@ export class SettingsJSONError extends Error {
 export const MAX_SETTINGS_BYTES = 32 * 1024 * 1024;
 const FORMAT = 'zotero-neo-settings';
 const NEO = 'zotero-neo';
-const BINDING_VERSION_KEY = 'bindings.schemaVersion';
 const UNSAFE_KEYS = { ['__proto__']: true, constructor: true, prototype: true };
 const CREDENTIAL_TEXT =
   /(?:https?:\/\/[^/:\s]*:[^/\s]*@|[?&#](?:access_token|api_key|apikey|password|token|secret|client_secret|authorization)=)/iu;
@@ -52,18 +61,18 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const BOOLEAN_KEYS = [
-  'picker.mouse.enabled',
-  'mode.visual.enabled',
-  'marks.persist',
-  'smoothScroll.stopOnRelease',
-  'keyGuide.enabled',
+  PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
+  READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY,
+  READER_MARKS_PERSIST_PREFERENCE_KEY,
+  READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY,
+  KEY_GUIDE_ENABLED_PREFERENCE_KEY,
   ...OPTIONAL_MODULE_IDS.map((id) => `modules.${id}.enabled`),
 ];
 const TEXT_KEYS = [
-  'language',
-  'tags.separator',
-  'defaultHighlightColor',
-  'scroll.mode',
+  LANGUAGE_PREFERENCE_KEY,
+  TAG_SEPARATOR_PREFERENCE_KEY,
+  READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY,
+  READER_SCROLL_MODE_PREFERENCE_KEY,
   'appearance.theme',
   'appearance.interaction.colorPreset',
   'appearance.interaction.markerWeight',
@@ -275,13 +284,21 @@ export function prepareSettingsImport(text: string): {
       let applied = 0;
       for (const { key, value } of changes) {
         try {
+          const before = key === BINDINGS ? preferences.read(key) : undefined;
           save(preferences, key, value);
-          if (key === BINDINGS)
-            save(
-              preferences,
-              BINDING_VERSION_KEY,
-              value === undefined ? undefined : BINDING_SCHEMA_VERSION,
-            );
+          if (key === BINDINGS) {
+            const schema = value === undefined ? undefined : BINDING_SCHEMA_VERSION;
+            try {
+              save(preferences, BINDING_VERSION_KEY, schema);
+            } catch (error) {
+              if (
+                preferences.read(BINDING_VERSION_KEY) !== schema &&
+                preferences.read(key) === value
+              )
+                save(preferences, key, before);
+              throw error;
+            }
+          }
         } catch {
           return { applied, failedKey: key };
         }

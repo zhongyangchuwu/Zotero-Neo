@@ -2,6 +2,7 @@ import { KEY_GUIDE_CONFIG, keyGuideLanguage, type KeyGuideLanguage } from './key
 
 export const PREFERENCE_PREFIX = 'extensions.zotero-neo' as const;
 export const BINDING_SCHEMA_VERSION = 23;
+export const BINDING_VERSION_KEY = 'bindings.schemaVersion';
 export const BINDINGS_PREFERENCE_KEY = 'bindings' as const;
 export const LANGUAGE_PREFERENCE_KEY = 'language' as const;
 export const TAG_SEPARATOR_PREFERENCE_KEY = 'tags.separator' as const;
@@ -43,9 +44,10 @@ export function mainStartupFocus(preferences: PreferenceReader): MainStartupFocu
   return isMainStartupFocus(value) ? value : 'items';
 }
 
-type ReaderModePreference = 'visual';
-export type ScrollMode = 'step' | 'follow' | 'trapezoid';
-export type HighlightColorName = 'yellow' | 'red' | 'green' | 'blue' | 'purple';
+export const SCROLL_MODES = ['step', 'follow', 'trapezoid'] as const;
+export const HIGHLIGHT_COLORS = ['yellow', 'red', 'green', 'blue', 'purple'] as const;
+export type ScrollMode = (typeof SCROLL_MODES)[number];
+export type HighlightColorName = (typeof HIGHLIGHT_COLORS)[number];
 
 export const READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY = 'mode.visual.enabled' as const;
 export const READER_MARKS_PERSIST_PREFERENCE_KEY = 'marks.persist' as const;
@@ -56,58 +58,54 @@ export const READER_SCROLL_STOP_ON_RELEASE_PREFERENCE_KEY = 'smoothScroll.stopOn
 const LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY = 'smoothScroll' as const;
 
 export const READER_SCROLL_NUMBER_SPECS = {
-  scrollStep: { key: 'scrollStep', defaultValue: 60, minimum: 10, maximum: 500 },
+  scrollStep: { key: 'scrollStep', defaultValue: 60, minimum: 10, maximum: 500, step: 10 },
   followSpeed: {
     key: 'smoothScroll.followSpeed',
     defaultValue: 2_000,
     minimum: 100,
     maximum: 6_000,
+    step: 50,
   },
   initialSpeed: {
     key: 'smoothScroll.initialSpeed',
     defaultValue: 2_000,
     minimum: 50,
     maximum: 2_000,
+    step: 10,
   },
   maxSpeed: {
     key: 'smoothScroll.maxSpeed',
     defaultValue: 2_000,
     minimum: 100,
     maximum: 6_000,
+    step: 50,
   },
   acceleration: {
     key: 'smoothScroll.acceleration',
     defaultValue: 2_600,
     minimum: 100,
     maximum: 10_000,
+    step: 100,
   },
   deceleration: {
     key: 'smoothScroll.deceleration',
     defaultValue: 4_200,
     minimum: 100,
     maximum: 12_000,
+    step: 100,
   },
 } as const;
 
 export type ReaderScrollNumberSetting = keyof typeof READER_SCROLL_NUMBER_SPECS;
 
-export interface ReaderScrollConfig {
+export type ReaderScrollConfig = Readonly<Record<ReaderScrollNumberSetting, number>> & {
   readonly mode: ScrollMode;
-  readonly scrollStep: number;
-  readonly initialSpeed: number;
-  readonly maxSpeed: number;
-  readonly acceleration: number;
-  readonly deceleration: number;
   readonly stopOnRelease: boolean;
-  readonly followSpeed: number;
-}
+};
 
 export type SmoothScrollConfig = Omit<ReaderScrollConfig, 'scrollStep'>;
 
-export function readerModeEnabled(
-  preferences: PreferenceReader,
-  _mode: ReaderModePreference,
-): boolean {
+export function readerVisualEnabled(preferences: PreferenceReader): boolean {
   return preferences.get(READER_VISUAL_MODE_ENABLED_PREFERENCE_KEY, true);
 }
 
@@ -117,12 +115,7 @@ export function readerMarksPersist(preferences: PreferenceReader): boolean {
 
 export function readerDefaultHighlightColor(preferences: PreferenceReader): HighlightColorName {
   const configured = preferences.get(READER_DEFAULT_HIGHLIGHT_COLOR_PREFERENCE_KEY, 'yellow');
-  return configured === 'red' ||
-    configured === 'green' ||
-    configured === 'blue' ||
-    configured === 'purple'
-    ? configured
-    : 'yellow';
+  return HIGHLIGHT_COLORS.find((name) => name === configured) ?? 'yellow';
 }
 
 export function normalizeReaderScrollNumber(
@@ -134,16 +127,12 @@ export function normalizeReaderScrollNumber(
   return Math.max(spec.minimum, Math.min(spec.maximum, finite));
 }
 
-function readerScrollNumber(
+export function readerScrollNumber(
   preferences: PreferenceReader,
   setting: ReaderScrollNumberSetting,
 ): number {
   const spec = READER_SCROLL_NUMBER_SPECS[setting];
   return normalizeReaderScrollNumber(setting, preferences.get(spec.key, spec.defaultValue));
-}
-
-function isScrollMode(value: string): value is ScrollMode {
-  return value === 'step' || value === 'follow' || value === 'trapezoid';
 }
 
 export const KEY_GUIDE_ENABLED_PREFERENCE_KEY = 'keyGuide.enabled' as const;
@@ -179,20 +168,16 @@ export function normalizeKeyGuideNumber(setting: KeyGuideNumberSetting, value: n
   return Math.max(spec.minimum, Math.min(spec.maximum, finite));
 }
 
+function keyGuideNumber(preferences: PreferenceReader, setting: KeyGuideNumberSetting): number {
+  const spec = KEY_GUIDE_NUMBER_SPECS[setting];
+  return normalizeKeyGuideNumber(setting, preferences.get(spec.key, spec.defaultValue));
+}
+
 export function keyGuideConfig(preferences: PreferenceReader): KeyGuideConfig {
   return {
     enabled: preferences.get(KEY_GUIDE_ENABLED_PREFERENCE_KEY, true),
-    delayMs: normalizeKeyGuideNumber(
-      'delayMs',
-      preferences.get(KEY_GUIDE_DELAY_PREFERENCE_KEY, KEY_GUIDE_NUMBER_SPECS.delayMs.defaultValue),
-    ),
-    fontSizePx: normalizeKeyGuideNumber(
-      'fontSizePx',
-      preferences.get(
-        KEY_GUIDE_FONT_SIZE_PREFERENCE_KEY,
-        KEY_GUIDE_NUMBER_SPECS.fontSizePx.defaultValue,
-      ),
-    ),
+    delayMs: keyGuideNumber(preferences, 'delayMs'),
+    fontSizePx: keyGuideNumber(preferences, 'fontSizePx'),
   };
 }
 
@@ -216,7 +201,8 @@ export function migrateInteractionPreferences(
   preferences: PreferenceWriter & PreferencePresenceReader,
 ): boolean {
   if (preferences.get('interaction.defaultsVersion', 0) >= 1) return false;
-  const existingInstall = preferences.has('bindings.schemaVersion') || preferences.has('bindings');
+  const existingInstall =
+    preferences.has(BINDING_VERSION_KEY) || preferences.has(BINDINGS_PREFERENCE_KEY);
   if (!preferences.has(PICKER_MOUSE_ENABLED_PREFERENCE_KEY)) {
     preferences.set(PICKER_MOUSE_ENABLED_PREFERENCE_KEY, !existingInstall);
   }
@@ -224,32 +210,40 @@ export function migrateInteractionPreferences(
   return !existingInstall;
 }
 
+function legacyScrollMode(preferences: PreferencePresenceReader): ScrollMode | undefined {
+  if (!preferences.has(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) return;
+  return preferences.get(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY, true) ? 'trapezoid' : 'step';
+}
+
+function configuredScrollMode(preferences: PreferenceReader): ScrollMode | undefined {
+  const value = preferences.get(READER_SCROLL_MODE_PREFERENCE_KEY, '');
+  for (const mode of SCROLL_MODES) if (mode === value) return mode;
+}
+
 export function scrollModeFromPreferences(preferences: PreferencePresenceReader): ScrollMode {
-  const configured = preferences.get(READER_SCROLL_MODE_PREFERENCE_KEY, '');
-  if (isScrollMode(configured)) return configured;
-  if (preferences.has(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) {
-    return preferences.get(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY, true) ? 'trapezoid' : 'step';
-  }
-  return 'follow';
+  return configuredScrollMode(preferences) ?? legacyScrollMode(preferences) ?? 'follow';
 }
 
 /** Migrates retired Reader preferences before runtime consumers read canonical values. */
 export function migrateReaderPreferences(
   preferences: PreferenceWriter & PreferencePresenceReader,
 ): void {
-  const configured = preferences.get(READER_SCROLL_MODE_PREFERENCE_KEY, '');
-  if (isScrollMode(configured) || !preferences.has(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY)) return;
-  preferences.set(
-    READER_SCROLL_MODE_PREFERENCE_KEY,
-    preferences.get(LEGACY_SMOOTH_SCROLL_PREFERENCE_KEY, true) ? 'trapezoid' : 'step',
-  );
+  if (configuredScrollMode(preferences)) return;
+  const mode = legacyScrollMode(preferences);
+  if (mode) preferences.set(READER_SCROLL_MODE_PREFERENCE_KEY, mode);
 }
 
 export function readerScrollConfig(preferences: PreferencePresenceReader): ReaderScrollConfig {
+  return {
+    ...smoothScrollConfig(preferences),
+    scrollStep: readerScrollNumber(preferences, 'scrollStep'),
+  };
+}
+
+export function smoothScrollConfig(preferences: PreferencePresenceReader): SmoothScrollConfig {
   const initialSpeed = readerScrollNumber(preferences, 'initialSpeed');
   return {
     mode: scrollModeFromPreferences(preferences),
-    scrollStep: readerScrollNumber(preferences, 'scrollStep'),
     followSpeed: readerScrollNumber(preferences, 'followSpeed'),
     initialSpeed,
     maxSpeed: Math.max(initialSpeed, readerScrollNumber(preferences, 'maxSpeed')),
@@ -261,9 +255,4 @@ export function readerScrollConfig(preferences: PreferencePresenceReader): Reade
 
 export function readerScrollStep(preferences: PreferenceReader): number {
   return readerScrollNumber(preferences, 'scrollStep');
-}
-
-export function smoothScrollConfig(preferences: PreferencePresenceReader): SmoothScrollConfig {
-  const { scrollStep: _scrollStep, ...config } = readerScrollConfig(preferences);
-  return config;
 }

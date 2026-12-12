@@ -21,9 +21,9 @@ import {
   keyGuideConfig,
   neoCommandLanguage,
   readerDefaultHighlightColor,
-  readerModeEnabled,
+  readerVisualEnabled,
   readerScrollStep,
-  smoothScrollConfig,
+  scrollModeFromPreferences,
 } from '../core/preferences';
 import { copyToClipboard } from '../platform/clipboard';
 import { cloneInto, isDeadObject } from '../platform/cross-compartment';
@@ -461,7 +461,7 @@ export class ReaderSession {
           captureView: (window) => this.invocationCurrent(window, null),
           mode: () => this.#surfaceMode,
           setMode: (mode) => this.setMode(mode),
-          enabled: () => this.modeEnabled('visual'),
+          enabled: () => this.visualEnabled(),
           invalidateNativeSelection: () => this.clearNativeSelection(),
           noteOwner: () => this.#dependencies.selection?.noteOwner(this),
           clearOwner: () => this.#dependencies.selection?.clearOwner(this),
@@ -869,7 +869,7 @@ export class ReaderSession {
     if (
       this.#selection &&
       this.mode === 'normal' &&
-      this.modeEnabled('visual') &&
+      this.visualEnabled() &&
       !readerHasNativeBodyGesture(pdfWindow) &&
       !readerReadingMode(pdfWindow)
     )
@@ -1667,10 +1667,10 @@ export class ReaderSession {
     });
   }
 
-  private modeEnabled(mode: Exclude<ReaderMode, 'normal'>): boolean {
+  private visualEnabled(): boolean {
     return (
       this.#dependencies.tutor !== undefined ||
-      readerModeEnabled(this.#dependencies.host.preferences, mode)
+      readerVisualEnabled(this.#dependencies.host.preferences)
     );
   }
 
@@ -1688,7 +1688,7 @@ export class ReaderSession {
 
   private scrollBy(pdfWindow: PdfWindow, x: number, y: number, smooth = false): void {
     const container = this.scrollContainer(pdfWindow);
-    if (smooth && smoothScrollConfig(this.#dependencies.host.preferences).mode !== 'step') {
+    if (smooth && scrollModeFromPreferences(this.#dependencies.host.preferences) !== 'step') {
       try {
         container.scrollBy(cloneInto({ left: x, top: y, behavior: 'smooth' as const }, pdfWindow));
         return;
@@ -1701,7 +1701,7 @@ export class ReaderSession {
 
   private scrollTo(pdfWindow: PdfWindow, top: number, smooth = false): boolean {
     const container = this.scrollContainer(pdfWindow);
-    if (smooth && smoothScrollConfig(this.#dependencies.host.preferences).mode !== 'step') {
+    if (smooth && scrollModeFromPreferences(this.#dependencies.host.preferences) !== 'step') {
       try {
         container.scrollTo(cloneInto({ top, behavior: 'smooth' as const }, pdfWindow));
         return true;
@@ -1828,7 +1828,6 @@ export class ReaderSession {
     const navigation = this.#navigationModule;
     if (
       !navigation ||
-      navigation.smooth.mode === 'step' ||
       this.#surfaceMode !== 'normal' ||
       event.ctrlKey ||
       event.metaKey ||
@@ -1836,7 +1835,7 @@ export class ReaderSession {
     )
       return false;
     const spec = smoothScrollSpec(action);
-    if (!spec) return false;
+    if (!spec || navigation.smooth.mode === 'step') return false;
     navigation.startSmooth(pdfWindow, event.key, spec, this.invocationCurrent(pdfWindow, null));
     return true;
   }

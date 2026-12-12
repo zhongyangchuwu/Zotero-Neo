@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { PreferenceStore } from '../../src/core/preference-store';
 import {
   BINDINGS_PREFERENCE_KEY,
+  BINDING_SCHEMA_VERSION,
   KEY_GUIDE_DELAY_PREFERENCE_KEY,
   LANGUAGE_PREFERENCE_KEY,
 } from '../../src/core/preferences';
-import { bindingsFromPreferences } from '../../src/input/binding-preferences';
+import {
+  bindingsFromPreferences,
+  migrateBindingPreferences,
+} from '../../src/input/binding-preferences';
 import {
   DEFAULT_BINDINGS,
   compileBindings,
@@ -107,6 +111,35 @@ describe('recording key admission', () => {
 });
 
 describe('Settings keybindings controller', () => {
+  it.each(['record', 'unbind'])(
+    'preserves a new %s after resetting both preferences and restarting',
+    (action) => {
+      const { page, preferences } = setup();
+      preferences.clear('bindings');
+      preferences.clear('bindings.schemaVersion');
+      if (action === 'record') {
+        page.dispatch({ type: 'record', ...SCROLL, previous: 'j' });
+        recordKey(page, 'F10', { ctrlKey: true });
+        page.dispatch({ type: 'save-edit' });
+      } else page.dispatch({ type: 'unbind', ...SCROLL });
+      page.dispose();
+      migrateBindingPreferences(preferences);
+      const bindings = bindingsFromPreferences(preferences).bindings;
+      expect(bindings['reader-normal:j']).toBeUndefined();
+      if (action === 'record') expect(bindings['reader-normal:<C-F10>']).toBe('scrollDown');
+    },
+  );
+
+  it('refuses to reinterpret a newer profile in the current shortcut editor', () => {
+    const { page, preferences } = setup();
+    preferences.set('bindings.schemaVersion', BINDING_SCHEMA_VERSION + 1);
+    const original = new Map(preferences.values);
+    page.dispatch({ type: 'unbind', ...SCROLL });
+    expect(page.model().notice?.text).toBe('Could not save bindings.');
+    expect(preferences.values).toEqual(original);
+    page.dispose();
+  });
+
   it('replaces one shortcut on confirmation without touching the same key in another context', () => {
     const { page, preferences } = setup({
       ...DEFAULT_BINDINGS,
