@@ -78,6 +78,7 @@ afterEach(() => {
   else Reflect.set(globalThis, 'Zotero', originalZotero);
   if (originalComponents === undefined) Reflect.deleteProperty(globalThis, 'Components');
   else Reflect.set(globalThis, 'Components', originalComponents);
+  vi.useRealTimers();
 });
 
 function historyLocation(
@@ -519,6 +520,149 @@ describe('ReaderJumpHistoryBridge', () => {
       ambiguous: false,
     });
     expect(h.observeNativeHard).not.toHaveBeenCalled();
+  });
+
+  it.each(['throw', 'reject', 'throwing then getter', 'rejected thenable'] as const)(
+    'does not acknowledge a native hard save followed by %s',
+    async (fault) => {
+      const h = harness();
+      const failure = new Error('native producer did not finish');
+      const failedTarget = { pageIndex: 4, top: 40, left: 50 };
+      let nativeResult: unknown;
+      h.nativePush.mockImplementationOnce(() => {
+        h.history.save?.(
+          historyLocation(failedTarget.pageIndex, failedTarget.top, failedTarget.left),
+        );
+        if (fault === 'throw') throw failure;
+        if (fault === 'reject') nativeResult = Promise.reject(failure);
+        else if (fault === 'throwing then getter')
+          nativeResult = {
+            get then() {
+              throw failure;
+            },
+          };
+        else
+          nativeResult = {
+            then(resolve: () => void, reject: (error: unknown) => void) {
+              reject(failure);
+              resolve();
+            },
+          };
+        return nativeResult;
+      });
+
+      if (fault === 'throw') expect(() => h.view._pushHistoryPoint?.()).toThrow(failure);
+      else {
+        const returned = h.view._pushHistoryPoint?.();
+        expect(returned).toBe(nativeResult);
+        await expect(Promise.resolve(returned)).rejects.toBe(failure);
+      }
+      expect(h.receipts).toEqual([]);
+
+      const destination = { pageIndex: 7, top: 70, left: 80 };
+      h.setPosition(destination);
+      await h.view._pushHistoryPoint?.();
+      expect(h.receipts).toMatchObject([
+        { source: expectedLocation(failedTarget), destination: expectedLocation(destination) },
+      ]);
+      h.bridge.dispose();
+    },
+  );
+
+  it('fails an owned producer that rejects after a hard save even without an error payload', async () => {
+    const h = harness();
+    h.nativePush.mockImplementationOnce(() => {
+      h.history.save?.(historyLocation(4, 40, 50));
+      return Promise.reject(undefined);
+    });
+    const finish = vi.fn((_value: unknown, owned: ReaderOwnedCompletion) => hardOutcome(owned));
+    const outcome = await h.bridge.runOwned(
+      h.view,
+      makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+      (navigation) => {
+        navigation.runNative(() => h.view._pushHistoryPoint?.());
+      },
+      finish,
+    );
+    expect(outcome).toEqual({ kind: 'failed', error: undefined });
+    expect(finish).not.toHaveBeenCalled();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it('rejects multiple hard saves at one producer boundary without poisoning the next receipt', async () => {
+    const h = harness();
+    const first = { pageIndex: 4, top: 44, left: 54 };
+    h.setDeferredProducerSaves(true);
+    const running = h.bridge.runOwned(
+      h.view,
+      makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+      (navigation) => navigation.runNative(() => h.view.navigate?.(request(first))),
+      (_value, completion) => hardOutcome(completion),
+    );
+    h.history.save?.(historyLocation(2, 22, 32));
+    h.resolveProducerSave(0);
+    expect(await running).toEqual({ kind: 'unavailable' });
+    expect(h.receipts).toEqual([]);
+
+    h.setDeferredProducerSaves(false);
+    const destination = { pageIndex: 9, top: 99, left: 109 };
+    h.setPosition(destination);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      { source: expectedLocation(first), destination: expectedLocation(destination) },
+    ]);
+    h.bridge.dispose();
+  });
+
+  it('does not carry a pending native receipt into another owner window', async () => {
+    const h = harness();
+    h.setDeferredProducerSaves(true);
+    const running = h.view.navigate?.(request({ pageIndex: 7, top: 77, left: 87 }));
+    Reflect.set(h.reader, '_window', {
+      Zotero_Tabs: { selectedID: 'reader-tab', _tabs: [{ id: 'reader-tab', type: 'reader' }] },
+    });
+    h.resolveProducerSave(0);
+    await running;
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it('keeps a background producer baseline-only even when the tab activates before its save', async () => {
+    const h = harness();
+    const tabs = { selectedID: 'library-tab', _tabs: [{ id: 'reader-tab', type: 'reader' }] };
+    Reflect.set(h.reader, '_window', { Zotero_Tabs: tabs });
+    h.bridge.sync();
+    h.setDeferredProducerSaves(true);
+    const previous = { pageIndex: 6, top: 66, left: 76 };
+    const running = h.view.navigate?.(request(previous));
+    tabs.selectedID = 'reader-tab';
+    h.resolveProducerSave(0);
+    await running;
+    expect(h.receipts).toEqual([]);
+
+    h.setDeferredProducerSaves(false);
+    const destination = { pageIndex: 9, top: 99, left: 109 };
+    h.setPosition(destination);
+    await h.view._pushHistoryPoint?.();
+    expect(h.receipts).toMatchObject([
+      { source: expectedLocation(previous), destination: expectedLocation(destination) },
+    ]);
+    h.bridge.dispose();
+  });
+
+  it('does not commit a native receipt after destination capture retires its patch', async () => {
+    const h = harness();
+    const capture = h.host.captureHardLocation.bind(h.host);
+    vi.spyOn(h.host, 'captureHardLocation').mockImplementation((...args) => {
+      const destination = capture(...args);
+      h.bridge.releaseWindow(h.pdfWindow);
+      h.bridge.sync();
+      return destination;
+    });
+    await h.view.navigate?.(request({ pageIndex: 7, top: 77, left: 87 }));
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
   });
 
   it('finishes the surviving producer when overlapping hard saves resolve in reverse order', async () => {
@@ -1140,6 +1284,84 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(outcome).toEqual({ kind: 'unchanged' });
     expect(onNavigate).not.toHaveBeenCalled();
     expect(h.observeNativeHard).not.toHaveBeenCalled();
+  });
+
+  it('retires an older Find waiter even when a newer command reuses its native state', async () => {
+    const state = {};
+    const destination = { pageIndex: 8, top: 88, left: 98 };
+    const controller: ReaderFindControllerRuntime = {
+      find(requestState) {
+        this._state = requestState;
+      },
+      _updateMatch() {
+        return this._onNavigate?.(destination.pageIndex, 0);
+      },
+      _onNavigate() {
+        h.setPosition(destination);
+      },
+    };
+    const h = harness({ findController: controller });
+    const firstFinish = vi.fn((outcome: NavigationOutcome) => outcome);
+    const begin = (id: number, finish: typeof firstFinish) =>
+      h.bridge.runOwned(
+        h.view,
+        makeAttempt({ kind: 'record', evidence: 'settled-change' }, () => true, id),
+        (navigation) => {
+          controller.find?.(state);
+          return navigation.waitForSearch();
+        },
+        finish,
+      );
+    const first = begin(1, firstFinish);
+    const secondFinish = vi.fn((outcome: NavigationOutcome) => outcome);
+    const second = begin(2, secondFinish);
+    controller._updateMatch?.();
+    controller._updateMatch?.();
+    await h.advanceFrames();
+
+    expect(await first).toEqual({ kind: 'stale' });
+    expect(firstFinish).not.toHaveBeenCalled();
+    expect(await second).toEqual({
+      kind: 'completed',
+      evidence: 'settled-change',
+      destination: expectedLocation(destination),
+    });
+    expect(secondFinish).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it('releases a Find waiter when both native completion and animation frames are missing', async () => {
+    vi.useFakeTimers();
+    const destination = { pageIndex: 8, top: 88, left: 98 };
+    const controller: ReaderFindControllerRuntime = {
+      find(state) {
+        this._state = state;
+      },
+      _updateMatch() {
+        return this._onNavigate?.(destination.pageIndex, 0);
+      },
+      _onNavigate() {
+        h.setPosition(destination);
+        return h.view._pushHistoryPoint?.();
+      },
+    };
+    const h = harness({ findController: controller });
+    const running = h.bridge.runOwned(
+      h.view,
+      makeAttempt({ kind: 'record', evidence: 'settled-change' }),
+      (navigation) => {
+        controller.find?.({});
+        return navigation.waitForSearch();
+      },
+      (outcome) => outcome,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await running).toEqual({ kind: 'unavailable' });
+
+    await controller._updateMatch?.();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
   });
 
   it('settles a pending search waiter when its view attempt becomes stale', async () => {
