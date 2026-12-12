@@ -1,4 +1,5 @@
 import { CleanupFailure } from '../../core/cleanup';
+import type { DocumentRegion } from '../../document-analysis/contracts';
 import { scheduleAfterPaint } from '../../platform/after-paint';
 import type { ReaderLocalLayout, ReaderVisibleLayout } from '../../reader/local-layout';
 import type { PdfWindow } from '../../reader/types';
@@ -27,12 +28,14 @@ export interface BodySelectionHost {
   readonly onChange?: () => void;
 }
 
+/** Reflow pages are ready without a PDF.js layer. */
+type ReadyTextLayers = ReadonlyMap<number, ReaderPaintedTextLayer | undefined>;
+
 interface BodyLease {
   readonly snapshot: ReaderVisibleLayout;
   readonly reading: ReaderReadingViewport | undefined;
-  readonly readyPages: readonly number[];
   readonly release: () => void;
-  layers: ReadonlyMap<number, ReaderPaintedTextLayer>;
+  layers: ReadyTextLayers;
   marking?: Iterator<Text>;
 }
 
@@ -49,12 +52,11 @@ const MARK_BATCH = 192;
 
 function* pdfText(
   window: PdfWindow,
-  layers: ReadonlyMap<number, ReaderPaintedTextLayer>,
-  pages: ReadonlySet<number>,
+  snapshot: ReaderVisibleLayout,
+  layers: ReadyTextLayers,
 ): IterableIterator<Text> {
-  for (const page of pages) {
-    const layer = layers.get(page);
-    if (!layer) continue;
+  for (const [page, layer] of layers) {
+    if (!layer || !snapshot.ready.get(page)?.some(isBodyExclusion)) continue;
     const walker = window.document.createTreeWalker(layer.node, 4);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) yield node as Text;
   }
@@ -185,20 +187,20 @@ export class ReaderBodySelection {
     view.reading = reading;
     view.snapshot = snapshot;
 
-    const layers = new Map<number, ReaderPaintedTextLayer>();
-    if (!reading && snapshot)
+    const layers = new Map<number, ReaderPaintedTextLayer | undefined>();
+    let pending: number | undefined;
+    if (snapshot)
       for (const page of snapshot.pages) {
-        const layer = readerPaintedTextLayer(window, page);
-        if (layer) layers.set(page, layer);
+        const layer = reading ? undefined : readerPaintedTextLayer(window, page);
+        if (!reading && !layer) continue;
+        if (snapshot.ready.has(page)) layers.set(page, layer);
+        else pending ??= page;
       }
     this.#publish(window, view, layers);
     if (view.lease && this.#mark(window, view.lease, deadline)) this.#enqueue(window, view);
 
-    if (!snapshot || view.preparing) return;
-    const page = snapshot.pages.find(
-      (index) => !snapshot.ready.has(index) && (reading || layers.has(index)),
-    );
-    if (page === undefined) return;
+    const page = pending;
+    if (!snapshot || view.preparing || page === undefined) return;
     const wanted = (): boolean =>
       view.current() &&
       view.snapshot?.pages.includes(page) === true &&
@@ -219,41 +221,42 @@ export class ReaderBodySelection {
     );
   }
 
-  #publish(
-    window: PdfWindow,
-    view: BodyView,
-    layers: ReadonlyMap<number, ReaderPaintedTextLayer>,
-  ): void {
+  #publish(window: PdfWindow, view: BodyView, layers: ReadyTextLayers): void {
     const { layout } = this.#host;
     const { snapshot, reading, lease } = view;
-    const readyPages =
-      snapshot?.pages.filter((page) => snapshot.ready.has(page) && (reading || layers.has(page))) ??
-      [];
     if (
       lease &&
       snapshot === lease.snapshot &&
       reading === lease.reading &&
-      readyPages.length === lease.readyPages.length &&
-      readyPages.every((page, index) => page === lease.readyPages[index])
+      layers.size === lease.layers.size
     ) {
-      if (
-        !reading &&
-        readyPages.some((page) => layers.get(page)?.marker !== lease.layers.get(page)?.marker)
-      ) {
-        lease.marking = this.#pdfMarks(window, lease.snapshot, layers, readyPages);
-        lease.layers = layers;
+      let samePages = true;
+      let repainted = false;
+      for (const [page, layer] of layers) {
+        if (!lease.layers.has(page)) {
+          samePages = false;
+          break;
+        }
+        repainted ||= layer?.marker !== lease.layers.get(page)?.marker;
       }
-      return;
+      if (samePages) {
+        if (repainted) {
+          lease.marking = pdfText(window, lease.snapshot, layers);
+          lease.layers = layers;
+        }
+        return;
+      }
     }
 
     view.lease = undefined;
     lease?.release();
-    if (!snapshot || !readyPages.length) {
+    if (!snapshot || !layers.size) {
       if (lease) this.#host.onChange?.();
       return;
     }
 
-    const regions = readyPages.flatMap((page) => snapshot.ready.get(page) ?? []);
+    const regions: DocumentRegion[] = [];
+    for (const page of layers.keys()) regions.push(...snapshot.ready.get(page)!);
     const acceptsGeometry = bodyTextAdmission(regions);
     const blocks = reading && readingAdmission(reading, snapshot, acceptsGeometry);
     const ready = (source: ReaderTextSourceLocation): boolean => {
@@ -261,14 +264,11 @@ export class ReaderBodySelection {
         const block = blocks.get(source.sourceBlockId ?? '');
         return block !== undefined && block !== 'unmapped';
       }
-      return (
-        source.pageIndex !== null && source.rect !== null && readyPages.includes(source.pageIndex)
-      );
+      return source.pageIndex !== null && source.rect !== null && next.layers.has(source.pageIndex);
     };
     const next: BodyLease = {
       snapshot,
       reading,
-      readyPages,
       layers,
       release: leaseReaderTextAdmission(
         window,
@@ -276,32 +276,23 @@ export class ReaderBodySelection {
           ? (source) => blocks.get(source.sourceBlockId ?? '') !== 'excluded'
           : acceptsGeometry,
         () => view.lease === next && view.current() && layout.isCurrent(),
-        () =>
-          (!reading || reading.isCurrent()) &&
-          layout.visibleSnapshot(window, reading?.pages) === snapshot &&
-          (!!reading || readyPages.every((page) => !!readerPaintedTextLayer(window, page))),
+        () => {
+          if (
+            (reading && !reading.isCurrent()) ||
+            layout.visibleSnapshot(window, reading?.pages) !== snapshot
+          )
+            return false;
+          if (!reading)
+            for (const page of next.layers.keys())
+              if (!readerPaintedTextLayer(window, page)) return false;
+          return true;
+        },
         ready,
       ),
-      marking:
-        reading && blocks
-          ? readingText(reading, blocks)
-          : this.#pdfMarks(window, snapshot, layers, readyPages),
+      marking: reading && blocks ? readingText(reading, blocks) : pdfText(window, snapshot, layers),
     };
     view.lease = next;
     this.#host.onChange?.();
-  }
-
-  #pdfMarks(
-    window: PdfWindow,
-    snapshot: ReaderVisibleLayout,
-    layers: ReadonlyMap<number, ReaderPaintedTextLayer>,
-    readyPages: readonly number[],
-  ): Iterator<Text> {
-    return pdfText(
-      window,
-      layers,
-      new Set(readyPages.filter((page) => snapshot.ready.get(page)?.some(isBodyExclusion))),
-    );
   }
 
   #mark(window: PdfWindow, lease: BodyLease, deadline?: IdleDeadline): boolean {

@@ -32,6 +32,8 @@ function sentenceOffsets(text: string, forward: boolean): number[] {
   return offsets;
 }
 
+type ParagraphSource = MappedTextIndex | readonly SourceTextSegment[];
+
 /** Resolve boundaries only to real source endpoints, including paragraphs matched across spans, columns or pages. */
 export function indexedStructuralTextPosition(
   paragraphs: readonly MappedTextIndex[],
@@ -40,56 +42,75 @@ export function indexedStructuralTextPosition(
   granularity: 'sentence' | 'paragraph',
   currentParagraph?: number,
 ): Pointer | null {
-  return move(
-    paragraphs.length,
-    (block) => paragraphs[block]!,
-    focus,
-    direction === 'forward',
-    granularity,
-    currentParagraph ?? paragraphs.findIndex((index) => mappedTextContains(index, focus)),
+  return (
+    resolveStructuralTextPosition(paragraphs, focus, direction, granularity, currentParagraph) ??
+    null
   );
 }
 
-function move(
-  count: number,
-  paragraph: (block: number) => MappedTextIndex,
+/** Undefined means the focus has no admitted paragraph; null means an admitted document edge. */
+export function resolveStructuralTextPosition(
+  paragraphs: readonly ParagraphSource[],
   focus: Pointer,
-  forward: boolean,
+  direction: 'forward' | 'backward',
   granularity: 'sentence' | 'paragraph',
-  current: number,
-): Pointer | null {
+  currentParagraph?: number,
+): Pointer | null | undefined {
+  const indexAt = (block: number): MappedTextIndex => {
+    const paragraph = paragraphs[block]!;
+    return 'pointers' in paragraph ? paragraph : buildMappedTextIndex(paragraph);
+  };
+  let origin: MappedTextIndex | undefined;
+  const current =
+    currentParagraph ??
+    paragraphs.findIndex((paragraph, block) => {
+      // A native paragraph that cannot contain this node never needs normalization.
+      if (
+        !('pointers' in paragraph) &&
+        !paragraph.some(({ textNode }) => textNode === focus.textNode)
+      )
+        return false;
+      const index = indexAt(block);
+      if (!mappedTextContains(index, focus)) return false;
+      origin = index;
+      return true;
+    });
+  if (current < 0) return undefined;
+
+  const forward = direction === 'forward';
   const step = forward ? 1 : -1;
-  for (let block = current; block >= 0 && block < count; block += step) {
-    const index = paragraph(block);
+  for (let block = current; block >= 0 && block < paragraphs.length; block += step) {
+    const index = block === current && origin ? origin : indexAt(block);
     if (!index.text.trim()) continue;
-    const offsets =
-      granularity === 'paragraph'
-        ? [forward ? index.text.length : 0]
-        : sentenceOffsets(index.text, forward);
-    let order: Map<Text, number> | undefined;
+    const offsets = granularity === 'sentence' ? sentenceOffsets(index.text, forward) : null;
+    const count = offsets?.length ?? 1;
+    let focusUnit: number | undefined;
     for (
-      let candidate = forward ? 0 : offsets.length - 1;
-      candidate >= 0 && candidate < offsets.length;
+      let candidate = forward ? 0 : count - 1;
+      candidate >= 0 && candidate < count;
       candidate += step
     ) {
-      const at = offsets[candidate]!;
-      const target = forward ? index.ends[at - 1] : index.pointers[at];
+      const unit = offsets
+        ? offsets[candidate]! - (forward ? 1 : 0)
+        : forward
+          ? index.text.length - 1
+          : 0;
+      const target = (forward ? index.ends : index.pointers)[unit];
       if (!target) continue;
       if (block !== current) return target;
-      let comparison = target.offset - focus.offset;
-      if (target.textNode !== focus.textNode) {
-        if (!order) {
-          order = new Map();
-          for (let unit = 0; unit < index.pointers.length; unit++) {
-            const start = index.pointers[unit]!.textNode;
-            const end = index.ends[unit]!.textNode;
-            if (!order.has(start)) order.set(start, order.size);
-            if (!order.has(end)) order.set(end, order.size);
-          }
-        }
-        comparison = (order.get(target.textNode) ?? -1) - (order.get(focus.textNode) ?? -1);
+      if (target.textNode === focus.textNode) {
+        if ((target.offset - focus.offset) * step > 0) return target;
+        continue;
       }
-      if (comparison * step > 0) return target;
+      if (focusUnit === undefined) {
+        // At a shared unit, the start node precedes the end node of a split grapheme.
+        const spansFocus = (start: Pointer, at: number): boolean =>
+          start.textNode === focus.textNode || index.ends[at]!.textNode === focus.textNode;
+        focusUnit = forward
+          ? index.pointers.findIndex(spansFocus)
+          : index.pointers.findLastIndex(spansFocus);
+      }
+      if ((unit - focusUnit) * step >= 0) return target;
     }
   }
   return null;
@@ -102,12 +123,8 @@ export function structuralTextPosition(
   direction: 'forward' | 'backward',
   granularity: 'sentence' | 'paragraph',
 ): Pointer | null {
-  return move(
-    paragraphs.length,
-    (block) => buildMappedTextIndex(paragraphs[block]!),
-    focus,
-    direction === 'forward',
-    granularity,
-    paragraphs.findIndex((parts) => parts.some((part) => part.textNode === focus.textNode)),
+  const current = paragraphs.findIndex((parts) =>
+    parts.some(({ textNode }) => textNode === focus.textNode),
   );
+  return resolveStructuralTextPosition(paragraphs, focus, direction, granularity, current) ?? null;
 }

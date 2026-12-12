@@ -92,6 +92,8 @@ function parseMarks(raw: string): Record<string, Mark> | null {
 }
 const EMPTY_MARKS: Readonly<Record<string, Mark>> = Object.freeze({});
 
+type MarkTarget = { readonly char: string; readonly mark: Mark };
+
 interface SharedMarks {
   readonly attachment: string;
   readonly marks: Record<string, Mark>;
@@ -130,7 +132,7 @@ function attachmentIdentity(reader: ReaderRuntime, attachment: ItemRuntime): str
 
 export class ReaderMarks {
   readonly #host: MarksHost;
-  #marks: Record<string, Mark> = {};
+  #localMarks?: Record<string, Mark>;
   #shared: SharedMarks | null = null;
   #attachment: string | undefined;
   #reader: ReaderRuntime | null = null;
@@ -146,6 +148,10 @@ export class ReaderMarks {
     return !this.#disposed && this.#host.isCurrent();
   }
 
+  private get marks(): Record<string, Mark> {
+    return this.#shared?.marks ?? (this.#localMarks ??= {});
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -153,7 +159,7 @@ export class ReaderMarks {
     this.#stopObserving = undefined;
     this.#reader = null;
     this.detach();
-    this.#marks = {};
+    this.#localMarks = undefined;
     stop?.();
   }
 
@@ -161,7 +167,7 @@ export class ReaderMarks {
     const shared = this.#shared;
     this.#shared = null;
     if (!shared) return;
-    this.#marks = keepMarks ? { ...shared.marks } : {};
+    this.#localMarks = keepMarks ? { ...shared.marks } : undefined;
     shared.subscribers.delete(this);
     releaseShared(shared);
   }
@@ -170,20 +176,20 @@ export class ReaderMarks {
     const key = attachmentIdentity(reader, attachment);
     if (this.#attachment && this.#attachment !== key) {
       this.detach();
-      this.#marks = {};
+      this.#localMarks = undefined;
     }
     this.#attachment = key;
     if (!readerMarksPersist(this.#host.preferences) || this.#shared) return false;
     const existing = sharedMarks.get(key);
     const shared = existing ?? {
       attachment: key,
-      marks: Object.assign(this.readMarks(reader, attachment), this.#marks),
+      marks: Object.assign(this.readMarks(reader, attachment), this.#localMarks),
       subscribers: new Set<ReaderMarks>(),
       pending: 0,
     };
     if (!existing) sharedMarks.set(key, shared);
     this.#shared = shared;
-    this.#marks = shared.marks;
+    this.#localMarks = undefined;
     shared.subscribers.add(this);
     return !existing;
   }
@@ -213,7 +219,7 @@ export class ReaderMarks {
     if (!this.isCurrent()) return EMPTY_MARKS;
     if (this.#reader) this.prepare(this.#reader);
     else if (!readerMarksPersist(this.#host.preferences)) this.detach(true);
-    return this.#marks;
+    return this.marks;
   }
 
   position(pdfWindow: PdfWindow): { pageIndex: number | null; ratio: number } {
@@ -228,10 +234,10 @@ export class ReaderMarks {
   ): Promise<void> {
     if (!this.isCurrent()) return;
     const attachment = this.prepare(reader, true);
-    const marks = this.#marks;
+    const marks = this.marks;
     const position = this.position(pdfWindow);
-    if (!this.isCurrent() || this.#marks !== marks) return;
-    this.#marks[char] = { ...position, key: annotationKey, ts: Date.now() };
+    if (!this.isCurrent() || this.marks !== marks) return;
+    marks[char] = { ...position, key: annotationKey, ts: Date.now() };
     await this.finishMutation(reader, attachment, (persisted) => {
       const page = position.pageIndex === null ? '' : `  p.${position.pageIndex + 1}`;
       return `✓ mark ${char} set${page}${persisted ? ` · saved (${persisted})` : ''}`;
@@ -246,27 +252,12 @@ export class ReaderMarks {
   ): Promise<boolean> {
     if (!this.isCurrent()) return false;
     this.prepare(reader);
-    const mark = this.#marks[char];
+    const mark = this.marks[char];
     if (!mark) {
       this.#host.showStatus(`✗ mark ${char} not set`, 2000);
       return false;
     }
-    let annotationExists = true;
-    const moved = await this.#host.onJump(pdfWindow, (isCurrent) =>
-      this.jumpMark(
-        reader,
-        pdfWindow,
-        mark,
-        selectAnnotation,
-        () => this.isCurrent() && isCurrent(),
-        () => {
-          annotationExists = false;
-        },
-      ),
-    );
-    if (!moved || !this.isCurrent()) return false;
-    this.#host.showStatus(`→ mark ${char}${annotationExists ? '' : ' · annotation gone'}`, 1200);
-    return true;
+    return this.navigateMark(reader, pdfWindow, selectAnnotation, { char, mark });
   }
 
   /** Traverses persisted and legacy marks in document order through the same managed jump. */
@@ -278,19 +269,15 @@ export class ReaderMarks {
   ): Promise<boolean> {
     if (!this.isCurrent()) return false;
     this.prepare(reader);
-    const entries = Object.entries(this.#marks);
+    const entries = Object.entries(this.marks);
     if (!entries.length) {
       this.#host.showStatus('✗ no bookmarks', 2000);
       return false;
     }
-    let char = '';
-    let annotationExists = true;
-    const moved = await this.#host.onJump(pdfWindow, async (invocationCurrent) => {
-      const isCurrent = () => this.isCurrent() && invocationCurrent();
-      if (!isCurrent()) return false;
+    return this.navigateMark(reader, pdfWindow, selectAnnotation, async (isCurrent) => {
       const pages = readerPageCount(pdfWindow);
       const annotations = this.#host.itemForReader(reader)?.getAnnotations?.() ?? [];
-      const ordered: { char: string; mark: Mark; position: number }[] = [];
+      const ordered: (MarkTarget & { position: number })[] = [];
       for (const [name, mark] of entries) {
         let pageIndex = mark.pageIndex;
         let ratio = mark.ratio;
@@ -298,11 +285,11 @@ export class ReaderMarks {
           const annotation = annotations.find((entry) => entry.key === mark.key);
           if (annotation) {
             const resolved = await this.#host.annotationPageRatio(pdfWindow, annotation);
-            if (!isCurrent()) return false;
+            if (!isCurrent()) return;
             ({ pageIndex, ratio } = resolved);
           }
         }
-        if (!isCurrent()) return false;
+        if (!isCurrent()) return;
         ordered.push({
           char: name,
           mark:
@@ -333,76 +320,75 @@ export class ReaderMarks {
         )
           nearest = entry;
       }
-      const target = nearest ?? wrap;
-      if (!target || !isCurrent()) return false;
-      char = target.char;
-      return this.jumpMark(reader, pdfWindow, target.mark, selectAnnotation, isCurrent, () => {
-        annotationExists = false;
-      });
+      return nearest ?? wrap;
     });
-    if (!this.isCurrent()) return false;
-    if (moved)
-      this.#host.showStatus(`→ mark ${char}${annotationExists ? '' : ' · annotation gone'}`, 1200);
-    return moved;
   }
 
-  private async jumpMark(
+  private async navigateMark(
     reader: ReaderRuntime,
     pdfWindow: PdfWindow,
-    mark: Mark,
     selectAnnotation: (key: string | null) => void,
-    isCurrent: () => boolean,
-    onMissingAnnotation?: () => void,
+    target: MarkTarget | ((current: () => boolean) => Promise<MarkTarget | undefined>),
   ): Promise<boolean> {
-    let { pageIndex, ratio } = mark;
-    try {
-      if (!isCurrent()) return false;
-      if (mark.key) {
-        const target = this.#host
-          .itemForReader(reader)
-          ?.getAnnotations?.()
-          .find((annotation) => annotation.key === mark.key);
-        if (!isCurrent()) return false;
-        if (target) {
-          selectAnnotation(mark.key);
-          if (pageIndex === null) {
-            const resolved = await this.#host.annotationPageRatio(pdfWindow, target);
-            if (!isCurrent()) return false;
+    let char = '';
+    let annotationExists = true;
+    const moved = await this.#host.onJump(pdfWindow, async (invocationCurrent) => {
+      const current = () => this.isCurrent() && invocationCurrent();
+      if (!current()) return false;
+      const destination = typeof target === 'function' ? await target(current) : target;
+      if (!destination || !current()) return false;
+      char = destination.char;
+      const { mark } = destination;
+      let { pageIndex, ratio } = mark;
+      try {
+        if (mark.key) {
+          const annotation = this.#host
+            .itemForReader(reader)
+            ?.getAnnotations?.()
+            .find((annotation) => annotation.key === mark.key);
+          if (!current()) return false;
+          annotationExists = !!annotation;
+          selectAnnotation(annotation ? mark.key : null);
+          if (annotation && pageIndex === null) {
+            const resolved = await this.#host.annotationPageRatio(pdfWindow, annotation);
+            if (!current()) return false;
             ({ pageIndex, ratio } = resolved);
           }
-        } else {
-          onMissingAnnotation?.();
-          selectAnnotation(null);
         }
+        if (!current()) return false;
+        if (pageIndex !== null && this.#host.pageNavigationSupported(reader, pdfWindow)) {
+          setReaderMarkPage(pdfWindow, pageIndex);
+          const scrolled = await this.#host.scrollToPageRatio(pdfWindow, pageIndex, ratio, current);
+          return current() && scrolled;
+        }
+        return this.#host.scrollDocumentToRatio(pdfWindow, ratio, current);
+      } catch (error) {
+        if (this.isCurrent()) this.#host.log(`mark jump failed: ${String(error)}`);
+        return false;
       }
-      if (!isCurrent()) return false;
-      if (pageIndex !== null && this.#host.pageNavigationSupported(reader, pdfWindow)) {
-        setReaderMarkPage(pdfWindow, pageIndex);
-        const moved = await this.#host.scrollToPageRatio(pdfWindow, pageIndex, ratio, isCurrent);
-        return isCurrent() && moved;
-      }
-      return this.#host.scrollDocumentToRatio(pdfWindow, ratio, isCurrent);
-    } catch (error) {
-      if (this.isCurrent()) this.#host.log(`mark jump failed: ${String(error)}`);
-      return false;
-    }
+    });
+    if (!moved || !this.isCurrent()) return false;
+    this.#host.showStatus(`→ mark ${char}${annotationExists ? '' : ' · annotation gone'}`, 1200);
+    return true;
   }
 
   async delete(reader: ReaderRuntime, char: string): Promise<void> {
     if (!this.isCurrent()) return;
     const attachment = this.prepare(reader, true);
-    if (!this.#marks[char]) {
+    const marks = this.marks;
+    if (!marks[char]) {
       this.#host.showStatus(`✗ mark ${char} not set`, 2000);
       return;
     }
-    delete this.#marks[char];
+    delete marks[char];
     await this.finishMutation(reader, attachment, () => `✓ mark ${char} deleted`);
   }
 
   async clear(reader: ReaderRuntime): Promise<void> {
     if (!this.isCurrent()) return;
     const attachment = this.prepare(reader, true);
-    for (const char of Object.keys(this.#marks)) delete this.#marks[char];
+    const marks = this.marks;
+    for (const char of Object.keys(marks)) delete marks[char];
     await this.finishMutation(reader, attachment, () => '✓ all marks deleted');
   }
 
@@ -411,7 +397,7 @@ export class ReaderMarks {
     attachment: ItemRuntime | null,
     message: (persisted: string) => string,
   ): Promise<void> {
-    const marks = this.#marks;
+    const marks = this.marks;
     let presentationCurrent = (): boolean => false;
     const write =
       attachment && readerMarksPersist(this.#host.preferences)
@@ -419,7 +405,7 @@ export class ReaderMarks {
         : null;
     this.changed();
     // Refocusing the changed sidebar is part of this interaction, not a successor.
-    if (this.isCurrent() && this.#marks === marks)
+    if (this.isCurrent() && this.marks === marks)
       presentationCurrent = this.#host.capturePresentation();
     const persisted = write ? await write : '';
     if (this.isCurrent() && presentationCurrent()) this.#host.showStatus(message(persisted), 1200);
@@ -443,10 +429,11 @@ export class ReaderMarks {
     { key: storageKey, item, prefix, preference }: MarkStorage,
     presentationCurrent: () => boolean,
   ): Promise<'extra' | 'local' | ''> {
-    const chars = Object.keys(this.#marks);
+    const values = this.marks;
+    const chars = Object.keys(values);
     const marks: Record<string, Omit<Mark, 'ts'>> = Object.create(null);
     for (const char of chars) {
-      const { pageIndex, ratio, key } = this.#marks[char];
+      const { pageIndex, ratio, key } = values[char];
       marks[char] = { pageIndex, ratio, key };
     }
     const payload = chars.length ? JSON.stringify({ v: 1, marks } satisfies MarksPayload) : '';
@@ -533,8 +520,8 @@ export class ReaderMarks {
     for (const annotation of attachment.getAnnotations?.() ?? []) {
       for (const tag of annotation.tags ?? []) {
         const match = /^zv-mark:([a-z0-9])$/.exec(tag.tag);
-        if (match?.[1] && !this.#marks[match[1]]) {
-          this.#marks[match[1]] = { pageIndex: null, ratio: 0, key: annotation.key, ts: 0 };
+        if (match?.[1] && !this.marks[match[1]]) {
+          this.marks[match[1]] = { pageIndex: null, ratio: 0, key: annotation.key, ts: 0 };
           migrated = true;
         }
       }
