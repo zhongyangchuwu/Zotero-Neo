@@ -217,6 +217,127 @@ describe('shared fuzzy ranking', () => {
     expect(pickerModel(session).previewTitle).toBe(items[0]!.title);
     picker.close(session);
   });
+
+  it('matches a full stable fuzzy sort across queries, aliases and the result cap', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const items: PickerItem[] = Array.from({ length: 180 }, (_, index) => ({
+      id: index,
+      title: `Result ${index}`,
+      search: index % 3 === 0 ? 'memory example' : index % 3 === 1 ? 'maximum' : 'memory',
+      searchAliases: index % 4 === 0 ? ['memory index', 'mx'] : undefined,
+    }));
+    await picker.open(window, session, 'all', { source: candidateSource(items) });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    for (const query of ['', 'mx', 'memory', '   ', 'nomatch', 'mm']) {
+      input.value = query;
+      input.emit('input');
+      const needle = query.trim();
+      const expected = needle
+        ? items
+            .map((item, index) => {
+              let score = fuzzyMatchScore(item.search, needle);
+              for (const alias of item.searchAliases ?? []) {
+                if (!alias.includes(needle.toLowerCase())) continue;
+                const aliasScore = fuzzyMatchScore(alias, needle);
+                if (aliasScore !== null && (score === null || aliasScore > score))
+                  score = aliasScore;
+              }
+              return { item, index, score };
+            })
+            .filter((match): match is typeof match & { score: number } => match.score !== null)
+            .sort((a, b) => b.score - a.score || a.index - b.index)
+            .slice(0, 100)
+            .map(({ item }) => item.id)
+        : items.slice(0, 100).map((item) => item.id);
+      expect(session.picker.filtered.map((item) => item.id)).toEqual(expected);
+    }
+    picker.close(session);
+  });
+});
+
+describe('picker repeated input and navigation', () => {
+  it('retains selection without filtering or repainting for identical input and boundary moves', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const items = [
+      { id: 1, title: 'Alpha', search: 'alpha' },
+      { id: 2, title: 'Alpine', search: 'alpine' },
+    ];
+    const filterItems = vi.fn((rows: readonly PickerItem[], query: string) =>
+      rows.filter((row) => row.search.includes(query)),
+    );
+    const source = { ...candidateSource(items), filterItems };
+    await picker.open(window, session, 'all', { source });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = 'al';
+    input.emit('input');
+    picker.onKeyDown(pickerKey('ArrowDown', input), window, session);
+    expect(session.picker.selected).toBe(1);
+    const updates = vi.spyOn(session.picker.view!, 'update');
+    const calls = filterItems.mock.calls.length;
+    input.emit('input');
+    picker.onKeyDown(pickerKey('ArrowDown', input), window, session);
+    expect(filterItems).toHaveBeenCalledTimes(calls);
+    expect(updates).not.toHaveBeenCalled();
+    expect(session.picker.filtered.map((item) => item.id)).toEqual([1, 2]);
+    expect(session.picker.selected).toBe(1);
+    expect(pickerModel(session).previewTitle).toBe('Alpine');
+
+    input.value = '';
+    input.emit('input');
+    expect(filterItems).toHaveBeenCalledTimes(calls + 1);
+    expect(session.picker.selected).toBe(1);
+    picker.close(session);
+    input.value = 'al';
+    input.emit('input');
+    expect(filterItems).toHaveBeenCalledTimes(calls + 1);
+
+    const replacementFilter = vi.fn((rows: readonly PickerItem[]) => [...rows]);
+    await picker.open(window, session, 'all', {
+      source: { ...candidateSource([items[0]!]), filterItems: replacementFilter },
+    });
+    const replacement = session.picker.input as HTMLInputElement & EmittingElement;
+    replacement.value = 'al';
+    replacement.emit('input');
+    expect(replacementFilter).toHaveBeenCalledWith([items[0]], 'al');
+    expect(session.picker.filtered.map((item) => item.id)).toEqual([1]);
+    picker.close(session);
+  });
+
+  it('coalesces identical pending native queries while rejecting superseded results', async () => {
+    vi.useFakeTimers();
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const old = deferred<PickerItem[]>();
+    const latest = deferred<PickerItem[]>();
+    const query = vi.fn((text: string) =>
+      text === 'old' ? old.promise : text === 'new' ? latest.promise : Promise.resolve([]),
+    );
+    await picker.open(window, session, 'all', { source: { ...candidateSource([]), query } });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.emit('input');
+    expect(query).toHaveBeenCalledTimes(1);
+    input.value = 'old';
+    input.emit('input');
+    input.emit('input');
+    expect(query).toHaveBeenCalledTimes(2);
+    input.value = 'new';
+    input.emit('input');
+    input.emit('input');
+    expect(query).toHaveBeenCalledTimes(3);
+    old.resolve([{ id: 1, title: 'Old', search: 'old' }]);
+    await old.promise;
+    expect(pickerModel(session).loading).toBe(true);
+    latest.resolve([{ id: 2, title: 'New', search: 'new' }]);
+    await latest.promise;
+    expect(session.picker.filtered.map((item) => item.id)).toEqual([2]);
+    picker.close(session);
+    input.emit('input');
+    expect(query).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('bibliographic picker previews', () => {
@@ -291,6 +412,65 @@ describe('bibliographic picker previews', () => {
     picker.onKeyDown(pickerKey('ArrowDown', session.picker.results), window, session);
     expect(get).toHaveBeenCalledTimes(7);
     expect(get).not.toHaveBeenCalledWith(9);
+  });
+
+  it('loads only metadata until a row is previewed, and bounds and caches its child reads', async () => {
+    const parents = Array.from({ length: 150 }, (_, index) => {
+      const first = 10000 + index * 20;
+      return {
+        id: index + 1,
+        isRegularItem: () => true,
+        getField: (field: string) => (field === 'title' ? `Paper ${index}` : ''),
+        getCreators: () => [],
+        getAttachments: vi.fn(() => Array.from({ length: 8 }, (_, i) => first + i)),
+        getNotes: vi.fn(() => Array.from({ length: 8 }, (_, i) => first + 10 + i)),
+      };
+    });
+    const get = vi.fn((id: number) => ({
+      attachmentFilename: `Attachment ${id}`,
+      getDisplayTitle: () => `Child ${id}`,
+      getField: () => '',
+    }));
+    vi.stubGlobal('Zotero', {
+      Items: { getAll: async () => parents, get },
+      Libraries: { userLibraryID: 1 },
+    });
+    const { window } = createPickerHarness();
+    const provider = createItemsProvider(window, 'all');
+    const candidates = await provider.load();
+    expect(candidates).toHaveLength(150);
+    expect(get).not.toHaveBeenCalled();
+    for (const parent of parents) {
+      expect(parent.getAttachments).not.toHaveBeenCalled();
+      expect(parent.getNotes).not.toHaveBeenCalled();
+    }
+
+    for (const candidate of candidates.slice(0, 5)) {
+      const preview = provider.preview(candidate);
+      expect(preview.sections?.map((section) => [section.count, section.names.length])).toEqual([
+        [8, 6],
+        [8, 6],
+      ]);
+      expect(candidate.bibliography?.sections).toBe(preview.sections);
+      provider.preview(candidate);
+    }
+    expect(get).toHaveBeenCalledTimes(60);
+    for (const [index, parent] of parents.entries()) {
+      expect(parent.getAttachments).toHaveBeenCalledTimes(index < 5 ? 1 : 0);
+      expect(parent.getNotes).toHaveBeenCalledTimes(index < 5 ? 1 : 0);
+    }
+
+    const reloaded = await provider.load();
+    expect(get).toHaveBeenCalledTimes(60);
+    provider.preview(reloaded[0]!);
+    expect(get).toHaveBeenCalledTimes(72);
+    const localized = createItemsProvider(window, 'all', 'zh-CN');
+    const localizedRows = await localized.load();
+    expect(get).toHaveBeenCalledTimes(72);
+    expect(localized.preview(localizedRows[0]!).sections?.[0]?.title).not.toBe(
+      provider.preview(reloaded[0]!).sections?.[0]?.title,
+    );
+    expect(get).toHaveBeenCalledTimes(84);
   });
 });
 

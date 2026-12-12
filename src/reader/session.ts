@@ -47,7 +47,7 @@ import {
   type ReaderAction,
 } from './action-capabilities';
 import { ACTION_LABELS } from '../input/action-labels';
-import { focusDirectionForAction, type ActionId } from '../core/actions';
+import { focusDirectionForAction, unhandledAction, type ActionId } from '../core/actions';
 import { PrefixGuideRuntime } from '../ui/key-guide-runtime';
 import { ThemeManager } from '../ui/theme';
 import type { NativeReactView } from '../platform/native-ui-contracts';
@@ -157,10 +157,6 @@ function annotationText(value: string): string {
   return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
 }
 
-function assertNever(value: never): never {
-  throw new Error(`Unhandled Reader action: ${String(value)}`);
-}
-
 function canFilterReaderBody(reader: ReaderRuntime): boolean {
   return reader.tabID ? readerTabIsActive(reader) : !readerIsClosed(reader);
 }
@@ -235,12 +231,7 @@ export class ReaderSession {
       identity: this,
       isCurrent: () => !this.#scope.disposed,
       mainOwner: () => (tutor ? null : (readerOwnerWindow(dependencies.reader) ?? null)),
-      mainForContribution: (context, action) => {
-        if (tutor) return null;
-        return context === 'reader-normal' && action === 'mainAddByIdentifier'
-          ? (readerMainWindow(dependencies.reader) ?? null)
-          : (readerOwnerWindow(dependencies.reader) ?? null);
-      },
+      mainOpener: () => (tutor ? null : (readerMainWindow(dependencies.reader) ?? null)),
     });
     try {
       this.#library = tutor
@@ -1485,7 +1476,7 @@ export class ReaderSession {
         if (!this.#annotations?.openComment(pdfWindow)) this.enterNativeInput();
         break;
       default:
-        return assertNever(action);
+        return unhandledAction(action);
     }
   }
 

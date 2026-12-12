@@ -1,8 +1,8 @@
 import { ACTION_LABELS } from './action-labels';
 import type { KeyGuideLanguage } from '../core/key-guide';
-import type { BindingContext, BindingSnapshot, KeyToken } from '../core/binding-types';
+import type { BindingContext, BindingNode, BindingSnapshot, KeyToken } from '../core/binding-types';
 import { DEFAULT_PREFIX_BINDINGS } from './bindings';
-import { serializeBindingToken, serializeBindingTokens, tokenPrefix } from './key-sequence';
+import { serializeBindingToken, serializeBindingTokens } from './key-sequence';
 
 export interface KeyGuideEntry {
   readonly key: KeyToken;
@@ -10,20 +10,17 @@ export interface KeyGuideEntry {
   readonly isGroup: boolean;
 }
 
+const localizedGuides = new WeakMap<
+  BindingNode,
+  Partial<Record<KeyGuideLanguage, readonly KeyGuideEntry[]>>
+>();
+
 export function isGuidePrefix(
   bindings: BindingSnapshot,
   mode: BindingContext,
   prefix: readonly KeyToken[],
 ): boolean {
-  return (
-    prefix.length > 0 &&
-    bindings.entries.some(
-      (entry) =>
-        entry.mode === mode &&
-        entry.tokens.length > prefix.length &&
-        tokenPrefix(prefix, entry.tokens),
-    )
-  );
+  return prefix.length > 0 && Boolean(bindings.node(mode, prefix)?.children);
 }
 
 export function formatGuideKey(key: KeyToken): string {
@@ -45,32 +42,34 @@ export function guideEntries(
   prefix: readonly KeyToken[],
   language: KeyGuideLanguage,
 ): readonly KeyGuideEntry[] {
-  if (!prefix.length) return [];
-
-  const candidates = new Map<KeyToken, KeyGuideEntry>();
+  const node = prefix.length ? bindings.node(mode, prefix) : undefined;
+  if (!node?.children) return [];
+  const children = node.children;
+  let guides = localizedGuides.get(node);
+  if (!guides) localizedGuides.set(node, (guides = {}));
+  const cached = guides[language];
+  if (cached) return cached;
+  const keys = Object.keys(children) as KeyToken[];
   let savedPrefix: string | undefined;
-  for (const entry of bindings.entries) {
-    if (
-      entry.mode !== mode ||
-      entry.tokens.length <= prefix.length ||
-      !tokenPrefix(prefix, entry.tokens)
-    )
-      continue;
-
-    const key = entry.tokens[prefix.length];
-    if (candidates.get(key)?.isGroup) continue;
-    if (entry.tokens.length === prefix.length + 1) {
-      candidates.set(key, { key, label: ACTION_LABELS[entry.action][language], isGroup: false });
-    } else {
-      savedPrefix ??= serializeBindingTokens(prefix);
-      const sequence = `${savedPrefix}${serializeBindingToken(key)}`;
-      const bindingKey = `${mode}:${sequence}` as keyof typeof DEFAULT_PREFIX_BINDINGS;
-      const label =
-        DEFAULT_PREFIX_BINDINGS[bindingKey]?.label[language] ??
-        (language === 'en' ? `Prefix ${sequence}` : `前缀 ${sequence}`);
-      candidates.set(key, { key, label, isGroup: true });
-    }
-  }
-
-  return [...candidates.values()].sort((left, right) => left.key.localeCompare(right.key));
+  return (guides[language] = Object.freeze(
+    keys
+      .sort((left, right) => left.localeCompare(right))
+      .map((key) => {
+        const child = children[key]!;
+        if (!child.children) {
+          return Object.freeze({
+            key,
+            label: ACTION_LABELS[child.action!][language],
+            isGroup: false,
+          });
+        }
+        savedPrefix ??= serializeBindingTokens(prefix);
+        const sequence = `${savedPrefix}${serializeBindingToken(key)}`;
+        const bindingKey = `${mode}:${sequence}` as keyof typeof DEFAULT_PREFIX_BINDINGS;
+        const label =
+          DEFAULT_PREFIX_BINDINGS[bindingKey]?.label[language] ??
+          (language === 'en' ? `Prefix ${sequence}` : `前缀 ${sequence}`);
+        return Object.freeze({ key, label, isGroup: true });
+      }),
+  ));
 }

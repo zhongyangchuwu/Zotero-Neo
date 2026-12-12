@@ -22,6 +22,23 @@ describe('module contribution lifetimes', () => {
     expect(selected).toEqual({ main: 'library query', reader: 'PDF query' });
   });
 
+  it('cannot orphan a live contribution by attaching its module twice or after disposal', () => {
+    const host = new ModuleHost(logger(), () => true);
+    const lease = new Set(['observer']);
+    const attach = () =>
+      host.activate('tags', (scope) => {
+        scope.add(() => lease.delete('observer'));
+        return scope.bind('main-normal', 'addTag', () => {});
+      });
+    const invoke = attach();
+    expect(attach).toThrow();
+    expect(invoke('active')).toBe(true);
+    host.dispose();
+    expect(lease.size).toBe(0);
+    expect(invoke('late')).toBe(false);
+    expect(attach).toThrow();
+  });
+
   it('rolls back failed activation and fences its callbacks after the same ID is reused', () => {
     const host = new ModuleHost(logger(), () => true);
     const original = new Error('activation failed');
@@ -49,6 +66,30 @@ describe('module contribution lifetimes', () => {
     expect(active('current target')).toBe(true);
     expect(selection.value).toBe('current target');
     expect(() => oldScope.bind('reader-normal', 'addTag', () => undefined)).toThrow();
+  });
+
+  it('rejects a retired family after partial rollback and reattachment under the same ID', () => {
+    const host = new ModuleHost(logger(), () => true);
+    const writes: string[] = [];
+    const attach = () =>
+      host.activate('reader-selection', (scope) =>
+        scope.bindGroup(
+          [
+            ['reader-normal', ['enterVisual']],
+            ['reader-select', ['copySelection']],
+          ],
+          (action, value: string) => writes.push(`${action}:${value}`),
+        ),
+      );
+    const previous = attach();
+    previous('enterVisual', 'first');
+    host.release('reader-selection');
+    const live = attach();
+    expect(previous('copySelection', 'retired')).toBe(false);
+    live('copySelection', 'current');
+    host.dispose();
+    expect(live('enterVisual', 'late')).toBe(false);
+    expect(writes).toEqual(['enterVisual:first', 'copySelection:current']);
   });
 
   it('preserves the activation error while releasing every partially acquired resource', () => {

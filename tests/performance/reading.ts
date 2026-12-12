@@ -144,11 +144,17 @@ function lifecycleCycle(reader: ReaderRuntime, window: PdfWindow, scans: number)
   let ready = 0;
   let released = 0;
   let keys = 0;
-  // The production owner clears its interval with the global clearInterval.
+  // Deliberately pass the host's opaque handle through the DOM timer port.
+  let active = false;
   const timerWindow = {
-    setInterval: (callback: () => void, ms: number) =>
-      setInterval(callback, ms) as unknown as number,
-    clearInterval: (id: number) => clearInterval(id),
+    setInterval(callback: () => void, ms: number) {
+      active = true;
+      return setInterval(callback, ms);
+    },
+    clearInterval(id: number) {
+      active = false;
+      clearInterval(id);
+    },
   } as unknown as PdfWindow;
   const lifecycle = new ReaderViewLifecycle({
     reader,
@@ -178,6 +184,7 @@ function lifecycleCycle(reader: ReaderRuntime, window: PdfWindow, scans: number)
   });
   window.dispatchEvent(event);
   lifecycle.dispose();
+  assert.equal(active, false, 'retired view still owns its polling timer');
   window.dispatchEvent(event);
   assert.equal(ready, 1);
   assert.equal(released, 1);

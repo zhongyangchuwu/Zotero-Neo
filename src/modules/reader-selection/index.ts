@@ -18,10 +18,11 @@ import { ReaderSelectionRange } from './selection-range';
 import { ReaderSelectionActions } from './selection-actions';
 import { selectionClipboardText } from './selection-text';
 import {
-  bindReaderSelectionActions,
   READER_SELECTION_NORMAL_ACTIONS,
-  type ReaderSelectionAction,
-} from './actions';
+  READER_SELECTION_SELECT_ACTIONS,
+  unhandledAction,
+} from '../../core/actions';
+import type { ReaderSelectionAction } from './actions';
 
 export interface ReaderSelectionModulePorts {
   readonly reader: ReaderRuntime;
@@ -277,27 +278,35 @@ export function createReaderSelectionModule(
           timers.add(timer);
           return;
         }
+        default:
+          return unhandledAction(action);
       }
     };
-    const execute = bindReaderSelectionActions(scope, (action, window) => {
-      if (
-        !readerSelectionIsFiltered(window) ||
-        !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)
-      ) {
-        run(action, window);
-        return;
-      }
-      const current = ports.capturePresentation(window);
-      void validateReaderSelection(window)
-        .then((valid) => {
-          if (!scope.isCurrent() || !current()) return;
-          if (valid) run(action, window);
-          else showStatus(t('bodySelection.changed', ports.language()));
-        })
-        .catch((error: unknown) =>
-          ports.debug(`Reader selection source check failed: ${String(error)}`),
-        );
-    });
+    const execute = scope.bindGroup(
+      [
+        ['reader-normal', READER_SELECTION_NORMAL_ACTIONS],
+        ['reader-select', READER_SELECTION_SELECT_ACTIONS],
+      ],
+      (action, window: PdfWindow) => {
+        if (
+          !readerSelectionIsFiltered(window) ||
+          !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)
+        ) {
+          run(action, window);
+          return;
+        }
+        const current = ports.capturePresentation(window);
+        void validateReaderSelection(window)
+          .then((valid) => {
+            if (!scope.isCurrent() || !current()) return;
+            if (valid) run(action, window);
+            else showStatus(t('bodySelection.changed', ports.language()));
+          })
+          .catch((error: unknown) =>
+            ports.debug(`Reader selection source check failed: ${String(error)}`),
+          );
+      },
+    );
     return {
       flash,
       range,

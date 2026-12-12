@@ -204,6 +204,83 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
   });
 
+  it('reclaims a live replacement while keeping older and disposed wrappers native', () => {
+    const h = createRetirementHarness();
+    const event = { key: 'j' } as KeyboardEvent;
+    h.bridge.sync();
+    const oldWrapper = h.primary._onKeyDown!;
+    const foreign = vi.fn(oldWrapper);
+    h.primary._onKeyDown = foreign;
+
+    expect(oldWrapper(event)).toBe('native');
+    expect(h.nativeEditableFocused).not.toHaveBeenCalled();
+    h.bridge.sync();
+    const newWrapper = h.primary._onKeyDown!;
+    expect(newWrapper(event)).toBeUndefined();
+    expect(foreign).not.toHaveBeenCalled();
+
+    h.bridge.dispose();
+    h.bridge.sync();
+    expect(h.primary._onKeyDown).toBe(foreign);
+    expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
+    expect(newWrapper(event)).toBe('native');
+    expect(h.nativeEditableFocused).toHaveBeenCalledOnce();
+    expect(foreign).toHaveBeenCalledWith(event);
+  });
+
+  it('restores a late setter commit when installation reenters disposal', () => {
+    const h = createRetirementHarness();
+    let callback: ReaderViewRuntime['_onKeyDown'] = h.nativeKeyDown;
+    let captured: ReaderViewRuntime['_onKeyDown'];
+    Object.defineProperty(h.primary, '_onKeyDown', {
+      get: () => callback,
+      set: (next: typeof callback) => {
+        if (next !== h.nativeKeyDown) {
+          captured = next;
+          h.bridge.dispose();
+        }
+        callback = next;
+        h.bridge.sync();
+      },
+    });
+
+    h.bridge.sync();
+
+    expect(h.primary._onKeyDown).toBe(h.nativeKeyDown);
+    expect(h.secondary._onKeyDown).toBe(h.nativeKeyDown);
+    expect(captured!({ key: 'j' } as KeyboardEvent)).toBe('native');
+    expect(h.nativeEditableFocused).not.toHaveBeenCalled();
+  });
+
+  it('hands key forwarding to a late Reading Mode overlay without admitting the hidden PDF', () => {
+    const h = createRetirementHarness();
+    const event = { key: 'j' } as KeyboardEvent;
+    const overlay = { _onKeyDown: vi.fn((_event: KeyboardEvent) => 'reading') };
+    h.bridge.sync();
+    const pdfWrapper = h.primary._onKeyDown!;
+    Reflect.set(h.internal, '_state', { primaryReadingModeEnabled: true });
+
+    expect(pdfWrapper(event)).toBe('native');
+    expect(h.nativeEditableFocused).not.toHaveBeenCalled();
+    h.bridge.sync();
+    expect(h.primary._onKeyDown).toBe(h.nativeKeyDown);
+    Reflect.set(h.internal, '_primarySDTView', overlay);
+    const nativeOverlay = overlay._onKeyDown;
+    h.bridge.sync();
+    const overlayWrapper = overlay._onKeyDown;
+    expect(overlayWrapper(event)).toBeUndefined();
+    expect(nativeOverlay).not.toHaveBeenCalled();
+
+    Reflect.set(h.internal, '_primarySDTView', undefined);
+    Reflect.set(h.internal, '_state', { primaryReadingModeEnabled: false });
+    h.bridge.sync();
+    expect(overlay._onKeyDown).toBe(nativeOverlay);
+    expect(overlayWrapper(event)).toBe('reading');
+    expect(h.primary._onKeyDown?.(event)).toBeUndefined();
+    h.bridge.dispose();
+    expect(h.primary._onKeyDown).toBe(h.nativeKeyDown);
+  });
+
   it.each(['sync', 'dispose'] as const)(
     'delegates retained retired wrappers natively without Neo policy after %s',
     (retirement) => {
@@ -233,6 +310,7 @@ describe('ReaderHostKeyBridge callback retirement', () => {
     const event = { key: 'Enter' } as KeyboardEvent;
     const restoreKey = vi.fn(() => {
       expect(retainedSecondaryKey(event)).toBe('native');
+      h.bridge.sync();
       throw failure;
     });
     Object.defineProperty(h.primary, '_onKeyDown', {
@@ -270,7 +348,6 @@ describe('ReaderHostKeyBridge callback retirement', () => {
       throw new Error('dead view property');
     });
     Object.defineProperty(h.secondary, '_onKeyDown', { get: deadProperty, set: deadProperty });
-    Reflect.set(h.internal, '_secondaryView', null);
 
     expect(() => h.bridge.sync()).not.toThrow();
 

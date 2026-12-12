@@ -23,15 +23,13 @@ export function keyString(event: KeyEventLike): KeyToken | '' {
   if (Object.hasOwn(MODIFIER_KEY, key)) return '';
 
   const printable = isSingleKeyCharacter(key);
-  const parts: string[] = [];
-  if (event.ctrlKey || event.metaKey) parts.push('ctrl');
-  if (event.altKey) parts.push('alt');
+  let prefix = event.ctrlKey || event.metaKey ? 'ctrl+' : '';
+  if (event.altKey) prefix += 'alt+';
   // Printable keys normally encode Shift in event.key (D, ?, etc.). Space is
   // the exception: Shift+Space still reports " ", so retain Shift explicitly.
   // Named keys such as Tab/ArrowDown also need an explicit Shift token.
-  if (event.shiftKey && (!printable || key === ' ')) parts.push('shift');
-  parts.push(printable ? key : key.toLowerCase());
-  return parts.join('+') as KeyToken;
+  if (event.shiftKey && (!printable || key === ' ')) prefix += 'shift+';
+  return (prefix + (printable ? key : key.toLowerCase())) as KeyToken;
 }
 
 /** Admit a DOM key only if its runtime token survives the saved shortcut codec unchanged. */

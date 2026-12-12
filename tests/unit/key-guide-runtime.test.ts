@@ -28,7 +28,7 @@ function token(key: string) {
 const x = token('x');
 const fixture = { 'main-normal:xx': 'nextTab' } as const;
 
-function guideHarness() {
+function guideHarness(deliverCanceled = false) {
   const pending = new Map<number, () => void>();
   const delays: number[] = [];
   const run = (timer: number) => {
@@ -44,7 +44,7 @@ function guideHarness() {
       return timer;
     },
     clearTimeout(timer) {
-      if (timer !== undefined) pending.delete(timer);
+      if (!deliverCanceled && timer !== undefined) pending.delete(timer);
     },
   };
   const mounted = document.body.children;
@@ -167,7 +167,7 @@ describe('PrefixGuideRuntime', () => {
   });
 
   it('cancels an earlier show when the same prefix is refreshed or cleared', () => {
-    const h = guideHarness();
+    const h = guideHarness(true);
     h.input.advance('main-normal', h.bindings, x, true);
     h.guide.refresh(h.current);
     h.guide.refresh(h.current);
@@ -181,7 +181,11 @@ describe('PrefixGuideRuntime', () => {
     h.guide.clear();
     h.run(3);
     expect(h.mounted).toHaveLength(0);
+
+    h.guide.refresh(h.current);
     h.guide.dispose();
+    h.run(4);
+    expect(h.mounted).toHaveLength(0);
   });
 
   it('does not show an obsolete guide after same-prefix bindings are removed', () => {

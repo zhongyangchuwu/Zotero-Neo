@@ -1,5 +1,5 @@
 import type { ActionId } from './actions';
-import { BindingSnapshot, type BindingContext, type BindingEntry } from './binding-types';
+import { BindingSnapshot, type BindingContext } from './binding-types';
 import type { Cleanup } from './cleanup';
 import { reportDiagnosticError, type Logger } from './logging';
 import {
@@ -45,8 +45,8 @@ type ModuleScopeOptions = {
       readonly kind: 'reader';
       /** Owns Settings inspection and ordinary Main routing. */
       readonly mainOwner: () => object | null;
-      /** Resolves the actual Main receiver of each contribution. */
-      readonly mainForContribution: (context: BindingContext, action: ActionId) => object | null;
+      /** Only a contribution explicitly admitted through its standalone Reader's opener. */
+      readonly mainOpener: () => object | null;
     }
 );
 
@@ -168,6 +168,12 @@ export class BuiltinModuleRuntime {
   }
 }
 
+const NO_BINDINGS = new BindingSnapshot([]);
+type Receivers = {
+  owner: BuiltinModuleScope<ModuleHostKind> | null;
+  opener: BuiltinModuleScope<ModuleHostKind> | null;
+};
+
 /** Base-owned attachment state; modules still receive only their existing named ports. */
 export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly host: ModuleHost;
@@ -175,12 +181,13 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly #policy: ModuleRuntimePolicy;
   readonly #options: ModuleScopeOptions;
   readonly #activations = new Map<BuiltinModuleId, ActivationStatus>();
-  #bindingCache: {
-    source: BindingSnapshot;
-    revision: number;
-    filtered: BindingSnapshot;
-    receivers: readonly (readonly [BindingContext, ActionId, object | null])[];
-  } | null = null;
+  #bindingCache:
+    | (Receivers & {
+        source: BindingSnapshot;
+        revision: number;
+        filtered: BindingSnapshot;
+      })
+    | null = null;
 
   constructor(
     runtime: BuiltinModuleRuntime,
@@ -261,58 +268,60 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   }
 
   available(context: BindingContext, action: ActionId): boolean {
+    return this.isCurrent() && this.#available(context, action);
+  }
+
+  #available(context: BindingContext, action: ActionId, receivers?: Receivers): boolean {
     if (context === 'reader-select' && !this.enabled('reader-selection')) return false;
     if (context === 'main-select' && !this.enabled('worksets')) return false;
     const contribution = this.#policy.actionContribution(context, action);
-    if (!contribution)
-      return this.isCurrent() && this.#policy.actionsForBindingMode(context).includes(action);
+    if (!contribution) return this.#policy.actionsForBindingMode(context).includes(action);
     const options = this.#options;
-    const scope =
-      contribution.host === options.kind
-        ? this
-        : contribution.host === 'main' && options.kind === 'reader'
-          ? this.#runtime.mainScope(options.mainForContribution(context, action))
-          : null;
-    return !!scope?.enabled(contribution.module) && scope.host.hasAction(context, action);
+    let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
+    if (contribution.host !== options.kind) {
+      if (options.kind !== 'reader') return false;
+      if (receivers) scope = contribution.viaOpener ? receivers.opener : receivers.owner;
+      else
+        scope = this.#runtime.mainScope(
+          contribution.viaOpener ? options.mainOpener() : options.mainOwner(),
+        );
+    }
+    return (
+      !!scope?.enabled(contribution.module) &&
+      scope.host.actionOwner(context, action) === contribution.module
+    );
   }
 
   /** Rebuilds only when bindings or actual host availability change, before input prefix matching. */
   filterBindings(bindings: BindingSnapshot): BindingSnapshot {
+    if (!this.isCurrent()) return NO_BINDINGS;
     const options = this.#options;
     const revision = this.#runtime.revision;
     const cache = this.#bindingCache;
-    if (cache?.source === bindings && cache.revision === revision) {
-      let current = true;
-      if (options.kind === 'reader') {
-        for (const [context, action, owner] of cache.receivers) {
-          if (options.mainForContribution(context, action) !== owner) {
-            current = false;
-            break;
-          }
-        }
-      }
-      if (current) return cache.filtered;
-    }
-    const filtered: BindingEntry[] = [];
-    const receivers: (readonly [BindingContext, ActionId, object | null])[] = [];
-    for (const entry of bindings.entries) {
-      const { mode, action } = entry;
-      if (
-        options.kind === 'reader' &&
-        this.#policy.actionContribution(mode, action)?.host === 'main'
-      )
-        receivers.push([mode, action, options.mainForContribution(mode, action)]);
-      if (this.available(mode, action)) filtered.push(entry);
-    }
-    const result =
-      filtered.length === bindings.entries.length ? bindings : new BindingSnapshot(filtered);
-    this.#bindingCache = { source: bindings, revision, filtered: result, receivers };
-    return result;
+    // Resolve the only two possible receivers once, not once per saved shortcut.
+    const owner = options.kind === 'reader' ? this.#runtime.mainScope(options.mainOwner()) : null;
+    const opener = options.kind === 'reader' ? this.#runtime.mainScope(options.mainOpener()) : null;
+    if (
+      cache?.source === bindings &&
+      cache.revision === revision &&
+      cache.owner === owner &&
+      cache.opener === opener
+    )
+      return cache.filtered;
+    const receivers = { owner, opener };
+    const entries = bindings.entries.filter(({ mode, action }) =>
+      this.#available(mode, action, receivers),
+    );
+    const filtered =
+      entries.length === bindings.entries.length ? bindings : new BindingSnapshot(entries);
+    this.#bindingCache = { source: bindings, revision, filtered, owner, opener };
+    return filtered;
   }
 
   dispose(): void {
     if (this.host.disposed) return;
     try {
+      this.#bindingCache = null;
       this.host.dispose();
     } finally {
       this.#runtime.remove(this);

@@ -1,7 +1,7 @@
 import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { guideEntries, isGuidePrefix } from '../input/key-guide';
 import type { KeyGuideLanguage } from '../core/key-guide';
-import type { InputRuntime, InputTimerHost } from '../input/runtime';
+import { InputTimer, type InputRuntime, type InputTimerHost } from '../input/runtime';
 import { KeyGuide, type KeyGuideThemeHost } from './key-guide';
 
 export interface PrefixGuideView {
@@ -18,24 +18,18 @@ export interface PrefixGuideView {
 
 /** Owns one pending-prefix panel and its show timer; input state stays in InputRuntime. */
 export class PrefixGuideRuntime {
-  readonly #timers: InputTimerHost;
+  readonly #timer: InputTimer;
   readonly #guide = new KeyGuide();
-  #timer: number | undefined;
   #disposed = false;
 
   constructor(timers: InputTimerHost) {
-    this.#timers = timers;
-  }
-
-  #clearTimer(): void {
-    this.#timers.clearTimeout(this.#timer);
-    this.#timer = undefined;
+    this.#timer = new InputTimer(timers);
   }
 
   /** Projects the current exact mode; delayed work cannot outlive a newer request. */
   refresh(currentView: () => PrefixGuideView): void {
     if (this.#disposed) return;
-    this.#clearTimer();
+    this.#timer.clear();
     const view = currentView();
     const input = view.input;
     const mode = view.mode;
@@ -50,8 +44,7 @@ export class PrefixGuideRuntime {
       this.#guide.show(view.document, view.theme, prefix, entries, view.fontSizePx);
       return;
     }
-    this.#timer = this.#timers.setTimeout(() => {
-      this.#timer = undefined;
+    this.#timer.arm(view.delayMs, () => {
       const latest = currentView();
       if (
         latest.input !== input ||
@@ -64,11 +57,11 @@ export class PrefixGuideRuntime {
       const currentEntries = guideEntries(latest.bindings, mode, prefix, latest.language);
       if (!currentEntries.length) return;
       this.#guide.show(latest.document, latest.theme, prefix, currentEntries, latest.fontSizePx);
-    }, view.delayMs);
+    });
   }
 
   clear(): void {
-    this.#clearTimer();
+    this.#timer.clear();
     this.#guide.hide();
   }
 

@@ -64,7 +64,7 @@ describe('application module startup flags', () => {
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainForContribution: () => owner,
+      mainOpener: () => owner,
     });
     expect(reader.activate('reader-hints', vi.fn())).toBeNull();
     expect(reader.available('reader-normal', 'followLink')).toBe(false);

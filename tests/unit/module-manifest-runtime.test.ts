@@ -7,6 +7,7 @@ import {
 } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
 import { actionContribution, BUILTIN_MODULES } from '../../src/modules';
+import { DEFAULT_BINDING_SNAPSHOT } from '../../src/input/bindings';
 
 function setup(initial: Record<string, boolean> = {}) {
   const values = new Map(Object.entries(initial));
@@ -94,7 +95,7 @@ describe('module runtime lifecycle', () => {
     );
     expect(first.activate('tags', failed)).toBeNull();
     expect(cleanup).toHaveBeenCalledOnce();
-    expect(first.host.hasAction('main-normal', 'addTag')).toBe(false);
+    expect(first.host.actionOwner('main-normal', 'addTag')).toBeUndefined();
     expect(first.state('tags').status).toBe('failed');
     expect(first.activate('tags', failed)).toBeNull();
     expect(failed).toHaveBeenCalledOnce();
@@ -114,14 +115,14 @@ describe('module runtime lifecycle', () => {
     const { runtime } = setup();
     const owner = {};
     const opener = {};
+    let receiver: object | null = opener;
     const other = runtime.createScope({ kind: 'main', identity: opener, isCurrent: () => true });
     const reader = runtime.createScope({
       kind: 'reader',
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainForContribution: (_context, action) =>
-        action === 'mainAddByIdentifier' ? opener : owner,
+      mainOpener: () => receiver,
     });
     other.activate('library', () =>
       other.host.activate('library', (scope) => {
@@ -131,6 +132,17 @@ describe('module runtime lifecycle', () => {
     );
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
+    const projected = () =>
+      reader
+        .filterBindings(DEFAULT_BINDING_SNAPSHOT)
+        .entries.filter(
+          ({ mode, action }) => mode === 'reader-normal' && action === 'mainAddByIdentifier',
+        );
+    expect(projected().length).toBeGreaterThan(0);
+    receiver = null;
+    expect(projected()).toEqual([]);
+    receiver = opener;
+    expect(projected().length).toBeGreaterThan(0);
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
     main.activate('library', () =>
       main.host.activate('library', (scope) =>
@@ -143,6 +155,8 @@ describe('module runtime lifecycle', () => {
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
     reader.dispose();
+    expect(projected()).toEqual([]);
+    expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(false);
     other.dispose();
   });
 });

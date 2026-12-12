@@ -29,7 +29,12 @@ import {
   type ReaderRuntime,
 } from '../../reader/types';
 import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../../toolkit/reader';
-import { bindReaderAnnotationActions, type ReaderAnnotationAction } from './actions';
+import {
+  READER_ANNOTATION_NORMAL_ACTIONS,
+  READER_ANNOTATION_SELECT_ACTIONS,
+  unhandledAction,
+} from '../../core/actions';
+import type { ReaderAnnotationAction } from './actions';
 export type { ReaderAnnotationAction } from './actions';
 
 export interface ReaderAnnotationsModulePorts {
@@ -450,80 +455,88 @@ export function createReaderAnnotationsModule(
       requestCommentFocus(window, key);
       return true;
     };
-    const execute = bindReaderAnnotationActions(scope, (action, window) => {
-      if (!capturePresentation(window)()) return;
-      switch (action) {
-        case 'editAnnotation':
-          if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
-          return;
-        case 'deleteAnnotation':
-          void deleteAnnotation(window);
-          return;
-        case 'recolorYellow':
-          void recolor(window, COLORS.yellow);
-          return;
-        case 'recolorRed':
-          void recolor(window, COLORS.red);
-          return;
-        case 'recolorGreen':
-          void recolor(window, COLORS.green);
-          return;
-        case 'recolorPurple':
-          void recolor(window, COLORS.purple);
-          return;
-        case 'highlightYellow':
-          void highlight(window, COLORS.yellow);
-          return;
-        case 'highlightRed':
-          void highlight(window, COLORS.red);
-          return;
-        case 'highlightGreen':
-          void highlight(window, COLORS.green);
-          return;
-        case 'highlightBlue':
-          void highlight(window, COLORS.blue);
-          return;
-        case 'highlightPurple':
-          void highlight(window, COLORS.purple);
-          return;
-        case 'underlineSelection':
-          void highlight(window, ports.defaultHighlightColor(), false, 'underline');
-          return;
-        case 'addNote':
-          void highlight(window, ports.defaultHighlightColor(), true);
-          return;
-        case 'yankAnnotation':
-        case 'yankAnnotationComment':
-          copyAnnotation(window, action === 'yankAnnotationComment');
-          return;
-        case 'filterYellow':
-        case 'filterRed':
-        case 'filterGreen':
-        case 'filterBlue':
-        case 'filterPurple':
-        case 'filterClear': {
-          const color =
-            action === 'filterYellow'
-              ? COLORS.yellow
-              : action === 'filterRed'
-                ? COLORS.red
-                : action === 'filterGreen'
-                  ? COLORS.green
-                  : action === 'filterBlue'
-                    ? COLORS.blue
-                    : action === 'filterPurple'
-                      ? COLORS.purple
-                      : null;
-          setAnnotationColorFilter(ports.reader, color ? [color] : []);
-          filter = color;
-          statusText(
-            color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared',
-            1200,
-          );
-          return;
+    const execute = scope.bindGroup(
+      [
+        ['reader-normal', READER_ANNOTATION_NORMAL_ACTIONS],
+        ['reader-select', READER_ANNOTATION_SELECT_ACTIONS],
+      ],
+      (action, window: PdfWindow) => {
+        if (!capturePresentation(window)()) return;
+        switch (action) {
+          case 'editAnnotation':
+            if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
+            return;
+          case 'deleteAnnotation':
+            void deleteAnnotation(window);
+            return;
+          case 'recolorYellow':
+            void recolor(window, COLORS.yellow);
+            return;
+          case 'recolorRed':
+            void recolor(window, COLORS.red);
+            return;
+          case 'recolorGreen':
+            void recolor(window, COLORS.green);
+            return;
+          case 'recolorPurple':
+            void recolor(window, COLORS.purple);
+            return;
+          case 'highlightYellow':
+            void highlight(window, COLORS.yellow);
+            return;
+          case 'highlightRed':
+            void highlight(window, COLORS.red);
+            return;
+          case 'highlightGreen':
+            void highlight(window, COLORS.green);
+            return;
+          case 'highlightBlue':
+            void highlight(window, COLORS.blue);
+            return;
+          case 'highlightPurple':
+            void highlight(window, COLORS.purple);
+            return;
+          case 'underlineSelection':
+            void highlight(window, ports.defaultHighlightColor(), false, 'underline');
+            return;
+          case 'addNote':
+            void highlight(window, ports.defaultHighlightColor(), true);
+            return;
+          case 'yankAnnotation':
+          case 'yankAnnotationComment':
+            copyAnnotation(window, action === 'yankAnnotationComment');
+            return;
+          case 'filterYellow':
+          case 'filterRed':
+          case 'filterGreen':
+          case 'filterBlue':
+          case 'filterPurple':
+          case 'filterClear': {
+            const color =
+              action === 'filterYellow'
+                ? COLORS.yellow
+                : action === 'filterRed'
+                  ? COLORS.red
+                  : action === 'filterGreen'
+                    ? COLORS.green
+                    : action === 'filterBlue'
+                      ? COLORS.blue
+                      : action === 'filterPurple'
+                        ? COLORS.purple
+                        : null;
+            setAnnotationColorFilter(ports.reader, color ? [color] : []);
+            filter = color;
+            statusText(
+              color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared',
+              1200,
+            );
+            return;
+          }
+          default:
+            return unhandledAction(action);
         }
-      }
-    });
+      },
+    );
     return {
       filterColor: () => filter,
       executeAction: execute,

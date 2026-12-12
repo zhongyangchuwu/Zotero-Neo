@@ -96,6 +96,46 @@ describe('InputRuntime lifecycle', () => {
     expect(fired).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores an obsolete decision and callbacks delivered after their timer is canceled', () => {
+    const callbacks: (() => void)[] = [];
+    const runtime = new InputRuntime({
+      setTimeout(task) {
+        callbacks.push(task);
+        return 1; // A host can reuse handles, and an already queued task may be delivered.
+      },
+      clearTimeout() {},
+    });
+    const x = token('x');
+    const fired = vi.fn();
+    const old = runtime.advance('main-normal', bindings, x, true);
+    if (old.kind !== 'pending') throw new Error('Expected ambiguous x');
+    runtime.schedule(old, 800, fired);
+
+    runtime.reset();
+    runtime.advance('main-normal', bindings, token('3'), true);
+    const current = runtime.advance('main-normal', bindings, x, true);
+    if (current.kind !== 'pending') throw new Error('Expected ambiguous x again');
+    runtime.schedule(current, 800, fired);
+    runtime.schedule(old, 800, fired);
+    callbacks[0]();
+    expect(fired).not.toHaveBeenCalled();
+    expect(runtime.keyBuffer).toEqual([x]);
+    expect(runtime.countBuffer).toBe('3');
+
+    callbacks[1]();
+    callbacks[1]();
+    expect(fired).toHaveBeenCalledOnce();
+    expect(fired).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'execute', action: 'nextTab', count: 3 }),
+    );
+
+    runtime.replace([x], '');
+    runtime.scheduleReset(1200, fired);
+    runtime.dispose();
+    callbacks[2]();
+    expect(fired).toHaveBeenCalledOnce();
+  });
+
   it('resets before mode changes and reads replacement bindings on continuation', () => {
     const g = token('g');
     const runtime = new InputRuntime(timers);

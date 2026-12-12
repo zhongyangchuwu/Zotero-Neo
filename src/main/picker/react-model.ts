@@ -50,4 +50,9 @@ export interface PickerReactModel {
   mouseEnabled: boolean;
 }
 
+/** Omitted rows retain the previous immutable result set within this mounted view. */
+export type PickerReactUpdate = Omit<PickerReactModel, 'rows'> & {
+  rows?: readonly PickerReactRow[];
+};
+
 export type PickerReactCommand = 'inspect-workset';

@@ -36,13 +36,60 @@ export interface BindingEntry extends BindingSequence {
   readonly action: ActionId;
 }
 
+export interface BindingNode {
+  readonly action?: ActionId;
+  readonly children?: Readonly<Record<string, BindingNode | undefined>>;
+}
+
+interface WritableBindingNode {
+  action?: ActionId;
+  children?: Record<string, WritableBindingNode | undefined>;
+}
+
+function bindingTree(entries: readonly BindingEntry[], mode: BindingContext): BindingNode {
+  const root: WritableBindingNode = {};
+  const nodes = [root];
+  for (const entry of entries) {
+    if (entry.mode !== mode) continue;
+    let node = root;
+    for (const token of entry.tokens) {
+      const children = (node.children ??= Object.create(null));
+      let child = children[token];
+      if (!child) {
+        children[token] = child = {};
+        nodes.push(child);
+      }
+      node = child;
+    }
+    node.action = entry.action;
+  }
+  for (const node of nodes) {
+    if (node.children) Object.freeze(node.children);
+    Object.freeze(node);
+  }
+  return root;
+}
+
 /** Effective bindings admitted by the input codec. Projections reuse the original entries. */
 export class BindingSnapshot {
   readonly entries: readonly BindingEntry[];
   #bindings?: BindingLookup;
+  #roots?: Partial<Record<BindingContext, BindingNode>>;
 
   constructor(entries: readonly BindingEntry[]) {
     this.entries = Object.freeze(entries);
+  }
+
+  /** Match and guide share only the paths of this effective, mode-owned keymap. */
+  node(mode: BindingContext, prefix: readonly KeyToken[]): BindingNode | undefined {
+    const roots = (this.#roots ??= {});
+    let node = (roots[mode] ??= bindingTree(this.entries, mode));
+    for (const token of prefix) {
+      const child = node.children?.[token];
+      if (!child) return undefined;
+      node = child;
+    }
+    return node;
   }
 
   /** Sparse lookup for consumers that read or edit a binding by its saved key. */

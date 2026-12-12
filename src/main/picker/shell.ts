@@ -255,6 +255,7 @@ export class FuzzyPicker {
       const inputHandler = (event: Event): void => {
         if (!this.isCurrent(session, generation)) return;
         if (!isCommittedInput(event, session.picker.composition.active)) return;
+        if (input.value === session.picker.committedQuery) return;
         session.picker.committedQuery = input.value;
         this.filter(session, input.value);
       };
@@ -660,14 +661,17 @@ export class FuzzyPicker {
   }
 
   private moveSelection(session: MainWindowSession, direction: -1 | 1): void {
+    const selected = session.picker.selected;
     const max = Math.max(0, session.picker.filtered.length - 1);
-    this.selectRow(session, Math.max(0, Math.min(max, session.picker.selected + direction)));
-    session.picker.results?.children[session.picker.selected]?.scrollIntoView({ block: 'nearest' });
+    this.selectRow(session, Math.max(0, Math.min(max, selected + direction)));
+    if (session.picker.selected === selected)
+      session.picker.results?.children[selected]?.scrollIntoView({ block: 'nearest' });
   }
 
   private selectRow(session: MainWindowSession, index: number): void {
     if (session.picker.loadingText || session.picker.loadError) return;
     if (index < 0 || index >= session.picker.filtered.length) return;
+    if (index === session.picker.selected) return;
     session.picker.selected = index;
     this.render(session);
   }
@@ -681,8 +685,11 @@ export class FuzzyPicker {
     if (item.selectable !== false && !picker.marked.delete(item.id)) {
       picker.marked.set(item.id, item);
     }
-    if (direction) this.moveSelection(session, direction);
-    else this.render(session);
+    if (direction) {
+      const selected = picker.selected;
+      this.moveSelection(session, direction);
+      if (picker.selected === selected) this.render(session);
+    } else this.render(session);
   }
 
   /** Format and highlight once per result set, not once per cursor movement. */
@@ -1050,7 +1057,8 @@ export class FuzzyPicker {
   }
 
   private markFocus(session: MainWindowSession, pane: PickerPane): void {
-    if (session.picker.focusPane !== pane) session.picker.localBindings?.deactivate();
+    if (session.picker.focusPane === pane) return;
+    session.picker.localBindings?.deactivate();
     session.picker.focusPane = pane;
     this.render(session);
   }

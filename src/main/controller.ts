@@ -10,7 +10,12 @@ import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
 import type { NavigationIntent, NavigationPort, NavigationSurface } from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
 import { t, type TranslationKey } from '../i18n';
-import { focusDirectionForAction, isActionId, type ActionId } from '../core/actions';
+import {
+  focusDirectionForAction,
+  isActionId,
+  unhandledAction,
+  type ActionId,
+} from '../core/actions';
 import {
   MAIN_EXECUTABLE_ACTIONS,
   MAIN_NORMAL_ACTIONS,
@@ -76,9 +81,6 @@ type KeyboardEventWithHandled = KeyboardEvent & {
   _zvMainHandled?: boolean;
   _zvPickerHandled?: boolean;
 };
-function assertNever(value: never): never {
-  throw new Error(`Unhandled Main action: ${String(value)}`);
-}
 
 class MainWindowController implements MainWindowControllerApi {
   readonly #dependencies: MainWindowControllerDependencies;
@@ -1511,7 +1513,7 @@ class MainWindowController implements MainWindowControllerApi {
         this.worksetsModule(session)?.cancel();
         break;
       default:
-        return assertNever(action);
+        return unhandledAction(action);
     }
   }
 }

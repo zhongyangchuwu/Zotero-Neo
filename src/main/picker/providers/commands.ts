@@ -19,26 +19,27 @@ function isSupportedAction(context: CommandPaletteContext, action: unknown): act
 }
 
 function commandItems(context: CommandPaletteContext): PickerItem[] {
-  const actions = [...new Set(context.actions)].filter(
-    (action): action is ActionId =>
-      isSupportedAction(context, action) && action !== 'openCommandPalette',
-  );
-  const owner = contextLabel(context.bindingMode, context.language);
+  const { language, bindingMode } = context;
+  const owner = contextLabel(bindingMode, language);
+  const actions = [];
+  for (const action of new Set(context.actions)) {
+    if (!isSupportedAction(context, action) || action === 'openCommandPalette') continue;
+    actions.push({
+      action,
+      title: ACTION_LABELS[action][language],
+      group: groupLabel(actionGroup(action), language),
+    });
+  }
   return actions
-    .sort((left, right) => {
-      const groupOrder = groupLabel(actionGroup(left), context.language).localeCompare(
-        groupLabel(actionGroup(right), context.language),
-      );
-      const labelOrder = ACTION_LABELS[left][context.language].localeCompare(
-        ACTION_LABELS[right][context.language],
-      );
-      return groupOrder || labelOrder || left.localeCompare(right);
-    })
-    .map((action) => {
-      const title = ACTION_LABELS[action][context.language];
+    .sort(
+      (left, right) =>
+        left.group.localeCompare(right.group) ||
+        left.title.localeCompare(right.title) ||
+        left.action.localeCompare(right.action),
+    )
+    .map(({ action, title, group }) => {
       const keys = shortcutsForAction(context.bindings, context.bindingMode, action);
       const keyHint = keys.length ? keys.join(', ') : t('common.unbound', context.language);
-      const group = groupLabel(actionGroup(action), context.language);
       return {
         id: action,
         title,

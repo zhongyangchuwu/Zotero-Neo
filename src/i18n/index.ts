@@ -1,3 +1,4 @@
+import type { ActionId } from '../core/actions';
 import enUS from './locales/en-US.json';
 import zhCN from './locales/zh-CN.json';
 import type { AppLanguage, LocaleCode, TranslationCatalog } from './types';
@@ -5,8 +6,8 @@ import type { AppLanguage, LocaleCode, TranslationCatalog } from './types';
 export type { AppLanguage, LocaleCode, TranslationCatalog } from './types';
 
 export const LOCALE_CATALOGS: Readonly<Record<LocaleCode, TranslationCatalog>> = Object.freeze({
-  'en-US': enUS,
-  'zh-CN': zhCN,
+  'en-US': enUS satisfies Record<`action.${ActionId}`, string>,
+  'zh-CN': zhCN satisfies Record<`action.${ActionId}`, string>,
 });
 
 export type TranslationKey = keyof typeof enUS;

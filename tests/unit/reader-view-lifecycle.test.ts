@@ -22,6 +22,7 @@ function fakePdfWindow(reading = false) {
   const scrollAdds: ListenerEntry[] = [];
   const scrollRemoves: ListenerEntry[] = [];
   const intervalTasks: Array<() => void> = [];
+  const activeIntervals = new Map<number, () => void>();
   const scrollElement = {
     addEventListener: (type: string, listener: EventListener) =>
       scrollAdds.push({ type, listener }),
@@ -44,19 +45,25 @@ function fakePdfWindow(reading = false) {
       windowRemoves.push({ type, listener }),
     setInterval: (task: () => void) => {
       intervalTasks.push(task);
-      return 7;
+      const id = intervalTasks.length;
+      activeIntervals.set(id, task);
+      return id;
     },
+    clearInterval: (id: number) => activeIntervals.delete(id),
   } as unknown as PdfWindow;
 
   const emitWindow = (type: string, event: Event): void => {
+    Object.assign(event, { type });
     for (const entry of windowAdds.filter((candidate) => candidate.type === type))
       entry.listener(event);
   };
   const emitDocument = (type: string, event: Event): void => {
+    Object.assign(event, { type });
     for (const entry of documentAdds.filter((candidate) => candidate.type === type))
       entry.listener(event);
   };
   const emitScroll = (event: Event): void => {
+    Object.assign(event, { type: 'scroll' });
     for (const entry of scrollAdds.filter((candidate) => candidate.type === 'scroll'))
       entry.listener(event);
   };
@@ -64,6 +71,7 @@ function fakePdfWindow(reading = false) {
   return {
     pdfWindow,
     intervalTasks,
+    activeIntervals,
     windowAdds,
     windowRemoves,
     documentAdds,
@@ -178,7 +186,8 @@ describe('ReaderViewLifecycle', () => {
     const keyup = { key: 'j' } as unknown as KeyboardEvent;
     primary.emitWindow('keydown', keydown);
     primary.emitWindow('keyup', keyup);
-    primary.emitWindow('pointerdown', {} as Event);
+    const pointer = {} as PointerEvent;
+    primary.emitWindow('pointerdown', pointer);
     primary.emitWindow('blur', {} as Event);
     primary.emitDocument('selectionchange', {} as Event);
     primary.emitWindow('resize', {} as Event);
@@ -186,7 +195,7 @@ describe('ReaderViewLifecycle', () => {
 
     expect(onKeyDown).toHaveBeenCalledWith(keydown, primary.pdfWindow);
     expect(onKeyUp).toHaveBeenCalledWith(keyup);
-    expect(onPointerDown).toHaveBeenCalledWith(primary.pdfWindow, {});
+    expect(onPointerDown).toHaveBeenCalledWith(primary.pdfWindow, pointer);
     expect(onSelectionChange).toHaveBeenCalledWith(primary.pdfWindow);
     expect(onResize).toHaveBeenCalledWith(primary.pdfWindow);
     expect(onScroll).toHaveBeenCalledWith(primary.pdfWindow);
@@ -220,6 +229,7 @@ describe('ReaderViewLifecycle', () => {
     expect(primary.scrollRemoves.map((entry) => entry.type)).toEqual(['scroll']);
 
     lifecycle.dispose();
+    expect(primary.activeIntervals.size).toBe(0);
 
     expect(releaseView).toHaveBeenCalledWith(secondary.pdfWindow);
     expect(secondary.windowRemoves.map((entry) => entry.type)).toEqual([
@@ -233,6 +243,7 @@ describe('ReaderViewLifecycle', () => {
     expect(secondary.scrollRemoves.map((entry) => entry.type)).toEqual(['scroll']);
 
     lifecycle.sync();
+    primary.intervalTasks[0]?.(); // Already queued before disposal.
     primary.emitWindow('pointerdown', {} as Event);
     secondary.emitWindow('pointerdown', {} as Event);
     expect(onPointerDown).toHaveBeenCalledOnce();
@@ -263,7 +274,7 @@ describe('ReaderViewLifecycle', () => {
     lifecycle.sync();
     const oldPointer = original.windowAdds.find((entry) => entry.type === 'pointerdown')!.listener;
     Reflect.set(internal, '_primaryView', { _iframeWindow: original.pdfWindow });
-    oldPointer({} as Event);
+    oldPointer(new Event('pointerdown'));
     expect(onPointerDown).not.toHaveBeenCalled();
     lifecycle.sync();
     expect(releaseView).toHaveBeenCalledTimes(1);
@@ -272,7 +283,7 @@ describe('ReaderViewLifecycle', () => {
     const secondPointer = original.windowAdds.filter((entry) => entry.type === 'pointerdown')[1]!
       .listener;
     Reflect.set(original.pdfWindow, 'document', replacement.pdfWindow.document);
-    secondPointer({} as Event);
+    secondPointer(new Event('pointerdown'));
     expect(onPointerDown).not.toHaveBeenCalled();
     lifecycle.sync();
     expect(releaseView).toHaveBeenCalledTimes(2);
@@ -280,7 +291,7 @@ describe('ReaderViewLifecycle', () => {
     expect(replacement.documentAdds).toHaveLength(1);
     const thirdPointer = original.windowAdds.filter((entry) => entry.type === 'pointerdown')[2]!
       .listener;
-    thirdPointer({} as Event);
+    thirdPointer(new Event('pointerdown'));
     expect(onPointerDown).toHaveBeenCalledOnce();
     lifecycle.dispose();
   });
@@ -368,5 +379,143 @@ describe('ReaderViewLifecycle', () => {
     expect(releaseView).toHaveBeenCalledOnce();
     view.emitWindow('pointerdown', {} as Event);
     expect(onPointerDown).not.toHaveBeenCalled();
+  });
+
+  it('keeps one outer interval through pane replacement and defers reentrant attachment until release', () => {
+    const old = fakePdfWindow(),
+      next = fakePdfWindow(),
+      outer = fakePdfWindow();
+    const view = { _iframeWindow: old.pdfWindow };
+    const onPointerDown = vi.fn();
+    const syncHostBridge = vi.fn();
+    const releaseView = vi.fn((window: PdfWindow) => {
+      if (window !== old.pdfWindow) return;
+      old.emitWindow('pointerdown', {} as Event);
+      lifecycle.sync();
+      expect(next.windowAdds).toEqual([]);
+    });
+    const lifecycle = new ReaderViewLifecycle({
+      reader: {
+        _iframeWindow: outer.pdfWindow,
+        _internalReader: { _primaryView: view },
+      } as unknown as ReaderRuntime,
+      timerWindow: old.pdfWindow,
+      onKeyDown: vi.fn(),
+      onKeyUp: vi.fn(),
+      onPointerDown,
+      onBlur: vi.fn(),
+      onSelectionChange: vi.fn(),
+      onScroll: vi.fn(),
+      onResize: vi.fn(),
+      onReady: () => lifecycle.start(),
+      releaseView,
+      syncHostBridge,
+    });
+
+    lifecycle.start();
+    expect(outer.activeIntervals.size).toBe(1);
+    expect(old.activeIntervals.size).toBe(0);
+    const queued = outer.intervalTasks[0]!;
+    view._iframeWindow = next.pdfWindow;
+    old.emitWindow('pointerdown', {} as Event);
+    queued();
+    expect(releaseView).toHaveBeenCalledOnce();
+    expect(releaseView).toHaveBeenCalledWith(old.pdfWindow);
+    expect(lifecycle.activePdfWindow()).toBe(next.pdfWindow);
+    expect(onPointerDown).not.toHaveBeenCalled();
+    next.emitWindow('pointerdown', {} as Event);
+    expect(onPointerDown).toHaveBeenCalledWith(next.pdfWindow, expect.anything());
+
+    lifecycle.dispose();
+    expect(outer.activeIntervals.size).toBe(0);
+    expect(next.windowRemoves).toEqual(next.windowAdds);
+    queued();
+    next.emitWindow('pointerdown', {} as Event);
+    expect(syncHostBridge).toHaveBeenCalledTimes(2);
+    expect(onPointerDown).toHaveBeenCalledOnce();
+  });
+
+  it('rejects callbacks from a replaced event bus and an earlier body-selection activation', () => {
+    const view = fakePdfWindow();
+    const guards: Array<() => boolean> = [];
+    const bodyLeases = new Set<() => boolean>();
+    const rendered = vi.fn();
+    const listeners = new Set<() => void>();
+    const first = {
+      on: (_type: string, listener: () => void) => listeners.add(listener),
+      off: (_type: string, listener: () => void) => {
+        listeners.delete(listener);
+        lifecycle.sync();
+        listener();
+      },
+    };
+    const second = { ...first };
+    const application = { eventBus: first };
+    Reflect.set(view.pdfWindow, 'PDFViewerApplication', application);
+    const lifecycle = new ReaderViewLifecycle({
+      reader: {
+        _internalReader: { _primaryView: { _iframeWindow: view.pdfWindow } },
+      } as ReaderRuntime,
+      timerWindow: view.pdfWindow,
+      onKeyDown: vi.fn(),
+      onKeyUp: vi.fn(),
+      onPointerDown: vi.fn(),
+      onBlur: vi.fn(),
+      onSelectionChange: vi.fn(),
+      onScroll: vi.fn(),
+      onResize: vi.fn(),
+      attachBodySelection: (_window, current) => {
+        guards.push(current);
+        bodyLeases.add(current);
+        return () => bodyLeases.delete(current);
+      },
+      onTextLayerRendered: rendered,
+      releaseView: vi.fn(),
+      syncHostBridge: vi.fn(),
+    });
+    lifecycle.start();
+    lifecycle.setBodySelectionActive(true);
+
+    const [previousBusEvent] = listeners;
+    previousBusEvent!();
+    expect(rendered).toHaveBeenCalledOnce();
+    application.eventBus = second;
+    previousBusEvent!();
+    view.intervalTasks[0]!();
+    previousBusEvent!();
+    expect(rendered).toHaveBeenCalledOnce();
+    expect(listeners.size).toBe(1);
+    const [previousActivationEvent] = listeners;
+    previousActivationEvent!();
+    expect(rendered).toHaveBeenCalledTimes(2);
+
+    lifecycle.setBodySelectionActive(false);
+    lifecycle.setBodySelectionActive(true);
+    expect(guards[0]!()).toBe(false);
+    expect(guards[1]!()).toBe(true);
+    previousActivationEvent!();
+    expect(rendered).toHaveBeenCalledTimes(2);
+    const [currentEvent] = listeners;
+    currentEvent!();
+    expect(rendered).toHaveBeenCalledTimes(3);
+
+    // The bus can commit after reentrant teardown, just like DOM registration.
+    let lateEvent: (() => void) | undefined;
+    application.eventBus = {
+      ...second,
+      on: (_type, listener) => {
+        lifecycle.dispose();
+        lateEvent = listener;
+        return listeners.add(listener);
+      },
+    };
+    view.intervalTasks[0]!();
+    currentEvent!();
+    lateEvent!();
+    expect(rendered).toHaveBeenCalledTimes(3);
+    expect(listeners.size).toBe(0);
+    expect(bodyLeases.size).toBe(0);
+    expect(guards[1]!()).toBe(false);
+    expect(view.activeIntervals.size).toBe(0);
   });
 });

@@ -87,23 +87,32 @@ export function createItemsProvider(
       const source = collection
         ? collection.getChildItems(false, false)
         : await zoteroLibraryItems(zoteroUserLibraryID(), 'top-level');
-      return source.filter(isFuzzyPickerItem).map((item) => {
+      const candidates: PickerItem[] = [];
+      for (const item of source) {
+        if (!isFuzzyPickerItem(item)) continue;
         const citekey = citationKey(item);
         const creator = item.getCreators?.()[0];
         const named = creator as typeof creator & { name?: string };
         const author = creator?.lastName ?? named?.name ?? '';
         const year = item.getField('year') ?? '';
         const label = item.getField('title') ?? '';
-        return {
+        let previewSections: PickerPreviewSection[] | undefined;
+        candidates.push({
           id: item.id,
           title: label,
           citekey,
           year,
           author,
-          bibliography: { icon: mainItemTypeIcon(item), sections: sections(item, language) },
+          bibliography: {
+            icon: mainItemTypeIcon(item),
+            get sections() {
+              return (previewSections ??= sections(item, language));
+            },
+          },
           search: `${citekey} ${label} ${author} ${year}`.toLowerCase(),
-        };
-      });
+        });
+      }
+      return candidates;
     },
     rowText: (item) => item.title,
     preview: (item) => ({
