@@ -31,7 +31,7 @@ Windows（无需 bash）可运行：`powershell -ExecutionPolicy Bypass -File to
 
 ### 测试
 
-`npm run verify` 会运行格式检查、严格 TypeScript 检查、Vitest 契约测试、esbuild 包构建和 XPI 成员检查。GitHub Actions 会运行仓库 CI 工作流；应检查当前工作流定义，不要假定固定的操作系统矩阵。
+`npm run verify` 包括架构检查、严格类型、Vitest、[历史缺陷证据与性能负载](evidence/engineering/README.md)和 XPI 验证。修复回归时登记被破坏的性质和可执行证据。检查当前 CI 工作流，不假定固定的操作系统矩阵。
 
 ### 本地开发与 PR 交付
 
