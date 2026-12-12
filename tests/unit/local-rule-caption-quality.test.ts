@@ -46,6 +46,55 @@ describe('source-backed local caption quality', () => {
     },
   );
 
+  it.each([
+    'Fig. 6 (middle) shows',
+    'Figure 12 (a) also illustrates',
+    'Table 3 (right panel) reports',
+  ])('excludes an indented in-text reference (%s) but keeps a distinct printed caption', (lead) => {
+    // Right column of arXiv:1512.03385, p. 7: 11.955pt indent with a 9.963pt body.
+    const input = page([
+      text('difficulty is a fundamental problem.', [308.86, 249.635, 451.68, 258.27], 9.963),
+      text(`${lead} the behaviors of ResNets. Also`, [320.817, 237.68, 545.115, 246.318], 9.963),
+      text(
+        'similar to the ImageNet cases (Fig. 4, right), our ResNets',
+        [308.862, 225.725, 545.115, 234.363],
+        9.963,
+      ),
+      text(
+        'manage to overcome the optimization difficulty and demonstrate',
+        [308.862, 213.77, 545.115, 222.408],
+        9.963,
+      ),
+      text('Figure 6. Training on CIFAR-10.', [50, 110, 280, 118], 8.966),
+    ]);
+    expect(
+      localFigureRegions([input])
+        .filter((r) => r.kind === 'caption')
+        .map((r) => r.text),
+    ).toEqual(['Figure 6. Training on CIFAR-10.']);
+    expect(
+      localDocumentRegions([input]).some((r) => r.flow === 'body' && r.text.includes(lead)),
+    ).toBe(true);
+  });
+
+  it('does not split a paragraph where its indented first line ends with a conjunction', () => {
+    const input = page([
+      text(
+        'We have three major observations from Table 2 and',
+        [320.817, 211.401, 545.115, 220.039],
+      ),
+      text(
+        'Fig. 4. First, the situation is reversed with residual learn-',
+        [308.862, 199.445, 545.115, 208.083],
+      ),
+      text(
+        'ing – the 34-layer ResNet is better than the 18-layer ResNet',
+        [308.862, 187.49, 545.115, 196.127],
+      ),
+    ]);
+    expect(localFigureRegions([input])).toEqual([]);
+  });
+
   it('keeps a standalone numbered reference at the end of an unfinished paragraph', () => {
     const sentences = [
       'The first message follows the same update rule for the complete connected structure.',
@@ -112,6 +161,7 @@ describe('source-backed local caption quality', () => {
     'Table 1: Contains',
     'Fig. 2. Also illustrates',
     'Figure 2. Summarizes',
+    'Figure 2: (left) Shows',
     'Figure 4. Displays',
   ])('preserves the explicitly punctuated caption "%s"', (lead) => {
     const regions = localFigureRegions([

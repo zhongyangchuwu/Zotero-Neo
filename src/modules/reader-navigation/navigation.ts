@@ -1,3 +1,6 @@
+import type { BindingSnapshot } from '../../core/binding-types';
+import { t } from '../../i18n';
+import { shortcutsForAction } from '../../input/shortcut-catalog';
 import { documentCaptionIdentity } from '../../document-analysis/local-rules';
 import { readerWindow, type ReaderNavigationHost } from '../../toolkit';
 import type { PdfWindow, ReaderRuntime } from '../../reader/types';
@@ -11,6 +14,8 @@ interface ReaderNavigationDependencies {
   readonly reader: ReaderRuntime;
   readonly captions: ReaderCaptionTargets;
   readonly host: ReaderNavigationHost;
+  readonly language: () => string;
+  readonly bindings: () => BindingSnapshot;
   readonly showStatus: (message: string, duration?: number) => void;
   readonly debug: (message: string) => void;
 }
@@ -139,8 +144,17 @@ export class ReaderNavigation {
     }
     if (!entries.length) {
       this.#dependencies.showStatus(
-        `✗ no ${category === 'heading' ? 'headings in Outline' : category === 'figure' ? 'recognized figures' : 'recognized tables'}`,
-        2000,
+        category === 'heading'
+          ? '✗ no headings in Outline'
+          : t(
+              this.#dependencies.captions.state === 'unavailable'
+                ? 'reader.sidebar.captionsUnavailable'
+                : category === 'figure'
+                  ? 'reader.navigation.noFigures'
+                  : 'reader.navigation.noTables',
+              this.#dependencies.language(),
+            ),
+        4500,
       );
       return false;
     }
@@ -181,11 +195,20 @@ export class ReaderNavigation {
     if (!outline.isCurrent() || !isCurrent() || this.#host.activePdfWindow() !== pdfWindow)
       return false;
     await this.#host.navigatePosition(outline.view, target.entry.location);
-    return isCurrent();
+    if (!isCurrent() || this.#host.activePdfWindow() !== pdfWindow) return false;
+    if (category !== 'heading') {
+      const identity = documentCaptionIdentity(target.entry.title);
+      if (identity) this.#reportLanding(category, identity.label, target.page);
+    }
+    return true;
   }
 
   /** A caption choice uses the exact active view's native position/history producer. */
-  async navigateCaption(target: ReaderCaptionTarget, pdfWindow: PdfWindow): Promise<boolean> {
+  async navigateCaption(
+    target: ReaderCaptionTarget,
+    pdfWindow: PdfWindow,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
     if (
       !this.#dependencies.captions.sourceCurrent(target) ||
       this.#host.activePdfWindow() !== pdfWindow ||
@@ -193,7 +216,33 @@ export class ReaderNavigation {
     )
       return false;
     await this.#host.navigateToRegion(pdfWindow, target.location);
+    if (
+      !isCurrent() ||
+      this.#host.activePdfWindow() !== pdfWindow ||
+      !this.#dependencies.captions.sourceCurrent(target)
+    )
+      return false;
+    this.#reportLanding(target.kind, target.label, target.location.position.pageIndex);
     return true;
+  }
+
+  #reportLanding(kind: 'figure' | 'table', label: string, pageIndex: number): void {
+    const language = this.#dependencies.language();
+    const object = t(`reader.sidebar.${kind}`, language);
+    const page = t('reader.navigation.page', language).replace('{page}', String(pageIndex + 1));
+    const back = shortcutsForAction(
+      this.#dependencies.bindings(),
+      'reader-normal',
+      'navigateBack',
+    )[0];
+    const key = back?.replace(
+      /<C-([a-z])>/g,
+      (_, letter: string) => `Ctrl+${letter.toUpperCase()}`,
+    );
+    this.#dependencies.showStatus(
+      `→ ${object} ${label} · ${page}${key ? ` · ${key} ${t('action.navigateBack', language)}` : ''}`,
+      3600,
+    );
   }
 
   toggleReadingMode(window: PdfWindow): Promise<void> {

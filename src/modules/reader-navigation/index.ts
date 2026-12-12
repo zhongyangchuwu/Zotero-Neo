@@ -130,10 +130,12 @@ export function createReaderNavigationModule(
         if (!scope.isCurrent()) return;
         const invocationCurrent = ports.beginCaptionJump(window);
         if (!invocationCurrent || !scope.isCurrent() || !invocationCurrent()) return;
-        void navigation.navigateCaption(target, window).catch((error: unknown) => {
-          if (scope.isCurrent() && invocationCurrent())
-            ports.debug(`reader caption jump failed: ${String(error)}`);
-        });
+        void navigation
+          .navigateCaption(target, window, invocationCurrent)
+          .catch((error: unknown) => {
+            if (scope.isCurrent() && invocationCurrent())
+              ports.debug(`reader caption jump failed: ${String(error)}`);
+          });
       },
     });
     scope.add(() => sidebar?.dispose());
@@ -143,6 +145,8 @@ export function createReaderNavigationModule(
       reader: ports.reader,
       captions,
       host: ports.navigationHost,
+      language: ports.sidebar.language,
+      bindings: ports.sidebar.bindings,
       showStatus: ports.showStatus,
       debug: ports.debug,
     });

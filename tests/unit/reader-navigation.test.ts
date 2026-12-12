@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { compileBindings } from '../../src/input/bindings';
 import { ReaderNavigation } from '../../src/modules/reader-navigation/navigation';
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
 import { ReaderNavigationHost } from '../../src/toolkit';
@@ -142,6 +143,8 @@ function harness(itemID = 42) {
     reader,
     captions,
     host,
+    bindings: () => compileBindings({ 'reader-normal:gb': 'navigateBack' }),
+    language: () => 'zh-CN',
     showStatus,
     debug,
   });
@@ -591,10 +594,18 @@ describe('ReaderNavigation', () => {
       { block: 'start', behavior: 'instant' },
     );
     expect(primaryNavigate).not.toHaveBeenCalled();
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      '→ 图 1 · 第 3 页 · gb 后退',
+      expect.any(Number),
+    );
     await expect(
       test.navigation.traverseOutline('table', 1, test.secondary, () => true),
     ).resolves.toBe(false);
     expect(secondaryNavigate).toHaveBeenCalledTimes(2);
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      expect.stringMatching(/表题.*Table.*缩略图/),
+      expect.any(Number),
+    );
   });
 
   it.each([
@@ -840,7 +851,11 @@ describe('ReaderNavigation', () => {
     expect(nativeRect(caption)[1] - container.scrollTop).toBe(300);
     container.scrollTop = 0;
     viewer._location = { pageNumber: 1, top: 900, left: 0 };
-    await test.navigation.navigateCaption(target, test.primary);
+    await test.navigation.navigateCaption(target, test.primary, () => true);
+    expect(test.showStatus).toHaveBeenLastCalledWith(
+      '→ 图 1 · 第 2 页 · gb 后退',
+      expect.any(Number),
+    );
     expect(nativeRect(region)[1] - container.scrollTop).toBe(0);
   });
 

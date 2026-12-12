@@ -449,7 +449,10 @@ export class ReaderSession {
               rememberAnnotation: (key) => this.#annotationNavigation.rememberAnnotation(key),
               invocationCurrent: (window) => this.invocationCurrent(window),
               captionsLoading: () =>
-                this.showStatus(t('reader.sidebar.captionsLoading', this.keyGuideLanguage()), 3000),
+                this.showStatus(
+                  `→ ${t('reader.sidebar.captionsLoading', this.keyGuideLanguage())}`,
+                  3000,
+                ),
               showStatus: (message, duration) => this.showStatus(message, duration),
               debug: (message) => dependencies.host.logger.debug(message),
             },
@@ -1578,7 +1581,7 @@ export class ReaderSession {
   private showStatus(message: string, duration = 2000): void {
     const root = this.liveIndicatorRoot();
     if (!root) return;
-    this.renderIndicator(root, {
+    const model: ReaderStatusReactModel = {
       visible: true,
       text: message,
       kind: message.startsWith('✓')
@@ -1586,8 +1589,11 @@ export class ReaderSession {
         : message.startsWith('→') || message.startsWith('▶')
           ? 'info'
           : 'error',
+    };
+    this.renderIndicator(root, model);
+    this.schedule(duration, () => {
+      if (this.#indicatorModel === model) this.updateIndicator();
     });
-    this.schedule(duration, () => this.updateIndicator());
   }
 
   private renderIndicator(root: HTMLElement, model: ReaderStatusReactModel): void {

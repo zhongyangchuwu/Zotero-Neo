@@ -93,7 +93,10 @@ export function createReaderSelectionModule(
       isCurrent: () => scope.isCurrent(),
       captureView: ports.captureView,
       debug: ports.debug,
-      onChange: ports.updateIndicator,
+      onChange: () => {
+        // A newly rendered text layer changes the selection label, not a pending jump notice.
+        if (ports.mode() === 'visual') ports.updateIndicator();
+      },
     });
     scope.add(() => body.dispose());
     const flash = new ReaderFlash({

@@ -536,7 +536,9 @@ export class ReaderNativeSidebar {
                 ? 'reader.sidebar.captionsLoading'
                 : state === 'idle'
                   ? 'reader.sidebar.captionsIdle'
-                  : 'reader.sidebar.captionsEmpty',
+                  : state === 'unavailable'
+                    ? 'reader.sidebar.captionsUnavailable'
+                    : 'reader.sidebar.captionsEmpty',
               language,
             )
           : '',

@@ -1,4 +1,4 @@
-export const LOCAL_RULE_ENGINE_REVISION = 4;
+export const LOCAL_RULE_ENGINE_REVISION = 5;
 export const LOCAL_RULE_GEOMETRY_REVISION = 2;
 
 export interface LocalRuleOptions {
