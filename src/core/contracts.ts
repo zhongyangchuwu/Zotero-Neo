@@ -96,6 +96,8 @@ export interface ReaderControllerApi extends ReaderSelectionApi {
 export interface MainWindowControllerApi extends ReaderMainOperations {
   openSettings(owner?: Window | null): boolean;
   addWindow(window: MainWindow): void;
+  firstWindow(): MainWindow | undefined;
+  syncLibrary(window: MainWindow): void;
   removeWindow(window: MainWindow): void;
   shutdown(): void;
 }
@@ -115,6 +117,7 @@ export interface MainWindowControllerDependencies {
     ReaderControllerApi,
     'rescan' | 'deactivateInactive' | 'forwardKey' | 'captureJumpLocation' | 'restoreJumpLocation'
   >;
+  readonly identity: <T extends object>(value: T) => T;
   readonly mayClaimInitialLibraryFocus: () => boolean;
   readonly openTutor: (owner: MainWindow) => void;
 }

@@ -16,11 +16,13 @@ vi.mock('../../src/platform/native-ui', () => ({
 function createController(
   dependencies: Omit<
     MainWindowControllerDependencies,
-    'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
+    'identity' | 'modules' | 'mayClaimInitialLibraryFocus' | 'openTutor'
   >,
+  identity: MainWindowControllerDependencies['identity'] = (value) => value,
 ) {
   return composeMainWindowController({
     ...dependencies,
+    identity,
     modules: createBuiltinModuleRuntime(
       dependencies.preferences,
       dependencies.logger,
@@ -58,6 +60,7 @@ function themedElement(id = ''): HTMLElement {
 function harness(
   bindingOverrides = '',
   initialSelection?: { readonly focused: number; readonly selected: readonly number[] },
+  identity?: MainWindowControllerDependencies['identity'],
 ) {
   const rows = [
     { isObjectRow: true, ref: { id: 10, libraryID: 1 } },
@@ -187,25 +190,28 @@ function harness(
     },
     clearTimeout: (id: number) => timers.delete(id),
   } as unknown as MainWindow;
-  const controller = createController({
-    preferences: {
-      has: () => false,
-      get: (key, fallback) => (key === 'bindings' ? bindingOverrides : fallback),
-      set: () => {},
-      clear: () => {},
-      observe: () => () => {},
-    },
-    logger: { debug: () => {}, diagnostic: () => {} },
-    reader: {
-      start: () => {},
-      shutdown: () => {},
-      rescan: () => {},
-      deactivateInactive: () => {},
-      forwardKey,
-      captureJumpLocation: () => null,
-      restoreJumpLocation: async () => null,
-    },
-  } as Parameters<typeof createController>[0]);
+  const controller = createController(
+    {
+      preferences: {
+        has: () => false,
+        get: (key, fallback) => (key === 'bindings' ? bindingOverrides : fallback),
+        set: () => {},
+        clear: () => {},
+        observe: () => () => {},
+      },
+      logger: { debug: () => {}, diagnostic: () => {} },
+      reader: {
+        start: () => {},
+        shutdown: () => {},
+        rescan: () => {},
+        deactivateInactive: () => {},
+        forwardKey,
+        captureJumpLocation: () => null,
+        restoreJumpLocation: async () => null,
+      },
+    } as Parameters<typeof createController>[0],
+    identity,
+  );
   controller.addWindow(window);
 
   const press = (key: string, options: Partial<KeyboardEvent> = {}) => {
@@ -230,7 +236,7 @@ function harness(
     controller,
     window,
     setBadgeRemoval: (callback: () => void) => {
-      const badge = elements.find((element) => element.id === 'zotero-neo-item-select-status');
+      const badge = elements.findLast((element) => element.id === 'zotero-neo-item-select-status');
       if (!badge) throw new Error('Expected worksets badge');
       vi.mocked(badge.remove).mockImplementationOnce(callback);
     },
@@ -274,6 +280,64 @@ function harness(
 }
 
 describe('Main window reentrant ownership', () => {
+  it('treats a duplicate wrapper as one owner and ignores a delayed Library event after unload', () => {
+    const wrappers = new WeakMap<object, object>();
+    const host = harness(
+      '',
+      undefined,
+      <T extends object>(value: T) => (wrappers.get(value) ?? value) as T,
+    );
+    const alias = Object.create(host.window) as MainWindow;
+    wrappers.set(alias, host.window);
+    host.controller.addWindow(alias);
+    expect(host.controller.firstWindow()).toBe(host.window);
+    host.controller.removeWindow(alias);
+    host.controller.syncLibrary(host.window);
+    expect(host.press('s').preventDefault).not.toHaveBeenCalled();
+    host.controller.addWindow(host.window);
+    expect(host.press('s').preventDefault).toHaveBeenCalledOnce();
+    host.controller.shutdown();
+  });
+
+  it('retires an attachment removed during its first DOM insertion and unwinds partial startup', () => {
+    const host = harness();
+    const { controller, window } = host;
+    controller.removeWindow(window);
+    const append = vi.spyOn(window.document.body, 'append');
+    append.mockImplementationOnce(() => controller.removeWindow(window));
+    controller.addWindow(window);
+    expect(host.press('s').preventDefault).not.toHaveBeenCalled();
+    expect(host.elements.at(-1)?.remove).toHaveBeenCalledOnce();
+    append.mockImplementationOnce(() => {
+      throw new Error('native append failed');
+    });
+    expect(() => controller.addWindow(window)).toThrow('native append failed');
+    expect(host.elements.at(-1)?.remove).toHaveBeenCalledOnce();
+    controller.addWindow(window);
+    expect(host.press('s').preventDefault).toHaveBeenCalledOnce();
+    controller.shutdown();
+  });
+
+  it('never routes commands through the old Main document or reattaches while shutting down', () => {
+    const host = harness();
+    const { controller, window } = host;
+    const doc = window.document;
+    const pressed = vi.fn();
+    const replacement = Object.create(doc) as Document;
+    Reflect.set(replacement, 'addEventListener', (type: string, listener: EventListener) => {
+      if (type === 'keydown') pressed.mockImplementation(listener);
+    });
+    Reflect.set(window, 'document', replacement);
+    expect(host.press('s').preventDefault).not.toHaveBeenCalled();
+    controller.addWindow(window);
+    const preventDefault = vi.fn();
+    pressed({ key: 's', preventDefault, stopPropagation: vi.fn() });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    host.setBadgeRemoval(() => controller.addWindow(window));
+    controller.shutdown();
+    expect(controller.firstWindow()).toBeUndefined();
+  });
+
   it('keeps replacement input and row marks when module cleanup reopens the window', () => {
     const host = harness();
     host.press('s');

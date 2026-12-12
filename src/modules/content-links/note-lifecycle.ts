@@ -1,45 +1,73 @@
+import { CleanupScope } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import { isDeadObject } from '../../platform/cross-compartment';
-import { openSafeURI } from '../../toolkit';
-import { mountNoteLinks } from './index';
+import { installNoteLinks, openSafeURI } from '../../toolkit';
 
-/** Link gestures belong to each native Note document, independent of keyboard routing. */
-export function createNoteLinkLifecycle(owner: MainWindow, reportError: (error: unknown) => void) {
-  const mounted = new Map<Window, { document: Document; dispose?: () => void }>();
+/** A native editor has one document lifetime for both focus keys and link gestures. */
+export function createNoteEditors(
+  owner: MainWindow,
+  focus: (event: KeyboardEvent) => void,
+  reportError: (error: unknown) => void,
+) {
+  const mounted = new Map<Window, { document: Document; cleanup: CleanupScope; links: boolean }>();
   let retired = false;
-
-  const release = (window: Window): void => {
-    const previous = mounted.get(window);
-    mounted.delete(window);
-    try {
-      previous?.dispose?.();
-    } catch (error) {
-      reportError(error);
-    }
+  const owns = (window: Window, document?: Document) => {
+    const entry = mounted.get(window);
+    return (
+      !retired &&
+      !!entry &&
+      !isDeadObject(window) &&
+      entry.document === window.document &&
+      (!document || entry.document === document)
+    );
   };
-
+  const release = (window: Window): void => {
+    const entry = mounted.get(window);
+    mounted.delete(window);
+    entry?.cleanup.dispose();
+  };
   return {
+    owns,
     sync(editors: readonly Window[]): void {
-      if (retired) return;
-      for (const [window, previous] of mounted) {
-        if (
-          !editors.includes(window) ||
-          isDeadObject(window) ||
-          window.document !== previous.document
-        )
-          release(window);
-      }
+      for (const window of mounted.keys())
+        if (!editors.includes(window) || !owns(window)) release(window);
       for (const window of editors) {
         if (retired) return;
-        if (mounted.has(window) || isDeadObject(window)) continue;
-        const next: { document: Document; dispose?: () => void } = { document: window.document };
-        mounted.set(window, next);
+        if (isDeadObject(window)) continue;
+        let entry = mounted.get(window);
+        if (!entry) {
+          const { document } = window;
+          const cleanup = new CleanupScope();
+          entry = { document, cleanup, links: false };
+          mounted.set(window, entry);
+          try {
+            cleanup.addEventListener(
+              document,
+              'keydown',
+              (event) => {
+                if (!cleanup.disposed && owns(window, document)) focus(event as KeyboardEvent);
+              },
+              true,
+            );
+          } catch (error) {
+            if (mounted.get(window) === entry) release(window);
+            reportError(error);
+            continue;
+          }
+        }
+        if (entry.links || entry.cleanup.disposed || !owns(window)) continue;
+        // Link support is optional; failure cannot take the editor's focus route down with it.
+        entry.links = true;
         try {
-          const dispose = mountNoteLinks(window, (uri) => openSafeURI(uri, owner));
-          if (mounted.get(window) === next) next.dispose = dispose;
-          else dispose();
+          const { cleanup } = entry;
+          cleanup.add(
+            installNoteLinks(
+              window,
+              (uri) => !cleanup.disposed && owns(window) && openSafeURI(uri, owner),
+            ),
+          );
         } catch (error) {
-          if (mounted.get(window) === next) mounted.delete(window);
+          entry.links = false;
           reportError(error);
         }
       }

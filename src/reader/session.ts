@@ -73,7 +73,6 @@ import {
 } from '../modules/reader-annotations';
 import { isReaderAnnotationAction } from '../modules/reader-annotations/actions';
 import { mountReaderOutline } from '../modules/reader-outline';
-import { mountReaderCommentLinks } from '../modules/content-links';
 import {
   createReaderWorkspaceModule,
   type ReaderWorkspaceModule,
@@ -89,6 +88,7 @@ import {
   selectedAnnotationIDs,
 } from '../toolkit/reader';
 import {
+  installReaderCommentLinks,
   openSafeURI,
   ReaderHostKeyBridge,
   type ReaderJumpHostAdapter,
@@ -787,7 +787,7 @@ export class ReaderSession {
     if (this.#dependencies.tutor) return;
     try {
       this.#scope.add(
-        mountReaderCommentLinks(reader, (uri) =>
+        installReaderCommentLinks(reader, (uri) =>
           openSafeURI(uri, readerMainWindow(reader) ?? null),
         ),
       );
