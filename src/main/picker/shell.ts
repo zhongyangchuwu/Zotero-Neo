@@ -1,17 +1,13 @@
 import { CleanupFailure } from '../../core/cleanup';
 
-import type { Logger } from '../../core/logging';
+import { reportDiagnosticError, type Logger } from '../../core/logging';
 import type { MainWindow } from '../../core/contracts';
 import { captureMainLibrary } from '../../toolkit/main';
 import { PickerRuntime } from './runtime';
 import { PICKER_OVERLAY_STYLE } from '../../ui/react/shells/main';
 import { asElement } from '../../platform/dom';
 import { nativeFocusedWindow } from '../../platform/window-focus';
-import {
-  bindCompositionState,
-  compositionOwnsKey,
-  isCommittedInput,
-} from '../../input/composition';
+import { compositionOwnsKey, isCommittedInput } from '../../input/composition';
 import type { MainWindowSession } from '../session';
 import { MainNavigation } from '../navigation';
 import type { PickerItem, PickerScope } from './model';
@@ -76,7 +72,7 @@ function pickerRowFromEvent(event: Event, results: HTMLElement): HTMLElement | n
   if (!target) return null;
   const directTarget = (target as HTMLElement).dataset?.zvPickerRow === '1';
   const row = directTarget ? target : target.closest?.('[data-zv-picker-row="1"]');
-  if (!row || !Array.from(results.children).includes(row)) return null;
+  if (!row || row.parentElement !== results) return null;
   return row as HTMLElement;
 }
 
@@ -127,283 +123,199 @@ export class FuzzyPicker {
     scope: PickerScope,
     options: PickerOpenOptions,
   ): Promise<void> {
-    if (session.picker.open || !this.#isSessionCurrent(session)) return;
-    this.#navigation.panel(window, session);
-    const ownsView = captureMainLibrary(window);
-    const generation = ++session.picker.generation;
-    if (!this.#sessions.has(session)) {
-      this.#sessions.add(session);
-      session.cleanup.add(() => this.close(session));
-    }
-    let orphanOverlay: HTMLElement | null = null;
-    let orphanThemeCleanup: (() => void) | null = null;
+    const { picker } = session;
+    if (picker.open || !this.#isSessionCurrent(session)) return;
+    // Reserve ownership before entering host code, including focus, theme and mount callbacks.
+    picker.options = options;
+    picker.scope = scope;
+    const { cleanup } = picker;
+    const current = () => this.isCurrent(session, picker);
     try {
+      if (!this.#sessions.has(session)) {
+        this.#sessions.add(session);
+        session.cleanup.add(() => this.close(session));
+      }
+      picker.ownsView = captureMainLibrary(window);
+      this.#navigation.panel(window, session);
       this.trace(`picker open scope=${scope}`);
+      if (!current()) return;
       const provider = options.source;
       const panes = options.layout?.panes ?? 2;
       const initialPane = provider.initialFocusPane ?? 'search';
       const openPane = panes === 1 && initialPane === 'preview' ? 'search' : initialPane;
-      session.picker.panes = panes;
-      session.picker.marked = options.multiSelect ? new Map() : null;
-      session.picker.provider = provider;
-      session.picker.confirm = options.confirm ?? null;
-      session.picker.confirmMany = options.confirmMany ?? null;
-      session.picker.closeBeforeConfirm = options.closeBeforeConfirm ?? false;
-      session.picker.onClose = options.onClose ?? null;
-      session.picker.ownsView = ownsView;
+      picker.panes = panes;
+      picker.marked = options.multiSelect ? new Map() : null;
+      picker.provider = provider;
+      picker.focusPane = openPane;
+      picker.loadingText = provider.loadingText || this.text('loading');
       const doc = window.document;
       const initialFocus = capturePickerFocus(doc);
-      const previousElement = initialFocus?.element ?? doc.activeElement;
-      const focusedWindow = initialFocus?.window ?? null;
+      picker.previousElement = initialFocus?.element ?? doc.activeElement;
+      picker.previousWindow = initialFocus?.window ?? null;
       const create = (tag: string): HTMLElement => doc.createElementNS(H, tag);
       const overlay = create('div');
       overlay.id = 'zv-picker-overlay';
       overlay.className = 'picker-backdrop';
-      orphanOverlay = overlay;
+      picker.overlay = overlay;
       overlay.style.cssText = PICKER_OVERLAY_STYLE;
       const modal = create('div');
       modal.className = 'picker-root neo-appearance';
       modal.dataset.pickerPanes = String(panes);
       if (options.layout?.compact ?? panes === 1) modal.dataset.pickerCompact = 'true';
       overlay.append(modal);
-      (doc.body ?? doc.documentElement).append(overlay);
-      const backdropCleanup = session.theme.add(overlay);
-      orphanThemeCleanup = backdropCleanup;
-      const modalCleanup = session.theme.add(modal, () => {
-        // The new geometry can move the same selected row out of the viewport.
-        modal.querySelector('.picker-row[selected]')?.scrollIntoView({ block: 'nearest' });
-      });
-      const themeCleanup = () => {
-        try {
-          modalCleanup();
-        } finally {
-          backdropCleanup();
-        }
-      };
-      orphanThemeCleanup = themeCleanup;
-      Object.assign(session.picker, {
-        open: true,
-        scope,
-        overlay,
-        loadingText: provider.loadingText || this.text('loading'),
-        focusPane: openPane,
-        previousElement,
-        previousWindow: focusedWindow,
-        themeCleanup,
-      });
-      orphanOverlay = null;
-      orphanThemeCleanup = null;
+      try {
+        (doc.body ?? doc.documentElement).append(overlay);
+      } finally {
+        cleanup.add(() => overlay.remove());
+      }
+      if (!current()) return;
+      cleanup.add(session.theme.add(overlay));
+      if (!current()) return;
+      cleanup.add(
+        session.theme.add(modal, () => {
+          // The new geometry can move the same selected row out of the viewport.
+          modal.querySelector('.picker-row[selected]')?.scrollIntoView({ block: 'nearest' });
+        }),
+      );
+      if (!current()) return;
       const view = mountNativeReactView<PickerReactModel, PickerReactCommand>({
         surface: 'picker',
         root: modal,
         model: this.viewModel(session),
         dispatch: () => {
           if (
-            !this.isCurrent(session, generation) ||
+            !current() ||
             !this.#mouseEnabled() ||
-            !session.picker.provider?.target?.workset ||
-            session.picker.confirming ||
-            session.picker.composition.active
+            !picker.provider?.target?.workset ||
+            picker.confirming ||
+            picker.composing
           )
             return;
-          this.close(session, 'cancel');
-          if (session.picker.generation === generation + 1 && this.#isSessionCurrent(session))
-            this.#inspectWorkset?.(session);
+          if (this.close(session, 'cancel')) this.#inspectWorkset?.(session);
         },
-        isCurrent: () => this.isCurrent(session, generation),
-        loadingText: provider.loadingText || this.text('loading'),
+        isCurrent: current,
+        loadingText: picker.loadingText,
         errorText: this.text('openFailed'),
         onError: (error) => this.failure('picker React view', error),
       });
-      session.picker.view = view;
+      picker.view = view;
+      cleanup.add(() => view.dispose());
       await view.ready;
-      if (!this.isCurrent(session, generation)) return;
+      if (!current()) return;
       const input = view.getElement('query') as HTMLInputElement | null;
       const results = view.getElement('results');
       const preview = panes === 2 ? view.getElement('preview') : null;
       const sourceButton = view.getElement('source') as HTMLButtonElement | null;
       if (!input || !results || (panes === 2 && !preview) || !sourceButton)
         throw new Error('Picker view is missing required parts');
-      Object.assign(session.picker, { input, results, preview, sourceButton });
-      session.picker.localBindings = new LocalBindingRuntime({
+      if (!current()) return;
+      Object.assign(picker, { input, results, preview, sourceButton });
+      const bindings = new LocalBindingRuntime({
         bindings: this.#bindings,
-        execute: (action, event) =>
-          this.isCurrent(session, generation) && this.execute(action, event, session),
+        execute: (action, event) => current() && this.execute(action, event, session),
         schedule: (callback, delay) => window.setTimeout(callback, delay),
         clearTimer: (timer) => window.clearTimeout(timer),
       });
-      this.trace(`picker mounted scope=${scope}`);
-      this.refreshSource(session);
-      const compositionCleanup = bindCompositionState(input, session.picker.composition);
-      const localBindings = session.picker.localBindings;
-      const deactivate = (): void => localBindings?.deactivate();
-      const compositionStart = (): void => {
-        localBindings?.deactivate();
-        this.refreshSource(session);
+      picker.localBindings = bindings;
+      cleanup.add(() => bindings.deactivate());
+      const listen = (target: EventTarget, type: string, handle: (event: Event) => void) => {
+        cleanup.addEventListener(target, type, (event) => {
+          if (current()) handle(event);
+        });
       };
-      const compositionEnd = (): void => this.refreshSource(session);
-      input.addEventListener('compositionstart', compositionStart);
-      input.addEventListener('compositionend', compositionEnd);
-      overlay.addEventListener('focusout', deactivate);
-      const inputHandler = (event: Event): void => {
-        if (!this.isCurrent(session, generation)) return;
-        if (!isCommittedInput(event, session.picker.composition.active)) return;
-        if (input.value === session.picker.committedQuery) return;
-        session.picker.committedQuery = input.value;
-        this.filter(session, input.value);
+      const compose = (active: boolean) => {
+        picker.composing = active;
+        if (active) bindings.deactivate();
+        this.render(session);
       };
-      input.addEventListener('input', inputHandler);
-      const focusSearch = (): void => {
-        if (this.isCurrent(session, generation)) this.markFocus(session, 'search');
-      };
-      const focusList = (): void => {
-        if (this.isCurrent(session, generation)) this.markFocus(session, 'list');
-      };
-      const focusPreview = (): void => {
-        if (this.isCurrent(session, generation)) this.markFocus(session, 'preview');
-      };
-      input.addEventListener('focus', focusSearch);
-      input.addEventListener('click', focusSearch);
-      results.addEventListener('focus', focusList);
-      preview?.addEventListener('focus', focusPreview);
-      const pointerRowHandler = (event: Event): void => {
-        if (!this.isCurrent(session, generation)) return;
-        if (!this.#mouseEnabled() || !isPrimaryMouseEvent(event)) return;
-        const index = pickerRowIndex(event, results);
-        if (index === null || index < 0 || index >= session.picker.filtered.length) return;
-        session.picker.localBindings?.deactivate();
-        event.preventDefault();
-        event.stopPropagation();
-        if (asElement(event.target)?.closest?.('.picker-check')) {
-          this.toggleMark(session, index);
+      listen(input, 'compositionstart', () => compose(true));
+      listen(input, 'compositionend', () => compose(false));
+      listen(overlay, 'focusout', () => bindings.deactivate());
+      listen(input, 'input', (event) => {
+        if (!isCommittedInput(event, picker.composing) || input.value === picker.committedQuery)
           return;
-        }
-        this.focusPane(session, 'list');
-        this.selectRow(session, index);
-      };
-      const doubleClickRowHandler = (event: Event): void => {
-        if (!this.isCurrent(session, generation)) return;
+        picker.committedQuery = input.value;
+        this.filter(session, input.value);
+      });
+      const search = () => this.markFocus(session, 'search');
+      listen(input, 'focus', search);
+      listen(input, 'click', search);
+      listen(results, 'focus', () => this.markFocus(session, 'list'));
+      if (preview) listen(preview, 'focus', () => this.markFocus(session, 'preview'));
+      const pointer = (event: Event, confirm: boolean) => {
         if (!this.#mouseEnabled() || !isPrimaryMouseEvent(event)) return;
         const index = pickerRowIndex(event, results);
-        const item = index === null ? undefined : session.picker.filtered[index];
+        const item = index === null ? undefined : picker.filtered[index];
         if (index === null || !item) return;
-        if (asElement(event.target)?.closest?.('.picker-check')) return;
-        session.picker.localBindings?.deactivate();
-        // Selection previews may change while a previously admitted operation is pending.
+        const mark = asElement(event.target)?.closest?.('.picker-check');
+        if (mark && confirm) return;
+        bindings.deactivate();
         event.preventDefault();
         event.stopPropagation();
+        if (mark) return this.toggleMark(session, index);
         this.focusPane(session, 'list');
+        if (!current() || picker.filtered[index] !== item) return;
         this.selectRow(session, index);
-        this.admitConfirmation(session, (event as MouseEvent).shiftKey ?? false);
+        if (confirm && current() && picker.filtered[picker.selected] === item)
+          this.admitConfirmation(session, (event as MouseEvent).shiftKey ?? false);
       };
-      results.addEventListener('click', pointerRowHandler);
-      results.addEventListener('dblclick', doubleClickRowHandler);
-      const sourceHandler = (event: Event): void => {
-        if (!this.isCurrent(session, generation)) return;
-        // Native button keyboard activation has detail=0; pointer activation obeys mouse policy.
+      listen(results, 'click', (event) => pointer(event, false));
+      listen(results, 'dblclick', (event) => pointer(event, true));
+      listen(sourceButton, 'click', (event) => {
+        // Native keyboard activation has detail=0 and does not need the mouse preference.
         if ((event as MouseEvent).detail !== 0 && !this.#mouseEnabled()) return;
         if (!isPrimaryMouseEvent(event)) return;
         event.stopPropagation();
         this.switchSource(session);
-      };
-      sourceButton?.addEventListener('click', sourceHandler);
-      const backdropHandler = (event: Event): void => {
-        if (this.isCurrent(session, generation) && event.target === overlay) this.cancel(session);
-      };
-      overlay.addEventListener('mousedown', backdropHandler);
-      session.picker.inputCleanup = () => {
-        compositionCleanup();
-        input.removeEventListener('compositionstart', compositionStart);
-        input.removeEventListener('compositionend', compositionEnd);
-        overlay.removeEventListener('focusout', deactivate);
-        input.removeEventListener('input', inputHandler);
-        input.removeEventListener('focus', focusSearch);
-        input.removeEventListener('click', focusSearch);
-        results.removeEventListener('focus', focusList);
-        preview?.removeEventListener('focus', focusPreview);
-        results.removeEventListener('click', pointerRowHandler);
-        results.removeEventListener('dblclick', doubleClickRowHandler);
-        sourceButton?.removeEventListener('click', sourceHandler);
-        overlay.removeEventListener('mousedown', backdropHandler);
-      };
-      const sourceRevision = ++session.picker.sourceRevision;
-      window.setTimeout(() => {
-        if (
-          !this.isCurrent(session, generation) ||
-          !samePickerFocus(initialFocus, capturePickerFocus(doc))
-        )
-          return;
-        this.focusPane(session, openPane);
+      });
+      listen(overlay, 'mousedown', (event) => {
+        if (event.target === overlay) this.cancel(session);
+      });
+      const timer = window.setTimeout(() => {
+        if (current() && samePickerFocus(initialFocus, capturePickerFocus(doc)))
+          this.focusPane(session, openPane);
       }, 30);
-      await this.loadSource(session, provider, generation, sourceRevision);
+      cleanup.add(() => window.clearTimeout(timer));
+      this.trace(`picker mounted scope=${scope}`);
+      if (current()) await this.loadSource(session);
     } catch (error) {
       this.failure(`picker open scope=${scope}`, error);
-      const ownsOpening = session.picker.generation === generation;
-      if (!ownsOpening) {
-        const cleanup = new CleanupFailure();
-        cleanup.run(() => orphanOverlay?.remove());
-        cleanup.run(() => orphanThemeCleanup?.());
-        this.reportCleanupFailure('picker stale opening cleanup', cleanup);
-        return;
-      }
-      if (session.picker.open) {
-        this.close(session);
-      } else {
-        const { localBindings, inputCleanup, themeCleanup, overlay, onClose } = session.picker;
-        this.retire(session, generation + 1);
-        const cleanup = new CleanupFailure();
-        cleanup.run(() => localBindings?.deactivate());
-        cleanup.run(() => inputCleanup?.());
-        cleanup.run(() => themeCleanup?.());
-        cleanup.run(() => orphanOverlay?.remove());
-        cleanup.run(() => orphanThemeCleanup?.());
-        cleanup.run(() => overlay?.remove());
-        cleanup.run(() => onClose?.('retire'));
-        this.reportCleanupFailure('picker opening cleanup', cleanup);
-      }
-      if (
-        this.#isSessionCurrent(session) &&
-        session.picker.generation === generation + 1 &&
-        !session.picker.open
-      ) {
+      if (session.picker === picker && this.close(session))
         this.#navigation.status(session, `✗ ${this.text('openFailed')}`);
-      }
+    } finally {
+      if (session.picker === picker && picker.open && !picker.ownsView?.()) this.close(session);
     }
   }
-  close(session: MainWindowSession, reason: PickerCloseReason = 'retire'): void {
+  /** Only the idle slot returned by this close may complete a delayed handoff. */
+  close(session: MainWindowSession, reason: PickerCloseReason = 'retire'): PickerRuntime | null {
     const picker = session.picker;
-    if (!picker.open) return;
+    if (!picker.options) return null;
     const {
       scope,
-      generation,
       overlay,
       previousElement,
       previousWindow,
-      localBindings,
-      inputCleanup,
-      view,
-      themeCleanup,
-      onClose,
+      ownsView,
+      options: { onClose },
     } = picker;
-    const ownsView = picker.ownsView;
-    const activeElement = overlay?.ownerDocument.activeElement;
-    let focusOwner = activeElement;
-    while (focusOwner && focusOwner !== overlay) focusOwner = focusOwner.parentElement;
-    const restoreFocus =
-      reason !== 'confirm' ||
-      !activeElement ||
-      activeElement === overlay?.ownerDocument.body ||
-      activeElement === overlay?.ownerDocument.documentElement ||
-      focusOwner === overlay;
-    const retiredGeneration = generation + 1;
-    this.retire(session, retiredGeneration);
-
+    const idle = new PickerRuntime();
+    session.picker = idle;
+    picker.options = null;
     const cleanup = new CleanupFailure();
-    cleanup.run(() => localBindings?.deactivate());
-    cleanup.run(() => inputCleanup?.());
-    cleanup.run(() => view?.dispose());
-    cleanup.run(() => themeCleanup?.());
-    cleanup.run(() => overlay?.remove());
+    let activeElement: Element | null | undefined;
+    let restoreFocus = false;
+    cleanup.run(() => {
+      activeElement = overlay?.ownerDocument.activeElement;
+      let focusOwner = activeElement;
+      while (focusOwner && focusOwner !== overlay) focusOwner = focusOwner.parentElement;
+      restoreFocus =
+        reason !== 'confirm' ||
+        !activeElement ||
+        activeElement === overlay?.ownerDocument.body ||
+        activeElement === overlay?.ownerDocument.documentElement ||
+        focusOwner === overlay;
+    });
+    picker.cleanup.dispose(cleanup);
     let focusBeforeClose: PickerFocusSnapshot | null = null;
     cleanup.run(() => {
       if (overlay) focusBeforeClose = capturePickerFocus(overlay.ownerDocument);
@@ -441,8 +353,8 @@ export class FuzzyPicker {
         closeHandedOffFocus ||
         destinationFocused ||
         destinationWindowFocused ||
-        picker.generation !== retiredGeneration ||
-        picker.open ||
+        session.picker !== idle ||
+        idle.open ||
         !this.#isSessionCurrent(session)
       )
         return;
@@ -464,10 +376,11 @@ export class FuzzyPicker {
     });
     cleanup.run(() => this.trace(`picker close scope=${scope}`));
     this.reportCleanupFailure('picker close cleanup', cleanup);
+    return this.#isSessionCurrent(session) && session.picker === idle && !idle.open ? idle : null;
   }
 
   onKeyDown(event: HandledKey, window: MainWindow, session: MainWindowSession): void {
-    if (event._zvPickerHandled || !this.isCurrent(session, session.picker.generation)) return;
+    if (event._zvPickerHandled || !this.isCurrent(session, session.picker)) return;
     const picker = session.picker;
     let target = asElement(event.target);
     while (
@@ -483,10 +396,7 @@ export class FuzzyPicker {
       return;
     }
     event._zvPickerHandled = true;
-    if (
-      compositionOwnsKey(event, picker.composition.active) ||
-      event.getModifierState?.('AltGraph')
-    ) {
+    if (compositionOwnsKey(event, picker.composing) || event.getModifierState?.('AltGraph')) {
       picker.localBindings?.deactivate();
       event.stopPropagation();
       return;
@@ -587,13 +497,7 @@ export class FuzzyPicker {
     const startedAt = Date.now();
     const provider = session.picker.provider;
     if (provider?.query) {
-      void this.loadSource(
-        session,
-        provider,
-        session.picker.generation,
-        session.picker.sourceRevision,
-        selectedID,
-      );
+      void this.loadSource(session, selectedID);
       return;
     }
     if (provider?.filterItems) {
@@ -756,7 +660,7 @@ export class FuzzyPicker {
       worksetHint: workset ? this.worksetHint() : undefined,
       placeholder: provider?.placeholder ?? '',
       sourceLabel: provider?.alternateSource?.label ?? null,
-      sourceDisabled: picker.confirming || picker.composition.active,
+      sourceDisabled: picker.confirming || picker.composing,
       count: picker.marked?.size ? `${this.markedCount(picker.marked.size)} · ${count}` : count,
       rows: picker.loadError ? [] : this.projectRows(session),
       selected: picker.selected,
@@ -781,55 +685,52 @@ export class FuzzyPicker {
   }
 
   private render(session: MainWindowSession): void {
-    session.picker.view?.update(this.viewModel(session));
-    session.picker.results?.children[session.picker.selected]?.scrollIntoView({ block: 'nearest' });
+    const { picker } = session;
+    picker.view?.update(this.viewModel(session));
+    picker.results?.children[picker.selected]?.scrollIntoView({ block: 'nearest' });
   }
 
   private admitConfirmation(session: MainWindowSession, openInWindow: boolean): void {
     const picker = session.picker;
-    if (picker.confirming || picker.composition.active || picker.loadingText || picker.loadError)
+    if (
+      !picker.options ||
+      picker.confirming ||
+      picker.composing ||
+      picker.loadingText ||
+      picker.loadError
+    )
       return;
     const many = picker.marked?.size ? Array.from(picker.marked.values()) : undefined;
     const candidate = picker.filtered[picker.selected];
     const provider = picker.provider;
     if ((!candidate && !many) || !provider) return;
     // Admission is synchronous: later previews and repeated activation cannot change the targets.
-    const itemID = candidate?.id;
     const itemTitle = many
       ? this.markedCount(many.length)
       : candidate?.title || this.text('untitled');
-    const generation = picker.generation;
-    const sourceRevision = picker.sourceRevision;
+    const current = () => this.isCurrent(session, picker);
     const queryRevision = picker.queryRevision;
-    const confirm = picker.confirm;
-    const confirmMany = picker.confirmMany;
-    const closeBeforeConfirm = picker.closeBeforeConfirm;
-    const ownsView = picker.ownsView;
-    const scope = picker.scope;
-    picker.confirming = true;
-    this.refreshSource(session);
-    this.setOperationStatus(session, this.text('confirming').replace('{title}', itemTitle));
-    picker.queue = picker.queue
-      .catch(() => undefined)
+    const { confirm, confirmMany, closeBeforeConfirm } = picker.options;
+    let released: PickerRuntime | null = null;
+    picker.queue = Promise.resolve()
       .then(async () => {
-        if (!this.isCurrentSource(session, generation, sourceRevision, provider)) {
-          this.trace(`picker action discarded action=select result generation=${generation}`);
+        if (!current()) {
+          this.trace('picker action discarded action=select result');
           return;
         }
         if (picker.queryRevision !== queryRevision || picker.loadingText || picker.loadError) {
           this.setOperationStatus(session, this.text('resultUnavailable'));
           return;
         }
-        const item = many
-          ? undefined
-          : picker.filtered.find((candidate) => candidate.id === itemID);
-        if (!many && !item) {
+        const item = many ? undefined : candidate;
+        if (!many && (!item || !picker.filtered.includes(item))) {
           this.setOperationStatus(session, this.text('resultUnavailable'));
           return;
         }
         this.trace('picker action start action=select result');
         if (item) {
           const refinement = provider.refineQuery?.(item);
+          if (!current()) return;
           if (refinement !== undefined && refinement !== null) {
             const input = picker.input;
             if (!input) return;
@@ -850,23 +751,18 @@ export class FuzzyPicker {
           this.setOperationStatus(session, '');
           return;
         }
-        if (!this.isCurrentSource(session, generation, sourceRevision, provider)) return;
+        if (!current()) return;
         if (closeBeforeConfirm) {
-          this.close(session, 'confirm');
-          if (
-            !this.#isSessionCurrent(session) ||
-            !ownsView?.() ||
-            picker.generation !== generation + 1
-          )
+          released = this.close(session, 'confirm');
+          if (!released || !picker.ownsView?.() || session.picker !== released || released.open)
             return;
         }
         const continuation = await run();
-        if (closeBeforeConfirm || !this.isCurrent(session, generation)) return;
+        if (closeBeforeConfirm || !current()) return;
         if (continuation?.keepOpen) {
           if (continuation.source) {
             picker.provider = continuation.source;
             picker.marked?.clear();
-            picker.sourceRevision += 1;
           }
           if (continuation.multiSelect !== undefined) {
             picker.marked = continuation.multiSelect ? (picker.marked ?? new Map()) : null;
@@ -883,7 +779,6 @@ export class FuzzyPicker {
             picker.pendingSelectionID = undefined;
             picker.loadingText = picker.provider?.loadingText || this.text('loading');
           }
-          this.refreshSource(session);
           this.setOperationStatus(session, continuation.message ?? '');
           let focusOwner = picker.overlay?.ownerDocument.activeElement;
           while (focusOwner && focusOwner !== picker.overlay) focusOwner = focusOwner.parentElement;
@@ -893,30 +788,29 @@ export class FuzzyPicker {
           )
             this.focusPane(session, 'search');
           // The mutation is complete. A supersedable display refresh must not own admission.
-          void this.loadSource(session, picker.provider!, generation, picker.sourceRevision);
+          if (current()) void this.loadSource(session);
         } else {
           this.close(session, 'confirm');
         }
       })
       .catch((error) => {
-        this.failure(`picker confirm scope=${scope}`, error);
+        this.failure(`picker confirm scope=${picker.scope}`, error);
         const message = this.text('confirmFailed').replace('{title}', itemTitle);
-        if (this.isCurrentSource(session, generation, sourceRevision, provider))
-          this.setOperationStatus(session, message);
+        if (current() && picker.provider === provider) this.setOperationStatus(session, message);
         else if (
-          closeBeforeConfirm &&
-          !picker.open &&
-          picker.generation === generation + 1 &&
+          released &&
+          session.picker === released &&
+          !released.open &&
           this.#isSessionCurrent(session) &&
-          ownsView?.()
+          picker.ownsView?.()
         )
           this.#navigation.status(session, `✗ ${message}`);
       })
       .finally(() => {
-        if (!this.isCurrent(session, generation)) return;
-        picker.confirming = false;
-        this.refreshSource(session);
+        picker.queue = null;
+        if (current()) this.render(session);
       });
+    this.setOperationStatus(session, this.text('confirming').replace('{title}', itemTitle));
   }
 
   private cancel(session: MainWindowSession): void {
@@ -929,64 +823,58 @@ export class FuzzyPicker {
     this.render(session);
   }
 
-  private refreshSource(session: MainWindowSession): void {
-    this.render(session);
-  }
-
   private switchSource(session: MainWindowSession): void {
     const picker = session.picker;
-    if (picker.confirming || picker.composition.active) return;
+    if (picker.confirming || picker.composing) return;
     const alternate = picker.provider?.alternateSource;
     if (!alternate) return;
     try {
       const selectedID = picker.pendingSelectionID ?? picker.filtered[picker.selected]?.id;
       const provider = alternate.provider();
+      if (!this.isCurrent(session, picker)) return;
       picker.localBindings?.deactivate();
       picker.provider = provider;
       picker.marked?.clear();
-      const sourceRevision = ++picker.sourceRevision;
       picker.items = [];
       picker.filtered = [];
       picker.selected = 0;
       picker.status = '';
-      void this.loadSource(session, provider, picker.generation, sourceRevision, selectedID);
+      void this.loadSource(session, selectedID);
     } catch (error) {
       this.failure(`picker switch source scope=${picker.scope}`, error);
-      this.setOperationStatus(session, this.text('switchFailed'));
+      if (this.isCurrent(session, picker))
+        this.setOperationStatus(session, this.text('switchFailed'));
     }
   }
 
   private async loadSource(
     session: MainWindowSession,
-    provider: PickerProvider,
-    generation: number,
-    sourceRevision: number,
     selectedID = session.picker.pendingSelectionID ??
       session.picker.filtered[session.picker.selected]?.id,
   ): Promise<void> {
-    const scope = session.picker.scope;
+    const { picker } = session;
+    const { scope, provider } = picker;
+    if (!provider) return;
     const loadStartedAt = Date.now();
-    const queryRevision = ++session.picker.queryRevision;
-    const query = session.picker.committedQuery;
-    session.picker.pendingSelectionID = selectedID;
-    if (session.picker.loadError) session.picker.status = '';
-    session.picker.loadError = '';
-    // Keep the previous identity/preview while loading, but never admit an outdated result.
-    session.picker.loadingText = provider.loadingText || this.text('loading');
+    const revision = ++picker.queryRevision;
+    const current = () => revision === picker.queryRevision && this.isCurrent(session, picker);
+    const query = picker.committedQuery;
+    picker.pendingSelectionID = selectedID;
+    if (picker.loadError) picker.status = '';
+    picker.loadError = '';
+    picker.loadingText = provider.loadingText || this.text('loading');
     this.render(session);
     try {
+      if (!current()) return;
       const items = await (provider.query ? provider.query(query) : provider.load());
-      if (
-        queryRevision !== session.picker.queryRevision ||
-        !this.isCurrentSource(session, generation, sourceRevision, provider)
-      ) {
-        this.trace(`picker load discarded scope=${scope} generation=${generation}`);
+      if (!current()) {
+        this.trace(`picker load discarded scope=${scope}`);
         return;
       }
-      session.picker.loadingText = '';
-      session.picker.items = items;
-      if (session.picker.marked?.size) {
-        const marked = session.picker.marked;
+      picker.loadingText = '';
+      picker.items = items;
+      if (picker.marked?.size) {
+        const marked = picker.marked;
         const loaded = provider.query ? undefined : new Set<PickerItem['id']>();
         for (const item of items) {
           if (!marked.has(item.id)) continue;
@@ -1006,38 +894,23 @@ export class FuzzyPicker {
       if (provider.query) {
         this.replaceResults(session, items.slice(0, 100), selectedID);
       } else {
-        this.filter(session, session.picker.committedQuery, selectedID);
+        this.filter(session, picker.committedQuery, selectedID);
       }
-      session.picker.pendingSelectionID = undefined;
+      if (current()) picker.pendingSelectionID = undefined;
       this.trace(
         `picker loaded scope=${scope} items=${items.length} duration=${Date.now() - loadStartedAt}ms`,
       );
     } catch (error) {
-      if (
-        queryRevision !== session.picker.queryRevision ||
-        !this.isCurrentSource(session, generation, sourceRevision, provider)
-      ) {
-        this.trace(`picker load failure discarded scope=${scope} generation=${generation}`);
+      if (!current()) {
+        this.trace(`picker load failure discarded scope=${scope}`);
         return;
       }
       this.failure(`picker load scope=${scope}`, error);
-      session.picker.loadingText = '';
-      session.picker.loadError = this.text('unavailable');
+      if (!current()) return;
+      picker.loadingText = '';
+      picker.loadError = this.text('unavailable');
       this.setOperationStatus(session, this.text('loadFailed'));
     }
-  }
-
-  private isCurrentSource(
-    session: MainWindowSession,
-    generation: number,
-    sourceRevision: number,
-    provider: PickerProvider,
-  ): boolean {
-    return (
-      this.isCurrent(session, generation) &&
-      session.picker.sourceRevision === sourceRevision &&
-      session.picker.provider === provider
-    );
   }
 
   private traceSlowFilter(
@@ -1061,7 +934,9 @@ export class FuzzyPicker {
           ? session.picker.results
           : session.picker.preview;
     if (!target) return false;
+    const { picker } = session;
     target.focus();
+    if (!this.isCurrent(session, picker)) return false;
     this.markFocus(session, pane);
     return true;
   }
@@ -1079,38 +954,16 @@ export class FuzzyPicker {
   }
 
   private failure(context: string, error: unknown): void {
-    const record =
-      error && typeof error === 'object'
-        ? (error as {
-            readonly name?: unknown;
-            readonly message?: unknown;
-            readonly stack?: unknown;
-          })
-        : null;
-    const summary = record?.message
-      ? `${typeof record.name === 'string' ? `${record.name}: ` : ''}${String(record.message)}`
-      : String(error);
-    const stack =
-      typeof record?.stack === 'string'
-        ? record.stack
-            .split(/\s*\n\s*/)
-            .slice(1, 7)
-            .join(' <- ')
-        : '';
-    this.trace(`${context} FAILED: ${summary}${stack ? ` | ${stack}` : ''}`);
+    reportDiagnosticError(this.#logger, `${context} FAILED`, error);
   }
 
-  private isCurrent(session: MainWindowSession, generation: number): boolean {
+  private isCurrent(session: MainWindowSession, picker: PickerRuntime): boolean {
     return (
+      picker.open &&
       this.#isSessionCurrent(session) &&
-      session.picker.open &&
-      session.picker.generation === generation &&
-      session.picker.ownsView?.() === true
+      picker.ownsView?.() === true &&
+      session.picker === picker
     );
-  }
-
-  private retire(session: MainWindowSession, generation: number): void {
-    Object.assign(session.picker, new PickerRuntime(), { generation });
   }
 
   private reportCleanupFailure(context: string, cleanup: CleanupFailure): void {

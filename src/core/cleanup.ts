@@ -61,14 +61,14 @@ export class CleanupScope {
     this.add(cancel);
   }
 
-  dispose(): void {
+  dispose(failure?: CleanupFailure): void {
     if (this.#disposed) return;
     this.#disposed = true;
     for (let index = this.#cleanups.length - 1; index >= 0; index -= 1) {
       try {
         this.#cleanups[index]();
-      } catch {
-        // Cleanup is best-effort; remaining resources must still be released.
+      } catch (error) {
+        failure?.record(error);
       }
     }
     this.#cleanups.length = 0;
