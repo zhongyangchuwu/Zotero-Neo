@@ -293,11 +293,11 @@ function sampleLibrary() {
     const notes: number[] = [];
     const childID = LIBRARY_SIZE + 2 * id;
     if (index % 2 === 0) {
-      children.set(childID, { attachmentFilename: `${key}.pdf` });
+      children.set(childID, { id: childID, attachmentFilename: `${key}.pdf` });
       attachments.push(childID);
     }
     if (index % 5 === 0) {
-      children.set(childID + 1, { getDisplayTitle: () => 'Reading notes' });
+      children.set(childID + 1, { id: childID + 1, getDisplayTitle: () => 'Reading notes' });
       notes.push(childID + 1);
     }
     const fields: Record<string, string> = { title, year, citationKey: index % 4 === 0 ? key : '' };
