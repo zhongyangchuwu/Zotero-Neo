@@ -1,0 +1,161 @@
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+// One plausible production fault at a time. The oracle is the unmodified consumer suite,
+// not a snapshot of the implementation. A missing mutation site is an invalid experiment.
+const navigation = ['unit/navigation-core', 'contract/state-machines', 'unit/jump-history'];
+const worksets = ['unit/selection-store', 'contract/state-machines'];
+const comments = ['unit/reader-annotations'];
+const probes = [
+  [
+    'navigation/history',
+    navigation,
+    [
+      ['history-cap', 'MAX_NAVIGATION_LOCATIONS = 100', 'MAX_NAVIGATION_LOCATIONS = 101'],
+      ['wrong-remap', 'sameReaderAttachment(entry, location)', 'true'],
+      ['wrong-refresh', 'current.tabID !== location.tabID', 'false'],
+      ['wrong-library', 'left.cursor?.libraryID === right.cursor?.libraryID', 'true'],
+      ['wrong-pane', 'left.position?.primary === right.position?.primary', 'true'],
+      ['wrong-panel', 'left.panel === right.panel', 'true'],
+      ['wrong-filter', 'sameStrings(left.tags, right.tags)', 'true'],
+    ],
+  ],
+  [
+    'navigation/coordinator',
+    navigation,
+    [
+      ['expired-jump', 'this.#history.revision === epoch', 'true'],
+      ['lost-owner', 'ownerIsCurrent()', 'true'],
+      ['stale-receipt', '!receipt.isCurrent()', 'false'],
+      ['failed-traversal', "if (outcome.kind === 'completed')", 'if (true)'],
+    ],
+  ],
+  [
+    'modules/worksets/selection-store',
+    worksets,
+    [
+      ['removed-readded', 'this.#items.get(key) === ref', 'this.#items.has(key)'],
+      [
+        'aliased-input',
+        'this.#items.set(key, { libraryID: ref.libraryID, itemID: ref.itemID })',
+        'this.#items.set(key, ref)',
+      ],
+      ['fractional-library', 'Number.isInteger(ref.libraryID)', 'true'],
+      ['lost-observer', 'listener();', 'listener(); break;'],
+      ['partial-toggle', '!refs.some(', '!refs.every('],
+    ],
+  ],
+  [
+    'toolkit/reader/annotations',
+    comments,
+    [
+      ['wrong-record', 'edit?.id !== key', '!edit'],
+      ['readonly-queue', 'edit.readOnly ||', ''],
+      ['readonly-reader', '|| internal._state?.readOnly', ''],
+      ['deleted-parent', 'parent.deleted ||\n      Zotero.Items', 'Zotero.Items'],
+      ['moved-comment', 'item.parentID !== id ||', ''],
+      ['external-comment', 'item.annotationIsExternal ||', ''],
+      ['dirty-comment', 'item.hasChanged() ||', ''],
+      ['competing-comment', "(item.annotationComment ?? '') !== previous", 'false'],
+    ],
+  ],
+];
+
+const requested = new Set(process.argv.slice(2));
+const cases = probes.flatMap(([source, files, mutations]) =>
+  mutations
+    .filter(([id]) => !requested.size || requested.has(id))
+    .map(([id, from, to]) => ({ id, file: `src/${source}.ts`, files, from, to })),
+);
+if (requested.size && cases.length !== requested.size) throw new Error('Unknown mutation ID');
+
+// The temporary tree lives under the project so the same locked tools resolve. No live
+// source, tracked or untracked, is edited or restored, even on a timeout or process kill.
+mkdirSync('build', { recursive: true });
+const root = mkdtempSync(resolve('build/mutations-'));
+const report = join(root, 'result.json');
+function run(files) {
+  rmSync(report, { force: true });
+  const child = spawnSync(
+    process.execPath,
+    [
+      resolve('node_modules/vitest/vitest.mjs'),
+      'run',
+      ...files.map((file) => `tests/${file}.test.ts`),
+      '--reporter=json',
+      `--outputFile=${report}`,
+    ],
+    { cwd: root, encoding: 'utf8', timeout: 30000 },
+  );
+  if (child.error) throw child.error;
+  if (child.status !== 0 && child.status !== 1)
+    throw new Error(child.stderr || `exit ${child.status}`);
+  const result = JSON.parse(readFileSync(report, 'utf8'));
+  const suites = result.testResults;
+  const failures = suites.flatMap((suite) =>
+    suite.assertionResults.filter((test) => test.status === 'failed'),
+  );
+  if (
+    suites.length !== files.length ||
+    suites.some((suite) => !suite.assertionResults.length) ||
+    result.numPendingTests ||
+    result.numTodoTests ||
+    failures.length !== result.numFailedTests ||
+    (child.status === 0) !== (failures.length === 0)
+  )
+    throw new Error(`Incomplete test run: ${child.stderr}`);
+  return {
+    inventory: suites
+      .flatMap((suite) => suite.assertionResults.map((test) => test.fullName))
+      .sort(),
+    failures,
+  };
+}
+
+try {
+  for (const path of [
+    'package.json',
+    'tsconfig.json',
+    'vitest.config.ts',
+    'src',
+    'tests',
+    'vendor',
+  ])
+    cpSync(path, join(root, path), { recursive: true });
+  const controls = new Map();
+  let killed = 0;
+  for (const { id, file, files, from, to } of cases) {
+    if (!controls.has(files)) {
+      const control = run(files);
+      if (control.failures.length)
+        throw new Error(`Broken control: ${control.failures[0].fullName}`);
+      controls.set(files, JSON.stringify(control.inventory));
+    }
+    const path = join(root, file);
+    const text = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+    if (text.indexOf(from) < 0 || text.indexOf(from) !== text.lastIndexOf(from))
+      throw new Error(`${id}: expected one site in ${file}`);
+    writeFileSync(
+      path,
+      text.replace(from, () => to),
+    );
+    const { inventory, failures } = run(files);
+    writeFileSync(path, text);
+    if (JSON.stringify(inventory) !== controls.get(files))
+      throw new Error(`${id}: changed test inventory`);
+    if (failures.length) killed++;
+    console.log(
+      JSON.stringify({
+        id,
+        status: failures.length ? 'killed' : 'survived',
+        tests: inventory.length,
+        witness: failures[0]?.fullName,
+      }),
+    );
+  }
+  console.log(JSON.stringify({ killed, survived: cases.length - killed }));
+  if (killed !== cases.length) process.exitCode = 1;
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

@@ -7,6 +7,41 @@ import { NavigationHistoryState } from '../../src/navigation/history';
 
 const tab = (tabID: string): NavigationLocation => ({ kind: 'tab', tabID });
 
+it('keeps distinct workspaces, filters, and split PDF views even at identical coordinates', () => {
+  const history = new NavigationHistoryState();
+  const library = {
+    kind: 'library',
+    tabID: 'left',
+    panel: 'items',
+    scopeIDs: ['C1'],
+    tags: ['a', 'b'],
+    quickSearchText: '',
+    advancedSearch: false,
+    cursor: { libraryID: 1, itemID: 7 },
+  } as const;
+  const filtered = { ...library, tags: ['b', 'c'] };
+  const group = { ...filtered, cursor: { libraryID: 2, itemID: 7 } };
+  assert.equal(history.append(library, { ...library, tags: ['b', 'a'] }), false);
+  history.append(library, filtered);
+  history.append(filtered, group);
+  history.refresh({ ...group, tabID: 'right' });
+  assert.deepEqual(history.locations, [library, filtered, group]);
+
+  const position = { primary: true, pageIndex: 1, top: 0, left: 0 };
+  const pdf = { kind: 'reader', tabID: 'old', libraryID: 1, itemID: 9, position } as const;
+  const split = { ...pdf, position: { ...position, primary: false } };
+  const replacement = { ...pdf, libraryID: 2 };
+  history.append(group, pdf);
+  history.append(pdf, split);
+  history.append(split, replacement);
+  history.remapReaderTab(pdf, 'reopened');
+  assert.deepEqual(history.locations.slice(3), [
+    { ...pdf, tabID: 'reopened' },
+    { ...split, tabID: 'reopened' },
+    replacement,
+  ]);
+});
+
 // Two stacks are the oracle, not a second implementation of the bounded array/cursor.
 // Domain: completed, exact tab landings. No refresh, attachment reopening or host rounding.
 it('agrees with two stacks for every five-step path through three tabs, Back and Forward', async () => {

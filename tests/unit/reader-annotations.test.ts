@@ -35,12 +35,21 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
     'replaced',
     'other attachment',
     'native readonly',
+    'reader readonly',
+    'queue key mismatch',
+    'deleted parent',
+    'wrong key',
+    'wrong library',
+    'save refused',
+    'failed with competing edit',
     'tombstone',
   ]) {
     const gate = Promise.withResolvers<void>();
-    const parent = { id: 9, libraryID: 7, isAttachment: () => true };
+    const parent = { id: 9, libraryID: 7, deleted: false, isAttachment: () => true };
     let persisted = 'c';
     const item = {
+      libraryID: change === 'wrong library' ? 8 : 7,
+      key: change === 'wrong key' ? 'X' : 'K',
       annotationComment: persisted,
       parentID: 9,
       deleted: false,
@@ -49,7 +58,13 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
       isEditable: () => change !== 'readonly',
       hasChanged: () => change === 'dirty',
       async save() {
+        if (change === 'save refused') return false;
+        if (change === 'failed with competing edit') {
+          this.annotationComment = 'later edit';
+          throw new Error('host rejected');
+        }
         persisted = this.annotationComment;
+        return true;
       },
     };
     let live = item;
@@ -65,7 +80,11 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
         getByLibraryAndKey: (library: number, key: string) => library === 7 && key === 'K' && live,
       },
     });
-    const edit = { id: 'K', comment: 'check sample', readOnly: change === 'native readonly' };
+    const edit = {
+      id: change === 'queue key mismatch' ? 'X' : 'K',
+      comment: 'check sample',
+      readOnly: change === 'native readonly',
+    };
     const pending = new Map([['K', change === 'tombstone' ? null : edit]]);
     const queue = {
       _lastSaveTime: 99,
@@ -75,7 +94,10 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
     };
     const reader = {
       itemID: change === 'other attachment' ? 10 : 9,
-      _internalReader: { _annotationManager: queue },
+      _internalReader: {
+        _annotationManager: queue,
+        _state: { readOnly: change === 'reader readonly' },
+      },
     };
     const receipt = flushReaderAnnotations(reader, 'pagehide');
     // No task owned by the native frame will run after this point.
@@ -83,11 +105,15 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
     edit.comment = 'discarded';
     if (change === 'moved') item.parentID++;
     if (change === 'deleted') item.deleted = true;
+    if (change === 'deleted parent') parent.deleted = true;
     if (change === 'external') item.annotationIsExternal = true;
     if (change === 'competing') item.annotationComment = persisted = 'newer';
     if (change === 'replaced') live = { ...item };
     gate.resolve();
-    await receipt;
+    if (change === 'save refused' || change === 'failed with competing edit') {
+      await expect(receipt).rejects.toThrow(/refused|rejected/);
+      expect(item.annotationComment).toBe(change === 'save refused' ? 'c' : 'later edit');
+    } else await receipt;
     expect(persisted, change).toBe(
       change === 'none' ? 'check sample' : change === 'competing' ? 'newer' : 'c',
     );

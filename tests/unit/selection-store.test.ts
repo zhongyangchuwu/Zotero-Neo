@@ -54,6 +54,25 @@ describe('SelectionStore', () => {
     expect(store.toggleTarget([])).toBe('unchanged');
   });
 
+  it('rejects malformed identities before they can erase a real selection or notify its consumers', () => {
+    const store = new SelectionStore();
+    const projections: string[] = [];
+    store.observe(() => projections.push(`status:${store.size}`));
+    store.observe(() => {
+      throw new Error('detached view');
+    });
+    store.observe(() => projections.push(`panel:${store.size}`));
+    store.add(a);
+    for (const libraryID of [1.5, Number.NaN, Infinity, '1' as unknown as number]) {
+      const invalid = { ...a, libraryID };
+      expect(store.add(invalid)).toBe(false);
+      expect(store.toggleTarget([invalid])).toBe('unchanged');
+      expect(store.remove(invalid)).toBe(false);
+    }
+    expect(store.values()).toEqual([a]);
+    expect(projections).toEqual(['status:1', 'panel:1']);
+  });
+
   it('notifies observers once for each logical workset change', () => {
     const store = new SelectionStore();
     let changes = 0;

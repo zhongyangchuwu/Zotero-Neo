@@ -59,8 +59,11 @@ async function finishComment(parent: Zotero.Item, key: string, comment: string):
   await Zotero.DB.executeTransaction(async () => {
     if (
       Zotero.Items.get(id) !== parent ||
+      parent.libraryID !== libraryID ||
       parent.deleted ||
       Zotero.Items.getByLibraryAndKey(libraryID, key) !== item ||
+      item.libraryID !== libraryID ||
+      item.key !== key ||
       item.parentID !== id ||
       item.deleted ||
       item.annotationIsExternal ||
@@ -69,8 +72,14 @@ async function finishComment(parent: Zotero.Item, key: string, comment: string):
       (item.annotationComment ?? '') !== previous
     )
       return;
-    item.annotationComment = comment;
-    await item.save({ skipSelect: true });
+    try {
+      item.annotationComment = comment;
+      if ((await item.save({ skipSelect: true })) !== true)
+        throw new Error('Zotero refused the pending annotation comment');
+    } catch (error) {
+      if (item.annotationComment === comment) item.annotationComment = previous;
+      throw error;
+    }
   });
 }
 
