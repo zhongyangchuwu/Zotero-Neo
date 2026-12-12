@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ReaderTargetHints } from '../../src/modules/reader-hints/target-hints';
-import type { PdfWindow } from '../../src/reader/types';
+import {
+  ReaderTargetHints,
+  type ReaderHintTarget,
+} from '../../src/modules/reader-hints/target-hints';
+import type { PdfWindow, ReaderViewRuntime } from '../../src/reader/types';
 
 const originalComponents = Reflect.get(globalThis, 'Components');
 beforeEach(() => Reflect.set(globalThis, 'Components', { utils: { isDeadWrapper: () => false } }));
@@ -47,11 +50,16 @@ function host() {
     cancelAnimationFrame: vi.fn(),
   } as unknown as PdfWindow;
   const choose = vi.fn();
+  const view = {} as ReaderViewRuntime;
   const hints = new ReaderTargetHints<string>({
-    attribute: 'zoteroNeoCopyHint',
     isCurrent: () => true,
+    viewForWindow: () => view,
     themeRoot: () => () => {},
-    choose,
+    choose: (value, source) => choose(source.window, value),
+    text: () => '',
+    showStatus: vi.fn(),
+    debug: vi.fn(),
+    diagnostic: vi.fn(),
   });
   const press = (key: string) =>
     hints.handleKey(
@@ -68,7 +76,9 @@ function host() {
       return roots.flatMap((root) => Array.from(root.children) as HTMLElement[]);
     },
     window,
-    hints,
+    open: (targets: readonly ReaderHintTarget<string>[]) =>
+      hints.open('copy', window, () => targets),
+    close: () => hints.close(),
     choose,
     press,
   };
@@ -78,7 +88,7 @@ describe('grouped Reader target hints', () => {
   it('keeps excerpt/comment labels adjacent while avoiding an overlapping identifier and choosing only the requested role', () => {
     const created = host();
     const rect = [100, 100, 300, 120];
-    created.hints.open(created.window, [
+    created.open([
       {
         value: 'Full excerpt containing 10.1000/Alpha',
         caption: 'Excerpt',
@@ -112,7 +122,7 @@ describe('grouped Reader target hints', () => {
     const rect = [100, 100, 300, 120];
     let current = true;
     const currentRect = () => (current ? rect : null);
-    created.hints.open(created.window, [
+    created.open([
       { value: 'Old excerpt', caption: 'Excerpt', group: 'annotation', rect, currentRect },
       { value: 'Old comment', caption: 'Comment', group: 'annotation', rect, currentRect },
     ]);
@@ -138,7 +148,7 @@ describe('grouped Reader target hints', () => {
         currentRect: () => rect,
       }));
     }).flat();
-    created.hints.open(created.window, targets);
+    created.open(targets);
     const boxes = created.nodes.map((node) => node.getBoundingClientRect());
     expect(boxes).toHaveLength(targets.length);
     for (let index = 0; index < boxes.length; index++) {
@@ -153,6 +163,6 @@ describe('grouped Reader target hints', () => {
         ).toBe(true);
       }
     }
-    created.hints.cancel();
+    created.close();
   });
 });

@@ -45,6 +45,7 @@ import { ACTION_LABELS } from '../input/action-labels';
 import {
   ACTIONS_BY_CONTEXT,
   isContextAction,
+  isWindowCommand,
   focusDirectionForAction,
   unhandledAction,
   type ActionFor,
@@ -485,8 +486,7 @@ export class ReaderSession {
         const selection = this.#selection;
         selection?.refreshLayout(pdfWindow);
         selection?.flash.onViewportChange(pdfWindow);
-        this.#hints?.links.onViewportChange(pdfWindow);
-        this.#hints?.copy.onViewportChange(pdfWindow);
+        this.#hints?.targets.onViewportChange(pdfWindow);
       };
       this.#viewLifecycle = new ReaderViewLifecycle({
         reader: dependencies.reader,
@@ -506,8 +506,7 @@ export class ReaderSession {
             this.setMode('normal');
           this.#markJumpRevision += 1;
           this.#interactionRevision += 1;
-          this.#hints?.copy.close();
-          this.#hints?.links.cancelHints();
+          this.#hints?.targets.close(undefined, 'interaction');
           this.input.reset();
           this.#prefixGuide.clear();
           this.updateIndicator();
@@ -519,8 +518,7 @@ export class ReaderSession {
           this.#navigationModule?.smooth.stop(true);
           if (this.#dependencies.tutor || event.target === pdfWindow) this.cancelPendingChord();
           this.#selection?.flash.onBlur(pdfWindow, event);
-          if (this.#hints?.links.ownsView(pdfWindow)) this.#hints?.links.cancelHints();
-          this.#hints?.copy.releaseView(pdfWindow);
+          this.#hints?.targets.close(pdfWindow, 'labels');
         },
         onSelectionChange: (pdfWindow) => {
           if (this.#annotations?.ownsPendingSelection(pdfWindow)) return;
@@ -560,8 +558,7 @@ export class ReaderSession {
           const failure = new CleanupFailure();
           failure.run(() => this.cancelPendingChord());
           failure.run(() => selection?.releaseView(pdfWindow));
-          failure.run(() => this.#hints?.links.releaseView(pdfWindow));
-          failure.run(() => this.#hints?.copy.releaseView(pdfWindow));
+          failure.run(() => this.#hints?.targets.close(pdfWindow));
           failure.run(() => selection?.actions.releaseView(pdfWindow));
           failure.run(() => this.releaseViewTheme(pdfWindow));
           failure.run(() => this.#jumpHistoryBridge.releaseWindow(pdfWindow));
@@ -892,8 +889,7 @@ export class ReaderSession {
     this.#markJumpRevision += 1;
     this.#interactionRevision += 1;
     this.#navigationModule?.sidebar.deactivate();
-    this.#hints?.links.close();
-    this.#hints?.copy.close();
+    this.#hints?.targets.close();
     this.#nativeInput.release();
     this.setMode('normal');
   }
@@ -1057,8 +1053,7 @@ export class ReaderSession {
     if (this.#nativeInput.handleKey(event, pdfWindow)) return;
     const flash = selection?.flash;
     if (flash?.isOpen && flash.handleKey(event, pdfWindow)) return;
-    if (this.#hints?.links.hasHints && this.#hints?.links.handleKey(event, pdfWindow)) return;
-    if (this.#hints?.copy.hasHints && this.#hints?.copy.handleKey(event, pdfWindow)) return;
+    if (this.#hints?.targets.handleKey(event, pdfWindow)) return;
     if (isEditableElement(asElement(event.target))) {
       this.input.reset();
       this.#prefixGuide.clear();
@@ -1226,10 +1221,7 @@ export class ReaderSession {
     const flash = selection?.flash;
     if (actions?.isOpen && pdfWindow && actions.ownsView(pdfWindow)) return true;
     if (flash?.isOpen && pdfWindow && flash.ownsView(pdfWindow)) return true;
-    if (this.#hints?.links.hasHints && pdfWindow && this.#hints?.links.ownsView(pdfWindow))
-      return true;
-    if (this.#hints?.copy.hasHints && pdfWindow && this.#hints?.copy.ownsView(pdfWindow))
-      return true;
+    if (pdfWindow && this.#hints?.targets.ownsView(pdfWindow)) return true;
     const { keyBuffer, countBuffer } = this.input;
     if ((keyBuffer.length || countBuffer) && (key === 'escape' || key === 'backspace')) return true;
     const bindings = this.inputBindings();
@@ -1323,25 +1315,21 @@ export class ReaderSession {
       this.#workspace?.executeAction(action, pdfWindow);
       return;
     }
-    const ownerWindow = readerOwnerWindow(this.#dependencies.reader) ?? null;
-    const main = this.#dependencies.host.main;
-    const number = Math.max(1, count || 1);
+    const {
+      reader,
+      host: { main },
+    } = this.#dependencies;
+    if (isWindowCommand(action)) {
+      const owner =
+        action === 'mainAddByIdentifier' || action === 'openTutor'
+          ? readerMainWindow(reader)
+          : readerOwnerWindow(reader);
+      return main.windowCommand(owner ?? null, action, Math.max(1, count || 1));
+    }
+    const ownerWindow = readerOwnerWindow(reader) ?? null;
     switch (action) {
-      case 'mainAddByIdentifier':
-        main.openAddByIdentifier(readerMainWindow(this.#dependencies.reader) ?? null);
-        return;
-      case 'findAllItems':
-        main.openAllItemsPicker(ownerWindow);
-        return;
-      case 'findCollectionItems':
-        main.openCollectionItemsPicker(ownerWindow);
-        return;
       case 'findNotes':
-        main.openNotesPicker(ownerWindow);
-        return;
-      case 'managePlugins':
-        main.openPluginManager(ownerWindow);
-        return;
+        return main.openNotesPicker(ownerWindow, reader.itemID);
       case 'openZoteroBases': {
         const isCurrent = this.invocationCurrent(pdfWindow, null);
         main.openZoteroBasesFromReader(
@@ -1352,64 +1340,29 @@ export class ReaderSession {
         );
         return;
       }
-      case 'openNeoSettings':
-        main.openSettingsFromReader(ownerWindow);
-        return;
-      case 'openTutor':
-        main.openTutorFromReader(readerMainWindow(this.#dependencies.reader) ?? null);
-        return;
-      case 'navigateBack':
-        main.navigateBackFromReader(ownerWindow, number);
-        return;
-      case 'navigateForward':
-        main.navigateForwardFromReader(ownerWindow, number);
-        return;
       case 'showInLibrary':
         main.showReaderItemInLibrary(
           ownerWindow,
           READER_ITEM_TARGET.resolve(this.#dependencies.reader),
         );
         return;
-      case 'switchTab':
-        main.openTabPicker(ownerWindow);
-        return;
-      case 'closeCurrentTab':
-        main.closeReaderTab(ownerWindow);
-        return;
-      case 'previousTab':
-        main.cycleReaderTab(ownerWindow, -1);
-        return;
-      case 'nextTab':
-        main.cycleReaderTab(ownerWindow, 1);
-        return;
       default:
         break;
     }
     if (action === 'addTag' || action === 'removeTag') {
-      this.#dependencies.host.main.openReaderTagPicker(
-        readerOwnerWindow(this.#dependencies.reader) ?? null,
-        READER_ITEM_TARGET.resolve(this.#dependencies.reader),
+      return main.openReaderTagPicker(
+        ownerWindow,
+        READER_ITEM_TARGET.resolve(reader),
         action === 'addTag',
       );
-      return;
     }
     if (action === 'addToCollection' || action === 'removeFromCollection') {
-      const ownerWindow = readerOwnerWindow(this.#dependencies.reader) ?? null;
-      this.#dependencies.host.main.openReaderCollectionPicker(
-        ownerWindow,
-        action === 'addToCollection',
-        () => {
-          const selectedID = ownerWindow ? readerSelectedTabID(ownerWindow) : undefined;
-          if (
-            this.#scope.disposed ||
-            !selectedID ||
-            readerByTabID(selectedID) !== this.#dependencies.reader
-          )
-            return READER_ITEM_TARGET.resolve(null);
-          return READER_ITEM_TARGET.resolve(this.#dependencies.reader);
-        },
-      );
-      return;
+      return main.openReaderCollectionPicker(ownerWindow, action === 'addToCollection', () => {
+        const selectedID = ownerWindow ? readerSelectedTabID(ownerWindow) : undefined;
+        if (this.#scope.disposed || !selectedID || readerByTabID(selectedID) !== reader)
+          return READER_ITEM_TARGET.resolve(null);
+        return READER_ITEM_TARGET.resolve(reader);
+      });
     }
     if (action === 'mainYankCitekey') {
       this.#library?.yankCitekeys(READER_ITEM_TARGET.resolve(this.#dependencies.reader));
@@ -1418,20 +1371,17 @@ export class ReaderSession {
     switch (action) {
       case 'followLink':
       case 'copyTarget': {
-        this.#hints?.copy.close();
-        this.#hints?.links.close();
+        this.#hints?.targets.close();
         const flash = this.#selection?.flash;
         if (flash?.isOpen) flash.cancel();
         this.#navigationModule?.smooth.stop(true);
         this.input.reset();
         this.#prefixGuide.clear();
         pdfWindow.focus();
-        if (action === 'copyTarget') this.#hints?.copyTarget(pdfWindow);
-        else this.#hints?.followLink(pdfWindow);
+        this.#hints?.[action](pdfWindow);
         break;
       }
       case 'recolorBlue': {
-        const { reader } = this.#dependencies;
         if (
           this.#annotations &&
           (selectedAnnotationIDs(reader).length > 0 ||
@@ -1489,8 +1439,7 @@ export class ReaderSession {
     const selection = this.#selection;
     const flash = selection?.flash;
     if (flash?.isOpen) flash.cancel();
-    if (this.#hints?.links.hasHints) this.#hints?.links.cancelHints();
-    this.#hints?.copy.close();
+    this.#hints?.targets.close(undefined, 'labels');
     if (previousMode === 'visual' && mode !== 'visual') {
       selection?.actions.close();
       this.#dependencies.selection?.clearOwner(this);

@@ -180,18 +180,18 @@ describe('Reader hints module lifetime', () => {
     expect(f.badges('zoteroNeoLinkHint')).toHaveLength(2);
     expect(f.badges('zoteroNeoHintPrompt')).toHaveLength(1);
 
-    module.links.handleKey(f.key('s'), f.window);
+    module.targets.handleKey(f.key('s'), f.window);
     const [cue] = f.badges('zoteroNeoDestinationCue');
     expect(cue).toBeDefined();
     expect(f.registered).toEqual(new Set([cue]));
     module.copyTarget(f.window);
     expect(f.registered.size).toBe(2);
-    module.links.releaseView({} as PdfWindow);
+    module.targets.close({} as PdfWindow, 'follow');
     expect(f.registered.size).toBe(2);
-    module.links.releaseView(f.window);
+    module.targets.close(f.window, 'follow');
     expect(f.registered.has(cue!)).toBe(false);
     expect(f.badges('zoteroNeoCopyHint')).toHaveLength(1);
-    module.copy.releaseView(f.window);
+    module.targets.close(f.window, 'copy');
     expect(f.roots).toEqual([]);
     expect(f.registered.size).toBe(0);
     expect(f.frames.size).toBe(0);
@@ -204,7 +204,7 @@ describe('Reader hints module lifetime', () => {
       for (const stage of ['measure', 'remove', 'frame']) {
         const f = fixture();
         const { host, module } = f.makeModule();
-        const hints = module[kind];
+        const hints = module.targets;
         const open = () =>
           kind === 'copy' ? module.copyTarget(f.window) : module.followLink(f.window);
         try {
@@ -246,24 +246,101 @@ describe('Reader hints module lifetime', () => {
     },
   );
 
+  it('does not tear down a replacement acquired by another hint layer during close', () => {
+    const f = fixture();
+    const { host, module } = f.makeModule();
+    module.copyTarget(f.window);
+    module.followLink(f.window);
+    const first = f.roots[0]!;
+    const remove = first.remove;
+    first.remove = () => {
+      remove();
+      module.followLink(f.window);
+    };
+    module.targets.close();
+    expect(f.badges('zoteroNeoLinkHint')).toHaveLength(2);
+    module.targets.handleKey(f.key('a'), f.window);
+    expect(f.openLink).toHaveBeenCalledExactlyOnceWith('https://example.com/source');
+    expect(f.copyText).not.toHaveBeenCalled();
+    host.dispose();
+  });
+
   it('rejects copy confirmation after the parent retires, before host disposal', () => {
     const f = fixture();
     const { host, module } = f.makeModule();
     expect(module.copyTarget(f.window)).toBe(true);
     expect(f.badges('zoteroNeoCopyHint')).toHaveLength(1);
     f.retireParent();
-    expect(module.copy.handleKey(f.key('a'), f.window)).toBe(false);
+    expect(module.targets.handleKey(f.key('a'), f.window)).toBe(false);
     expect(f.copyText).not.toHaveBeenCalled();
-    expect(module.copy.hasHints).toBe(false);
+    expect(module.targets.hasHints('copy')).toBe(false);
     host.dispose();
   });
+
+  it.each(['copy', 'links'] as const)(
+    'retires %s across document replacement and ignores the old document’s queued key',
+    (kind) => {
+      const f = fixture();
+      const { host, module } = f.makeModule();
+      const hints = module.targets;
+      const open = () =>
+        kind === 'copy' ? module.copyTarget(f.window) : module.followLink(f.window);
+      open();
+      const retired = f.window.document;
+      Reflect.set(f.window, 'document', { ...retired });
+      expect(hints.handleKey(f.key('a'), f.window)).toBe(false);
+      expect(f.roots).toEqual([]);
+
+      open();
+      const late = f.key('a');
+      Reflect.set(late, 'target', { ownerDocument: retired });
+      expect(hints.handleKey(late, f.window)).toBe(false);
+      expect(late.preventDefault).not.toHaveBeenCalled();
+      expect(f.copyText).not.toHaveBeenCalled();
+      expect(f.openLink).not.toHaveBeenCalled();
+      expect(hints.hasHints(kind === 'copy' ? 'copy' : 'follow')).toBe(true);
+
+      hints.handleKey(f.key('a'), f.window);
+      expect(kind === 'copy' ? f.copyText : f.openLink).toHaveBeenCalledExactlyOnceWith(
+        'https://example.com/source',
+      );
+      host.dispose();
+    },
+  );
+
+  it.each(['copy', 'links'] as const)(
+    'releases a late %s mount without publishing its labels or removing a replacement',
+    (kind) => {
+      const f = fixture();
+      const { host, module } = f.makeModule();
+      const hints = module.targets;
+      const open = () =>
+        kind === 'copy' ? module.copyTarget(f.window) : module.followLink(f.window);
+      const body = f.window.document.body;
+      const append = body.appendChild.bind(body);
+      vi.spyOn(body, 'appendChild').mockImplementationOnce((node) => {
+        expect(hints.handleKey(f.key('a'), f.window)).toBe(false);
+        open();
+        return append(node);
+      });
+
+      open();
+      expect(f.roots).toHaveLength(1);
+      expect(f.registered).toEqual(new Set(f.roots));
+      expect(f.copyText).not.toHaveBeenCalled();
+      expect(f.openLink).not.toHaveBeenCalled();
+      hints.handleKey(f.key('a'), f.window);
+      expect(kind === 'copy' ? f.copyText : f.openLink).toHaveBeenCalledOnce();
+      host.dispose();
+    },
+  );
 
   it('retires pending native navigation immediately and ignores its late failure', async () => {
     const f = fixture();
     const { host, module } = f.makeModule();
     module.followLink(f.window);
     expect(f.badges('zoteroNeoLinkHint')).toHaveLength(2);
-    module.links.handleKey(f.key('s'), f.window);
+    module.targets.handleKey(f.key('s'), f.window);
     expect(f.navigate).toHaveBeenCalledOnce();
     const navigation = f.pending[0]!;
     expect(navigation.intent.isCurrent?.()).toBe(true);
@@ -281,12 +358,37 @@ describe('Reader hints module lifetime', () => {
     host.dispose();
   });
 
+  it('drops a pending link admission and cue frame when the PDF document changes in place', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const { host, module } = f.makeModule();
+    module.followLink(f.window);
+    module.targets.handleKey(f.key('s'), f.window);
+    const [navigation] = f.pending;
+    const [id, frame] = [...f.frames][0]!;
+    expect(f.navigate).toHaveBeenCalledOnce();
+    expect(f.badges('zoteroNeoDestinationCue')).toHaveLength(1);
+    expect(navigation?.intent.isCurrent?.()).toBe(true);
+
+    Reflect.set(f.window, 'document', { ...f.window.document });
+    expect(navigation?.intent.isCurrent?.()).toBe(false);
+    f.frames.delete(id);
+    frame(0);
+    expect(f.badges('zoteroNeoDestinationCue')).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    navigation!.reject(new Error('navigation retired with its PDF document'));
+    await Promise.resolve();
+    expect(f.showStatus).not.toHaveBeenCalled();
+    expect(f.diagnostic).not.toHaveBeenCalled();
+    host.dispose();
+  });
+
   it('does not acquire a cue when native navigation retires its parent reentrantly', () => {
     const f = fixture();
     const { host, module } = f.makeModule();
     f.navigate.mockImplementation(() => f.retireParent());
     module.followLink(f.window);
-    module.links.handleKey(f.key('s'), f.window);
+    module.targets.handleKey(f.key('s'), f.window);
     expect(f.navigate).toHaveBeenCalledOnce();
     expect(f.pending[0]!.intent.isCurrent?.()).toBe(false);
     expect(f.badges('zoteroNeoDestinationCue')).toEqual([]);
@@ -298,7 +400,7 @@ describe('Reader hints module lifetime', () => {
     const f = fixture();
     const old = f.makeModule();
     old.module.followLink(f.window);
-    old.module.links.handleKey(f.key('s'), f.window);
+    old.module.targets.handleKey(f.key('s'), f.window);
     const pending = f.pending[0]!;
     old.host.dispose();
     const replacement = f.makeModule();
@@ -307,7 +409,7 @@ describe('Reader hints module lifetime', () => {
     expect(current).toHaveLength(1);
     expect(old.module.copyTarget(f.window)).toBe(false);
     expect(old.module.followLink(f.window)).toBe(false);
-    expect(old.module.copy.handleKey(f.key('a'), f.window)).toBe(false);
+    expect(old.module.targets.handleKey(f.key('a'), f.window)).toBe(false);
     pending.reject(new Error('old navigation failed'));
     await Promise.resolve();
     await Promise.resolve();
@@ -315,7 +417,7 @@ describe('Reader hints module lifetime', () => {
     expect(f.showStatus).not.toHaveBeenCalled();
     expect(f.debug).not.toHaveBeenCalled();
     expect(f.diagnostic).not.toHaveBeenCalled();
-    replacement.module.copy.handleKey(f.key('a'), f.window);
+    replacement.module.targets.handleKey(f.key('a'), f.window);
     expect(f.copyText).toHaveBeenCalledExactlyOnceWith('https://example.com/source');
     replacement.host.dispose();
   });
@@ -325,12 +427,12 @@ describe('Reader hints module lifetime', () => {
     const { host, module } = f.makeModule();
     const wrong = {} as PdfWindow;
     module.copyTarget(f.window);
-    expect(module.copy.hasHints).toBe(true);
-    expect(module.copy.handleKey(f.key('a'), wrong)).toBe(false);
+    expect(module.targets.hasHints('copy')).toBe(true);
+    expect(module.targets.handleKey(f.key('a'), wrong)).toBe(false);
     expect(f.copyText).not.toHaveBeenCalled();
     module.followLink(f.window);
-    expect(module.links.hasHints).toBe(true);
-    expect(module.links.handleKey(f.key('s'), wrong)).toBe(false);
+    expect(module.targets.hasHints('follow')).toBe(true);
+    expect(module.targets.handleKey(f.key('s'), wrong)).toBe(false);
     expect(f.navigate).not.toHaveBeenCalled();
     expect(f.openLink).not.toHaveBeenCalled();
     host.dispose();
@@ -341,12 +443,12 @@ describe('Reader hints module lifetime', () => {
     const f = fixture();
     const { host, module } = f.makeModule();
     module.followLink(f.window);
-    module.links.handleKey(f.key('s'), f.window);
+    module.targets.handleKey(f.key('s'), f.window);
     expect(f.badges('zoteroNeoDestinationCue')).toHaveLength(1);
     module.followLink(f.window);
     module.copyTarget(f.window);
-    module.copy.onViewportChange(f.window);
-    module.links.onViewportChange(f.window);
+    module.targets.onViewportChange(f.window);
+    module.targets.onViewportChange(f.window);
     expect(vi.getTimerCount()).toBe(1);
     const failedRoot = f.themeRoot.mock.lastCall![0];
     const failure = new Error('hint group removal failed');
@@ -360,8 +462,8 @@ describe('Reader hints module lifetime', () => {
       thrown = error;
     }
     expect(thrown).toBe(failure);
-    expect(module.copy.hasHints).toBe(false);
-    expect(module.links.hasHints).toBe(false);
+    expect(module.targets.hasHints('copy')).toBe(false);
+    expect(module.targets.hasHints('follow')).toBe(false);
     expect(f.badges('zoteroNeoLinkHint')).toHaveLength(0);
     expect(f.badges('zoteroNeoDestinationCue')).toHaveLength(0);
     expect(f.roots).toEqual([failedRoot]);
@@ -375,7 +477,7 @@ describe('Reader hints module lifetime', () => {
     const f = fixture();
     const { host, module } = f.makeModule();
     module.followLink(f.window);
-    module.links.handleKey(f.key('s'), f.window);
+    module.targets.handleKey(f.key('s'), f.window);
     const cue = f.badges('zoteroNeoDestinationCue')[0]!;
     const oldFrame = [...f.frames.values()][0]!;
     const original = new Error('native navigation root cause');
@@ -393,7 +495,7 @@ describe('Reader hints module lifetime', () => {
     const replacement = f.badges('zoteroNeoCopyHint');
     oldFrame(0);
     expect(f.badges('zoteroNeoCopyHint')).toEqual(replacement);
-    module.copy.handleKey(f.key('a'), f.window);
+    module.targets.handleKey(f.key('a'), f.window);
     expect(f.copyText).toHaveBeenCalledExactlyOnceWith('https://example.com/source');
     host.dispose();
   });
@@ -413,14 +515,14 @@ describe('Reader hints module lifetime', () => {
     });
     let thrown: unknown;
     try {
-      module.copy.handleKey(f.key('a'), f.window);
+      module.targets.handleKey(f.key('a'), f.window);
     } catch (error) {
       thrown = error;
     }
     expect(thrown).toBe(cleanup);
     expect(f.debug).toHaveBeenCalledWith(expect.stringContaining(original.message));
     expect(f.copyText).not.toHaveBeenCalled();
-    expect(module.copy.hasHints).toBe(false);
+    expect(module.targets.hasHints('copy')).toBe(false);
     host.dispose();
   });
 
@@ -451,7 +553,7 @@ describe('Reader hints module lifetime', () => {
       expect(f.debug).toHaveBeenCalledWith(expect.stringContaining(original.message));
       expect(f.copyText).not.toHaveBeenCalled();
       expect(f.navigate).not.toHaveBeenCalled();
-      expect((kind === 'copy' ? module.copy : module.links).hasHints).toBe(false);
+      expect(module.targets.hasHints(kind === 'copy' ? 'copy' : 'follow')).toBe(false);
       expect(f.frames.size).toBe(0);
       host.dispose();
     },

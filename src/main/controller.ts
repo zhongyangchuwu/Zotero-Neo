@@ -6,12 +6,14 @@ import type {
 } from '../core/contracts';
 import { CleanupFailure, type Cleanup } from '../core/cleanup';
 import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
-import type { NavigationIntent, NavigationPort, NavigationSurface } from '../core/navigation';
+import type { NavigationIntent, NavigationPort } from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
 import { t, type TranslationKey } from '../i18n';
 import {
   ACTIONS_BY_CONTEXT,
   isContextAction,
+  isWindowCommand,
+  type WindowCommand,
   type ActionFor,
   focusDirectionForAction,
   isActionId,
@@ -601,52 +603,67 @@ class MainWindowController implements MainWindowControllerApi {
       }),
     });
   }
-  private withReaderWindow(
-    ownerWindow: MainWindow | null,
-    operation: string,
-    run: (window: MainWindow, session: MainWindowSession) => void,
+  private readerSession(owner: MainWindow | null): MainWindowSession | undefined {
+    const session =
+      owner && !isDeadObject(owner) && !owner.closed ? this.#sessions.get(owner) : undefined;
+    if (!session)
+      this.#dependencies.logger.debug('ignored Reader operation: no attached owner window');
+    return session;
+  }
+
+  windowCommand(owner: MainWindow | null, command: WindowCommand, count: number): void {
+    const session = this.readerSession(owner);
+    if (session) this.runWindowCommand(session, 'reader', command, count);
+  }
+
+  private runWindowCommand(
+    session: MainWindowSession,
+    source: 'main' | 'reader',
+    command: WindowCommand,
+    count: number,
   ): void {
-    if (!ownerWindow) {
-      this.#dependencies.logger.debug(`ignored Reader operation ${operation}: no owner window`);
-      return;
+    const { window, modules } = session;
+    switch (command) {
+      case 'mainAddByIdentifier':
+        modules?.library?.addByIdentifier(source);
+        break;
+      case 'findAllItems':
+      case 'findCollectionItems':
+        modules?.library?.findItems(command === 'findAllItems' ? 'all' : 'collection', source);
+        break;
+      case 'managePlugins':
+        modules?.extensions?.open(source === 'main' ? 'main-normal' : 'reader-normal');
+        break;
+      case 'switchTab':
+        modules?.workspace?.switchTab(source);
+        break;
+      case 'closeCurrentTab':
+        modules?.workspace?.closeTab(source);
+        break;
+      case 'nextTab':
+      case 'previousTab':
+        modules?.workspace?.cycleTab(command === 'previousTab' ? -1 : 1, source);
+        break;
+      case 'navigateBack':
+      case 'navigateForward':
+        if (source === 'main' && modules?.worksets?.isVisual) modules.worksets.cancel();
+        this.#navigationExecutor.traverse(window, session, command, source, count);
+        break;
+      case 'openNeoSettings':
+        this.openSettings(window);
+        break;
+      case 'openTutor':
+        this.#dependencies.openTutor(window);
+        break;
+      default:
+        return unhandledAction(command);
     }
-    const session = this.#sessions.get(ownerWindow);
-    if (!session) {
-      this.#dependencies.logger.debug(
-        `ignored Reader operation ${operation}: owner window detached`,
-      );
-      return;
-    }
-    run(ownerWindow, session);
   }
 
-  openAddByIdentifier(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'mainAddByIdentifier', (_window, session) => {
-      session.modules?.library?.addByIdentifier('reader');
-    });
-  }
-
-  openAllItemsPicker(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'findAllItems', (_window, session) =>
-      session.modules?.library?.findItems('all', 'reader'),
-    );
-  }
-
-  openCollectionItemsPicker(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'findCollectionItems', (_window, session) =>
-      session.modules?.library?.findItems('collection', 'reader'),
-    );
-  }
-
-  openNotesPicker(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'findNotes', (window, session) =>
-      this.openNotesPickerForSurface(window, session, 'reader'),
-    );
-  }
-
-  openPluginManager(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'managePlugins', (_window, session) =>
-      session.modules?.extensions?.open('reader-normal'),
+  openNotesPicker(owner: MainWindow | null, itemID: number | undefined): void {
+    this.readerSession(owner)?.modules?.notes?.findNotes(
+      itemID ? (zoteroItem(itemID) ?? null) : null,
+      'reader',
     );
   }
 
@@ -654,9 +671,8 @@ class MainWindowController implements MainWindowControllerApi {
     ownerWindow: MainWindow | null,
     showStatus: (message: string) => void,
   ): void {
-    this.withReaderWindow(ownerWindow, 'openZoteroBases', (window, session) =>
-      this.launchZoteroBases(window, session, showStatus),
-    );
+    const session = this.readerSession(ownerWindow);
+    if (session) this.launchZoteroBases(session.window, session, showStatus);
   }
 
   private launchZoteroBases(
@@ -689,56 +705,13 @@ class MainWindowController implements MainWindowControllerApi {
       );
   }
 
-  openSettingsFromReader(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'openNeoSettings', (window) => this.openSettings(window));
-  }
-
-  openTutorFromReader(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'openTutor', this.#dependencies.openTutor);
-  }
-
-  navigateBackFromReader(ownerWindow: MainWindow | null, count: number): void {
-    this.withReaderWindow(ownerWindow, 'navigateBack', (window, session) =>
-      this.#navigationExecutor.traverse(window, session, 'navigateBack', 'reader', count),
-    );
-  }
-
-  navigateForwardFromReader(ownerWindow: MainWindow | null, count: number): void {
-    this.withReaderWindow(ownerWindow, 'navigateForward', (window, session) =>
-      this.#navigationExecutor.traverse(window, session, 'navigateForward', 'reader', count),
-    );
-  }
-
   navigationForReader(ownerWindow: MainWindow | null): NavigationPort | null {
-    if (!ownerWindow) return null;
-    const session = this.#sessions.get(ownerWindow);
-    return session ? this.#navigationExecutor.port(ownerWindow, session) : null;
-  }
-
-  openTabPicker(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'switchTab', (_window, session) =>
-      session.modules?.workspace?.switchTab('reader'),
-    );
-  }
-
-  closeReaderTab(ownerWindow: MainWindow | null): void {
-    this.withReaderWindow(ownerWindow, 'closeCurrentTab', (_window, session) =>
-      session.modules?.workspace?.closeTab('reader'),
-    );
-  }
-
-  cycleReaderTab(ownerWindow: MainWindow | null, direction: -1 | 1): void {
-    this.withReaderWindow(
-      ownerWindow,
-      direction < 0 ? 'previousTab' : 'nextTab',
-      (_window, session) => session.modules?.workspace?.cycleTab(direction, 'reader'),
-    );
+    const session = this.readerSession(ownerWindow);
+    return session ? this.#navigationExecutor.port(session.window, session) : null;
   }
 
   showReaderItemInLibrary(ownerWindow: MainWindow | null, targets: ItemTargetSet<'reader'>): void {
-    this.withReaderWindow(ownerWindow, 'showInLibrary', (_window, session) => {
-      session.modules?.workspace?.showInLibrary(targets);
-    });
+    this.readerSession(ownerWindow)?.modules?.workspace?.showInLibrary(targets);
   }
 
   openReaderTagPicker(
@@ -746,13 +719,9 @@ class MainWindowController implements MainWindowControllerApi {
     targets: ItemTargetSet<'reader'>,
     present: boolean,
   ): void {
-    const session = ownerWindow ? this.#sessions.get(ownerWindow) : undefined;
-    if (!ownerWindow || !session) {
-      this.#dependencies.logger.debug('ignored Reader tag picker: no attached owner window');
-      return;
-    }
-    if (present) session.modules?.tags?.add(targets);
-    else session.modules?.tags?.remove(targets);
+    const tags = this.readerSession(ownerWindow)?.modules?.tags;
+    if (present) tags?.add(targets);
+    else tags?.remove(targets);
   }
 
   openReaderCollectionPicker(
@@ -760,14 +729,11 @@ class MainWindowController implements MainWindowControllerApi {
     present: boolean,
     resolveTargets: () => ItemTargetSet<'reader'>,
   ): void {
-    const session = ownerWindow ? this.#sessions.get(ownerWindow) : undefined;
-    if (!ownerWindow || !session) {
-      this.#dependencies.logger.debug('ignored Reader collection picker: no attached owner window');
-      return;
-    }
+    const collections = this.readerSession(ownerWindow)?.modules?.collections;
+    if (!collections) return;
     const request = { source: 'reader', label: 'context item', resolveTargets } as const;
-    if (present) session.modules?.collections?.add(request);
-    else session.modules?.collections?.remove(request);
+    if (present) collections.add(request);
+    else collections.remove(request);
   }
 
   openCommandPalette(window: MainWindow, context: CommandPaletteContext): void {
@@ -1088,22 +1054,6 @@ class MainWindowController implements MainWindowControllerApi {
     event.stopPropagation();
   }
 
-  private openNotesPickerForSurface(
-    window: MainWindow,
-    session: MainWindowSession,
-    surface: NavigationSurface = 'main',
-  ): void {
-    let baseItem: Zotero.Item | null;
-    if (surface === 'reader') {
-      const tabID = selectedMainTabID(window);
-      const reader = tabID ? mainReaderForTab(tabID) : null;
-      baseItem = reader?.itemID ? (zoteroItem(reader.itemID) ?? null) : null;
-    } else {
-      baseItem = mainCursorItem(window) ?? null;
-    }
-    session.modules?.notes?.findNotes(baseItem, surface);
-  }
-
   private execute(
     action: ActionId,
     window: MainWindow,
@@ -1126,6 +1076,7 @@ class MainWindowController implements MainWindowControllerApi {
     count: number,
     shouldDebounce = false,
   ): void {
+    if (isWindowCommand(action)) return this.runWindowCommand(session, 'main', action, count);
     switch (action) {
       case 'openSearch':
         session.modules?.library?.openSearch();
@@ -1161,27 +1112,14 @@ class MainWindowController implements MainWindowControllerApi {
         });
         break;
       }
-      case 'openTutor':
-        this.#dependencies.openTutor(window);
-        break;
       case 'openSettingsSnapshots':
-      case 'openNeoSettings':
-        this.openSettings(window, action === 'openSettingsSnapshots');
-        break;
-      case 'mainAddByIdentifier':
-        session.modules?.library?.addByIdentifier('main');
+        this.openSettings(window, true);
         break;
       case 'mainQuickSearch':
         session.modules?.library?.quickSearch();
         break;
       case 'mainAdvancedSearch':
         session.modules?.library?.advancedSearch();
-        break;
-      case 'findAllItems':
-        session.modules?.library?.findItems('all', 'main');
-        break;
-      case 'findCollectionItems':
-        session.modules?.library?.findItems('collection', 'main');
         break;
       case 'findCollections':
         session.modules?.collections?.find();
@@ -1201,24 +1139,13 @@ class MainWindowController implements MainWindowControllerApi {
       case 'deleteCollection':
         session.modules?.collections?.removeCollection();
         break;
-      case 'switchTab':
-        session.modules?.workspace?.switchTab('main');
-        break;
       case 'findNotes':
-        this.openNotesPickerForSurface(window, session);
-        break;
-      case 'managePlugins':
-        session.modules?.extensions?.open('main-normal');
+        session.modules?.notes?.findNotes(mainCursorItem(window) ?? null, 'main');
         break;
       case 'openZoteroBases':
         this.launchZoteroBases(window, session, (message) =>
           this.#navigation.status(session, message),
         );
-        break;
-      case 'navigateBack':
-      case 'navigateForward':
-        if (session.modules?.worksets?.isVisual) session.modules?.worksets?.cancel();
-        this.#navigationExecutor.traverse(window, session, action, 'main', count);
         break;
       case 'manageSelection':
         session.modules?.worksets?.manageSelection();
@@ -1279,13 +1206,6 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       case 'mainActivate':
         session.modules?.library?.activate(mainCursorItem(window) ?? null);
-        break;
-      case 'closeCurrentTab':
-        session.modules?.workspace?.closeTab('main');
-        break;
-      case 'previousTab':
-      case 'nextTab':
-        session.modules?.workspace?.cycleTab(action === 'previousTab' ? -1 : 1, 'main');
         break;
       case 'toggleTagFilter':
         session.modules?.tags?.toggleFilter();

@@ -167,7 +167,7 @@ Components.utils.cloneInto(value, targetWindow);
 
 Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、排序、渲染、预览、焦点、IME、确认／取消和过期工作隔离。普通条目／笔记／标签候选来源只负责数据与展示；打开选择器的语义动作注入确认含义。不要为减少一次分发而在 provider 内加入创建／删除／yank／open 语法，或将领域写入移入 Picker。Command Palette 可以复用候选界面来选择 `ActionId`。标签来源可以限制／投影候选。`TagActions` 负责标签候选和动作编排；`src/operations/item-tags.ts` 执行对明确条目的写入。`MainViewActions` 负责 Main Quick/Advanced/tag View 修改，Zotero 原生过滤界面仍是权威来源。
 
-在发起操作的 Surface 中解析条目目标：`src/main/main-item-target.ts` 应用 Main EffectiveSelection（持久选择优先于当前目标），`src/reader/item-target.ts` 解析活动 Reader 条目。`src/main/active-surface.ts` 从标签页与焦点识别 Note，编辑按键留给宿主。查找笔记的上下文由 `MainWindowController.openNotesPickerForSurface()` 提供。Reader 和 Note 不借用 Main 选择集。`src/operations/` 只接收明确解析过的条目或 ID。
+在发起 Surface 中解析条目目标：`src/main/main-item-target.ts` 应用 Main EffectiveSelection（持久选择优先于当前目标），`src/reader/item-target.ts` 解析活动 Reader 条目。`src/main/active-surface.ts` 从标签页与焦点识别 Note，编辑按键留给宿主。查找笔记时，Main 使用光标条目，Reader 传入自己的条目 ID，不从窗口重新推断当前标签。Reader 和 Note 不借用 Main 选择集。`src/operations/` 只接收明确解析过的条目或 ID。
 
 核心 `workspace` 按 MainWindow 使用 Zotero 原生标签页清单进行查找、激活和关闭，并复用共享导航历史。私有原生标签 API 由 Main Toolkit 封装，Workspace 不接管原生标签栏布局。
 

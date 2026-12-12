@@ -119,20 +119,10 @@ const originalZotero = Reflect.get(globalThis, 'Zotero');
 const originalServices = Reflect.get(globalThis, 'Services');
 const originalComponents = Reflect.get(globalThis, 'Components');
 const noopReaderMainOperations: ReaderMainOperations = {
-  openAddByIdentifier: () => {},
-  openAllItemsPicker: () => {},
-  openCollectionItemsPicker: () => {},
+  windowCommand: () => {},
   openNotesPicker: () => {},
-  openPluginManager: () => {},
   openZoteroBasesFromReader: () => {},
-  openSettingsFromReader: () => {},
-  openTutorFromReader: () => {},
-  navigateBackFromReader: () => {},
-  navigateForwardFromReader: () => {},
   navigationForReader: () => null,
-  openTabPicker: () => {},
-  closeReaderTab: () => {},
-  cycleReaderTab: () => {},
   showReaderItemInLibrary: () => {},
   openReaderTagPicker: () => {},
   openReaderCollectionPicker: () => {},
@@ -1667,11 +1657,11 @@ describe('isolated Reader Tutor session', () => {
     vi.useFakeTimers();
     const navigationForReader = vi.fn(() => null);
     const openReaderTagPicker = vi.fn();
-    const openSettingsFromReader = vi.fn();
+    const windowCommand = vi.fn();
     const openCommandPalette = vi.fn();
     const created = createUnstartedHistorySession(
       {},
-      { navigationForReader, openSettingsFromReader },
+      { navigationForReader, windowCommand },
       DEFAULT_BINDINGS,
       openCommandPalette,
       { 'mode.visual.enabled': false, 'scroll.mode': 'step' },
@@ -1776,7 +1766,7 @@ describe('isolated Reader Tutor session', () => {
       expect(created.readerWindow.document.activeElement).toBe(input);
       expect(press('k', { target: input }).preventDefault).not.toHaveBeenCalled();
       expect(openReaderTagPicker).not.toHaveBeenCalled();
-      expect(openSettingsFromReader).not.toHaveBeenCalled();
+      expect(windowCommand).not.toHaveBeenCalled();
       expect(openCommandPalette).not.toHaveBeenCalled();
       expect(navigationForReader).not.toHaveBeenCalled();
       expect(preferenceWrite).not.toHaveBeenCalled();
@@ -2910,11 +2900,10 @@ describe('Reader module configuration', () => {
   });
 
   it('uses only a standalone Reader identifier action actual Main opener', () => {
-    const openAddByIdentifier = vi.fn();
-    const openAllItemsPicker = vi.fn();
+    const windowCommand = vi.fn();
     const created = createHistorySession(
       {},
-      { openAddByIdentifier, openAllItemsPicker },
+      { windowCommand },
       {
         'reader-normal:x': 'mainAddByIdentifier',
         'reader-normal:xy': 'findAllItems',
@@ -2927,14 +2916,17 @@ describe('Reader module configuration', () => {
     const key = readerKey('x');
     created.session.focusAndHandle(key.event);
     expect(key.preventDefault).toHaveBeenCalledOnce();
-    expect(openAddByIdentifier).toHaveBeenCalledExactlyOnceWith(created.ownerWindow);
-    expect(openAllItemsPicker).not.toHaveBeenCalled();
+    expect(windowCommand).toHaveBeenCalledExactlyOnceWith(
+      created.ownerWindow,
+      'mainAddByIdentifier',
+      1,
+    );
     expect(created.session.input.keyBuffer).toEqual([]);
     Reflect.set(created.ownerWindow, 'closed', true);
     const closed = readerKey('x');
     created.session.focusAndHandle(closed.event);
     expect(closed.preventDefault).not.toHaveBeenCalled();
-    expect(openAddByIdentifier).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
     created.session.dispose();
   });
 
@@ -3009,9 +3001,8 @@ describe('Reader module configuration', () => {
 
 describe('Reader global history actions', () => {
   it('routes counted Ctrl-o and Ctrl-i to Main with the Reader owner window', () => {
-    const navigateBackFromReader = vi.fn();
-    const navigateForwardFromReader = vi.fn();
-    const created = createHistorySession({}, { navigateBackFromReader, navigateForwardFromReader });
+    const windowCommand = vi.fn();
+    const created = createHistorySession({}, { windowCommand });
     created.session.focusAndHandle(readerKey('3').event);
     const back = controlKey('o');
     created.session.focusAndHandle(back.event);
@@ -3019,16 +3010,16 @@ describe('Reader global history actions', () => {
     const forward = controlKey('i');
     created.session.focusAndHandle(forward.event);
 
-    expect(navigateBackFromReader).toHaveBeenCalledWith(created.reader._window, 3);
-    expect(navigateForwardFromReader).toHaveBeenCalledWith(created.reader._window, 2);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'navigateBack', 3);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'navigateForward', 2);
     expect(back.preventDefault).toHaveBeenCalledOnce();
     expect(forward.preventDefault).toHaveBeenCalledOnce();
     created.session.dispose();
   });
 
   it('leaves global history chords untouched during native passthrough and in editable controls', () => {
-    const navigateBackFromReader = vi.fn();
-    const created = createHistorySession({}, { navigateBackFromReader });
+    const windowCommand = vi.fn();
+    const created = createHistorySession({}, { windowCommand });
     created.session.focusAndHandle(readerKey('i').event);
     const insert = controlKey('o');
     created.session.focusAndHandle(insert.event);
@@ -3038,7 +3029,7 @@ describe('Reader global history actions', () => {
     const editable = controlKey('o', input);
     created.session.focusAndHandle(editable.event);
 
-    expect(navigateBackFromReader).not.toHaveBeenCalled();
+    expect(windowCommand).not.toHaveBeenCalled();
     expect(insert.preventDefault).not.toHaveBeenCalled();
     expect(editable.preventDefault).not.toHaveBeenCalled();
     created.session.dispose();
@@ -3087,8 +3078,8 @@ describe('Reader global history actions', () => {
 describe('reader keymap forwarding', () => {
   it('consumes new tab and pan chords while forwarding retired J/K keys', () => {
     const originalKeyDown = vi.fn();
-    const cycleReaderTab = vi.fn();
-    const created = createUnstartedHistorySession({}, { cycleReaderTab });
+    const windowCommand = vi.fn();
+    const created = createUnstartedHistorySession({}, { windowCommand });
     const container = { scrollBy: vi.fn() } as unknown as HTMLElement;
     Reflect.set(created.pdfWindow, 'PDFViewerApplication', { pdfViewer: { container } });
     const view = created.reader._internalReader?._primaryView;
@@ -3110,8 +3101,8 @@ describe('reader keymap forwarding', () => {
     press('z');
     press('h');
 
-    expect(cycleReaderTab).toHaveBeenNthCalledWith(1, created.reader._window, -1);
-    expect(cycleReaderTab).toHaveBeenNthCalledWith(2, created.reader._window, 1);
+    expect(windowCommand).toHaveBeenNthCalledWith(1, created.reader._window, 'previousTab', 1);
+    expect(windowCommand).toHaveBeenNthCalledWith(2, created.reader._window, 'nextTab', 1);
     expect(previous.preventDefault).toHaveBeenCalledOnce();
     expect(next.preventDefault).toHaveBeenCalledOnce();
     expect(originalKeyDown).toHaveBeenCalledTimes(2);
@@ -3809,20 +3800,32 @@ describe('reader zoom shortcuts', () => {
 
 describe('Reader Main surface operations', () => {
   it('passes the Reader owner to the item picker capability', () => {
-    const openAllItemsPicker = vi.fn();
-    const created = createHistorySession({}, { openAllItemsPicker });
+    const windowCommand = vi.fn();
+    const created = createHistorySession({}, { windowCommand });
 
     created.session.focusAndHandle(readerKey(' ').event);
     created.session.focusAndHandle(readerKey('f').event);
     created.session.focusAndHandle(readerKey('f').event);
 
-    expect(openAllItemsPicker).toHaveBeenCalledWith(created.reader._window);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'findAllItems', 1);
     created.session.dispose();
   });
 
+  it('does not infer the notes target from another tab selected on the owner', () => {
+    const openNotesPicker = vi.fn();
+    const created = createHistorySession({}, { openNotesPicker });
+    try {
+      Reflect.set(created.reader, 'itemID', 1701);
+      for (const key of ' fn') created.session.focusAndHandle(readerKey(key).event);
+      expect(openNotesPicker).toHaveBeenCalledExactlyOnceWith(created.reader._window, 1701);
+    } finally {
+      created.session.dispose();
+    }
+  });
+
   it('routes settings by name without leaving the Reader owner window', () => {
-    const openSettingsFromReader = vi.fn();
-    const created = createHistorySession({}, { openSettingsFromReader });
+    const windowCommand = vi.fn();
+    const created = createHistorySession({}, { windowCommand });
 
     const leader = readerKey(' ');
     const prefix = readerKey('p');
@@ -3834,7 +3837,7 @@ describe('Reader Main surface operations', () => {
     expect(leader.preventDefault).toHaveBeenCalledOnce();
     expect(prefix.preventDefault).toHaveBeenCalledOnce();
     expect(settings.preventDefault).toHaveBeenCalledOnce();
-    expect(openSettingsFromReader).toHaveBeenCalledWith(created.reader._window);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'openNeoSettings', 1);
     created.session.dispose();
   });
 
@@ -4189,14 +4192,14 @@ describe('reader Space-leader key guide', () => {
 });
 describe('Reader command palette', () => {
   it('opens from Reader Normal and preserves owner-specific operations', () => {
-    const openAllItemsPicker = vi.fn();
+    const windowCommand = vi.fn();
     const zoomIn = vi.fn(function (this: InternalReaderRuntime) {
       expect(this._lastViewPrimary).toBe(false);
     });
     const paletteRef: { value: CommandPaletteContext | null } = { value: null };
     const created = createHistorySession(
       { _lastViewPrimary: false, zoomIn },
-      { openAllItemsPicker },
+      { windowCommand },
       DEFAULT_BINDINGS,
       (_window, context) => {
         paletteRef.value = context;
@@ -4223,13 +4226,13 @@ describe('Reader command palette', () => {
     expect(zoomIn).toHaveBeenCalledOnce();
     palette.execute('mainTrashItems', 123);
     palette.execute('findAllItems', 123);
-    expect(openAllItemsPicker).toHaveBeenCalledWith(created.reader._window);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'findAllItems', 1);
 
     Reflect.set(created.reader._internalReader!, '_primaryView', undefined);
     Reflect.set(created.reader._internalReader!, '_secondaryView', undefined);
     palette.execute('zoomIn', 123);
     expect(zoomIn).toHaveBeenCalledOnce();
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
     Reflect.set(created.reader._internalReader!, '_primaryView', {
       _iframeWindow: created.pdfWindow,
     });
@@ -4237,60 +4240,60 @@ describe('Reader command palette', () => {
     palette.execute('zoomIn', 123);
     palette.execute('switchTab', 123);
     expect(zoomIn).toHaveBeenCalledOnce();
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
   });
 });
 describe('Reader leader timer guards', () => {
   it('executes only current ambiguous leader transitions', () => {
     vi.useFakeTimers();
-    const openAllItemsPicker = vi.fn();
+    const windowCommand = vi.fn();
     const bindings: BindingMap = {
       'reader-normal:<Space>f': 'findAllItems',
       'reader-normal:<Space>ff': 'switchTab',
     };
-    const created = createHistorySession({}, { openAllItemsPicker }, bindings);
+    const created = createHistorySession({}, { windowCommand }, bindings);
     const press = (key: string): void => created.session.focusAndHandle(readerKey(key).event);
 
     press(' ');
     press('f');
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
-    expect(openAllItemsPicker).toHaveBeenLastCalledWith(created.reader._window);
+    expect(windowCommand).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenLastCalledWith(created.reader._window, 'findAllItems', 1);
 
     press(' ');
     press('f');
     press('z');
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
 
     press(' ');
     press('f');
     press('Escape');
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
 
     press(' ');
     press('f');
     press('Backspace');
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
 
     press(' ');
     press('f');
     created.session.dispose();
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
   });
   it.each(['view', 'document', 'split'] as const)(
     'does not send an ambiguous command to a replaced %s',
     (replacement) => {
       vi.useFakeTimers();
-      const openAllItemsPicker = vi.fn();
+      const windowCommand = vi.fn();
       const bindings: BindingMap = {
         'reader-normal:<Space>f': 'findAllItems',
         'reader-normal:<Space>ff': 'switchTab',
       };
-      const created = createHistorySession({}, { openAllItemsPicker }, bindings);
+      const created = createHistorySession({}, { windowCommand }, bindings);
       created.session.focusAndHandle(readerKey(' ').event);
       created.session.focusAndHandle(readerKey('f').event);
       const internal = created.reader._internalReader!;
@@ -4305,7 +4308,7 @@ describe('Reader leader timer guards', () => {
         Reflect.set(Services.focus, 'focusedWindow', secondary);
       }
       vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-      expect(openAllItemsPicker).not.toHaveBeenCalled();
+      expect(windowCommand).not.toHaveBeenCalled();
       expect(created.session.input.keyBuffer).toEqual([]);
       created.session.dispose();
     },
@@ -4313,12 +4316,12 @@ describe('Reader leader timer guards', () => {
 
   it('retires an ambiguous command when the originating PDF loses focus', () => {
     vi.useFakeTimers();
-    const openAllItemsPicker = vi.fn();
+    const windowCommand = vi.fn();
     const bindings: BindingMap = {
       'reader-normal:<Space>f': 'findAllItems',
       'reader-normal:<Space>ff': 'switchTab',
     };
-    const created = createUnstartedHistorySession({}, { openAllItemsPicker }, bindings);
+    const created = createUnstartedHistorySession({}, { windowCommand }, bindings);
     const listeners = new Map<string, EventListener>();
     Reflect.set(created.pdfWindow, 'addEventListener', (type: string, listener: EventListener) => {
       listeners.set(type, listener);
@@ -4331,17 +4334,17 @@ describe('Reader leader timer guards', () => {
     blur({ type: 'blur', target: created.pdfWindow } as unknown as Event);
     expect(created.session.input.keyBuffer).toEqual([]);
     created.session.focusAndHandle(readerKey('f').event);
-    expect(openAllItemsPicker).not.toHaveBeenCalled();
+    expect(windowCommand).not.toHaveBeenCalled();
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openAllItemsPicker).not.toHaveBeenCalled();
+    expect(windowCommand).not.toHaveBeenCalled();
     expect(created.session.input.keyBuffer).toEqual([]);
     created.session.dispose();
   });
   it('keeps counted leader cancellation while invalidating timed Reader commands on mode change', () => {
     vi.useFakeTimers();
-    const cycleReaderTab = vi.fn();
+    const windowCommand = vi.fn();
     const bindings = resolveBindings('{"reader-normal:g":"nextTab"}');
-    const created = createHistorySession({}, { cycleReaderTab }, bindings);
+    const created = createHistorySession({}, { windowCommand }, bindings);
     Reflect.set(created.pdfWindow, 'getSelection', () => null);
     const press = (key: string): void => created.session.focusAndHandle(readerKey(key).event);
     press('3');
@@ -4352,7 +4355,7 @@ describe('Reader leader timer guards', () => {
     expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     press('L');
-    expect(cycleReaderTab).toHaveBeenCalledWith(created.reader._window, 1);
+    expect(windowCommand).toHaveBeenCalledWith(created.reader._window, 'nextTab', 1);
 
     press('3');
     press('g');
@@ -4362,7 +4365,7 @@ describe('Reader leader timer guards', () => {
     expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
     vi.advanceTimersByTime(800);
-    expect(cycleReaderTab).toHaveBeenCalledOnce();
+    expect(windowCommand).toHaveBeenCalledOnce();
     const visualDigit = readerKey('3');
     created.session.focusAndHandle(visualDigit.event);
     expect(visualDigit.preventDefault).not.toHaveBeenCalled();
@@ -4914,11 +4917,11 @@ describe('Reader native passthrough ownership', () => {
 
   it('stops smooth motion and excludes grammar, overlays and direct commands while native input owns keys', () => {
     const zoomIn = vi.fn();
-    const navigateBackFromReader = vi.fn();
+    const windowCommand = vi.fn();
     const openCommandPalette = vi.fn();
     const created = createHistorySession(
       { zoomIn },
-      { navigateBackFromReader },
+      { windowCommand },
       DEFAULT_BINDINGS,
       openCommandPalette,
       smoothPreferences('follow'),
@@ -4947,7 +4950,7 @@ describe('Reader native passthrough ownership', () => {
     runSmoothFrame(created, 300);
     expect(container.scrollBy).toHaveBeenCalledTimes(scrollCount);
     expect(zoomIn).not.toHaveBeenCalled();
-    expect(navigateBackFromReader).not.toHaveBeenCalled();
+    expect(windowCommand).not.toHaveBeenCalled();
     expect(openCommandPalette).not.toHaveBeenCalled();
     expect(created.session.input.keyBuffer).toEqual([]);
     expect(created.session.input.countBuffer).toBe('');
@@ -5279,8 +5282,8 @@ describe('Reader native annotation comment focus', () => {
 
 describe('reader H/L tab and zh/zl pan defaults', () => {
   it('switches tabs horizontally, pans with counts, and leaves J/K native', () => {
-    const cycleReaderTab = vi.fn();
-    const created = createHistorySession({}, { cycleReaderTab });
+    const windowCommand = vi.fn();
+    const created = createHistorySession({}, { windowCommand });
     const container = { scrollBy: vi.fn() } as unknown as HTMLElement;
     Reflect.set(created.pdfWindow, 'PDFViewerApplication', {
       pdfViewer: { container },
@@ -5290,8 +5293,8 @@ describe('reader H/L tab and zh/zl pan defaults', () => {
     const nextTab = readerKey('L');
     created.session.focusAndHandle(previousTab.event);
     created.session.focusAndHandle(nextTab.event);
-    expect(cycleReaderTab).toHaveBeenNthCalledWith(1, created.reader._window, -1);
-    expect(cycleReaderTab).toHaveBeenNthCalledWith(2, created.reader._window, 1);
+    expect(windowCommand).toHaveBeenNthCalledWith(1, created.reader._window, 'previousTab', 1);
+    expect(windowCommand).toHaveBeenNthCalledWith(2, created.reader._window, 'nextTab', 1);
     expect(container.scrollBy).not.toHaveBeenCalled();
 
     created.session.focusAndHandle(readerKey('3').event);
@@ -5314,7 +5317,7 @@ describe('reader H/L tab and zh/zl pan defaults', () => {
     created.session.focusAndHandle(oldNext.event);
     expect(oldPrevious.preventDefault).not.toHaveBeenCalled();
     expect(oldNext.preventDefault).not.toHaveBeenCalled();
-    expect(cycleReaderTab).toHaveBeenCalledTimes(2);
+    expect(windowCommand).toHaveBeenCalledTimes(2);
     created.session.dispose();
   });
 });
@@ -5354,9 +5357,9 @@ describe('Reader smooth horizontal pan', () => {
 
   it('invalidates an intervening leader timeout when a smooth hold repeats', () => {
     vi.useFakeTimers();
-    const openTabPicker = vi.fn();
+    const windowCommand = vi.fn();
     const bindings: BindingMap = { ...DEFAULT_BINDINGS, 'reader-normal:<Space>f': 'switchTab' };
-    const created = smoothSession('follow', {}, bindings, { openTabPicker });
+    const created = smoothSession('follow', {}, bindings, { windowCommand });
     created.session.focusAndHandle(readerKey('j').event);
     created.session.focusAndHandle(readerKey(' ').event);
     created.session.focusAndHandle(readerKey('f').event);
@@ -5365,7 +5368,7 @@ describe('Reader smooth horizontal pan', () => {
     created.session.focusAndHandle(repeat.event);
     expect(repeat.preventDefault).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
-    expect(openTabPicker).not.toHaveBeenCalled();
+    expect(windowCommand).not.toHaveBeenCalled();
     expect(created.session.input.keyBuffer).toEqual([' ', 'f']);
     releaseSmoothHold(created, 'j');
     created.session.dispose();
@@ -5589,8 +5592,8 @@ describe('reader split shortcuts', () => {
 
 describe('Reader category history execution', () => {
   it.each(['f', 't'])('cancels a pending ]%s before consuming older Back history', async (key) => {
-    const navigateBackFromReader = vi.fn();
-    const created = createUnstartedHistorySession({}, { navigateBackFromReader });
+    const windowCommand = vi.fn();
+    const created = createUnstartedHistorySession({}, { windowCommand });
     const { view } = attachNativeReaderHistory(created);
     const state = { outline: null as ReaderNativeOutlineEntry[] | null };
     Reflect.set(created.reader._internalReader!, '_state', state);
@@ -5604,7 +5607,7 @@ describe('Reader category history execution', () => {
       await settleReaderMicrotasks();
       created.session.focusAndHandle(controlKey('Control').event);
       created.session.focusAndHandle(controlKey('o').event);
-      expect(navigateBackFromReader).not.toHaveBeenCalled();
+      expect(windowCommand).not.toHaveBeenCalled();
       state.outline = [
         {
           title: key === 'f' ? 'Figure 1: Workflow' : 'Table 1: Results',
@@ -5615,7 +5618,11 @@ describe('Reader category history execution', () => {
       await settleReaderMicrotasks();
       expect(navigate).not.toHaveBeenCalled();
       created.session.focusAndHandle(controlKey('o').event);
-      expect(navigateBackFromReader).toHaveBeenCalledExactlyOnceWith(created.reader._window, 1);
+      expect(windowCommand).toHaveBeenCalledExactlyOnceWith(
+        created.reader._window,
+        'navigateBack',
+        1,
+      );
     } finally {
       created.session.dispose();
     }

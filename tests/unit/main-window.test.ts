@@ -1249,13 +1249,13 @@ describe('Main Add by Identifier', () => {
     const other = pickerMainWindow();
     host.controller.addWindow(other.window);
     try {
-      host.controller.openAddByIdentifier(other.window);
+      host.controller.windowCommand(other.window, 'mainAddByIdentifier', 1);
       expect(open).toHaveBeenCalledExactlyOnceWith(other.window);
       host.controller.removeWindow(other.window);
-      host.controller.openAddByIdentifier(other.window);
-      host.controller.openAddByIdentifier(null);
+      host.controller.windowCommand(other.window, 'mainAddByIdentifier', 1);
+      host.controller.windowCommand(null, 'mainAddByIdentifier', 1);
       expect(open).toHaveBeenCalledOnce();
-      host.controller.openAddByIdentifier(host.window);
+      host.controller.windowCommand(host.window, 'mainAddByIdentifier', 1);
       expect(open).toHaveBeenCalledTimes(2);
       expect(open).toHaveBeenLastCalledWith(host.window);
     } finally {
@@ -1287,7 +1287,7 @@ describe('Main Add by Identifier', () => {
     try {
       host.press('x');
       vi.advanceTimersByTime(KEY_GUIDE_CONFIG.defaultDelayMs);
-      host.controller.openAddByIdentifier(host.window);
+      host.controller.windowCommand(host.window, 'mainAddByIdentifier', 1);
       expect(host.bodyChildren.some((node) => node.id === 'zotero-neo-key-guide')).toBe(false);
       vi.advanceTimersByTime(KEY_GUIDE_CONFIG.idleTimeoutMs);
       expect(next).not.toHaveBeenCalled();
@@ -1953,7 +1953,7 @@ describe('Main Settings Center shell', () => {
       selectedID: 'reader-tab',
     });
     try {
-      host.controller.openSettingsFromReader(host.window);
+      host.controller.windowCommand(host.window, 'openNeoSettings', 1);
       expect(host.drawer()?.id).toBe('zotero-neo-settings-center');
       expect(host.window.Zotero_Tabs?.selectedID).toBe('reader-tab');
     } finally {
@@ -2525,8 +2525,8 @@ describe('repeated tab switching', () => {
     const controller = createController();
     controller.addWindow(window);
 
-    controller.cycleReaderTab(window, 1);
-    controller.cycleReaderTab(window, 1);
+    controller.windowCommand(window, 'nextTab', 1);
+    controller.windowCommand(window, 'nextTab', 1);
     controller.shutdown();
 
     expect(selectedIndex).toBe(2);
@@ -2564,10 +2564,10 @@ describe('repeated tab switching', () => {
     controller.addWindow(first);
     controller.addWindow(second);
 
-    controller.cycleReaderTab(second, 1);
+    controller.windowCommand(second, 'nextTab', 1);
     controller.removeWindow(second);
-    controller.cycleReaderTab(second, 1);
-    controller.cycleReaderTab(null, 1);
+    controller.windowCommand(second, 'nextTab', 1);
+    controller.windowCommand(null, 'nextTab', 1);
     controller.shutdown();
 
     expect(firstCount).toBe(0);
@@ -2932,7 +2932,7 @@ describe('Reader Show in Library and owner routing', () => {
       expect(first.bodyChildren).toHaveLength(firstBodyCount);
 
       main.removeWindow(second.window);
-      main.openTabPicker(null);
+      main.windowCommand(null, 'switchTab', 1);
       expect(first.bodyChildren).toHaveLength(firstBodyCount);
     } finally {
       readerSession.dispose();
@@ -3263,7 +3263,7 @@ describe('Main jump history integration', () => {
         missing: 0,
       });
       await vi.waitFor(() => expect(messages).toContain('Unable to show item in Library'));
-      controller.navigateBackFromReader(h.host.window, 1);
+      controller.windowCommand(h.host.window, 'navigateBack', 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(h.selectItem).toHaveBeenCalledWith(target.id);
       expect(h.tabs.selectedID).toBe('source-tab');
@@ -3306,7 +3306,7 @@ describe('Main jump history integration', () => {
       await vi.waitFor(() => expect(messages).toContain('Shown in Library'));
       expect(h.tabs.selectedID).toBe('zotero-pane');
 
-      controller.navigateBackFromReader(h.host.window, 1);
+      controller.windowCommand(h.host.window, 'navigateBack', 1);
       await vi.waitFor(() => expect(h.tabs.selectedID).toBe('source-tab'));
       expect(messages).toContain('✓ Back');
     } finally {
@@ -3344,7 +3344,7 @@ describe('Main jump history integration', () => {
         missing: 0,
       });
       await vi.waitFor(() => expect(messages).toContain('Shown in Library'));
-      controller.navigateBackFromReader(h.host.window, 1);
+      controller.windowCommand(h.host.window, 'navigateBack', 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(h.tabs.selectedID).toBe('zotero-pane');
     } finally {
@@ -3389,7 +3389,7 @@ describe('Main jump history integration', () => {
       h.tabs.selectedID = 'zotero-pane';
       await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledOnce());
 
-      controller.navigateBackFromReader(h.host.window, 1);
+      controller.windowCommand(h.host.window, 'navigateBack', 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
       expect(messages).not.toContain('Shown in Library');
     } finally {
