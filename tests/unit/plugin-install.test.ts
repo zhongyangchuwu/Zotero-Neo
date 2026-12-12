@@ -162,6 +162,20 @@ describe('native plugin installation', () => {
     },
   );
 
+  it('vetoes a second source after the user has confirmed the original package', async () => {
+    const native = nativeInstall();
+    native.beforeStart = () => {
+      native.sourceURI.spec = `${url}?replacement`;
+    };
+    host(native);
+    const request = options();
+    await expect(installMainPlugin(url, request)).rejects.toMatchObject({ code: 'identity' });
+    expect(request.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ source: url }),
+    );
+    expect(native.executed).toBe(false);
+  });
+
   it('releases an owned XPI acquisition that completes after its initiating operation retires', async () => {
     const native = nativeInstall();
     const manager = host(native);
@@ -490,6 +504,21 @@ describe('extension lifecycle guards', () => {
         await expect(result).resolves.toEqual({ id, version: newVersion, pendingRestart: false });
       expect(native.executed).toBe(!code);
     }
+  });
+
+  it('cannot upgrade a same-ID replacement installed between approval and execution', async () => {
+    vi.stubGlobal('Services', { vc: { compare: (a: string, b: string) => a.localeCompare(b) } });
+    const installed = { id, type: 'extension', version: '2.4.7' };
+    const native = nativeInstall();
+    native.existingAddon = installed;
+    native.beforeStart = () => {
+      native.existingAddon = { ...installed };
+    };
+    host(native, installed);
+    const request = { ...options(), upgrade: true } as const;
+    await expect(installMainPlugin(url, request)).rejects.toMatchObject({ code: 'identity' });
+    expect(request.confirm).toHaveBeenCalledOnce();
+    expect(native.executed).toBe(false);
   });
 
   it('honors a native policy that disables XPI installation', async () => {

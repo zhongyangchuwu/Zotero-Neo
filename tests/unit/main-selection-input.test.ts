@@ -333,8 +333,10 @@ describe('Main window reentrant ownership', () => {
     const preventDefault = vi.fn();
     pressed({ key: 's', preventDefault, stopPropagation: vi.fn() });
     expect(preventDefault).toHaveBeenCalledOnce();
+    const append = vi.spyOn(replacement.body, 'append');
     host.setBadgeRemoval(() => controller.addWindow(window));
     controller.shutdown();
+    expect(append).not.toHaveBeenCalled();
     expect(controller.firstWindow()).toBeUndefined();
   });
 
