@@ -320,6 +320,55 @@ describe('extension provenance', () => {
     expect(prefs.clear).not.toHaveBeenCalled();
   });
 
+  it('keeps a same-source reinstall through overlapping older uninstalls and clears it for a fresh one', async () => {
+    const previous = seed({ [plugin.id]: pinned.source });
+    const first = Promise.withResolvers<{ pendingRestart: boolean }>();
+    const second = Promise.withResolvers<{ pendingRestart: boolean }>();
+    native.uninstall
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce({ pendingRestart: false });
+    const removingFirst = uninstallExtension(plugin.id);
+    const removingSecond = uninstallExtension(plugin.id);
+    native.install.mockResolvedValueOnce(result);
+
+    await expect(installExtension(pinned, transport())).resolves.toEqual({ pendingRestart: true });
+    second.resolve({ pendingRestart: false });
+    await removingSecond;
+    first.resolve({ pendingRestart: true });
+    await expect(removingFirst).resolves.toEqual({ pendingRestart: true });
+    expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+    expect(prefs.clear).not.toHaveBeenCalled();
+
+    await expect(uninstallExtension(plugin.id)).resolves.toEqual({ pendingRestart: false });
+    expect(prefs.values.has(SOURCE_PREF)).toBe(false);
+    expect(prefs.clear).toHaveBeenCalledExactlyOnceWith(SOURCE_PREF);
+  });
+
+  it('lets a reentrant uninstall clear freshly written provenance without reviving the old uninstall', async () => {
+    seed({ [plugin.id]: pinned.source });
+    const pending = Promise.withResolvers<{ pendingRestart: boolean }>();
+    native.uninstall.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      pendingRestart: false,
+    });
+    const older = uninstallExtension(plugin.id);
+    let replacement: Promise<{ pendingRestart: boolean }> | undefined;
+    prefs.set.mockImplementationOnce((key, value) => {
+      prefs.values.set(key, value);
+      replacement = uninstallExtension(plugin.id);
+    });
+    native.install.mockResolvedValueOnce(result);
+
+    await expect(installExtension(pinned, transport())).resolves.toEqual({ pendingRestart: true });
+    await expect(replacement).resolves.toEqual({ pendingRestart: false });
+    expect(prefs.values.has(SOURCE_PREF)).toBe(false);
+    expect(prefs.clear).toHaveBeenCalledExactlyOnceWith(SOURCE_PREF);
+
+    pending.resolve({ pendingRestart: true });
+    await expect(older).resolves.toEqual({ pendingRestart: true });
+    expect(prefs.clear).toHaveBeenCalledOnce();
+  });
+
   it('leaves replacement provenance for the same ID intact when a pending uninstall completes', async () => {
     seed({ [plugin.id]: github });
     const pending = Promise.withResolvers<{ pendingRestart: boolean }>();
@@ -354,6 +403,22 @@ describe('extension provenance', () => {
     );
     expect(prefs.set).not.toHaveBeenCalled();
     expect(prefs.values.get(SOURCE_PREF)).toBe(previous);
+  });
+
+  it('does not claim a newly empty slot when its captured store was unreadable', async () => {
+    seed({ [plugin.id]: github }, 2);
+    const receipt = Promise.withResolvers<typeof result>();
+    native.install.mockReturnValueOnce(receipt.promise);
+    const installing = installExtension(pinned, transport());
+    prefs.values.delete(SOURCE_PREF);
+    receipt.resolve(result);
+
+    await expect(installing).rejects.toMatchObject({
+      name: 'ExtensionSourceWriteError',
+      pendingRestart: true,
+    });
+    expect(prefs.values.has(SOURCE_PREF)).toBe(false);
+    expect(prefs.set).not.toHaveBeenCalled();
   });
 });
 

@@ -70,10 +70,10 @@ export async function createCollection(
 ): Promise<number> {
   checkCurrent(isCurrent);
   const creation = newCollectionScope(libraryID, name, parentID);
-  function validate(): void {
+  const validate = () => {
     checkCurrent(isCurrent);
     creation.checkParent();
-  }
+  };
   return executeCollectionTransaction(async (mutation) => {
     validate();
     const collection = await creation.createTarget(mutation, validate);
@@ -147,24 +147,24 @@ function editCollection<K extends 'name' | 'parentID'>(
 ): Promise<boolean> {
   const { collection, libraryID, check } = pinCollection(id, isCurrent);
   const checkParent = typeof next === 'number' ? pinParent(libraryID, next, id) : undefined;
-  const sameCollection = () => ownsCollection(id, libraryID, collection);
-  function validate(expected: Zotero.Collection[K]): void {
+  // Zotero normalizes a falsy parent to the library root.
+  const staged = () => (collection[field] || 0) === (next || 0);
+  return executeCollectionTransaction(async (mutation) => {
     check();
     checkParent?.();
-    // Zotero normalizes a falsy parent to the library root.
-    if ((collection[field] || 0) !== (expected || 0)) throw new Error('Collection field changed');
-  }
-  return executeCollectionTransaction(async (mutation) => {
+    if (staged()) return false;
     const previous = collection[field];
-    validate(previous);
-    if ((previous || 0) === (next || 0)) return false;
     mutation.restore(async () => {
-      if (!sameCollection() || (collection[field] || 0) !== (next || 0)) return;
+      if (!staged() || !ownsCollection(id, libraryID, collection)) return;
       collection[field] = previous;
-      if (sameCollection()) await collection.reload(['primaryData'], true);
+      if (ownsCollection(id, libraryID, collection)) await collection.reload(['primaryData'], true);
     });
     collection[field] = next;
-    await mutation.save(collection, () => validate(next));
+    await mutation.save(collection, () => {
+      check();
+      checkParent?.();
+      if (!staged()) throw new Error('Collection field changed');
+    });
     return true;
   }, STRUCTURE_WRITE);
 }
@@ -175,15 +175,16 @@ export async function deleteCollection(
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const { collection, libraryID, check } = pinCollection(collectionID, isCurrent);
+  const subtree = new Map<number, Zotero.Collection>([[collectionID, collection]]);
+  for (const { id } of collection.getDescendents(false, 'collection', true)) {
+    const child = Zotero.Collections.get(id);
+    if (!child || child.id !== id || child.libraryID !== libraryID || subtree.has(id))
+      throw new Error('Collection subtree changed');
+    subtree.set(id, child);
+  }
   await executeCollectionTransaction(async (mutation) => {
     check();
-    const subtree = new Map<number, Zotero.Collection>([[collectionID, collection]]);
-    for (const { id } of collection.getDescendents(false, 'collection', true)) {
-      const child = Zotero.Collections.get(id);
-      if (!child || child.id !== id || child.libraryID !== libraryID || subtree.has(id))
-        throw new Error('Collection subtree changed');
-      subtree.set(id, child);
-    }
+    validate();
     for (const [id, child] of subtree) {
       const deleted = child.deleted;
       mutation.restore(async () => {
@@ -193,8 +194,6 @@ export async function deleteCollection(
           await child.reload(['primaryData', 'childCollections'], true);
       });
     }
-    validate();
-    if (collection.deleted) throw new Error('Collection target changed');
     mutation.assertActive();
     collection.deleted = true;
     // deleteItems is a supported native save option missing from installed declarations.
@@ -204,9 +203,17 @@ export async function deleteCollection(
     await mutation.save(collection, validate, options);
     if (!collection.deleted) throw new Error('Collection was not deleted');
 
-    function validate(): void {
+    function validate(stage?: 'before' | 'saved'): void {
       checkCurrent(isCurrent);
       writableLibrary(libraryID);
+      // Native trash may change enumeration after saving. Require the exact set only before it.
+      if (stage === 'before') {
+        const remaining = new Set(subtree.keys());
+        remaining.delete(collectionID);
+        for (const { id } of collection.getDescendents(false, 'collection', true))
+          if (!remaining.delete(id)) throw new Error('Collection subtree changed');
+        if (remaining.size) throw new Error('Collection subtree changed');
+      }
       for (const [id, child] of subtree)
         if (!ownsCollection(id, libraryID, child)) throw new Error('Collection subtree changed');
     }

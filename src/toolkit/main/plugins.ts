@@ -53,7 +53,7 @@ type InstallListener = {
 };
 
 type UpdateListener = {
-  onUpdateAvailable(addon: AddonLike, install: InstallLike): void;
+  onUpdateAvailable(addon: AddonLike, install: Partial<InstallLike> | null | undefined): void;
   onUpdateFinished(addon: AddonLike, error?: number): void;
 };
 
@@ -316,11 +316,14 @@ function assertPluginCanUpgrade(manager: AddonManagerLike, addon: AddonLike): vo
     throw new MainPluginError('permission', 'Zotero does not allow this plugin to be updated');
 }
 
-function isBlocked(addon: AddonLike): boolean {
+function assertPluginNotBlocked(addon?: AddonLike): void {
   // nsIBlocklistService.STATE_SOFTBLOCKED / STATE_BLOCKED are 1 / 2.
-  return (
-    addon.embedderDisabled === true || addon.blocklistState === 1 || addon.blocklistState === 2
-  );
+  if (
+    addon?.embedderDisabled === true ||
+    addon?.blocklistState === 1 ||
+    addon?.blocklistState === 2
+  )
+    throw new MainPluginError('blocked', 'Zotero or Gecko blocked the plugin');
 }
 
 function installFailure(manager: AddonManagerLike, error?: number): MainPluginError {
@@ -359,50 +362,85 @@ function installFailure(manager: AddonManagerLike, error?: number): MainPluginEr
 
 const PACKAGE_VALIDATION_MESSAGE = 'Downloaded plugin identity or compatibility validation failed';
 
+function assertPluginCompatible(addon: AddonLike): void {
+  if (addon.isCompatible !== true || addon.appDisabled === true)
+    throw new MainPluginError('incompatible', PACKAGE_VALIDATION_MESSAGE);
+}
+
+type InstallPhase =
+  | 'acquired'
+  | 'pending'
+  | 'cancelled'
+  | 'cancel-failed'
+  | 'retired'
+  | { id: string; version: string; source: string };
+
 async function runPluginInstall(
   manager: AddonManagerLike,
   install: InstallLike,
   options: MainPluginInstallOptions,
   mode: 'install' | 'url-upgrade' | 'native-update',
-  requestedURL?: string,
+  secureURL?: string,
   target?: AddonLike,
 ): Promise<MainPluginInstallResult | null> {
   const { promise, resolve, reject } = Promise.withResolvers<MainPluginInstallResult | null>();
-  let state: 'pending' | 'cancelled' | 'retired' | { id: string; version: string; source: string } =
-    'pending';
-  let registered = false;
-  const releaseCancel = (): void => {
-    if (!registered) return;
-    registered = false;
-    options.registerCancel(null);
+  let state: InstallPhase = 'acquired';
+  // Only these phases own a cancellation callback. Transition before notifying the panel.
+  const leavePending = (next: 'retired' | Extract<InstallPhase, object>): void => {
+    const previous = state;
+    state = next;
+    if (previous === 'pending' || previous === 'cancelled' || previous === 'cancel-failed')
+      options.registerCancel(null);
   };
-  const finish = (result: MainPluginInstallResult | MainPluginError | null): void => {
-    if (state === 'retired') return;
-    state = 'retired';
-    if (result instanceof MainPluginError) reject(result);
-    else resolve(result);
-  };
-  const fail = (native: InstallLike): void => finish(installFailure(manager, native.error));
-  const failedToStart = (error: unknown): void => {
-    if (install.error) fail(install);
-    else finish(operationError(error));
-  };
-  const cancelNative = (): void => {
+  const cancelNative = (): boolean => {
     try {
       install.cancel();
+      return true;
     } catch {
       // A failed native cancel can still reach the synchronous veto gate.
+      return false;
     }
   };
-  const approve = (native: InstallLike): boolean => {
+  const finish = (
+    result: MainPluginInstallResult | MainPluginError | null,
+    cancelDownload = false,
+  ): false => {
+    if (state === 'retired') return false;
+    const shouldCancel = cancelDownload && state !== 'cancelled';
+    try {
+      leavePending('retired');
+    } catch (error) {
+      LOGGER.debug(
+        `Could not clear the plugin cancellation callback: ${formatDiagnosticError(error)}`,
+      );
+    }
+    if (result instanceof MainPluginError) reject(result);
+    else resolve(result);
+    if (shouldCancel) cancelNative();
+    return false;
+  };
+  const fail = (native: InstallLike): void => {
+    if (state !== 'retired') finish(installFailure(manager, native.error));
+  };
+  const failedToStart = (error: unknown): void => {
+    if (state === 'retired') return;
+    finish(
+      install.error ? installFailure(manager, install.error) : operationError(error),
+      mode !== 'native-update' &&
+        (install.state === manager.STATE_AVAILABLE || install.state === manager.STATE_DOWNLOADED),
+    );
+  };
+  const approve = (native: InstallLike, cancelOnVeto: boolean): boolean => {
     const checkpoint = state;
     if (checkpoint === 'retired') return false;
     const admitted = typeof checkpoint === 'object' ? checkpoint : undefined;
     try {
-      if (checkpoint === 'cancelled' || (!admitted && options.isCurrent?.() === false)) {
-        finish(null);
-        return false;
-      }
+      if (
+        checkpoint === 'cancelled' ||
+        checkpoint === 'cancel-failed' ||
+        (!admitted && options.isCurrent?.() === false)
+      )
+        return finish(null, cancelOnVeto);
       const addon = native.addon;
       const source = native.sourceURI?.spec;
       if (native.error) throw installFailure(manager, native.error);
@@ -428,13 +466,11 @@ async function runPluginInstall(
           (id !== admitted.id || version !== admitted.version || source !== admitted.source))
       )
         throw new MainPluginError('identity', PACKAGE_VALIDATION_MESSAGE);
-      if (isBlocked(addon))
-        throw new MainPluginError('blocked', 'Zotero or Gecko blocked the plugin');
-      if (addon.isCompatible !== true || addon.appDisabled === true)
-        throw new MainPluginError('incompatible', PACKAGE_VALIDATION_MESSAGE);
-      if (!admitted && (options.requireHTTPS || mode === 'url-upgrade' || !options.id)) {
+      assertPluginNotBlocked(addon);
+      assertPluginCompatible(addon);
+      if (!admitted && (secureURL !== undefined || options.requireHTTPS)) {
         const url = httpsURL(source, options);
-        if (!url || (requestedURL !== undefined && url.href !== requestedURL))
+        if (!url || (options.parseHTTPSURL && secureURL !== undefined && url.href !== secureURL))
           throw new MainPluginError(
             'insecure-source',
             'Package source differs from the approved HTTPS URL',
@@ -461,36 +497,27 @@ async function runPluginInstall(
       }
       if (!admitted) {
         if (
+          state !== checkpoint ||
           (options.confirm && !options.confirm({ name: addon.name || id, version, source })) ||
           options.isCurrent?.() === false ||
           state !== checkpoint
-        ) {
-          finish(null);
-          return false;
-        }
-        state = { id, version, source };
-        releaseCancel();
+        )
+          return finish(null, cancelOnVeto);
+        leavePending({ id, version, source });
       }
       return state !== 'retired';
     } catch (error) {
-      finish(operationError(error));
-      return false;
+      return finish(operationError(error), cancelOnVeto);
     }
-  };
-  const approveDownload = (native: InstallLike): boolean => {
-    if (state === 'retired') return false;
-    if (approve(native)) return true;
-    cancelNative();
-    return false;
   };
   const listener: InstallListener = {
     onDownloadProgress: (native) => {
-      if (state === 'pending' && options.isCurrent?.() !== false)
+      if ((state === 'acquired' || state === 'pending') && options.isCurrent?.() !== false)
         options.progress(native.progress ?? 0, native.maxProgress ?? 0);
     },
-    onDownloadEnded: approveDownload,
+    onDownloadEnded: (native) => approve(native, true),
     // ESR140 aborts and cleans up on false; cancel() is invalid in STATE_INSTALLING.
-    onInstallStarted: approve,
+    onInstallStarted: (native) => approve(native, false),
     onDownloadCancelled: () => finish(null),
     onInstallCancelled: () => finish(null),
     onDownloadFailed: fail,
@@ -499,7 +526,7 @@ async function runPluginInstall(
       const admitted = state;
       if (typeof admitted !== 'object') {
         finish(new MainPluginError('identity', PACKAGE_VALIDATION_MESSAGE));
-      } else if (approve(install)) {
+      } else if (approve(install, false)) {
         finish({ id: admitted.id, version: admitted.version, pendingRestart: true });
       }
     },
@@ -509,8 +536,7 @@ async function runPluginInstall(
       try {
         if (native.error) throw installFailure(manager, native.error);
         // Zotero's onInstalled listener can set a block without a native install error.
-        if (addon && isBlocked(addon))
-          throw new MainPluginError('blocked', 'Zotero or Gecko blocked the plugin');
+        assertPluginNotBlocked(addon);
         if (
           typeof admitted !== 'object' ||
           addon?.id !== admitted.id ||
@@ -518,8 +544,7 @@ async function runPluginInstall(
           addon.type !== 'extension'
         )
           throw new MainPluginError('identity', PACKAGE_VALIDATION_MESSAGE);
-        if (addon.isCompatible !== true || addon.appDisabled === true)
-          throw new MainPluginError('incompatible', PACKAGE_VALIDATION_MESSAGE);
+        assertPluginCompatible(addon);
         finish({
           id: admitted.id,
           version: admitted.version,
@@ -531,15 +556,18 @@ async function runPluginInstall(
     },
   };
   const start = (): void => {
+    const current =
+      state === 'acquired' || state === 'pending'
+        ? options.isCurrent?.() !== false
+        : typeof state === 'object';
     if (state === 'retired') return;
-    if (state === 'cancelled' || (state === 'pending' && options.isCurrent?.() === false)) {
-      // No install() call was admitted, so there may never be a terminal event, even for cached XPIs.
-      if (state === 'pending' && mode !== 'native-update') cancelNative();
-      finish(null);
+    if (!current || state === 'cancelled' || state === 'cancel-failed') {
+      // No install() call was admitted, so there may never be a terminal event.
+      finish(null, mode !== 'native-update' && (state === 'acquired' || state === 'pending'));
       return;
     }
     if (install.state === manager.STATE_DOWNLOADED) {
-      if (!approveDownload(install)) return;
+      if (!approve(install, true)) return;
     } else if (install.state !== manager.STATE_AVAILABLE) {
       failedToStart(
         new MainPluginError('unavailable', 'Native plugin installation is already in progress'),
@@ -557,33 +585,25 @@ async function runPluginInstall(
   try {
     try {
       install.addListener(listener);
-      if (state === 'pending') {
-        registered = true;
+      if (state === 'acquired') {
+        state = 'pending';
         options.registerCancel(() => {
           if (state !== 'pending') return;
           state = 'cancelled';
-          cancelNative();
+          if (!cancelNative() && state === 'cancelled') state = 'cancel-failed';
         });
       }
       start();
     } catch (error) {
       failedToStart(error);
-      if (mode !== 'native-update' && install.state === manager.STATE_AVAILABLE) cancelNative();
     }
     return await promise;
   } finally {
-    // Retire before either release; a cleanup failure must not erase a committed result.
+    // A listener that could not be removed still sees the retired phase.
     try {
       install.removeListener(listener);
     } catch (error) {
       LOGGER.debug(`Could not remove the plugin install listener: ${formatDiagnosticError(error)}`);
-    }
-    try {
-      releaseCancel();
-    } catch (error) {
-      LOGGER.debug(
-        `Could not clear the plugin cancellation callback: ${formatDiagnosticError(error)}`,
-      );
     }
   }
 }
@@ -624,7 +644,7 @@ export async function installMainPlugin(
       install,
       options,
       options.upgrade ? 'url-upgrade' : 'install',
-      options.parseHTTPSURL ? secureURL : undefined,
+      secureURL,
       existing ?? undefined,
     );
   } catch (error) {
@@ -649,6 +669,30 @@ function updateFailure(manager: AddonManagerLike, status: number): MainPluginErr
   )
     code = 'invalid-package';
   return new MainPluginError(code, `Update check failed (${status})`);
+}
+
+function isNativeUpdateOffer(
+  install: Partial<InstallLike> | null | undefined,
+): install is InstallLike {
+  try {
+    return (
+      typeof install?.state === 'number' &&
+      typeof install.install === 'function' &&
+      typeof install.addListener === 'function' &&
+      typeof install.removeListener === 'function' &&
+      typeof install.cancel === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isExpectedUpdateOwner(addon: AddonLike, id: string): boolean {
+  try {
+    return addon?.id === id;
+  } catch {
+    return false;
+  }
 }
 
 export function updateMainPlugin(
@@ -680,30 +724,59 @@ export async function updateMainPlugin(
     if (options.requireHTTPS && nativeURL && !httpsURL(nativeURL, options))
       throw new MainPluginError('insecure-source', 'Plugin update manifest must use HTTPS');
 
+    const missingSource = options.reportMissingSource && !nativeURL;
     const { promise, resolve, reject } = Promise.withResolvers<InstallLike | null>();
-    let update: InstallLike | null = null;
+    // null means no candidate was offered; undefined means the check has finished.
+    let update: InstallLike | null | undefined = null;
+    const rejectUpdate = (error: unknown, allowMissingSource = false): void => {
+      if (update === undefined) return;
+      update = undefined;
+      if (allowMissingSource && missingSource) resolve(null);
+      else reject(error);
+    };
     try {
       addon.findUpdates(
         {
-          onUpdateAvailable: (_addon, available) => {
-            update = available;
+          onUpdateAvailable: (offeredBy, available) => {
+            if (update === undefined) return;
+            if (!isExpectedUpdateOwner(offeredBy, options.id)) {
+              rejectUpdate(
+                new MainPluginError('identity', 'Update offer belongs to another plugin'),
+              );
+            } else if (!isNativeUpdateOffer(available)) {
+              rejectUpdate(
+                new MainPluginError('invalid-package', 'Native update offer is invalid'),
+              );
+            } else if (update === null) {
+              update = available;
+            }
           },
-          onUpdateFinished: (_addon, error) => {
-            if (error !== undefined && error !== manager.UPDATE_STATUS_NO_ERROR)
-              reject(updateFailure(manager, error));
-            else resolve(update);
+          onUpdateFinished: (reportedBy, error) => {
+            if (update === undefined) return;
+            if (!isExpectedUpdateOwner(reportedBy, options.id)) {
+              rejectUpdate(
+                new MainPluginError('identity', 'Update check finished for another plugin'),
+              );
+            } else if (error !== undefined && !Number.isInteger(error)) {
+              rejectUpdate(
+                new MainPluginError('invalid-package', 'Native update status is invalid'),
+              );
+            } else if (error !== undefined && error !== manager.UPDATE_STATUS_NO_ERROR) {
+              rejectUpdate(updateFailure(manager, error), true);
+            } else {
+              const candidate = update;
+              update = undefined;
+              resolve(candidate);
+            }
           },
         },
         manager.UPDATE_WHEN_USER_REQUESTED,
       );
     } catch (error) {
-      reject(error);
+      rejectUpdate(error, true);
     }
-    const install = await promise.catch((error: unknown) => {
-      if (options.reportMissingSource && !nativeURL) return null;
-      throw error;
-    });
-    if (!install) return options.reportMissingSource && !nativeURL ? 'no-source' : 'no-update';
+    const install = await promise;
+    if (!install) return missingSource ? 'no-source' : 'no-update';
     if (options.isCurrent?.() === false) return null;
     assertPluginInstallEnabled(manager);
     if (options.requireHTTPS && !httpsURL(install.sourceURI?.spec ?? '', options))

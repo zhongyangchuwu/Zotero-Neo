@@ -3,12 +3,9 @@ import type { BuiltinModuleRuntime } from '../core/module-runtime';
 import type { MainWindow } from '../core/contracts';
 import type { PreferenceStore } from '../core/preference-store';
 import { LANGUAGE_PREFERENCE_KEY, type PreferencePresenceReader } from '../core/preferences';
-import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import { ZoteroLogger } from '../platform/zotero-logger';
-import { isDeadObject } from '../platform/cross-compartment';
 import { compositionOwnsKey } from '../input/composition';
 import { asElement } from '../platform/dom';
-import { mountNativeReactView } from '../platform/native-ui';
 import { openSettingsHelp } from '../platform/settings-help';
 import { zoteroLocale, zoteroVersion } from '../platform/zotero-app';
 import {
@@ -24,7 +21,7 @@ import {
 } from '../settings-snapshots/json';
 import { t } from '../i18n';
 import type { ThemeManager } from '../ui/theme';
-import { SETTINGS_BACKDROP_STYLE, SETTINGS_PANEL_STYLE } from '../ui/react/shells/main';
+import { MainPanelSlot, mountPanel, type PanelOpening } from '../ui/react/shells/main';
 import type { NativeReactView } from '../platform/native-ui-contracts';
 import type { InteractionAppearanceManager } from './interaction-appearance';
 import { SettingsAdvanced } from './settings-advanced';
@@ -43,7 +40,6 @@ import type {
   SettingsSection,
 } from './settings-react-model';
 
-const H = 'http://www.w3.org/1999/xhtml';
 // The native pickers and preferences are shared by all Main windows in the profile.
 let transferOwner: HTMLElement | undefined;
 
@@ -53,10 +49,7 @@ interface Page {
   dispose(): void;
 }
 
-interface Workspace {
-  readonly panel: HTMLElement;
-  readonly previous: Element | null;
-  readonly cleanup: CleanupScope;
+interface Workspace extends PanelOpening {
   view?: NativeReactView<SettingsReactModel>;
   page?: { readonly language: SettingsLanguage; controller?: Page };
   generation: number;
@@ -105,12 +98,11 @@ function insideClosedDetails(node: Element, panel: Element): boolean {
 /** One Main-window-owned React Settings workspace; page policies remain headless controllers. */
 export class SettingsCenter {
   readonly #window: MainWindow;
-  readonly #theme: ThemeManager;
+  readonly #panels: MainPanelSlot<Workspace>;
   readonly #appearance: InteractionAppearanceManager;
   readonly #preferences: PreferenceStore & PreferencePresenceReader;
   readonly #modules: BuiltinModuleRuntime;
   readonly #logger = new ZoteroLogger();
-  #workspace: Workspace | undefined;
   #section: SettingsSection = 'Appearance';
   readonly #appearanceState: SettingsAppearanceState = {
     view: 'library',
@@ -157,162 +149,90 @@ export class SettingsCenter {
     modules: BuiltinModuleRuntime,
   ) {
     this.#window = window;
-    this.#theme = theme;
+    this.#panels = new MainPanelSlot({ window, themeRoot: (root) => theme.add(root) }, 'settings');
     this.#appearance = appearance;
     this.#preferences = preferences;
     this.#modules = modules;
   }
 
   get open(): boolean {
-    return !!this.#workspace && this.#isCurrent(this.#workspace);
+    return !!this.#panels.active;
   }
   get section(): SettingsSection {
     return this.#section;
   }
   contains(target: EventTarget | null): boolean {
-    return (
-      !!target && !!this.#workspace && this.open && this.#workspace.panel.contains(target as Node)
-    );
+    return !!target && !!this.#panels.active?.overlay.contains(target as Node);
   }
   #language(): SettingsLanguage {
     return settingsLanguage(this.#preferences, zoteroLocale());
   }
 
-  #isCurrent(workspace: Workspace): boolean {
-    const { panel } = workspace;
-    return (
-      this.#workspace === workspace &&
-      !isDeadObject(this.#window) &&
-      !this.#window.closed &&
-      !isDeadObject(panel) &&
-      panel.isConnected &&
-      this.#window.document === panel.ownerDocument
-    );
-  }
-
   #focus(workspace: Workspace): void {
-    if (this.#isCurrent(workspace))
-      (workspace.view?.getElement(workspace.focusPart) ?? workspace.panel).focus();
+    if (workspace.current())
+      (workspace.view?.getElement(workspace.focusPart) ?? workspace.overlay).focus();
   }
 
   openWorkspace(focusTransfer = false): void {
     const focusPart = focusTransfer ? 'export-json' : 'heading';
-    const existing = this.#workspace;
-    if (existing && this.#isCurrent(existing)) {
+    const existing = this.#panels.active;
+    if (existing) {
       existing.focusPart = focusPart;
       this.#render(existing);
       this.#focus(existing);
       return;
     }
-    if (existing) this.close();
-    if (this.#workspace || isDeadObject(this.#window) || this.#window.closed) return;
-    const doc = this.#window.document;
-    const backdrop = doc.createElementNS(H, 'div');
-    backdrop.id = 'zotero-neo-settings-backdrop';
-    backdrop.style.cssText = SETTINGS_BACKDROP_STYLE;
-    const panel = doc.createElementNS(H, 'aside');
-    panel.id = 'zotero-neo-settings-center';
-    panel.className = 'neo-appearance neo-settings';
-    panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-modal', 'true');
-    panel.tabIndex = -1;
-    panel.style.cssText = SETTINGS_PANEL_STYLE;
-    const workspace: Workspace = {
-      panel,
-      previous: doc.activeElement,
-      cleanup: new CleanupScope(),
-      generation: 0,
-      focusPart,
-      composing: false,
-      transferStatus: '',
-    };
-    this.#workspace = workspace;
-    const isCurrent = () => this.#isCurrent(workspace);
-    const { cleanup } = workspace;
-    cleanup.add(() => backdrop.remove());
-    cleanup.add(() => panel.remove());
-    const listen = cleanup.addEventListener.bind(cleanup);
-    try {
-      listen(backdrop, 'click', (event) => {
-        if (event.target === backdrop && isCurrent()) this.close();
-      });
-      listen(panel, 'compositionstart', () => {
-        workspace.composing = true;
-      });
-      listen(panel, 'compositionend', () => {
-        workspace.composing = false;
-      });
-      listen(panel, 'keydown', (event) => this.#keyDown(workspace, event as KeyboardEvent), true);
-      // Let React/native defaults run, but not unrelated host commands.
-      listen(panel, 'keydown', (event) => event.stopPropagation());
-      (doc.body ?? doc.documentElement).append(backdrop, panel);
-      if (!isCurrent()) return;
-      cleanup.add(this.#theme.add(backdrop));
-      if (!isCurrent()) return;
-      cleanup.add(this.#theme.add(panel));
-      if (!isCurrent()) return;
-      cleanup.add(
-        this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)),
-      );
-      this.#render(workspace);
-      const model = this.#publish(workspace);
-      if (!model) return;
-      const zh = model.language === 'zh-CN';
-      const view = mountNativeReactView<SettingsReactModel, SettingsReactCommand>({
-        surface: 'settings',
-        root: panel,
-        model,
-        dispatch: (command) => this.#dispatch(workspace, command),
-        isCurrent,
-        loadingText: zh ? '正在准备设置界面…' : 'Preparing Settings…',
-        errorText: zh
-          ? '无法打开设置界面。按 Escape 关闭。'
-          : 'Could not load Settings. Press Escape to close.',
-        onError: (error) => this.#logger.debug(`Settings renderer failed: ${String(error)}`),
-      });
-      cleanup.add(() => view.dispose());
-      if (!isCurrent()) return;
-      workspace.view = view;
-      panel.focus();
-      void view.ready.then(
-        () => this.#focus(workspace),
-        () => undefined,
-      );
-    } catch (error) {
-      const failure = new CleanupFailure();
-      failure.record(error);
-      if (this.#workspace === workspace) failure.run(() => this.close());
-      failure.rethrow();
-    } finally {
-      if (this.#workspace === workspace && !isCurrent()) this.close();
-    }
+    this.#panels.open(
+      (frame) => ({ ...frame, generation: 0, focusPart, composing: false, transferStatus: '' }),
+      (workspace, panel) => {
+        const { cleanup, current } = workspace;
+        const listen = cleanup.addEventListener.bind(cleanup);
+        listen(panel, 'compositionstart', () => {
+          workspace.composing = true;
+        });
+        listen(panel, 'compositionend', () => {
+          workspace.composing = false;
+        });
+        listen(panel, 'keydown', (event) => this.#keyDown(workspace, event as KeyboardEvent), true);
+        // Let React/native defaults run, but not unrelated host commands.
+        listen(panel, 'keydown', (event) => event.stopPropagation());
+        cleanup.add(() => workspace.page?.controller?.dispose());
+        cleanup.add(
+          this.#preferences.observe(LANGUAGE_PREFERENCE_KEY, () => this.#render(workspace, true)),
+        );
+        this.#render(workspace);
+        const model = this.#publish(workspace);
+        if (!model) return;
+        const zh = model.language === 'zh-CN';
+        const view = mountPanel<SettingsReactModel, SettingsReactCommand>(workspace, {
+          surface: 'settings',
+          root: panel,
+          model,
+          dispatch: (command) => this.#dispatch(workspace, command),
+          loadingText: zh ? '正在准备设置界面…' : 'Preparing Settings…',
+          errorText: zh
+            ? '无法打开设置界面。按 Escape 关闭。'
+            : 'Could not load Settings. Press Escape to close.',
+          onError: (error) => this.#logger.debug(`Settings renderer failed: ${String(error)}`),
+        });
+        if (!current()) return;
+        workspace.view = view;
+        panel.focus();
+        void view.ready.then(
+          () => this.#focus(workspace),
+          () => undefined,
+        );
+      },
+    );
   }
 
   close(): void {
-    const workspace = this.#workspace;
-    if (!workspace) return;
-    const { panel, previous, page, cleanup } = workspace;
-    const restore = this.#isCurrent(workspace) && panel.contains(panel.ownerDocument.activeElement);
-    this.#workspace = undefined;
-    workspace.page = undefined;
-    workspace.view = undefined;
-    const failure = new CleanupFailure();
-    failure.run(() => page?.controller?.dispose());
-    cleanup.dispose(failure);
-    if (restore && !this.#workspace && previous && !isDeadObject(previous)) {
-      try {
-        if (previous.isConnected && this.#window.document === previous.ownerDocument)
-          (previous as HTMLElement).focus();
-      } catch {
-        /* A native focus target may retire with its document. */
-      }
-    }
-    failure.rethrow();
+    this.#panels.close();
   }
 
   #keyDown(workspace: Workspace, event: KeyboardEvent): void {
-    const { panel, composing } = workspace;
-    if (!this.#isCurrent(workspace) || compositionOwnsKey(event, composing)) return;
+    const { overlay: panel, composing } = workspace;
+    if (!workspace.current() || compositionOwnsKey(event, composing)) return;
     const { key } = event;
     if (key !== 'Tab' && key !== 'Escape') return;
     const target = asElement(event.target);
@@ -323,7 +243,7 @@ export class SettingsCenter {
       if (target?.closest('[data-neo-ui-key-scope="recorder"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      this.close();
+      if (workspace.current()) this.close();
       return;
     }
     let first: HTMLElement | undefined;
@@ -348,12 +268,12 @@ export class SettingsCenter {
     }
     if (!activeIsFocusable || active === (event.shiftKey ? first : last)) {
       event.preventDefault();
-      ((event.shiftKey ? last : first) ?? panel).focus();
+      if (workspace.current()) ((event.shiftKey ? last : first) ?? panel).focus();
     }
   }
 
   #render(workspace: Workspace, replacePage = false): void {
-    if (!this.#isCurrent(workspace)) return;
+    if (!workspace.current()) return;
     const language = this.#language();
     const previous = workspace.page;
     if (replacePage || !previous?.controller || previous.language !== language) {
@@ -362,7 +282,7 @@ export class SettingsCenter {
       workspace.page = slot;
       ++workspace.generation;
       previous?.controller?.dispose();
-      const ownsPage = () => workspace.page === slot && this.#isCurrent(workspace);
+      const ownsPage = () => workspace.page === slot && workspace.current();
       if (!ownsPage()) return;
       const controller = this.#pages[section](language, () => {
         if (slot.controller && ownsPage()) this.#render(workspace);
@@ -372,13 +292,13 @@ export class SettingsCenter {
         return;
       }
       slot.controller = controller;
-      workspace.panel.setAttribute('aria-label', settingsText(language, 'Zotero Neo Settings'));
+      workspace.overlay.setAttribute('aria-label', settingsText(language, 'Zotero Neo Settings'));
     }
     if (workspace.view) this.#publish(workspace);
   }
 
   #publish(workspace: Workspace): SettingsReactModel | undefined {
-    if (!this.#isCurrent(workspace)) return;
+    if (!workspace.current()) return;
     const page = workspace.page;
     if (!page?.controller) return;
     const { language } = page;
@@ -393,14 +313,14 @@ export class SettingsCenter {
       transfer: {
         exportLabel: t('settingsJSON.export', language),
         importLabel: t('settingsJSON.import', language),
-        busy: transferOwner === workspace.panel,
+        busy: transferOwner === workspace.overlay,
         status: workspace.transferStatus,
       },
       section: this.#section,
       sections: this.#sections.map((id) => ({ id, label: settingsText(language, id) })),
       page: page.controller.present(),
     };
-    if (generation !== workspace.generation || !this.#isCurrent(workspace)) return;
+    if (generation !== workspace.generation || !workspace.current()) return;
     workspace.view?.update(model);
     return model;
   }
@@ -409,16 +329,16 @@ export class SettingsCenter {
     workspace: Workspace,
     type: 'export-json' | 'import-json',
   ): Promise<void> {
-    const isCurrent = () => this.#isCurrent(workspace);
+    const isCurrent = workspace.current;
     const text = (key: string) => t(`settingsJSON.${key}`, this.#language());
     if (transferOwner) {
-      if (transferOwner !== workspace.panel) {
+      if (transferOwner !== workspace.overlay) {
         workspace.transferStatus = text('blocked');
         this.#publish(workspace);
       }
       return;
     }
-    transferOwner = workspace.panel;
+    transferOwner = workspace.overlay;
     let status = 'cancelled';
     let count = 0;
     try {
@@ -464,8 +384,7 @@ export class SettingsCenter {
   }
 
   #dispatch(workspace: Workspace, command: SettingsReactCommand): void {
-    if (!this.#isCurrent(workspace) || !command || command.generation !== workspace.generation)
-      return;
+    if (!workspace.current() || !command || command.generation !== workspace.generation) return;
     switch (command.type) {
       case 'help':
         openSettingsHelp();

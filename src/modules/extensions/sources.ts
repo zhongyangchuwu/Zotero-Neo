@@ -212,21 +212,20 @@ export function sameExtensionSource(
 }
 
 type SourceMutation = (id: string, source?: ExtensionSource) => boolean;
+type SourceGuard = (
+  id: string,
+  raw: string | null,
+  current: ExtensionSource | undefined,
+) => boolean;
 
 function mutateSource(
   id: string,
   source: ExtensionSource | undefined,
-  expected?: string | ExtensionSource | null,
+  canChange?: SourceGuard,
 ): boolean {
   const raw = readSourceStore();
   const sources = parseSources(raw);
-  if (expected !== undefined && expected !== raw) {
-    const prior =
-      typeof expected === 'object' && expected !== null ? expected : parseSources(expected).get(id);
-    const current = sources.get(id);
-    const requiresMatch = !source || (typeof expected === 'object' && expected !== null);
-    if ((requiresMatch || current) && !sameExtensionSource(prior, current)) return false;
-  }
+  if (canChange && !canChange(id, raw, sources.get(id))) return false;
   if (source) sources.set(id, parseStoredSource(source));
   else if (!sources.delete(id)) return false;
   saveSources(sources);
@@ -240,10 +239,20 @@ export function writeExtensionSource(id: string, source: ExtensionSource): void 
 // Install IDs may be unknown until the native manifest is read. Snapshot the
 // preference cheaply, then compare only the affected ID if anyone changed it.
 export function captureExtensionSourceChange(previous?: ExtensionSource): SourceMutation {
-  if (previous) return (id, source) => mutateSource(id, source, previous);
+  if (previous) {
+    const stillCurrent: SourceGuard = (_id, _raw, current) =>
+      sameExtensionSource(previous, current);
+    return (id, source) => mutateSource(id, source, stillCurrent);
+  }
   try {
     const expected = readSourceStore();
-    return (id, source) => mutateSource(id, source, expected);
+    return (id, source) =>
+      mutateSource(id, source, (key, raw, current) => {
+        if (raw === expected) return true;
+        const prior = parseSources(expected).get(key);
+        // A fresh install can claim a slot vacated by an intervening uninstall.
+        return (!!source && !current) || sameExtensionSource(prior, current);
+      });
   } catch (error) {
     return () => {
       throw error;
@@ -416,7 +425,6 @@ async function latestGitHubRelease(
     try {
       payload = await response.json();
     } catch {
-      controller.signal.throwIfAborted();
       throw new ExtensionSourceError('release-response');
     }
     controller.signal.throwIfAborted();

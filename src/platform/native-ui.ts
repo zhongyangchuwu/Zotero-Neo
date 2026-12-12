@@ -1,4 +1,4 @@
-import { CleanupFailure } from '../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import type {
   NativeReactLibrary,
   NativeReactView,
@@ -14,88 +14,66 @@ interface RuntimeWindow extends Window {
   NeoReactRuntime?: NativeReactLibrary;
   NeoNativeUI?: NativeUIRuntime;
 }
-interface Registration {
-  active: boolean;
-  readonly owners: Set<OwnerEntry>;
-  readonly chrome: { destruct(): void };
-}
+type Registry = Map<RuntimeWindow, OwnerEntry>;
 interface OwnerEntry {
   readonly owner: RuntimeWindow;
   readonly document: Document;
-  readonly registration: Registration;
   readonly views: Set<() => void>;
-  readonly unload: EventListener;
-  active: boolean;
-  library?: Promise<void>;
-  libraryValue?: NativeReactLibrary;
-  uiLoad?: Promise<NativeUIRuntime>;
-  uiValue?: NativeUIRuntime;
+  readonly resources: CleanupScope;
+  runtime?: Promise<NativeUIRuntime>;
 }
-const owners = new WeakMap<Window, OwnerEntry>();
-let registration: Registration | null = null;
+let owners: Registry | undefined;
 
 function ownerCurrent(entry: OwnerEntry): boolean {
-  if (!entry.active || !entry.registration.active || isDeadObject(entry.owner)) return false;
+  const { owner, document } = entry;
+  if (isDeadObject(owner)) return false;
   try {
-    return !entry.owner.closed && entry.owner.document === entry.document;
+    return !owner.closed && owner.document === document && owners?.get(owner) === entry;
   } catch {
     return false;
   }
 }
 
-function retireOwner(entry: OwnerEntry): void {
-  if (!entry.active) return;
-  entry.active = false;
-  entry.registration.owners.delete(entry);
-  if (owners.get(entry.owner) === entry) owners.delete(entry.owner);
+function retireOwner(registry: Registry, entry: OwnerEntry): void {
+  if (registry.get(entry.owner) !== entry) return;
+  registry.delete(entry.owner);
   const failure = new CleanupFailure();
   for (const dispose of entry.views) failure.run(dispose);
-  entry.views.clear();
-  if (!isDeadObject(entry.owner)) {
-    failure.run(() => entry.owner.removeEventListener('unload', entry.unload));
-    const runtime = entry.uiValue;
-    if (runtime) {
-      failure.run(() => runtime.dispose());
-      failure.run(() => {
-        if (entry.owner.NeoNativeUI === runtime) delete entry.owner.NeoNativeUI;
-      });
-    }
-    failure.run(() => {
-      if (entry.owner.NeoReactRuntime === entry.libraryValue) delete entry.owner.NeoReactRuntime;
-    });
-  }
+  entry.resources.dispose(isDeadObject(entry.owner) ? undefined : failure);
   failure.rethrow();
 }
 
 function ownerEntry(window: Window): OwnerEntry {
-  const active = registration;
-  if (!active?.active) throw new Error('Native UI resources are not registered');
+  const registry = owners;
+  if (!registry) throw new Error('Native UI resources are not registered');
   const owner = nativeObjectIdentity(window) as RuntimeWindow;
-  const previous = owners.get(owner);
-  if (previous && ownerCurrent(previous)) return previous;
-  if (previous) retireOwner(previous);
-  if (isDeadObject(owner) || owner.closed) throw new Error('Native UI owner is unavailable');
+  const previous = registry.get(owner);
+  if (previous && !ownerCurrent(previous)) retireOwner(registry, previous);
+  // Disposing the previous document may itself open the replacement or retire the add-on.
+  const installed = registry.get(owner);
+  if (installed && ownerCurrent(installed)) return installed;
+  if (installed || owners !== registry || isDeadObject(owner) || owner.closed)
+    throw new Error('Native UI owner is unavailable');
   const document = owner.document;
-  const entry: OwnerEntry = {
-    owner,
-    document,
-    registration: active,
-    views: new Set(),
-    active: true,
-    unload: (event) => {
+  const resources = new CleanupScope();
+  const entry: OwnerEntry = { owner, document, views: new Set(), resources };
+  registry.set(owner, entry);
+  try {
+    resources.addEventListener(owner, 'unload', (event) => {
       if (event.target && nativeObjectIdentity(event.target) === nativeObjectIdentity(document))
-        retireOwner(entry);
-    },
-  };
-  owners.set(owner, entry);
-  active.owners.add(entry);
-  owner.addEventListener('unload', entry.unload);
-  return entry;
+        retireOwner(registry, entry);
+    });
+    if (!ownerCurrent(entry)) throw new Error('Native UI owner retired during registration');
+    return entry;
+  } catch (error) {
+    retireOwner(registry, entry);
+    throw error;
+  }
 }
 
 /** Register static packaged resources for this add-on lifetime; no UI is loaded here. */
 export function registerNativeUIResources(rootURI: string): () => void {
-  if (registration?.active) throw new Error('Native UI resources already registered');
+  if (owners) throw new Error('Native UI resources already registered');
   const classes = Components.classes as unknown as {
     readonly '@mozilla.org/addons/addon-manager-startup;1': {
       getService(iid: unknown): {
@@ -106,59 +84,59 @@ export function registerNativeUIResources(rootURI: string): () => void {
   const startup = classes['@mozilla.org/addons/addon-manager-startup;1'].getService(
     Components.interfaces.amIAddonManagerStartup,
   );
-  const active: Registration = {
-    active: true,
-    owners: new Set(),
-    chrome: startup.registerChrome(Services.io.newURI(`${rootURI}manifest.json`), [
-      ['content', 'zotero-neo-ui', 'content/'],
-    ]),
-  };
-  registration = active;
+  const chrome = startup.registerChrome(Services.io.newURI(`${rootURI}manifest.json`), [
+    ['content', 'zotero-neo-ui', 'content/'],
+  ]);
+  const registry: Registry = new Map();
+  owners = registry;
   return () => {
-    if (!active.active) return;
-    active.active = false;
-    if (registration === active) registration = null;
+    if (owners !== registry) return;
+    owners = undefined;
     const failure = new CleanupFailure();
-    for (const entry of active.owners) failure.run(() => retireOwner(entry));
-    active.owners.clear();
-    failure.run(() => active.chrome.destruct());
+    for (const entry of registry.values()) failure.run(() => retireOwner(registry, entry));
+    failure.run(() => chrome.destruct());
     failure.rethrow();
   };
 }
 
-/** One statically vendored React instance per exact native Window/Document. */
-function ensureNativeReactRuntime(window: Window): Promise<void> {
-  const entry = ownerEntry(window);
-  if (entry.library) return entry.library;
-  entry.library = Promise.resolve().then(() => {
-    if (!ownerCurrent(entry)) throw new Error('Native React owner retired');
-    const previous = entry.owner.NeoReactRuntime;
-    Services.scriptloader.loadSubScript(`${CONTENT_URI}react-runtime.js`, entry.owner);
-    const library = entry.owner.NeoReactRuntime;
-    if (!library || library === previous) throw new Error('Native React runtime unavailable');
-    entry.libraryValue = library;
-  });
-  void entry.library.catch(() => {
-    if (ownerCurrent(entry)) entry.library = undefined;
-  });
-  return entry.library;
-}
-
+/** The two packaged scripts publish synchronously. Share one attempt per document;
+ * a failed or retired load must release even globals installed just before a throw. */
 function loadUI(entry: OwnerEntry): Promise<NativeUIRuntime> {
-  if (entry.uiLoad) return entry.uiLoad;
-  entry.uiLoad = ensureNativeReactRuntime(entry.owner).then(() => {
+  return (entry.runtime ??= Promise.resolve().then(() => {
     if (!ownerCurrent(entry)) throw new Error('Native UI owner retired');
-    const previous = entry.owner.NeoNativeUI;
-    Services.scriptloader.loadSubScript(`${CONTENT_URI}native-ui.js`, entry.owner);
-    const runtime = entry.owner.NeoNativeUI;
-    if (!runtime || runtime === previous) throw new Error('Native UI renderer unavailable');
-    entry.uiValue = runtime;
-    return runtime;
-  });
-  void entry.uiLoad.catch(() => {
-    if (ownerCurrent(entry)) entry.uiLoad = undefined;
-  });
-  return entry.uiLoad;
+    const { owner } = entry;
+    const oldLibrary = owner.NeoReactRuntime;
+    const oldUI = owner.NeoNativeUI;
+    let loaded = false;
+    try {
+      Services.scriptloader.loadSubScript(`${CONTENT_URI}react-runtime.js`, owner);
+      if (!ownerCurrent(entry) || !owner.NeoReactRuntime || owner.NeoReactRuntime === oldLibrary)
+        throw new Error('Native React runtime unavailable');
+      Services.scriptloader.loadSubScript(`${CONTENT_URI}native-ui.js`, owner);
+      if (!ownerCurrent(entry) || !owner.NeoNativeUI || owner.NeoNativeUI === oldUI)
+        throw new Error('Native UI renderer unavailable');
+      loaded = true;
+      return owner.NeoNativeUI;
+    } finally {
+      if (!loaded) entry.runtime = undefined;
+      if (!isDeadObject(owner)) {
+        const resources = loaded ? entry.resources : new CleanupScope();
+        const library = owner.NeoReactRuntime;
+        const runtime = owner.NeoNativeUI;
+        if (library && library !== oldLibrary)
+          resources.add(() => {
+            if (owner.NeoReactRuntime === library) delete owner.NeoReactRuntime;
+          });
+        if (runtime && runtime !== oldUI) {
+          resources.add(() => {
+            if (owner.NeoNativeUI === runtime) delete owner.NeoNativeUI;
+          });
+          resources.add(() => runtime.dispose());
+        }
+        if (!loaded) resources.dispose();
+      }
+    }
+  }));
 }
 
 /**
@@ -172,58 +150,66 @@ export function mountNativeReactView<Model extends object, Command>(
   const owner = options.root.ownerDocument.defaultView;
   if (!owner) throw new Error('Native UI root has no owner window');
   const entry = ownerEntry(owner);
-  let active = true;
   let model = options.model;
   let view: ReactView<unknown> | null = null;
   const current = (): boolean => {
-    if (!active || !ownerCurrent(entry) || isDeadObject(options.root)) return false;
+    if (!entry.views.has(dispose) || isDeadObject(options.root)) return false;
     return (
       options.root.isConnected &&
       nativeObjectIdentity(options.root.ownerDocument) === nativeObjectIdentity(entry.document) &&
-      options.isCurrent()
+      options.isCurrent() &&
+      ownerCurrent(entry) &&
+      entry.views.has(dispose)
     );
   };
   const status = entry.document.createElementNS(H, 'p');
   status.setAttribute('role', 'status');
   status.textContent = options.loadingText;
-  options.root.append(status);
   const dispose = (): void => {
-    if (!active) return;
-    active = false;
-    entry.views.delete(dispose);
+    if (!entry.views.delete(dispose)) return;
     const mounted = view;
     view = null;
-    if (mounted && !isDeadObject(entry.owner) && !isDeadObject(options.root)) mounted.dispose();
-    if (!isDeadObject(status)) status.remove();
+    try {
+      if (mounted && !isDeadObject(entry.owner) && !isDeadObject(options.root)) mounted.dispose();
+    } finally {
+      if (!isDeadObject(status)) status.remove();
+    }
   };
   entry.views.add(dispose);
+  try {
+    options.root.append(status);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
   const fail = (error: unknown): void => {
     if (!current()) return;
     const mounted = view;
     view = null;
-    mounted?.dispose();
+    const failure = new CleanupFailure();
+    if (mounted) failure.run(() => mounted.dispose());
+    if (!current()) return failure.rethrow();
     status.setAttribute('role', 'alert');
     status.textContent = options.errorText;
     options.root.replaceChildren(status);
     options.onError(error);
+    failure.rethrow();
   };
   const utils = Components.utils as unknown as {
     exportFunction(fn: (command: unknown) => void, target: Window): (command: unknown) => void;
   };
-  const dispatch = utils.exportFunction((command) => {
-    if (!current()) return;
-    const copy = JSON.parse(JSON.stringify(nativeObjectIdentity(command as object))) as Command;
-    if (current()) options.dispatch(copy);
-  }, entry.owner);
   const ready = loadUI(entry)
     .then((runtime) => {
       if (!current()) throw new Error('Native UI view retired before mount');
-      const mounted = runtime.mount(
-        options.surface,
-        options.root,
-        cloneInto(model, entry.owner),
-        dispatch,
-      );
+      const accepts = () => current() && view !== null;
+      const dispatch = utils.exportFunction((command) => {
+        if (!accepts()) return;
+        const copy = JSON.parse(JSON.stringify(nativeObjectIdentity(command as object))) as Command;
+        if (accepts()) options.dispatch(copy);
+      }, entry.owner);
+      const initial = cloneInto(model, entry.owner);
+      if (!current()) throw new Error('Native UI view retired before mount');
+      const mounted = runtime.mount(options.surface, options.root, initial, dispatch);
       if (!current()) {
         mounted.dispose();
         throw new Error('Native UI view retired while mounting');
@@ -250,7 +236,8 @@ export function mountNativeReactView<Model extends object, Command>(
           nextModel.rows === previous.rows
             ? { ...nextModel, rows: undefined }
             : nextModel;
-        view.update(cloneInto(payload, entry.owner));
+        const copy = cloneInto(payload, entry.owner);
+        if (current()) view?.update(copy);
       } catch (error) {
         fail(error);
       }

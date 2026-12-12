@@ -158,6 +158,31 @@ describe('extension source resolution', () => {
     await expect(resolved).rejects.toBe(reason);
   });
 
+  it.each([false, true])(
+    'keeps cancellation authoritative when the retired response body settles (throws: %s)',
+    async (bodyThrows) => {
+      const reference = new AbortController();
+      const reason = new Error('Initiating panel retired');
+      const bodyReading = Promise.withResolvers<void>();
+      const response = release([asset('plugin.xpi')]);
+      const payload = await response.clone().json();
+      const body = Promise.withResolvers<typeof payload>();
+      vi.spyOn(response, 'json').mockImplementation(() => {
+        bodyReading.resolve();
+        return body.promise;
+      });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+      const resolving = resolve('owner/sample', reference.signal);
+      await bodyReading.promise;
+      reference.abort(reason);
+      if (bodyThrows) body.reject(new Error('Host body read failed'));
+      else body.resolve(payload);
+
+      await expect(resolving).rejects.toBe(reason);
+    },
+  );
+
   it('bounds the request time even without caller cancellation', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', waitForAbort);

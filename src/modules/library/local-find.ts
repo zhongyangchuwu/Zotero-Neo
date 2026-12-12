@@ -1,4 +1,4 @@
-import { CleanupFailure, type Cleanup } from '../../core/cleanup';
+import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import {
   bindCompositionState,
@@ -8,18 +8,14 @@ import {
 import { keyString } from '../../input/keys';
 import { citationKey } from '../../platform/better-bibtex';
 import { zoteroItem } from '../../platform/zotero-items';
-import { mountNativeReactView } from '../../platform/native-ui';
-import type { NativeReactView } from '../../platform/native-ui-contracts';
 import type { LocalFindReactCommand, LocalFindReactModel } from './local-find-react-model';
-import { LOCAL_FIND_OVERLAY_STYLE } from '../../ui/react/shells/main';
+import { MainPanelSlot, mountPanel, type PanelOpening } from '../../ui/react/shells/main';
 import {
   mainItemCursorRow,
   mainItemRefAtRow,
   mainItemRowCount,
   moveMainItemCursor,
 } from '../../toolkit/main';
-
-const H = 'http://www.w3.org/1999/xhtml';
 
 type LocalFindDirection = 1 | -1;
 
@@ -91,14 +87,9 @@ export function findVisibleMainItemRow(
   return undefined;
 }
 
-interface LocalFindOpening {
-  overlay: HTMLElement | null;
-  input: HTMLInputElement | null;
-  previousElement: Element | null;
-  themeCleanup: Cleanup | null;
-  view: NativeReactView<LocalFindReactModel> | null;
+interface LocalFindOpening extends PanelOpening {
+  input?: HTMLInputElement;
   composition: CompositionState;
-  compositionCleanup: Cleanup | null;
 }
 
 interface LocalFindPorts {
@@ -112,140 +103,59 @@ interface LocalFindPorts {
 /** Local find searches current visible rows without changing Zotero View state. */
 export class MainLocalFind {
   readonly #ports: LocalFindPorts;
-  #opening: LocalFindOpening | null = null;
-  #revision = 0;
+  readonly #panel: MainPanelSlot<LocalFindOpening>;
   #query = '';
 
   constructor(ports: LocalFindPorts) {
     this.#ports = ports;
+    this.#panel = new MainPanelSlot(ports, 'local-find');
   }
 
   get isOpen(): boolean {
-    return this.#opening !== null;
+    return !!this.#panel.active;
   }
 
   open(): void {
-    if (!this.#ports.isCurrent()) return;
-    if (this.#opening) {
-      this.#opening.input?.focus();
-      return;
-    }
-
-    const opening: LocalFindOpening = {
-      overlay: null,
-      input: null,
-      previousElement: null,
-      themeCleanup: null,
-      view: null,
-      composition: { active: false },
-      compositionCleanup: null,
-    };
-    this.#opening = opening;
-    const revision = ++this.#revision;
-    const current = (): boolean =>
-      this.#ports.isCurrent() && this.#opening === opening && this.#revision === revision;
-    try {
-      const doc = this.#ports.window.document;
-      opening.previousElement = doc.activeElement;
-      const overlay = doc.createElementNS(H, 'div');
-      opening.overlay = overlay;
-      overlay.id = 'zv-main-local-find';
-      overlay.className = 'neo-appearance neo-find';
-      overlay.style.cssText = LOCAL_FIND_OVERLAY_STYLE;
-
-      if (!current()) {
-        this.#discard(opening);
-        return;
-      }
-      (doc.body ?? doc.documentElement).append(overlay);
-      if (!current()) {
-        this.#discard(opening);
-        return;
-      }
-
-      const cleanup = this.#ports.themeRoot(overlay);
-      if (!current()) {
-        const failure = new CleanupFailure();
-        failure.run(cleanup);
-        failure.run(() => this.#discard(opening));
-        failure.rethrow();
-        return;
-      }
-      opening.themeCleanup = cleanup;
-      const view = mountNativeReactView<LocalFindReactModel, LocalFindReactCommand>({
-        surface: 'local-find',
-        root: overlay,
-        model: { placeholder: 'Find in visible items…' },
-        dispatch: () => undefined,
-        isCurrent: current,
-        loadingText: 'Loading…',
-        errorText: 'Unable to open local find.',
-        onError: () => {
+    const active = this.#panel.active;
+    if (active) return active.input?.focus();
+    this.#panel.open(
+      (frame) => ({ ...frame, composition: { active: false } }),
+      (opening, root) => {
+        const failed = () => {
+          if (!opening.current()) return;
           this.#ports.status('✗ Unable to open local find');
-          if (current()) this.#discard(opening, true);
-        },
-      });
-      opening.view = view;
-      void view.ready
-        .then(() => {
-          if (!current()) return;
-          const input = view.getElement('query') as HTMLInputElement | null;
-          if (!input) {
-            this.#ports.status('✗ Unable to open local find');
-            this.#discard(opening, true);
-            return;
-          }
-          opening.input = input;
-          opening.compositionCleanup = bindCompositionState(input, opening.composition);
-          input.focus();
-          if (!current()) this.#discard(opening);
-        })
-        .catch(() => {
-          if (!current()) return;
-          this.#ports.status('✗ Unable to open local find');
-          if (current()) this.#discard(opening, true);
+          if (opening.current()) this.close();
+        };
+        const view = mountPanel<LocalFindReactModel, LocalFindReactCommand>(opening, {
+          surface: 'local-find',
+          root,
+          model: { placeholder: 'Find in visible items…' },
+          dispatch: () => undefined,
+          loadingText: 'Loading…',
+          errorText: 'Unable to open local find.',
+          onError: failed,
         });
-    } catch (error) {
-      try {
-        this.#discard(opening);
-      } catch {}
-      throw error;
-    }
-  }
-
-  #discard(opening: LocalFindOpening, restoreFocus = false): void {
-    const owned = this.#opening === opening;
-    if (owned) {
-      this.#opening = null;
-      this.#revision += 1;
-    }
-    const revision = this.#revision;
-    const cleanup = opening.themeCleanup;
-    opening.themeCleanup = null;
-    const failure = new CleanupFailure();
-    const compositionCleanup = opening.compositionCleanup;
-    opening.compositionCleanup = null;
-    const view = opening.view;
-    opening.view = null;
-    if (cleanup) failure.run(cleanup);
-    if (compositionCleanup) failure.run(compositionCleanup);
-    if (view) failure.run(() => view.dispose());
-    if (opening.overlay) failure.run(() => opening.overlay?.remove());
-    if (owned && restoreFocus && this.#ports.isCurrent() && this.#revision === revision) {
-      try {
-        if (opening.previousElement?.isConnected) (opening.previousElement as HTMLElement).focus();
-      } catch {}
-    }
-    failure.rethrow();
+        void view.ready
+          .then(() => {
+            if (!opening.current()) return;
+            const input = view.getElement('query') as HTMLInputElement | null;
+            if (!input) return failed();
+            opening.input = input;
+            opening.cleanup.add(bindCompositionState(input, opening.composition));
+            if (opening.current()) input.focus();
+          })
+          .catch(failed);
+      },
+    );
   }
 
   close(restoreFocus = true): void {
-    if (this.#opening) this.#discard(this.#opening, restoreFocus);
+    this.#panel.close(restoreFocus);
   }
 
   handleKey(event: KeyboardEvent): void {
-    const opening = this.#opening;
-    if (!opening || !this.#ports.isCurrent()) return;
+    const opening = this.#panel.active;
+    if (!opening) return;
 
     const consume = (): void => {
       event.preventDefault();
@@ -261,22 +171,19 @@ export class MainLocalFind {
     const key = keyString(event);
     if (key === 'escape') {
       consume();
-      if (this.#opening !== opening) return;
-      this.close();
+      if (opening.current()) this.close();
       return;
     }
     if (key === 'enter' || key === 'return') {
       consume();
-      if (this.#opening !== opening) return;
+      if (!opening.current()) return;
       const query = opening.input?.value.trim() ?? '';
       if (!query) {
         this.#ports.status('✗ Local find query is empty');
         return;
       }
-      this.#query = query;
-      const revision = this.#revision;
-      this.close();
-      if (this.#ports.isCurrent() && this.#revision === revision + 1) {
+      if (this.#panel.close()) {
+        this.#query = query;
         this.repeat(1, { kind: 'event', event: 'main-local-find.confirm' });
       }
       return;

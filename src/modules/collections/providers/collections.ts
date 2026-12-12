@@ -4,8 +4,11 @@ import { fuzzyMatchScore } from '../../../ui/fuzzy';
 import type { PickerColumn, PickerItem } from '../../../main/picker/model';
 import type { PickerProvider } from '../../../main/picker/types';
 
-/** Picker keeps the actual row; its numeric key alone is not a native identity. */
-export const nativeCandidates = new WeakMap<PickerItem, object>();
+/** Numeric keys can overlap across steps; only the source that presented the row may accept it. */
+export const nativeCandidates = new WeakMap<
+  PickerItem,
+  { readonly source: PickerProvider; readonly native?: object }
+>();
 
 interface CollectionCandidateOptions {
   readonly title?: string;
@@ -33,7 +36,7 @@ export function createCollectionCandidateProvider(
   const library = options.libraryName ?? text('libraryName').replace('{id}', String(libraryID));
   const compact = options.presentation === 'compact';
   const markedIdentities = options.present === undefined ? undefined : new Map<number, object>();
-  return {
+  const source: PickerProvider = {
     title: options.title ?? `${text('collections')} · ${library}`,
     target: options.target,
     placeholder: text('searchCollections'),
@@ -94,7 +97,7 @@ export function createCollectionCandidateProvider(
               .join('\n'),
           };
         }
-        nativeCandidates.set(row, identity);
+        nativeCandidates.set(row, { source, native: identity });
         candidates.push(row);
       }
       if (options.preferredID !== undefined)
@@ -103,7 +106,7 @@ export function createCollectionCandidateProvider(
         );
       if (options.includeRoot) {
         const title = compact ? text('libraryRoot') : `${library} / ${text('libraryRoot')}`;
-        candidates.unshift({
+        const row: PickerItem = {
           id: 'root',
           title,
           search: 'root',
@@ -117,11 +120,13 @@ export function createCollectionCandidateProvider(
                 ],
               }
             : { preview: text('useLibraryRoot') }),
-        });
+        };
+        nativeCandidates.set(row, { source });
+        candidates.unshift(row);
       }
       if (options.includeCreate) {
         const title = text('newCollection');
-        candidates.push({
+        const row: PickerItem = {
           id: 'create',
           title,
           search: '',
@@ -134,7 +139,9 @@ export function createCollectionCandidateProvider(
                 columns: [{ text: title, role: 'primary' }],
               }
             : { preview: text('newCollectionSteps').replace('{count}', String(itemCount ?? 0)) }),
-        });
+        };
+        nativeCandidates.set(row, { source });
+        candidates.push(row);
       }
       return candidates;
     },
@@ -175,4 +182,5 @@ export function createCollectionCandidateProvider(
           ? text('noMatchingCollections').replace('{query}', () => query)
           : text('noCollections'),
   };
+  return source;
 }

@@ -87,6 +87,8 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[], i
     body: { append: vi.fn() },
     createElementNS: (_namespace: string, tag: string) => {
       const element = {
+        isConnected: true,
+        contains: (target: unknown) => target === element,
         value: '',
         ownerDocument: document,
         addEventListener: vi.fn(),
@@ -101,6 +103,7 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[], i
       return element;
     },
   };
+  Object.assign(previous, { ownerDocument: document });
   const themeRoot = vi.fn((_root: HTMLElement): (() => void) => vi.fn());
   let current = true;
 
@@ -333,6 +336,52 @@ describe('Main local find', () => {
     h.find.close();
     expect(h.find.isOpen).toBe(true);
     expect(h.previous.focus).not.toHaveBeenCalled();
+    h.find.close(false);
+  });
+
+  it('leaves both cursor and the previous query alone if close opens and retires another prompt', async () => {
+    const h = harness([item(1, 'Alpha'), item(2, 'Beta')], [1, 2]);
+    await h.submit('Alpha');
+    h.themeRoot.mockImplementationOnce(() => () => {
+      h.find.open();
+      h.find.close(false);
+    });
+    await h.submit('Beta');
+    expect(h.find.isOpen).toBe(false);
+    expect(h.causes).toEqual([{ kind: 'event', event: 'main-local-find.confirm' }]);
+    expect(h.find.repeat(1)).toBe(true);
+    expect(h.statuses.at(-1)).toContain('/Alpha');
+  });
+
+  it('does not reclaim focus after a disposer selects another native editor', async () => {
+    const h = harness([item(1, 'Alpha')], [1]);
+    const editor = { isConnected: true, focus: vi.fn() };
+    h.themeRoot.mockImplementationOnce(() => () => {
+      h.document.activeElement = editor;
+    });
+    await h.open();
+    Reflect.set(h.document, 'activeElement', h.overlays[0]);
+    h.find.close();
+    expect(h.previous.focus).not.toHaveBeenCalled();
+    expect(h.document.activeElement).toBe(editor);
+  });
+
+  it('invalidates input from an old document but opens normally in its replacement', async () => {
+    const h = harness([item(1, 'Alpha')], [1]);
+    await h.open();
+    const nextDocument = harness([item(1, 'Alpha')], [1]);
+    Reflect.set(h.window, 'document', nextDocument.document);
+    h.elements[0]!.value = 'Alpha';
+    const enter = key('Enter');
+    h.find.handleKey(enter);
+    expect(enter.preventDefault).not.toHaveBeenCalled();
+    expect(enter.stopPropagation).not.toHaveBeenCalled();
+    expect(h.statuses).toEqual([]);
+    expect(h.causes).toEqual([]);
+    expect(h.find.isOpen).toBe(false);
+    await h.open();
+    expect(h.overlays[0]!.remove).toHaveBeenCalledOnce();
+    expect(nextDocument.elements[0]!.focus).toHaveBeenCalledOnce();
     h.find.close(false);
   });
 

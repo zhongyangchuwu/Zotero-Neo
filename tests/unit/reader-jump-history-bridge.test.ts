@@ -925,6 +925,86 @@ describe('ReaderJumpHistoryBridge', () => {
     },
   );
 
+  it('does not lend a retired view’s late save to its replacement sharing the same history', async () => {
+    const h = harness();
+    h.setDeferredProducerSaves(true);
+    h.setPosition({ pageIndex: 3, top: 33, left: 43 });
+    const retired = h.view._pushHistoryPoint?.();
+
+    const completion = Promise.withResolvers<void>();
+    const replacement: ReaderViewRuntime = {
+      _iframeWindow: h.pdfWindow,
+      _history: h.history,
+      _pushHistoryPoint: h.nativePush,
+    };
+    h.nativePush.mockImplementationOnce(() => completion.promise);
+    Reflect.set(h.reader._internalReader!, '_primaryView', replacement);
+    h.bridge.sync();
+    const running = h.bridge.runOwned(
+      replacement,
+      makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+      () => replacement._pushHistoryPoint?.(),
+      (_value, owned) => hardOutcome(owned),
+    );
+
+    h.resolveProducerSave(0);
+    completion.resolve();
+    await retired;
+    expect(await running).toEqual({ kind: 'unavailable' });
+
+    h.setDeferredProducerSaves(false);
+    h.setPosition({ pageIndex: 7, top: 77, left: 87 });
+    await replacement._pushHistoryPoint?.();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
+
+  it.each(['before dispatch', 'replayed', 'inside a dispatch'] as const)(
+    'does not attribute a save %s to a producer that omitted its save',
+    async (fault) => {
+      const h = harness();
+      h.nativePush.mockImplementationOnce(() => Promise.resolve());
+      await h.view._pushHistoryPoint?.();
+      const played = historyLocation(5, 55, 65);
+      h.history.save?.(played);
+      if (fault === 'replayed') await Promise.resolve();
+      const completion = Promise.withResolvers<void>();
+      h.nativePush.mockImplementationOnce(() => completion.promise);
+      const running = h.bridge.runOwned(
+        h.view,
+        makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+        () => {
+          const result = h.view._pushHistoryPoint?.();
+          if (fault === 'inside a dispatch') h.history.save?.(historyLocation(7, 77, 87));
+          return result;
+        },
+        (_value, owned) => hardOutcome(owned),
+      );
+      if (fault === 'replayed') h.history.save?.(played);
+      completion.resolve();
+      expect(await running).toEqual({ kind: 'unavailable' });
+      expect(h.receipts).toEqual([]);
+
+      // Equal coordinates in a fresh native payload still provide causal evidence.
+      const destination = { pageIndex: 5, top: 55, left: 65 };
+      const next = await h.bridge.runOwned(
+        h.view,
+        makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+        () => {
+          h.setPosition(destination);
+          return h.view._pushHistoryPoint?.();
+        },
+        (_value, owned) => hardOutcome(owned),
+      );
+      expect(next).toEqual({
+        kind: 'completed',
+        evidence: 'native-hard',
+        destination: expectedLocation(destination),
+      });
+      h.bridge.dispose();
+    },
+  );
+
   it('delegates retained native callbacks without letting them observe a replacement patch', async () => {
     const h = harness();
     const retiredSave = h.history.save!;
@@ -1626,6 +1706,44 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
+  it('does not admit motion in a sibling pane during same-window teardown re-entry', async () => {
+    const h = harness();
+    const sibling = { _iframeWindow: h.pdfWindow, _pushHistoryPoint: vi.fn() };
+    Reflect.set(h.reader._internalReader!, '_secondaryView', sibling);
+    h.bridge.sync();
+    const running = h.bridge.runDetached(
+      h.view,
+      () => true,
+      (navigation) => navigation.waitForView(),
+      () => ({ kind: 'completed', evidence: 'settled-change' }),
+    );
+    const reentered: NavigationOutcome[] = [];
+    Reflect.set(h.pdfWindow, 'cancelAnimationFrame', () => {
+      h.bridge.releaseWindow(h.pdfWindow);
+      h.bridge.sync();
+      reentered.push(
+        h.bridge.runIgnoredMotion(
+          sibling,
+          () => true,
+          () => sibling._pushHistoryPoint(),
+        ),
+      );
+    });
+
+    h.bridge.releaseWindow(h.pdfWindow);
+
+    expect(await running).toEqual({ kind: 'stale' });
+    expect(reentered).toEqual([{ kind: 'stale' }]);
+    expect(sibling._pushHistoryPoint).not.toHaveBeenCalled();
+    expect(h.history.save).toBe(h.nativeSave);
+    h.bridge.sync();
+
+    const destination = { pageIndex: 6, top: 66, left: 76 };
+    await h.view.navigate?.(request(destination));
+    expect(h.receipts).toMatchObject([{ destination: expectedLocation(destination) }]);
+    h.bridge.dispose();
+  });
+
   it('settles exact-view waiters after the native view wrapper has been destroyed', async () => {
     const h = harness();
     h.view._scrolling = true;
@@ -1654,19 +1772,30 @@ describe('ReaderJumpHistoryBridge', () => {
     expect(h.observeNativeHard).not.toHaveBeenCalled();
   });
 
-  it('removes its own history patch when the native save is inherited', () => {
+  it.each(['data', 'accessor'] as const)('restores an inherited native %s save exactly', (kind) => {
     const h = harness();
     const nativeSave = h.nativeSave;
-    if (typeof nativeSave !== 'function') throw new Error('Expected native history save');
-    Object.setPrototypeOf(h.history, { save: nativeSave });
+    let current: TestHistory['save'] = nativeSave;
+    const prototype =
+      kind === 'data'
+        ? { save: nativeSave }
+        : {
+            get save() {
+              return current;
+            },
+            set save(callback) {
+              current = callback;
+            },
+          };
+    Object.setPrototypeOf(h.history, prototype);
     expect(Reflect.deleteProperty(h.history, 'save')).toBe(true);
-    expect(h.history.save).toBe(nativeSave);
 
     h.bridge.sync();
-    expect(Object.prototype.hasOwnProperty.call(h.history, 'save')).toBe(true);
+    expect(h.history.save).not.toBe(nativeSave);
+    expect(Object.hasOwn(h.history, 'save')).toBe(kind === 'data');
     h.bridge.dispose();
 
-    expect(Object.prototype.hasOwnProperty.call(h.history, 'save')).toBe(false);
+    expect(Object.hasOwn(h.history, 'save')).toBe(false);
     expect(h.history.save).toBe(nativeSave);
   });
 

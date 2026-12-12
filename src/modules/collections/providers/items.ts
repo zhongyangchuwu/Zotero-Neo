@@ -38,11 +38,11 @@ export function createCollectionItemsProvider(
         meta: membership,
         preview: `${collection.path}\n${membership}\n${text('otherMembershipsPreserved')}`,
       };
-      nativeCandidates.set(row, item);
+      nativeCandidates.set(row, { source, native: item });
       return row;
     });
   };
-  return {
+  const source: PickerProvider = {
     title: text('addItemsToCollection').replace('{path}', () => collection.path),
     placeholder: text('searchItemsInLibrary'),
     help: {
@@ -58,4 +58,5 @@ export function createCollectionItemsProvider(
     countText: (count) =>
       `${text('resultCount').replace('{count}', String(count))}${count === RESULT_LIMIT ? ` ${text('resultLimit')}` : ''}`,
   };
+  return source;
 }

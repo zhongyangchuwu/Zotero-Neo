@@ -249,6 +249,14 @@ function installManagerHost() {
   return { alpha, beta, neo, manager, openPreferences, launchURL };
 }
 
+class OpenPanelFixture extends PluginManagerPanel {
+  override get state() {
+    const opening = super.state;
+    if (!opening) throw new Error('Expected an active plugin manager');
+    return opening;
+  }
+}
+
 function createPanelFixture(
   bindings: () => BindingSnapshot = () => DEFAULT_BINDING_SNAPSHOT,
   themeRoot?: (root: HTMLElement) => () => void,
@@ -258,7 +266,7 @@ function createPanelFixture(
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
   const host = new ModuleHost(logger, () => true);
   const panel = host.activate('extensions', (scope) => {
-    const instance = new PluginManagerPanel({
+    const instance = new OpenPanelFixture({
       window,
       logger,
       bindings,
@@ -659,7 +667,7 @@ describe('configurable plugin manager contexts', () => {
     const { panel } = createPanelFixture();
     panel.open();
     await vi.waitFor(() => expect(panel.state.loading).toBe(false));
-    const key = (value: string, target = panel.state.overlay) =>
+    const key = (value: string, target: EventTarget | null = panel.state.overlay) =>
       panel.handleKey(pickerKey(value, target));
     key('i');
     panel.state.sourceInput!.value = 'example/lost';
@@ -1008,12 +1016,13 @@ describe('configurable plugin manager contexts', () => {
     });
     panel.open();
     await vi.waitFor(() => expect(panel.state.loading).toBe(false));
-    const overlay = panel.state.overlay!;
+    const opening = panel.state;
+    const overlay = opening.overlay;
 
     expect(() => panel.close()).toThrow(failure);
 
     expect(panel.isOpen).toBe(false);
-    expect(panel.state.localBindings).toBeNull();
+    expect(opening.localBindings).toBeNull();
     expect(overlay.isConnected).toBe(false);
   });
 });
@@ -1054,10 +1063,12 @@ it('ignores a refresh completing after the owner document changes', async () => 
   const { window, panel } = createPanelFixture();
   panel.open();
   const oldDocument = window.document;
+  const loading = panel.state;
   Object.assign(window, { document: {} });
   pending.resolve([native.alpha, native.beta, native.neo]);
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  expect(panel.state.plugins).toEqual([]);
+  expect(panel.isOpen).toBe(false);
+  expect(loading.plugins).toEqual([]);
   Object.assign(window, { document: oldDocument });
   panel.close();
 });

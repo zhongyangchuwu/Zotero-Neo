@@ -43,7 +43,12 @@ export class ExtensionSourceWriteError extends Error {
 
 // Only in-flight uninstalls need an ownership record. A newer install of the
 // same ID takes over its provenance even if the older native uninstall settles late.
-const sourceRemovals = new Map<string, { count: number }>();
+type SourceRemovals = Set<(id: string) => boolean>;
+const sourceRemovals = new Map<string, SourceRemovals>();
+
+function pruneSourceRemovals(id: string, removals: SourceRemovals): void {
+  if (!removals.size && sourceRemovals.get(id) === removals) sourceRemovals.delete(id);
+}
 
 function isCurrent(transport: ExtensionTransport): boolean {
   return !transport.signal.aborted && transport.isCurrent();
@@ -59,7 +64,11 @@ function nativeOptions(transport: ExtensionTransport) {
   };
 }
 
-type SavedUpgrade = { readonly id: string; readonly previous: ExtensionSource };
+type SavedUpgrade = {
+  readonly id: string;
+  readonly previous: ExtensionSource;
+  readonly confirm: () => boolean;
+};
 
 async function installCandidate(
   candidate: ExtensionCandidate,
@@ -67,12 +76,11 @@ async function installCandidate(
   upgrade?: SavedUpgrade,
 ): Promise<ExtensionMutation | null> {
   if (!isCurrent(transport)) return null;
-  const previous = upgrade?.previous;
-  const persist = captureExtensionSourceChange(previous);
+  const persist = captureExtensionSourceChange(upgrade?.previous);
   const result = await installMainPlugin(candidate.url, {
     ...nativeOptions(transport),
     expectedVersion: candidate.expectedVersion,
-    confirm: upgrade && (() => sameExtensionSource(previous, readExtensionSource(upgrade.id))),
+    confirm: upgrade?.confirm,
     id: upgrade?.id ?? candidate.expectedID,
     hash: candidate.hash,
     upgrade: upgrade ? true : undefined,
@@ -80,11 +88,22 @@ async function installCandidate(
   if (result === null) return null;
   const { id, pendingRestart } = result;
   // A native success can arrive after the UI closes. That does not undo the mutation.
+  const removals = sourceRemovals.get(id);
+  let older = removals?.size ?? 0;
   try {
-    if (persist(id, candidate.source)) sourceRemovals.delete(id);
+    if (!persist(id, candidate.source)) older = 0;
   } catch {
-    sourceRemovals.delete(id);
     throw new ExtensionSourceWriteError(pendingRestart);
+  } finally {
+    if (removals && older) {
+      // Preference observers can start an uninstall during the write. Set order
+      // lets us retire the prior operations without invalidating the new one.
+      for (const remove of removals) {
+        removals.delete(remove);
+        if (--older === 0) break;
+      }
+      pruneSourceRemovals(id, removals);
+    }
   }
   return { pendingRestart };
 }
@@ -122,17 +141,21 @@ export async function updateExtension(
   }
   if (!isCurrent(transport) || !sourceIsCurrent()) return null;
   if (compareMainPluginVersions(candidate.version, plugin.version) <= 0) return 'current';
-  return installCandidate(candidate, transport, { id: plugin.id, previous: source });
+  return installCandidate(candidate, transport, {
+    id: plugin.id,
+    previous: source,
+    confirm: sourceIsCurrent,
+  });
 }
 
 export async function uninstallExtension(id: string): Promise<ExtensionMutation> {
-  const removal = sourceRemovals.get(id) ?? { count: 0 };
-  removal.count += 1;
-  sourceRemovals.set(id, removal);
+  const clearSource = captureExtensionSourceChange();
+  const removals: SourceRemovals = sourceRemovals.get(id) ?? new Set();
+  removals.add(clearSource);
+  sourceRemovals.set(id, removals);
   try {
-    const clearSource = captureExtensionSourceChange();
     const result = await uninstallPlugin(id);
-    if (sourceRemovals.get(id) === removal) {
+    if (removals.has(clearSource)) {
       try {
         clearSource(id);
       } catch {
@@ -141,8 +164,8 @@ export async function uninstallExtension(id: string): Promise<ExtensionMutation>
     }
     return result;
   } finally {
-    removal.count -= 1;
-    if (!removal.count && sourceRemovals.get(id) === removal) sourceRemovals.delete(id);
+    removals.delete(clearSource);
+    pruneSourceRemovals(id, removals);
   }
 }
 

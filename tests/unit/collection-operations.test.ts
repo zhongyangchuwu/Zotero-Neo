@@ -818,6 +818,69 @@ describe('collection structure operations', () => {
     expect(b.save).not.toHaveBeenCalled();
   });
 
+  it.each(['replace', 'add', 'detach'] as const)(
+    'does not trash a different subtree when descendants %s before the queued write',
+    async (change) => {
+      const h = host();
+      const root = h.addCollection(10);
+      const child = h.addCollection(11, 'Child', 10);
+      const transaction = h.transaction.getMockImplementation()!;
+      h.transaction.mockImplementationOnce((callback, options) => {
+        if (change === 'replace') h.addCollection(11, 'Replacement', 10);
+        else if (change === 'add') h.addCollection(12, 'New child', 10);
+        else child.parentID = false;
+        return transaction(callback, options);
+      });
+
+      await expect(deleteCollection(10)).rejects.toThrow('Collection subtree changed');
+      expect(root.save).not.toHaveBeenCalled();
+      expect([...h.collections.values()].every((collection) => !collection.deleted)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['repeats a descendant', [11, 11]],
+    ['omits a descendant', [11]],
+    ['includes the root instead of a descendant', [10, 11]],
+    ['includes the root alongside all descendants', [10, 11, 12]],
+  ] as const)('does not save when the final subtree read %s', async (_fault, ids) => {
+    const h = host();
+    const root = h.addCollection(10);
+    const first = h.addCollection(11, 'First child', 10);
+    const second = h.addCollection(12, 'Second child', 10);
+    const descendants = root.getDescendents;
+    vi.spyOn(root, 'getDescendents').mockImplementation(() =>
+      root.deleted ? ids.map((id) => ({ id, type: 'collection' })) : descendants(),
+    );
+
+    await expect(deleteCollection(10)).rejects.toThrow('Collection subtree changed');
+    expect(root.save).not.toHaveBeenCalled();
+    expect([root.deleted, first.deleted, second.deleted]).toEqual([false, false, false]);
+  });
+
+  it('trashes reordered descendants even if they are no longer enumerated after saving', async () => {
+    const h = host();
+    const root = h.addCollection(10);
+    const first = h.addCollection(11, 'First child', 10);
+    const second = h.addCollection(12, 'Second child', 10);
+    const descendants = root.getDescendents;
+    const nativeSave = root.save.getMockImplementation()!;
+    let saved = false;
+    vi.spyOn(root, 'getDescendents').mockImplementation(() => {
+      if (saved) return [];
+      const children = descendants();
+      return root.deleted ? children.reverse() : children;
+    });
+    root.save.mockImplementationOnce(async (options) => {
+      const receipt = await nativeSave(options);
+      saved = true;
+      return receipt;
+    });
+
+    await deleteCollection(10);
+    expect([root.deleted, first.deleted, second.deleted]).toEqual([true, true, true]);
+  });
+
   it('restores every descendant cache if deletion is retired after native save', async () => {
     const h = host();
     const root = h.addCollection(10);

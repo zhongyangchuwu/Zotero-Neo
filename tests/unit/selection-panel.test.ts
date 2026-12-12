@@ -27,6 +27,8 @@ vi.mock('../../src/platform/native-ui', () => ({
 
 function installDOM(window: MainWindow) {
   const createElement = () => ({
+    ownerDocument: window.document,
+    isConnected: true,
     id: '',
     tabIndex: 0,
     style: { cssText: '' },
@@ -34,6 +36,7 @@ function installDOM(window: MainWindow) {
     remove: vi.fn(),
     focus: vi.fn(),
     addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
   });
   Object.assign(window.document, {
     createElementNS: createElement,
