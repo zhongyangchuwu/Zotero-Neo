@@ -33,7 +33,7 @@ export class SelectionStore {
   }
 
   has(ref: ItemRef): boolean {
-    return this.#items.has(keyOf(ref));
+    return validRef(ref) && this.#items.has(keyOf(ref));
   }
 
   values(): readonly ItemRef[] {
@@ -60,7 +60,7 @@ export class SelectionStore {
   }
 
   remove(ref: ItemRef): boolean {
-    const changed = this.#items.delete(keyOf(ref));
+    const changed = validRef(ref) && this.#items.delete(keyOf(ref));
     if (changed) this.emitChange();
     return changed;
   }
@@ -85,12 +85,7 @@ export class SelectionStore {
   }
 
   toggle(ref: ItemRef): boolean {
-    if (this.has(ref)) {
-      this.remove(ref);
-      return false;
-    }
-    this.add(ref);
-    return this.has(ref);
+    return !this.remove(ref) && this.add(ref);
   }
 
   /**
@@ -99,11 +94,11 @@ export class SelectionStore {
    * otherwise add every valid member.
    */
   toggleTarget(refs: readonly ItemRef[]): 'added' | 'removed' | 'unchanged' {
-    const remove = !refs.some((ref) => validRef(ref) && !this.has(ref));
+    const remove = !refs.some((ref) => validRef(ref) && !this.#items.has(keyOf(ref)));
     const before = this.size;
     for (const ref of refs) {
-      if (remove) this.#items.delete(keyOf(ref));
-      else this.insert(ref);
+      if (!remove) this.insert(ref);
+      else if (validRef(ref)) this.#items.delete(keyOf(ref));
     }
     if (this.size === before) return 'unchanged';
     this.emitChange();

@@ -22,6 +22,7 @@ const commands = [
     ],
   ],
   [node, ['tools/check-regressions.mjs', 'build/contracts.json']],
+  [node, ['tools/mutate.mjs', 'wrong-remap', 'lost-observer', 'wrong-record']],
   [node, ['tools/benchmark.mjs', '--smoke']],
   [npmRunner[0], [...npmRunner[1], 'build']],
   [node, ['tools/check-package.mjs']],
