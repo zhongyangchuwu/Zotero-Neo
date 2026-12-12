@@ -26,6 +26,7 @@ function tagItem(id: number, initial: Array<{ tag: string; type: number }> = [])
   return {
     id,
     libraryID: 1,
+    getField: (field: string) => (field === 'title' ? `Paper ${id}` : ''),
     isRegularItem: () => true,
     isEditable: () => true,
     hasChanged: () => false,
@@ -321,7 +322,7 @@ describe('semantic Tag actions', () => {
 
     expect(targets.presentation.origin).toBe(origin);
     h.actions.add(targets);
-    expect(h.open().options.source?.title).toContain(label);
+    expect(h.open().options.source.target?.summary).toContain(label);
   });
 
   it('shows the normalized Main workset and outside count while writing only those targets', async () => {
@@ -354,9 +355,11 @@ describe('semantic Tag actions', () => {
     });
     h.actions.add(targets);
     const picker = h.open();
-    expect(picker.options.source?.title).toContain(
-      'Neo work set · Items: 2 · Outside current list: 1',
-    );
+    expect(picker.options.source.target).toEqual({
+      summary: 'Neo work set · Items: 2 · Outside current list: 1',
+      names: 'Paper 2 · Paper 4',
+      workset: true,
+    });
     const [candidate] = await picker.options.source!.load();
     await picker.options.confirm?.(candidate!, false);
 
@@ -374,8 +377,11 @@ describe('semantic Tag actions', () => {
 
     h.actions.add(READER_ITEM_TARGET.resolve({ itemID: reader.id }));
     const add = h.open();
-    expect(add.options.source?.title).toContain('Current Reader item');
-    expect(add.options.source?.title).not.toContain('Neo work set');
+    expect(add.options.source.target).toMatchObject({
+      summary: expect.stringContaining('Current Reader item'),
+      names: 'Paper 2',
+      workset: false,
+    });
     await add.options.confirm?.(
       {
         id: 'tag:robotics',
@@ -409,6 +415,10 @@ describe('semantic Tag actions', () => {
 
     h.actions.add(MAIN_ITEM_TARGET.resolve(h.window, h.selection));
     const chooser = h.open();
+    expect(chooser.options.source.target).toMatchObject({
+      names: 'Paper 1 · Paper 2',
+      summary: expect.stringContaining('Eligible: 2'),
+    });
     const candidates = await chooser.options.source!.load();
     expect(candidates.map((item) => item.tagName)).toEqual(['robotics']);
     await chooser.options.confirm?.(candidates[0]!, false);

@@ -1,4 +1,7 @@
+import type { AppLanguage } from '../../i18n';
+
 export interface SelectionPanelReactModel {
+  readonly language: AppLanguage;
   readonly entries: ReadonlyArray<{
     readonly title: string;
     readonly state: 'visible' | 'hidden' | 'unavailable';
@@ -9,5 +12,4 @@ export interface SelectionPanelReactModel {
   readonly footer: string;
 }
 
-// Keyboard and backdrop input remain owned by the native controller.
-export type SelectionPanelReactCommand = never;
+export type SelectionPanelReactCommand = 'clear' | 'close' | { select: number };

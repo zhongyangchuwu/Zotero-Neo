@@ -1,5 +1,5 @@
 import type { PickerColumn } from './model';
-import type { PickerPane, PickerPreviewSection } from './types';
+import type { PickerPane, PickerPreviewSection, PickerTarget } from './types';
 
 export interface PickerRowCells {
   title: string;
@@ -24,6 +24,9 @@ export interface PickerReactRow {
 /** Serializable presentation data; providers and native items stay in the controller. */
 export interface PickerReactModel {
   title: string;
+  target?: PickerTarget;
+  inspectLabel?: string;
+  worksetHint?: string;
   placeholder: string;
   sourceLabel: string | null;
   sourceDisabled: boolean;
@@ -47,5 +50,4 @@ export interface PickerReactModel {
   mouseEnabled: boolean;
 }
 
-// Input, pointer, and keyboard events remain owned by the native controller.
-export type PickerReactCommand = never;
+export type PickerReactCommand = 'inspect-workset';

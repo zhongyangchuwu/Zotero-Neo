@@ -79,10 +79,8 @@ const runtime: NativeUIRuntime = {
           model as ReaderStatusReactModel,
         ) as ReactView<unknown>;
       case 'selection-panel':
-        return mountSelectionPanelReactView(
-          root,
-          model as SelectionPanelReactModel,
-          () => {},
+        return mountSelectionPanelReactView(root, model as SelectionPanelReactModel, (command) =>
+          dispatch(command),
         ) as ReactView<unknown>;
       case 'local-find':
         return mountLocalFindReactView(

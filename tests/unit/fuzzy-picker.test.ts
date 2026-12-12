@@ -1724,6 +1724,25 @@ describe('pointer activation lifecycle', () => {
   });
 });
 describe('tag candidate chooser', () => {
+  it('offers the first tag as one result even when there are no stored tags', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const picker = createFuzzyPicker();
+    const source = createTagCandidateProvider({
+      title: 'Add Tag',
+      placeholder: 'Tag',
+      separator: '/',
+      allowCreate: true,
+      loadTags: async () => [],
+    });
+    await picker.open(window, session, 'tags', { source });
+    expect(pickerModel(session).empty).toContain('+ Create');
+    const input = session.picker.input as HTMLInputElement & { emit(type: string): void };
+    input.value = 'replicate';
+    input.emit('input');
+    expect(pickerModel(session)).toMatchObject({ count: '1 result', previewBody: 'New tag' });
+    picker.close(session);
+  });
+
   it('refines virtual namespaces and confirms a create candidate without a tag mini-grammar', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();
@@ -1846,6 +1865,31 @@ describe('citation-key lookup', () => {
 });
 
 describe('configurable picker contexts', () => {
+  it('shows only active post-cancel workset bindings while filtering a tag choice', async () => {
+    const { window, session } = createPickerHarnessWithFocusStub();
+    const bindings = resolveBindings(
+      JSON.stringify({
+        'main-normal:<Space>ss': null,
+        'main-normal:<Space>sc': null,
+        'main-normal:zx': 'manageSelection',
+      }),
+    );
+    const picker = createFuzzyPicker({ bindings: () => bindings });
+    const source = createTagCandidateProvider({
+      title: 'Add tag',
+      placeholder: 'Tag',
+      separator: '/',
+      loadTags: async () => [],
+      target: { summary: 'Neo work set', names: 'Hidden paper', workset: true },
+    });
+    await picker.open(window, session, 'tags', { source });
+    const hint = pickerModel(session).worksetHint;
+    expect(hint).toContain('zx');
+    expect(hint).not.toContain('<Space>');
+    expect(hint).not.toContain('Clear');
+    picker.close(session);
+  });
+
   it('rebinds execution and discovery while leaving query letters, editing and unrelated events native', async () => {
     vi.useFakeTimers();
     const { window, session } = createPickerHarnessWithFocusStub();

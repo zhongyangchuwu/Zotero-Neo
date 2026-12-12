@@ -75,6 +75,7 @@ function fixture() {
   const ports: WorksetsModuleHost = {
     window,
     logger,
+    language: () => 'en',
     appearance: {
       appearance: resolveInteractionAppearance(preferences, 'light'),
       observe: () => release,

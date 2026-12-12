@@ -1,4 +1,5 @@
 import type { MainStatusReactModel } from '../../../modules/worksets/status-react-model';
+import { t } from '../../../i18n';
 import { React } from '../runtime';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import { createReactView } from '../view';
@@ -13,7 +14,7 @@ export function mountMainStatusReactView(
 ): ReactView<MainStatusReactModel> {
   return createReactView(
     root,
-    ({ status, colors, tinted }) => (
+    ({ status, colors, tinted, language }) => (
       <div
         className="neo-main-status"
         style={
@@ -31,18 +32,22 @@ export function mountMainStatusReactView(
         ) : status.kind === 'selection' ? (
           <>
             <span className="zotero-neo-status-selection" style={{ color: colors.selectionPrefix }}>
-              SEL
+              {t('workflow.itemTarget.main.selection', language)}
             </span>
-            <span className="zotero-neo-status-detail">{` ${status.total} · ${status.visible} visible${status.total > status.visible ? ` · ${status.total - status.visible} hidden` : ''}`}</span>
+            <span className="zotero-neo-status-detail">
+              {` ${status.total}`}
+              {status.total > status.visible &&
+                ` · ${t('workset.outside', language).replace('{count}', String(status.total - status.visible))}`}
+            </span>
           </>
         ) : (
           <>
             <span className="zotero-neo-status-visual" style={{ color: colors.visualPrefix }}>
-              VISUAL
+              {t('workflow.itemTarget.main.visual', language)}
             </span>
             <span className="zotero-neo-status-detail">{` ${status.targetCount} · `}</span>
             <span className="zotero-neo-status-selection" style={{ color: colors.selectionPrefix }}>
-              SEL
+              {t('workflow.itemTarget.main.selection', language)}
             </span>
             <span className="zotero-neo-status-detail">{` ${status.selectionCount}`}</span>
           </>

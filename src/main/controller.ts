@@ -126,6 +126,7 @@ class MainWindowController implements MainWindowControllerApi {
       () => this.bindings(),
       (session) => this.#sessions.get(session.window) === session && !session.cleanup.disposed,
       () => this.keyGuideLanguage(),
+      (session) => this.worksetsModule(session)?.manageSelection(),
     );
   }
 
@@ -233,6 +234,7 @@ class MainWindowController implements MainWindowControllerApi {
         createWorksetsModule(host, {
           window,
           logger: this.#dependencies.logger,
+          language: () => this.keyGuideLanguage(),
           appearance: session.interactionAppearance,
           themeRoot: (root) => session.theme.add(root),
           refreshItemDecorations: () => this.#itemDecorations.refresh(window),
@@ -690,6 +692,7 @@ class MainWindowController implements MainWindowControllerApi {
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
     const active = resolveActiveSurface(window);
     if (active.kind !== 'main') this.deactivateMainSurface(window, session);
+    this.worksetsModule(session)?.setStatusVisible(active.kind === 'main');
     this.#dependencies.reader.deactivateInactive(
       window,
       active.kind === 'reader' ? active.tabID : null,

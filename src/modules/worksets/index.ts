@@ -4,6 +4,7 @@ import type { MainWindow } from '../../core/contracts';
 import type { Logger } from '../../core/logging';
 import type { ItemRef } from '../../core/item-ref';
 import type { ModuleHost } from '../../core/module-host';
+import type { AppLanguage } from '../../i18n';
 import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
 import type { MainItemDecorationProjection } from '../../main/item-state-decoration';
 import type { InteractionAppearanceSource } from '../../main/interaction-appearance';
@@ -16,6 +17,7 @@ import { SelectionStore } from './selection-store';
 export interface WorksetsModuleHost {
   readonly window: MainWindow;
   readonly logger: Logger;
+  readonly language: () => AppLanguage;
   readonly appearance: InteractionAppearanceSource;
   readonly themeRoot: (root: HTMLElement) => Cleanup;
   readonly refreshItemDecorations: () => void;
@@ -31,6 +33,7 @@ export interface WorksetsModule {
   readonly visualRevision: number | null;
   currentTarget(): MainCurrentTarget | null;
   refresh(): void;
+  setStatusVisible(visible: boolean): void;
   cancelIfVisualRevision(revision: number): boolean;
   leave(): void;
   closePanel(): void;
@@ -66,12 +69,18 @@ export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost
     const refreshDecorations = () => {
       if (scope.isCurrent()) ports.refreshItemDecorations();
     };
-    const visual = new MainItemSelect(ports.logger, refreshDecorations, () => scope.isCurrent());
+    const visual = new MainItemSelect(
+      ports.logger,
+      refreshDecorations,
+      () => scope.isCurrent(),
+      ports.language,
+    );
     const panel = new SelectionPanel(
       ports.logger,
       ports.revealItem,
       () => visual.refresh(window, store),
       () => scope.isCurrent(),
+      ports.language,
     );
     scope.add(() => {
       const failure = new CleanupFailure();
@@ -151,6 +160,9 @@ export function createWorksetsModule(host: ModuleHost, ports: WorksetsModuleHost
       currentTarget: () => (scope.isCurrent() ? visual.currentTarget(window) : null),
       refresh: () => {
         if (scope.isCurrent()) visual.refresh(window, store);
+      },
+      setStatusVisible: (visible) => {
+        if (scope.isCurrent()) visual.setStatusVisible(window, visible);
       },
       cancelIfVisualRevision: (revision) =>
         scope.isCurrent() && visual.cancelIfVisualRevision(window, revision, store),

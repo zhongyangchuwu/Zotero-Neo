@@ -6,6 +6,7 @@ import type { PickerProvider } from '../../../main/picker/types';
 
 interface CollectionCandidateOptions {
   readonly title?: string;
+  readonly target?: PickerProvider['target'];
   readonly presentation?: 'compact';
   readonly help?: PickerProvider['help'];
   readonly libraryName?: string;
@@ -30,6 +31,7 @@ export function createCollectionCandidateProvider(
   const compact = options.presentation === 'compact';
   return {
     title: options.title ?? `${text('collections')} · ${library}`,
+    target: options.target,
     placeholder: text('searchCollections'),
     help: options.help,
     async load() {

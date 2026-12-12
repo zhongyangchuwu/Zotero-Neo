@@ -142,10 +142,17 @@ function BibliographicCells({
   );
 }
 
-function PickerSurface({ model }: { model: PickerReactModel }): React.ReactNode {
+function PickerSurface({
+  model,
+  dispatch,
+}: {
+  model: PickerReactModel;
+  dispatch: (command: PickerReactCommand) => void;
+}): React.ReactNode {
   const id = React.useId();
   const resultsID = `${id}-results`;
   const previewTitleID = `${id}-preview-title`;
+  const targetID = `${id}-target`;
   const hasRows = !model.loading && model.rows.length > 0;
   const marked = model.multiSelect && model.marked.length > 0 ? new Set(model.marked) : undefined;
 
@@ -172,6 +179,7 @@ function PickerSurface({ model }: { model: PickerReactModel }): React.ReactNode 
           data-neo-ui-part="query"
           aria-label={model.title}
           aria-controls={resultsID}
+          aria-describedby={model.target ? targetID : undefined}
           placeholder={model.placeholder}
         />
         {model.title && (
@@ -183,6 +191,29 @@ function PickerSurface({ model }: { model: PickerReactModel }): React.ReactNode 
           {model.count}
         </span>
       </div>
+      {model.target && (
+        <div id={targetID} className="picker-target">
+          <div className="picker-target-copy">
+            <strong>{model.target.summary}</strong>
+            <div className="picker-target-names" title={model.target.names}>
+              {model.target.names}
+            </div>
+            {model.worksetHint && <div className="picker-target-hint">{model.worksetHint}</div>}
+          </div>
+          {model.inspectLabel && (
+            <button
+              type="button"
+              className="picker-inspect"
+              disabled={model.sourceDisabled}
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => dispatch('inspect-workset')}
+            >
+              {model.inspectLabel}
+            </button>
+          )}
+        </div>
+      )}
       <div className="picker-content">
         <div
           id={resultsID}
@@ -192,6 +223,7 @@ function PickerSurface({ model }: { model: PickerReactModel }): React.ReactNode 
           role={hasRows ? 'listbox' : 'region'}
           tabIndex={-1}
           aria-label={model.title}
+          aria-describedby={model.target ? targetID : undefined}
           aria-multiselectable={hasRows && model.multiSelect ? true : undefined}
           aria-busy={model.loading}
           aria-activedescendant={
@@ -316,7 +348,11 @@ function PickerPreview({
 export function mountPickerReactView(
   root: HTMLElement,
   initialModel: PickerReactModel,
-  _dispatch: (command: PickerReactCommand) => void,
+  dispatch: (command: PickerReactCommand) => void,
 ): ReactView<PickerReactModel> {
-  return createReactView(root, (model) => <PickerSurface model={model} />, initialModel);
+  return createReactView(
+    root,
+    (model) => <PickerSurface model={model} dispatch={dispatch} />,
+    initialModel,
+  );
 }
