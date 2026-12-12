@@ -1,0 +1,251 @@
+{
+  "revision": "198e60ca1dd424a929af73015771bc65cec71067",
+  "architecture": {
+    "files": 307,
+    "lines": 54316,
+    "nonblank": 51562,
+    "bytes": 1997726,
+    "nodes": 299205,
+    "decisions": 6860,
+    "fields": 530,
+    "runtimeEdges": 792
+  },
+  "benchmark": {
+    "node": "v26.15.0",
+    "cpu": "AMD Ryzen 7 7840H w/ Radeon(TM) 780M Graphics",
+    "platform": "linux",
+    "maxRssKiB": 414604,
+    "results": {
+      "startup/module-binding-composition": {
+        "n": 25,
+        "checksum": 1858687,
+        "first": 1.1689499999999953,
+        "p50": 0.3240360000000351,
+        "p95": 0.4960219999999822,
+        "max": 0.5907620000000406,
+        "heapBeforeGC": 8529648,
+        "heapAfterGC": 61776
+      },
+      "commands/match-prefix-guide": {
+        "n": 25,
+        "checksum": 1371664384,
+        "first": 3.4969509999999673,
+        "p50": 0.9065520000000333,
+        "p95": 2.3257659999999873,
+        "max": 3.448269000000039,
+        "heapBeforeGC": 9162320,
+        "heapAfterGC": 180848
+      },
+      "library/provider-metadata-12000": {
+        "n": 25,
+        "checksum": 11904069,
+        "first": 16.410956,
+        "p50": 17.429272999999966,
+        "p95": 26.518955000000005,
+        "max": 27.415206000000012,
+        "heapBeforeGC": 30607424,
+        "heapAfterGC": -95512
+      },
+      "library/typing-12000": {
+        "n": 25,
+        "checksum": 4100763673,
+        "first": 116.71168699999998,
+        "p50": 71.55568700000003,
+        "p95": 80.96918499999992,
+        "max": 84.11786600000005,
+        "heapBeforeGC": 206787584,
+        "heapAfterGC": 14643528
+      },
+      "library/duplicate-input-12000": {
+        "n": 25,
+        "checksum": 15100,
+        "first": 0.31692199999997683,
+        "p50": 0.019306000000142376,
+        "p95": 0.022643000000243774,
+        "max": 0.04830200000014884,
+        "heapBeforeGC": 209808,
+        "heapAfterGC": -110432
+      },
+      "picker/keyboard-preview-100": {
+        "n": 25,
+        "checksum": 3358988774,
+        "first": 4.592752999999902,
+        "p50": 1.8875150000003487,
+        "p95": 2.89167099999986,
+        "max": 3.9108170000004066,
+        "heapBeforeGC": 25026720,
+        "heapAfterGC": 235848
+      },
+      "reader.view.initialize": {
+        "n": 25,
+        "checksum": 3,
+        "first": 0.5018529999997554,
+        "p50": 0.029165999999804626,
+        "p95": 0.10323599999992439,
+        "max": 0.1600140000000465,
+        "heapBeforeGC": 795904,
+        "heapAfterGC": -148784
+      },
+      "reader.view.repeated-teardown": {
+        "n": 25,
+        "checksum": 60,
+        "first": 1.3059499999999389,
+        "p50": 0.492015000000265,
+        "p95": 0.8151280000001861,
+        "max": 0.8280429999999797,
+        "heapBeforeGC": 16558648,
+        "heapAfterGC": 264936
+      },
+      "reader.figures.cold": {
+        "n": 25,
+        "checksum": 408,
+        "first": 3.226857999999993,
+        "p50": 1.0556449999999131,
+        "p95": 1.543431000000055,
+        "max": 1.940194999999676,
+        "heapBeforeGC": 10609896,
+        "heapAfterGC": 481056
+      },
+      "reader.figures.warm": {
+        "n": 25,
+        "checksum": 408,
+        "first": 0.12978599999996732,
+        "p50": 0.0007510000000365835,
+        "p95": 0.003596999999899708,
+        "max": 0.006431999999676918,
+        "heapBeforeGC": 32872,
+        "heapAfterGC": -456
+      },
+      "reader.flash.visible-query-select": {
+        "n": 25,
+        "checksum": 1017,
+        "first": 12.056807999999819,
+        "p50": 6.236905000000206,
+        "p95": 10.601533000000018,
+        "max": 11.261728999999832,
+        "heapBeforeGC": 40425432,
+        "heapAfterGC": 824000
+      }
+    }
+  },
+  "previewChildReads": 10,
+  "baselineSupplement": {
+    "revision": "a2f47c44b456d32687de26931e7c50937363661b",
+    "workset": {
+      "node": "v26.15.0",
+      "cpu": "AMD Ryzen 7 7840H w/ Radeon(TM) 780M Graphics",
+      "platform": "linux",
+      "maxRssKiB": 161120,
+      "projection": {
+        "notifications": 1024,
+        "visibleReads": 524800
+      },
+      "results": {
+        "library/trash-workset-1024": {
+          "n": 25,
+          "checksum": 1024,
+          "first": 58.397564999999986,
+          "p50": 48.88233300000002,
+          "p95": 51.84891700000003,
+          "max": 52.81140899999991,
+          "heapBeforeGC": 21345208,
+          "heapAfterGC": 88560
+        }
+      }
+    },
+    "headings": {
+      "node": "v26.15.0",
+      "cpu": "AMD Ryzen 7 7840H w/ Radeon(TM) 780M Graphics",
+      "platform": "linux",
+      "maxRssKiB": 163380,
+      "results": {
+        "reader.headings.6000-blocks": {
+          "n": 25,
+          "checksum": 45150,
+          "first": 27.761618999999996,
+          "p50": 18.348357999999962,
+          "p95": 22.955859999999973,
+          "max": 27.849013000000014,
+          "heapBeforeGC": 35507168,
+          "heapAfterGC": 10896
+        }
+      }
+    }
+  },
+  "workset": {
+    "node": "v26.15.0",
+    "cpu": "AMD Ryzen 7 7840H w/ Radeon(TM) 780M Graphics",
+    "platform": "linux",
+    "maxRssKiB": 118648,
+    "projection": {
+      "notifications": 1,
+      "visibleReads": 1024
+    },
+    "results": {
+      "library/trash-workset-1024": {
+        "n": 25,
+        "checksum": 1024,
+        "first": 4.180750000000046,
+        "p50": 0.4425810000000183,
+        "p95": 0.682988000000023,
+        "max": 1.381413000000009,
+        "heapBeforeGC": 2631120,
+        "heapAfterGC": 116360
+      }
+    }
+  },
+  "headings": {
+    "node": "v26.15.0",
+    "cpu": "AMD Ryzen 7 7840H w/ Radeon(TM) 780M Graphics",
+    "platform": "linux",
+    "maxRssKiB": 160688,
+    "results": {
+      "reader.headings.6000-blocks": {
+        "n": 25,
+        "checksum": 45150,
+        "first": 3.3009700000000066,
+        "p50": 1.9724059999999781,
+        "p95": 2.62671899999998,
+        "max": 3.184988999999973,
+        "heapBeforeGC": 31120576,
+        "heapAfterGC": 105560
+      }
+    }
+  },
+  "intermediate": {
+    "pr380Flash": {
+      "n": 25,
+      "checksum": 1017,
+      "first": 26.22203300000001,
+      "p50": 21.123117000000093,
+      "p95": 35.87167000000045,
+      "max": 44.572095999999874,
+      "heapBeforeGC": 31049096,
+      "heapAfterGC": 899104
+    },
+    "pr381Flash": {
+      "n": 25,
+      "checksum": 1017,
+      "first": 10.761959000000388,
+      "p50": 6.404273000000103,
+      "p95": 9.356469999999717,
+      "max": 9.969425999999658,
+      "heapBeforeGC": 29876904,
+      "heapAfterGC": 786952
+    },
+    "pr386ColdFigures": {
+      "n": 25,
+      "checksum": 408,
+      "first": 2.760903999999755,
+      "p50": 1.1474589999997988,
+      "p95": 2.053440000000137,
+      "max": 2.1927749999999833,
+      "heapBeforeGC": 11161960,
+      "heapAfterGC": 479008
+    }
+  },
+  "xpiBytes": {
+    "baseline": 1251484,
+    "pr387": 1252243
+  }
+}
