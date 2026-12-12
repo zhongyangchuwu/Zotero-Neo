@@ -8,10 +8,17 @@ import {
 } from './token-boundaries';
 
 /** Scientific abbreviations can bridge consecutive Intl sentence boundaries. */
-function sentenceOffsets(text: string, forward: boolean): number[] {
-  const offsets: number[] = [];
+function* boundaryUnits(
+  text: string,
+  granularity: 'sentence' | 'paragraph',
+  forward: boolean,
+): IterableIterator<number> {
+  if (granularity === 'paragraph') {
+    yield forward ? text.length - 1 : 0;
+    return;
+  }
   const sentences = textSegmenter('sentence')?.segment(text);
-  if (!sentences) return offsets;
+  if (!sentences) return;
   let start = 0;
   let end = 0;
   for (const sentence of sentences) {
@@ -23,13 +30,12 @@ function sentenceOffsets(text: string, forward: boolean): number[] {
         text.slice(start, end),
       )
     ) {
-      offsets.push(forward ? end : start);
+      yield forward ? end - 1 : start;
       start = sentence.index;
     } else if (!end) start = sentence.index;
     end = sentence.index + length;
   }
-  if (end) offsets.push(forward ? end : start);
-  return offsets;
+  if (end) yield forward ? end - 1 : start;
 }
 
 type ParagraphSource = MappedTextIndex | readonly SourceTextSegment[];
@@ -82,36 +88,31 @@ export function resolveStructuralTextPosition(
   for (let block = current; block >= 0 && block < paragraphs.length; block += step) {
     const index = block === current && origin ? origin : indexAt(block);
     if (!index.text.trim()) continue;
-    const offsets = granularity === 'sentence' ? sentenceOffsets(index.text, forward) : null;
-    const count = offsets?.length ?? 1;
+    const endpoints = forward ? index.ends : index.pointers;
+    let nearest: Pointer | undefined;
     let focusUnit: number | undefined;
-    for (
-      let candidate = forward ? 0 : count - 1;
-      candidate >= 0 && candidate < count;
-      candidate += step
-    ) {
-      const unit = offsets
-        ? offsets[candidate]! - (forward ? 1 : 0)
-        : forward
-          ? index.text.length - 1
-          : 0;
-      const target = (forward ? index.ends : index.pointers)[unit];
+    for (const unit of boundaryUnits(index.text, granularity, forward)) {
+      const target = endpoints[unit];
       if (!target) continue;
-      if (block !== current) return target;
-      if (target.textNode === focus.textNode) {
-        if ((target.offset - focus.offset) * step > 0) return target;
-        continue;
+      if (block === current) {
+        if (target.textNode === focus.textNode) {
+          if (!((target.offset - focus.offset) * step > 0)) continue;
+        } else {
+          if (focusUnit === undefined) {
+            // At a shared unit, the start node precedes the end node of a split grapheme.
+            const spansFocus = (start: Pointer, at: number): boolean =>
+              start.textNode === focus.textNode || index.ends[at]!.textNode === focus.textNode;
+            focusUnit = forward
+              ? index.pointers.findIndex(spansFocus)
+              : index.pointers.findLastIndex(spansFocus);
+          }
+          if ((unit - focusUnit) * step < 0) continue;
+        }
       }
-      if (focusUnit === undefined) {
-        // At a shared unit, the start node precedes the end node of a split grapheme.
-        const spansFocus = (start: Pointer, at: number): boolean =>
-          start.textNode === focus.textNode || index.ends[at]!.textNode === focus.textNode;
-        focusUnit = forward
-          ? index.pointers.findIndex(spansFocus)
-          : index.pointers.findLastIndex(spansFocus);
-      }
-      if ((unit - focusUnit) * step >= 0) return target;
+      if (forward) return target;
+      nearest = target;
     }
+    if (nearest) return nearest;
   }
   return null;
 }

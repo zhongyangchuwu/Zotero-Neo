@@ -6,7 +6,7 @@ import type { ReaderNativeNavigation } from './history-bridge';
 import { readerPresentationView } from './presentation';
 import { visibleElement } from './visibility';
 
-interface ReaderAnnotationDraft {
+export interface ReaderAnnotationDraft {
   readonly type: 'highlight' | 'underline';
   readonly color: string;
   readonly text: string;
@@ -16,7 +16,7 @@ interface ReaderAnnotationDraft {
 }
 
 /** Persist one resolved attachment annotation and return its native key. */
-export async function saveReaderAnnotation(
+async function saveAnnotation(
   libraryID: number,
   attachmentID: number,
   draft: ReaderAnnotationDraft,
@@ -34,8 +34,166 @@ export async function saveReaderAnnotation(
   if (draft.position)
     item.annotationPosition =
       typeof draft.position === 'string' ? draft.position : JSON.stringify(draft.position);
-  await item.saveTx();
+  const saved = await item.save();
+  if (
+    !Number.isSafeInteger(saved) ||
+    saved !== item.id ||
+    item.id <= 0 ||
+    !item.key ||
+    item.libraryID !== libraryID ||
+    item.parentID !== attachmentID
+  )
+    throw new Error('Zotero did not return the new attachment annotation');
   return item.key;
+}
+
+/** The identity is the original record under this attachment, not a Reader selection or a bare key. */
+function annotationStore(parent: Zotero.Item) {
+  const { id, libraryID } = parent;
+  const live = () =>
+    Zotero.Items.get(id) === parent &&
+    parent.id === id &&
+    parent.libraryID === libraryID &&
+    !parent.deleted &&
+    parent.isAttachment();
+  const get = (key: string) => {
+    const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
+    return item &&
+      item.libraryID === libraryID &&
+      item.key === key &&
+      item.parentID === id &&
+      item.isAnnotation() &&
+      !item.deleted
+      ? item
+      : null;
+  };
+  const writable = (key: string, item: Zotero.Item, operation: 'edit' | 'erase') =>
+    live() &&
+    get(key) === item &&
+    !item.annotationIsExternal &&
+    item.isEditable(operation) === true &&
+    !item.hasChanged();
+
+  // Wait for any native writer before staging a field on the shared, cached Zotero.Item.
+  const update = async (
+    key: string,
+    item: Zotero.Item,
+    field: 'annotationColor' | 'annotationComment',
+    previous: string,
+    value: string,
+    allowed: () => boolean,
+  ) => {
+    let staged = false;
+    try {
+      return await Zotero.DB.executeTransaction(async () => {
+        if (!writable(key, item, 'edit') || (item[field] ?? '') !== previous || !allowed())
+          return false;
+        staged = true;
+        item[field] = value;
+        if ((await item.save({ skipSelect: true })) !== true)
+          throw new Error('Zotero refused the annotation edit');
+        return true;
+      });
+    } catch (error) {
+      if (staged && item[field] === value) item[field] = previous;
+      throw error;
+    }
+  };
+  return { get, live, writable, update };
+}
+
+/** Bind once per command. Catalog entries are live, the parent and native Reader cannot be rebound. */
+export function readerAnnotationSource(reader: ReaderRuntime) {
+  const internal = (reader as NativeReaderRuntime)._internalReader;
+  const parent = reader.itemID && Zotero.Items.get(reader.itemID);
+  if (!parent || parent.id !== reader.itemID || !parent.isAttachment() || parent.deleted)
+    return null;
+  const store = annotationStore(parent);
+  let catalog: readonly NativeReaderAnnotationRuntime[] | undefined;
+  const positions = new Map<string, number>();
+  const allows = (key?: string) => {
+    const state = internal?._state;
+    if (
+      !state ||
+      state.readOnly ||
+      (reader as NativeReaderRuntime)._internalReader !== internal ||
+      reader.itemID !== parent.id
+    )
+      return false;
+    if (!key) return true;
+    if (catalog !== state.annotations) {
+      positions.clear();
+      catalog = state.annotations;
+      if (catalog) {
+        for (let index = 0; index < catalog.length; index++) {
+          const id = catalog[index].id;
+          if (id) positions.set(id, index);
+        }
+      }
+    }
+    const index = positions.get(key);
+    if (index === undefined) return true;
+    const entry = catalog?.[index];
+    return entry?.id === key && !entry.readOnly;
+  };
+  return {
+    get: store.get,
+    /** Admit the whole PDF selection together. Teardown cannot strand half of it. */
+    create(drafts: readonly ReaderAnnotationDraft[]) {
+      if (!allows()) throw new Error('Reader annotations are read-only');
+      return Zotero.DB.executeTransaction(async () => {
+        let first: string | undefined;
+        for (const draft of drafts) {
+          if (!store.live() || parent.isEditable() !== true)
+            throw new Error('Attachment is unavailable');
+          const key = await saveAnnotation(parent.libraryID, parent.id, draft);
+          first ??= key;
+        }
+        return first;
+      });
+    },
+    recolor(
+      key: string,
+      item: Zotero.Item,
+      previous: string,
+      color: string,
+      current: () => boolean,
+    ) {
+      return store.update(
+        key,
+        item,
+        'annotationColor',
+        previous,
+        color,
+        () => allows(key) && current(),
+      );
+    },
+    async erase(key: string, item: Zotero.Item, current: () => boolean) {
+      const selected = internal?._state?.selectedAnnotationIDs;
+      if (!store.writable(key, item, 'erase') || !allows(key) || !current()) return null;
+      if ((await item.eraseTx()) !== undefined)
+        throw new Error('Zotero refused annotation deletion');
+      // The native notifier removes the record but can leave its ID selected.
+      // Retire only the selection which submitted this erase, never its successor.
+      return () => {
+        const window = readerWindow(reader);
+        if (
+          !window ||
+          !internal ||
+          !selected ||
+          selected[0] !== key ||
+          internal._state?.selectedAnnotationIDs !== selected ||
+          (reader as NativeReaderRuntime)._internalReader !== internal ||
+          reader.itemID !== parent.id
+        )
+          return;
+        const replacement = store.get(key);
+        if (replacement && replacement !== item) return;
+        const remaining = Array.from(selected).filter((id) => id !== key);
+        internal.setSelectedAnnotations?.(cloneInto(remaining, window));
+      };
+    },
+  };
 }
 
 interface NativeSaveQueue {
@@ -51,36 +209,12 @@ interface NativeSaveQueue {
  * blob. Serialize behind the original save; a competing edit or replacement wins.
  */
 async function finishComment(parent: Zotero.Item, key: string, comment: string): Promise<void> {
-  const { id, libraryID } = parent;
-  const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
-  if (!item || !item.isAnnotation() || item.parentID !== id) return;
+  const store = annotationStore(parent);
+  const item = store.get(key);
+  if (!item) return;
   const previous = item.annotationComment ?? '';
-  if (previous === comment) return;
-  await Zotero.DB.executeTransaction(async () => {
-    if (
-      Zotero.Items.get(id) !== parent ||
-      parent.libraryID !== libraryID ||
-      parent.deleted ||
-      Zotero.Items.getByLibraryAndKey(libraryID, key) !== item ||
-      item.libraryID !== libraryID ||
-      item.key !== key ||
-      item.parentID !== id ||
-      item.deleted ||
-      item.annotationIsExternal ||
-      !item.isEditable() ||
-      item.hasChanged() ||
-      (item.annotationComment ?? '') !== previous
-    )
-      return;
-    try {
-      item.annotationComment = comment;
-      if ((await item.save({ skipSelect: true })) !== true)
-        throw new Error('Zotero refused the pending annotation comment');
-    } catch (error) {
-      if (item.annotationComment === comment) item.annotationComment = previous;
-      throw error;
-    }
-  });
+  if (previous !== comment)
+    await store.update(key, item, 'annotationComment', previous, comment, () => true);
 }
 
 /** Expire the native debounce while live. Only a retiring iframe can relinquish a busy tail. */
@@ -128,28 +262,6 @@ export function readerLoadedAnnotationIDs(reader: ReaderRuntime): ReadonlySet<st
     if (annotation.id) ids.add(annotation.id);
   }
   return ids;
-}
-
-/** Captures Zotero's document and per-annotation write restrictions for the admitted action. */
-export function readerAnnotationWriteGuard(reader: ReaderRuntime): (key: string) => boolean {
-  const state = (reader as NativeReaderRuntime)._internalReader?._state;
-  if (state?.readOnly) return () => false;
-  const readOnly = new Set<string>();
-  for (const annotation of state?.annotations ?? []) {
-    if (annotation.id && annotation.readOnly) readOnly.add(annotation.id);
-  }
-  return (key) => !readOnly.has(key);
-}
-
-function setSelectedAnnotationIDs(reader: ReaderRuntime, keys: readonly string[]): void {
-  const window = readerWindow(reader);
-  const internal = (reader as NativeReaderRuntime)._internalReader;
-  if (window && internal?.setSelectedAnnotations)
-    internal.setSelectedAnnotations(cloneInto(keys, window));
-}
-
-export function clearAnnotationSelection(reader: ReaderRuntime): void {
-  setSelectedAnnotationIDs(reader, []);
 }
 
 export function setAnnotationColorFilter(

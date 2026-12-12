@@ -91,13 +91,17 @@ export function tokenTextNeighborhood(
   relevant: readonly Pointer[],
   radius = 1,
 ): readonly ReaderTextSpan[] {
-  if (!relevant.length || spans.some((span) => !span.paragraph)) return spans;
-  const paragraphs = [
-    ...new Set(spans.filter((span) => span.text.trim()).map((span) => span.paragraph)),
-  ];
-  const selected = new Set<object | undefined>();
+  if (!relevant.length) return spans;
+  const ordered = new Set<object>();
+  for (const span of spans) {
+    if (!span.paragraph) return spans;
+    if (span.text.trim()) ordered.add(span.paragraph);
+  }
+  const paragraphs = [...ordered];
+  const selected = new Set<object>();
   for (const pointer of relevant) {
     const paragraph = spans.find((span) => span.textNode === pointer.textNode)?.paragraph;
+    if (!paragraph) return spans;
     const index = paragraphs.indexOf(paragraph);
     if (index < 0) return spans;
     for (
@@ -105,9 +109,9 @@ export function tokenTextNeighborhood(
       at <= Math.min(paragraphs.length - 1, index + radius);
       at++
     )
-      selected.add(paragraphs[at]);
+      selected.add(paragraphs[at]!);
   }
-  return spans.filter((span) => selected.has(span.paragraph));
+  return spans.filter((span) => span.paragraph && selected.has(span.paragraph));
 }
 
 /** Snapshot existing source nodes only; Reading Mode never tokenizes the whole document for a local motion. */

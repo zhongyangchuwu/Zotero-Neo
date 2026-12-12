@@ -1,6 +1,6 @@
 import { cloneInto, cloneIntoWithFunctions, isDeadObject } from '../../platform/cross-compartment';
 import { launchMainURL } from '../main/plugins';
-import type { saveReaderAnnotation } from './annotations';
+import type { ReaderAnnotationDraft } from './annotations';
 import type { ReaderRuntime } from './contracts';
 import type { InternalReaderRuntime } from './private-types';
 
@@ -8,7 +8,7 @@ const TUTOR_PDF = 'chrome://zotero-neo-ui/content/tutor.pdf';
 const NATIVE_READER = 'resource://zotero/reader/reader.html';
 const LOAD_TIMEOUT_MS = 20_000;
 
-export type TutorSave = (draft: Parameters<typeof saveReaderAnnotation>[2]) => string;
+export type TutorSave = (draft: ReaderAnnotationDraft) => string;
 export type AttachTutor = (reader: ReaderRuntime, save: TutorSave) => () => void;
 export type TutorNotice = 'unavailable-action' | 'blocked-link';
 export interface TutorMount {

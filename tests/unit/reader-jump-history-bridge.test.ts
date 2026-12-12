@@ -359,6 +359,52 @@ function nativeLabelNavigation(
 }
 
 describe('ReaderJumpHistoryBridge', () => {
+  it.each([
+    'visible',
+    'not scrolled',
+    'interrupted scroll',
+    'superseded',
+    'replaced',
+    'retired',
+    'refused',
+    'rejected',
+  ])('protects only a committed visible page from pre-frame sidebar reflow: %s', async (change) => {
+    const h = harness();
+    const app = h.pdfWindow.PDFViewerApplication!;
+    const committed = { pageNumber: 1, top: 0, left: 0 };
+    let visible = 1;
+    const viewer = {
+      _location: committed,
+      currentPageNumber: 1,
+      _getVisiblePages: () => ({ views: [{ id: visible }] }),
+      update: () => {
+        committed.pageNumber = visible;
+      },
+    };
+    Reflect.set(app, 'pdfViewer', viewer);
+    const turn = Promise.withResolvers<void>();
+    h.nativeViewNavigate.mockImplementationOnce(() => turn.promise);
+    const result = h.view.navigate!({ pageIndex: 1 });
+    expect(result).toBe(turn.promise);
+    viewer.currentPageNumber = change === 'superseded' ? 3 : 2;
+    if (change !== 'not scrolled') visible = viewer.currentPageNumber;
+    if (change === 'interrupted scroll') visible = 3;
+    if (change === 'replaced') Reflect.set(app, 'pdfViewer', { ...viewer });
+    if (change === 'retired') h.bridge.dispose();
+    if (change === 'rejected') {
+      turn.reject(new Error('refused'));
+      await expect(turn.promise).rejects.toThrow('refused');
+    } else {
+      if (change === 'refused') Reflect.apply(turn.resolve, undefined, [false]);
+      else turn.resolve();
+      await turn.promise;
+    }
+    // Page-width reflow restores the last published location, not currentPageNumber.
+    expect(committed.pageNumber).toBe(change === 'visible' ? 2 : 1);
+    expect(h.nativeViewNavigate).toHaveBeenCalledOnce();
+    expect(h.receipts).toEqual([]);
+    h.bridge.dispose();
+  });
   it.each(['native', 'owned'] as const)(
     'keeps the exact %s invocation across the page-label await',
     async (owner) => {

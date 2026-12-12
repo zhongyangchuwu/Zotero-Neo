@@ -2,15 +2,14 @@ import { CleanupFailure, type Cleanup } from '../../core/cleanup';
 import { cloneInto, isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
 import { asElement } from '../../platform/dom';
 import type { ReaderNativeOutlineEntry, ReaderRuntime } from './contracts';
-import type { NativeReaderRuntime } from './private-types';
+import type { InternalReaderRuntime, NativeReaderRuntime } from './private-types';
 import { readerWindow } from './host';
 
-type ReaderSidebarPane = 'outline' | 'annotations' | 'thumbnails';
-interface ReaderSidebarState {
-  readonly sidebarOpen?: boolean;
-  readonly sidebarView?: ReaderSidebarPane;
-  readonly outline?: readonly ReaderNativeOutlineEntry[] | null;
-}
+type ReaderSidebarState = Pick<
+  NonNullable<InternalReaderRuntime['_state']>,
+  'sidebarOpen' | 'sidebarView' | 'outline'
+>;
+type ReaderSidebarPane = NonNullable<ReaderSidebarState['sidebarView']>;
 export function readerSidebarState(reader: ReaderRuntime): ReaderSidebarState | undefined {
   return (reader as NativeReaderRuntime)._internalReader?._state;
 }
@@ -32,20 +31,31 @@ export function setReaderSidebar(
   pane: ReaderSidebarPane,
   current = () => true,
 ): void {
+  if (!current()) return;
   const owner = reader as NativeReaderRuntime;
   const internal = owner._internalReader;
   const window = readerWindow(reader);
-  if (!window || isDeadObject(window) || window.closed) return;
+  if (!internal || !window || isDeadObject(window) || window.closed) return;
   const document = window.document;
-  internal?.setSidebarView?.(pane);
+  const wasOpen = internal._state?.sidebarOpen === true;
+  const previous = internal._state?.sidebarView;
+  internal.setSidebarView?.(pane);
   if (
-    current() &&
-    owner._internalReader === internal &&
-    readerWindow(reader) === window &&
-    !isDeadObject(window) &&
-    window.document === document
+    !current() ||
+    owner._internalReader !== internal ||
+    readerWindow(reader) !== window ||
+    isDeadObject(window) ||
+    window.closed ||
+    window.document !== document
   )
-    internal?.toggleSidebar?.(true);
+    return;
+  const state = internal._state;
+  // An explicit focus request reasserts open, but must not undo a concurrent close.
+  if (
+    (state?.sidebarOpen === true) === wasOpen &&
+    (state?.sidebarView === pane || state?.sidebarView === previous)
+  )
+    internal.toggleSidebar?.(true);
 }
 export function closeReaderSidebar(reader: ReaderRuntime): void {
   (reader as NativeReaderRuntime)._internalReader?.toggleSidebar?.(false);
@@ -137,7 +147,8 @@ export function dispatchReaderSidebarKey(
       !current() ||
       readerWindow(reader) !== window ||
       target.ownerDocument.getElementById('outlineView') !== outline ||
-      readerSidebarPaneForTarget(reader, target) !== pane
+      readerSidebarPaneForTarget(reader, target) !== pane ||
+      !sameNativeNode(target, asElement(window.document.activeElement))
     )
       return;
   }

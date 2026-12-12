@@ -29,7 +29,27 @@ function textNode(value = 'abcdef'): Text {
 function rangeWindow() {
   const node = textNode();
   const modify = vi.fn();
-  const setBaseAndExtent = vi.fn();
+  const setBaseAndExtent = vi.fn(
+    (anchor: Text, anchorOffset: number, focus: Text, focusOffset: number) => {
+      Object.assign(selection, {
+        anchorNode: anchor,
+        anchorOffset,
+        focusNode: focus,
+        focusOffset,
+        isCollapsed: anchor === focus && anchorOffset === focusOffset,
+      });
+      const forward =
+        anchor === focus
+          ? anchorOffset <= focusOffset
+          : !!(anchor.compareDocumentPosition(focus) & 4);
+      getRangeAt.mockReturnValue({
+        startContainer: forward ? anchor : focus,
+        startOffset: forward ? anchorOffset : focusOffset,
+        endContainer: forward ? focus : anchor,
+        endOffset: forward ? focusOffset : anchorOffset,
+      });
+    },
+  );
   const removeAttribute = vi.fn();
   const setAttribute = vi.fn();
   let style: HTMLStyleElement | null = null;
@@ -37,6 +57,13 @@ function rangeWindow() {
     style = element;
   });
   const styleRemove = vi.fn();
+  const range = {
+    startContainer: node,
+    startOffset: 1,
+    endContainer: node,
+    endOffset: 3,
+  };
+  const getRangeAt = vi.fn(() => range);
   const selection = {
     anchorNode: node,
     anchorOffset: 1,
@@ -46,12 +73,7 @@ function rangeWindow() {
     rangeCount: 1,
     modify,
     setBaseAndExtent,
-    getRangeAt: () => ({
-      startContainer: node,
-      startOffset: 1,
-      endContainer: node,
-      endOffset: 3,
-    }),
+    getRangeAt,
   } as unknown as Selection;
   const document = {
     querySelector: (selector: string) => {
@@ -97,6 +119,7 @@ function rangeWindow() {
     selection,
     pdfWindow,
     modify,
+    getRangeAt,
     setBaseAndExtent,
     setAttribute,
     removeAttribute,
@@ -152,36 +175,28 @@ function harness(
   };
 }
 
-function tokenHarness() {
+function tokenHarness(onSpanGeometry?: () => void) {
   const test = harness();
   const value = 'flow matching, next';
   Reflect.set(test.node, 'data', value);
   Reflect.set(test.node, 'length', value.length);
   Reflect.set(test.selection, 'anchorOffset', 0);
   Reflect.set(test.selection, 'focusOffset', 4);
-  test.setBaseAndExtent.mockImplementation(
-    (anchor: Text, anchorOffset: number, focus: Text, focusOffset: number) => {
-      for (const [key, value] of Object.entries({
-        anchorNode: anchor,
-        anchorOffset,
-        focusNode: focus,
-        focusOffset,
-      }))
-        Reflect.set(test.selection, key, value);
-    },
-  );
   const document = test.pdfWindow.document;
   const roots: HTMLElement[] = [];
   const span = {
     firstChild: test.node,
-    getBoundingClientRect: () => ({
-      left: 0,
-      right: value.length * 8,
-      top: 100,
-      bottom: 116,
-      width: value.length * 8,
-      height: 16,
-    }),
+    getBoundingClientRect: () => {
+      onSpanGeometry?.();
+      return {
+        left: 0,
+        right: value.length * 8,
+        top: 100,
+        bottom: 116,
+        width: value.length * 8,
+        height: 16,
+      };
+    },
   };
   const query = document.querySelectorAll.bind(document);
   Reflect.set(document, 'querySelectorAll', (selector: string) =>
@@ -348,6 +363,65 @@ describe('ReaderSelectionRange', () => {
     test.owner.extendByToken(test.pdfWindow, 1);
     expect(test.setBaseAndExtent).not.toHaveBeenCalled();
     expect(test.markers).toHaveLength(0);
+  });
+
+  it('does not overwrite native endpoints changed while PDF token geometry is being read', () => {
+    const test = tokenHarness(() => Reflect.set(test.selection, 'focusOffset', 14));
+    test.owner.extendByToken(test.pdfWindow, 1);
+    expect(test.selection.focusOffset).toBe(14);
+    expect(test.setBaseAndExtent).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite a replacement Range even when its endpoints have not changed', () => {
+    const test = tokenHarness(() => {
+      test.getRangeAt.mockReturnValue({ ...test.getRangeAt() });
+    });
+    test.owner.extendByToken(test.pdfWindow, 1);
+    expect(test.setBaseAndExtent).not.toHaveBeenCalled();
+  });
+
+  it('does not extend a replacement Selection returned after native invalidation', () => {
+    const test = harness();
+    const replacement = rangeWindow();
+    test.invalidateNativeSelection.mockImplementationOnce(() =>
+      Reflect.set(test.pdfWindow, 'getSelection', () => replacement.selection),
+    );
+    test.owner.modify(test.pdfWindow, 'forward', 'character');
+    expect(test.modify).not.toHaveBeenCalled();
+    expect(replacement.modify).not.toHaveBeenCalled();
+  });
+
+  it('does not retain a swapped anchor if the native write throws', () => {
+    const test = harness();
+    const failure = new Error('selection write failed');
+    test.setBaseAndExtent.mockImplementationOnce(() => {
+      throw failure;
+    });
+    expect(() => test.owner.swapEnds(test.pdfWindow)).toThrow(failure);
+    test.owner.swapEnds(test.pdfWindow);
+    expect(test.setBaseAndExtent).toHaveBeenLastCalledWith(test.node, 3, test.node, 1);
+  });
+
+  it('does not retain a swapped anchor when the native write is dropped', () => {
+    const test = harness();
+    test.setBaseAndExtent.mockImplementationOnce(() => {});
+    test.owner.swapEnds(test.pdfWindow);
+    expect(test.selection.anchorOffset).toBe(1);
+    test.owner.swapEnds(test.pdfWindow);
+    expect(test.selection.anchorOffset).toBe(3);
+    expect(test.selection.focusOffset).toBe(1);
+  });
+
+  it('does not publish geometry after its document is detached from the reused window', () => {
+    const replacement = rangeWindow();
+    const test = tokenHarness(() =>
+      Reflect.set(test.pdfWindow, 'document', replacement.pdfWindow.document),
+    );
+    test.owner.refresh(test.pdfWindow, true);
+    expect(test.markers).toHaveLength(0);
+    expect(test.noteOwner).not.toHaveBeenCalled();
+    expect(test.scrollBy).not.toHaveBeenCalled();
+    expect(replacement.appendChild).not.toHaveBeenCalled();
   });
   it('owns the Select anchor while local motions invalidate stale native popup geometry', () => {
     const test = harness();

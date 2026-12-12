@@ -1044,14 +1044,16 @@ function createHistorySession(
     addEventListener: () => {},
     removeEventListener: () => {},
   };
+  const pdfEvents = new EventTarget();
   const pdfWindow = {
     document,
     innerWidth: 800,
     innerHeight: 600,
     focus: vi.fn(),
     getSelection: () => null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: pdfEvents.addEventListener.bind(pdfEvents),
+    removeEventListener: pdfEvents.removeEventListener.bind(pdfEvents),
+    dispatchEvent: pdfEvents.dispatchEvent.bind(pdfEvents),
     requestAnimationFrame: (task: () => void) => {
       animationFrameTasks.push(task);
       return animationFrameTasks.length;
@@ -1234,6 +1236,7 @@ function pdfOverlayNodes({
 }
 
 interface AnnotationDraft extends AnnotationRuntime {
+  save(): Promise<unknown>;
   libraryID: number;
   parentID: number;
   annotationIsExternal: boolean;
@@ -1241,7 +1244,7 @@ interface AnnotationDraft extends AnnotationRuntime {
 
 function configureAnnotationPersistence(
   readers: readonly ReaderHistoryHarness[],
-  save: () => Promise<void> = async () => {},
+  save: () => Promise<unknown> = async () => {},
 ) {
   const drafts: AnnotationDraft[] = [];
   const saved: AnnotationDraft[] = [];
@@ -1251,10 +1254,14 @@ function configureAnnotationPersistence(
     Reflect.set(created.reader, 'itemID', id);
     Reflect.set(created.reader, '_instanceID', tabID);
     Reflect.set(created.reader, 'tabID', tabID);
+    const internal = created.reader._internalReader!;
+    if (!internal._state) Reflect.set(internal, '_state', { readOnly: false });
     Reflect.set(created.ownerWindow, 'Zotero_Tabs', { selectedID: tabID });
     return {
       id,
       libraryID: 1,
+      isAttachment: () => true,
+      isEditable: () => true,
       getAnnotations: () =>
         drafts.filter(
           (draft) => draft.parentID === id && saved.some((receipt) => receipt.key === draft.key),
@@ -1263,6 +1270,7 @@ function configureAnnotationPersistence(
   });
   Reflect.set(globalThis, 'Zotero', {
     Reader: Reflect.get(globalThis, 'Zotero')?.Reader,
+    DB: { executeTransaction: (run: () => Promise<unknown>) => run() },
     Items: {
       get: (id: number) =>
         attachments.find((item) => item.id === id) ??
@@ -1278,9 +1286,11 @@ function configureAnnotationPersistence(
         libraryID: 0,
         parentID: 0,
         annotationIsExternal: false,
-        saveTx: vi.fn(async () => {
-          await save();
+        save: vi.fn(async () => {
+          const receipt = await save();
+          if (receipt !== undefined) return receipt;
           saved.push({ ...item });
+          return item.id;
         }),
       };
       drafts.push(item);
@@ -2375,7 +2385,7 @@ describe('Reader annotation creation ownership', () => {
       vi.advanceTimersByTime(25);
       expect(created.readerWindow.document.activeElement).toBe(input);
       expect(input.focus).toHaveBeenCalledOnce();
-      expect(persistence.drafts[0]?.saveTx).toHaveBeenCalledOnce();
+      expect(persistence.drafts[0]?.save).toHaveBeenCalledOnce();
       expect(created.session.mode).toBe('normal');
       created.session.dispose();
     },
@@ -2395,6 +2405,45 @@ describe('Reader annotation creation ownership', () => {
     expect(selection.removeAllRanges).not.toHaveBeenCalled();
     expect(created.session.mode).toBe('visual');
     expect(created.indicator.textContent).toBe('Could not create the annotation');
+    created.session.dispose();
+  });
+
+  it.each([false, 0, 103, true, '100', null])(
+    'keeps Select after an invalid creation receipt %j',
+    async (receipt) => {
+      const created = createHistorySession();
+      const { selection } = configureAnnotationSelection(created);
+      const persistence = configureAnnotationPersistence([created], async () => receipt);
+      executeReaderAction(created.session, 'enterVisual', created.pdfWindow);
+      executeReaderAction(created.session, 'addNote', created.pdfWindow);
+      await settleReaderMicrotasks();
+      expect(persistence.drafts[0]?.save).toHaveBeenCalledOnce();
+      expect(persistence.saved).toEqual([]);
+      expect(selection.toString()).toBe('alpha');
+      expect(selection.removeAllRanges).not.toHaveBeenCalled();
+      expect(created.session.mode).toBe('visual');
+      expect(created.indicator.textContent).toBe('Could not create the annotation');
+      created.session.dispose();
+    },
+  );
+
+  it('never combines old geometry with new text after a reentrant layout read', async () => {
+    const created = createHistorySession();
+    const { selection, node } = configureAnnotationSelection(created);
+    const persistence = configureAnnotationPersistence([created]);
+    executeReaderAction(created.session, 'enterVisual', created.pdfWindow);
+    const range = selection.getRangeAt();
+    const original = range.getClientRects;
+    range.getClientRects = () => {
+      const boxes = original();
+      selection.setBaseAndExtent(node, 6, node, 10);
+      return boxes;
+    };
+    executeReaderAction(created.session, 'highlightYellow', created.pdfWindow);
+    await settleReaderMicrotasks();
+    expect(persistence.drafts).toEqual([]);
+    expect(selection.toString()).toBe('beta');
+    expect(created.session.mode).toBe('visual');
     created.session.dispose();
   });
 });
@@ -3463,12 +3512,7 @@ describe('Reader Selection Actions capture', () => {
     const secondary = { _iframeWindow: secondaryWindow, _onKeyDown: secondaryHost };
     Reflect.set(created.reader._internalReader ?? {}, '_secondaryView', secondary);
     Reflect.set(created.reader, '_iframeWindow', undefined);
-    Reflect.set(created.pdfWindow, 'getSelection', () => ({
-      isCollapsed: false,
-      rangeCount: 0,
-      toString: () => 'captured selection',
-      removeAllRanges: vi.fn(),
-    }));
+    configureAnnotationSelection(created, 'captured selection', 0, 'captured selection'.length);
     created.session.start();
     created.session.acceptSelectionParams({ annotation: {} });
     created.session.focusAndHandle(readerKey('a').event);
@@ -4036,9 +4080,23 @@ describe('Reader annotation deletion safety', () => {
       events.push('erase');
       if (fail) throw new Error('blocked');
     });
-    const annotation = { key: 'ANN-1', annotationType: 'highlight', eraseTx };
+    const annotation = {
+      key: 'ANN-1',
+      annotationType: 'highlight',
+      eraseTx,
+      libraryID: 1,
+      parentID: 41,
+      isAnnotation: () => true,
+      isEditable: () => true,
+      hasChanged: () => false,
+    };
     const annotations = [annotation];
-    const item = { id: 41, getAnnotations: () => annotations };
+    const item = {
+      id: 41,
+      libraryID: 1,
+      isAttachment: () => true,
+      getAnnotations: () => annotations,
+    };
     const clearHostSelection = vi.fn((keys: readonly string[]) => {
       events.push(keys.length ? 'select' : 'clear');
     });
@@ -4050,7 +4108,11 @@ describe('Reader annotation deletion safety', () => {
     created.confirm.mockReturnValue(confirmed);
     vi.stubGlobal('Zotero', {
       locale: hostLocale,
-      Items: { get: (id: number) => (id === 41 ? item : false) },
+      Items: {
+        get: (id: number) => (id === 41 ? item : false),
+        getByLibraryAndKey: (_libraryID: number, key: string) =>
+          annotations.find((item) => item.key === key) ?? false,
+      },
     });
     return { created, annotation, annotations, eraseTx, events, clearHostSelection };
   }
@@ -4115,6 +4177,36 @@ describe('Reader annotation deletion safety', () => {
     );
     h.created.session.dispose();
   });
+
+  it.each(['blur', 'multi', 'reselected', 'replaced', 'detached'])(
+    'retires the committed ID after a delayed confirmation blur: %s',
+    async (change) => {
+      const h = createDeletion(true);
+      const { reader, session, pdfWindow, indicator } = h.created;
+      const state = reader._internalReader!._state!;
+      const target = change === 'multi' ? ['ANN-1', 'ANN-2'] : ['ANN-1'];
+      Reflect.set(state, 'selectedAnnotationIDs', target);
+      h.clearHostSelection.mockImplementation((keys) =>
+        Reflect.set(state, 'selectedAnnotationIDs', keys),
+      );
+      const pending = Promise.withResolvers<void>();
+      h.eraseTx.mockImplementation(() => pending.promise);
+      pressDelete(session);
+      expect(h.eraseTx).toHaveBeenCalledOnce();
+      pdfWindow.dispatchEvent(new Event('blur'));
+      h.annotations.shift();
+      if (change === 'reselected') Reflect.set(state, 'selectedAnnotationIDs', [...target]);
+      if (change === 'replaced') h.annotations.push({ ...h.annotation });
+      if (change === 'detached') Reflect.set(pdfWindow, 'document', { ...pdfWindow.document });
+      pending.resolve();
+      await settleReaderMicrotasks();
+      const keep = change !== 'blur' && change !== 'multi';
+      expect(state.selectedAnnotationIDs).toEqual(keep ? target : target.slice(1));
+      expect(h.clearHostSelection).toHaveBeenCalledTimes(keep ? 0 : 1);
+      expect(indicator.textContent).not.toContain('Deleted');
+      session.dispose();
+    },
+  );
 
   it('preserves a newer Zotero-selected annotation when deletion is pending', async () => {
     const h = createDeletion(true);
@@ -6587,6 +6679,24 @@ describe('Reader copy target actions', () => {
     return copyString;
   }
 
+  it('keeps text available for retry when the native clipboard rejects the copy', () => {
+    const created = createHistorySession();
+    const copy = clipboard(created);
+    copy.mockImplementationOnce(() => {
+      throw new Error('clipboard locked');
+    });
+    const { selection } = configureAnnotationSelection(created);
+    executeReaderAction(created.session, 'enterVisual', created.pdfWindow);
+    executeReaderAction(created.session, 'copySelection', created.pdfWindow);
+    expect(copy).toHaveBeenCalledExactlyOnceWith('alpha');
+    expect(created.session.mode).toBe('visual');
+    expect(selection.toString()).toBe('alpha');
+    executeReaderAction(created.session, 'copySelection', created.pdfWindow);
+    expect(copy).toHaveBeenCalledTimes(2);
+    expect(selection.isCollapsed).toBe(true);
+    expect(created.session.mode).toBe('normal');
+    created.session.dispose();
+  });
   it.each([
     ['https://doi.org/10.1000/Alpha', '10.1000/Alpha'],
     ['https://arxiv.org/pdf/2301.01234v2.pdf', '2301.01234v2'],

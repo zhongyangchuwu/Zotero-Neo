@@ -218,7 +218,6 @@ describe('Reader navigation module lifetime', () => {
         annotationSortIndex: sortIndex,
         annotationType: 'highlight',
         annotationColor: COLORS.red,
-        saveTx: async () => undefined,
         ...extra,
       });
     return {

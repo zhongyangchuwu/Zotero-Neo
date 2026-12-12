@@ -59,24 +59,31 @@ function sameVisualLine(left: TextRect, right: TextRect): boolean {
   );
 }
 
-function textLines(pdfWindow: PdfWindow, spans: readonly ReaderTextSpan[]): VisualLine[] {
+function textLines(
+  document: Document,
+  reflow: boolean,
+  spans: readonly ReaderTextSpan[],
+): VisualLine[] {
   const lines: VisualLine[] = [];
-  const reflow = readerReadingMode(pdfWindow);
+  const append = (textNode: Text, rect: TextRect): void => {
+    const geometry = { textNode, rect };
+    const current = lines.at(-1);
+    if (current?.some((entry) => sameVisualLine(entry.rect, rect))) current.push(geometry);
+    else lines.push([geometry]);
+  };
   let range: Range | undefined;
   for (const { textNode, rect } of spans) {
-    let rectangles: ArrayLike<TextRect>;
-    if (reflow) {
-      range ??= pdfWindow.document.createRange();
-      range.selectNodeContents(textNode);
-      rectangles = range.getClientRects() ?? [];
-    } else rectangles = [rect];
+    if (!reflow) {
+      append(textNode, rect);
+      continue;
+    }
+    range ??= document.createRange();
+    range.selectNodeContents(textNode);
+    const rectangles = range.getClientRects();
+    if (!rectangles) continue;
     for (let i = 0; i < rectangles.length; i++) {
       const rectangle = rectangles[i]!;
-      if (reflow && !validRect(rectangle)) continue;
-      const geometry = { textNode, rect: rectangle };
-      const current = lines.at(-1);
-      if (current?.some((entry) => sameVisualLine(entry.rect, rectangle))) current.push(geometry);
-      else lines.push([geometry]);
+      if (validRect(rectangle)) append(textNode, rectangle);
     }
   }
   return lines;
@@ -104,8 +111,9 @@ export function verticalTextPosition(
   allowedStops?: readonly TextStop[],
   spans = readerTextSpans(pdfWindow),
 ): VerticalTextMotion | null {
-  const lines = textLines(pdfWindow, spans);
-  const measure = textGeometry(pdfWindow.document, 'caret');
+  const document = pdfWindow.document;
+  const lines = textLines(document, readerReadingMode(pdfWindow), spans);
+  const measure = textGeometry(document, 'caret');
   const caret = measure(pointer.textNode, pointer.offset);
   let lineIndex = -1;
   let currentRect = caret;

@@ -36,6 +36,37 @@ export function captureReaderSelectionEndpoints(
     latest.rangeCount === rangeCount;
 }
 
+/** A live Range can move in place, and Gecko can publish a replacement at the same offsets. */
+export function captureReaderSelection(window: Window, selection: Selection): () => boolean {
+  const { document } = window;
+  const matches = captureReaderSelectionEndpoints(selection);
+  const unchanged = (index: number) => {
+    const range = selection.getRangeAt(index);
+    const { startContainer, startOffset, endContainer, endOffset } = range;
+    return () =>
+      selection.getRangeAt(index) === range &&
+      range.startContainer === startContainer &&
+      range.startOffset === startOffset &&
+      range.endContainer === endContainer &&
+      range.endOffset === endOffset;
+  };
+  const first = selection.rangeCount && unchanged(0);
+  const rest =
+    selection.rangeCount > 1
+      ? Array.from({ length: selection.rangeCount - 1 }, (_, index) => unchanged(index + 1))
+      : null;
+  return () =>
+    window.document === document &&
+    window.getSelection() === selection &&
+    matches(selection) &&
+    (!first || first()) &&
+    (!rest || rest.every((check) => check()));
+}
+
+export function normalizeAnnotationText(value: string): string {
+  return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
+}
+
 interface Admission extends ReaderTextAdmission {
   readonly id: string;
   readonly document: Document;
@@ -167,7 +198,7 @@ export async function validateReaderSelection(window: Window): Promise<boolean> 
   };
   if (!filterCurrent(window, filter)) return invalidate();
   const selection = window.getSelection();
-  const endpointsMatch = selection && captureReaderSelectionEndpoints(selection);
+  const unchanged = selection && captureReaderSelection(window, selection);
   let valid = false;
   try {
     valid = await admission.validate();
@@ -175,7 +206,7 @@ export async function validateReaderSelection(window: Window): Promise<boolean> 
     // Missing or changed source geometry cannot authorize a filtered write.
   }
   if (!valid || !filterCurrent(window, filter)) return invalidate();
-  return endpointsMatch?.(window.getSelection()) ?? false;
+  return unchanged?.() ?? false;
 }
 
 /** Keep a stale filtered intent distinguishable from a gesture that started unfiltered. */

@@ -3,42 +3,38 @@ import type { ReaderSelectionActionDefinition } from '../../core/contracts';
 import { ACTION_LABELS } from '../../input/action-labels';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { t } from '../../i18n';
-import { batchStatus, type BatchOutcome } from '../../i18n/batch-result';
-import { deleteAnnotation as deleteReaderAnnotation } from '../../operations/delete-annotation';
+import { batchStatus } from '../../i18n/batch-result';
 import {
-  clearAnnotationSelection,
+  captureReaderSelection,
+  normalizeAnnotationText,
   computeSelectionPosition,
   filteredReaderPdfSelection,
   readerAnnotationCommentFocus,
-  readerAnnotationWriteGuard,
+  readerAnnotationSource,
   readerOwnerWindow,
   readerReadingMode,
   readerSelectionIsFiltered,
   readerSelectionText,
   selectedAnnotationIDs,
-  saveReaderAnnotation,
   setAnnotationColorFilter,
   validateReaderSelection,
 } from '../../toolkit';
 import {
   COLORS,
   type AnnotationColor,
-  type AnnotationRuntime,
-  type ItemRuntime,
   type PdfWindow,
   type ReaderRuntime,
 } from '../../reader/types';
 import type { AnnotationSelectionParams, ReaderTimer, TutorSave } from '../../toolkit/reader';
-import { type ReaderAction, unhandledAction } from '../../core/actions';
+import type { ReaderAction } from '../../core/actions';
 type ReaderAnnotationAction = ReaderAction<'reader-annotations'>;
 
 export interface ReaderAnnotationsModulePorts {
   readonly reader: ReaderRuntime;
   readonly target:
-    | { readonly save: TutorSave; readonly itemForReader?: never; readonly selectionParams?: never }
+    | { readonly save: TutorSave; readonly selectionParams?: never }
     | {
         readonly save?: never;
-        readonly itemForReader: () => ItemRuntime | null;
         readonly selectionParams: (window: PdfWindow) => AnnotationSelectionParams | null;
       };
   readonly capturePresentation: (window: PdfWindow) => () => boolean;
@@ -75,51 +71,6 @@ export interface ReaderAnnotationsModule {
   ): readonly ReaderSelectionActionDefinition[];
 }
 
-type RecolorTarget = AnnotationRuntime & {
-  readonly annotationIsExternal?: boolean;
-  isEditable?(): boolean;
-  saveTx(options?: { readonly skipSelect: true }): Promise<unknown>;
-};
-
-const ACTION_COLOR = {
-  filterYellow: COLORS.yellow,
-  highlightYellow: COLORS.yellow,
-  recolorYellow: COLORS.yellow,
-  filterRed: COLORS.red,
-  highlightRed: COLORS.red,
-  recolorRed: COLORS.red,
-  filterGreen: COLORS.green,
-  highlightGreen: COLORS.green,
-  recolorGreen: COLORS.green,
-  filterBlue: COLORS.blue,
-  highlightBlue: COLORS.blue,
-  filterPurple: COLORS.purple,
-  highlightPurple: COLORS.purple,
-  recolorPurple: COLORS.purple,
-} as const;
-
-export function normalizeAnnotationText(value: string): string {
-  return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
-}
-
-// Gecko may deliver selectionchange *after* the user has acted on the selection.
-// Range is live: identity alone misses motion, endpoints alone miss replacement.
-function captureRange(window: PdfWindow, selection: Selection): () => boolean {
-  const range = selection.getRangeAt(0);
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  return () => {
-    const active = window.getSelection();
-    return (
-      active?.rangeCount === 1 &&
-      active.getRangeAt(0) === range &&
-      active.anchorNode === anchorNode &&
-      active.anchorOffset === anchorOffset &&
-      active.focusNode === focusNode &&
-      active.focusOffset === focusOffset
-    );
-  };
-}
-
 /** Owns annotation operations; the Surface owns target and view identity. */
 export function createReaderAnnotationsModule(
   scope: ModuleScope,
@@ -127,15 +78,6 @@ export function createReaderAnnotationsModule(
 ): ReaderAnnotationsModule {
   let filter: AnnotationColor | null = null;
   const { target } = ports;
-  const prepareSave = ():
-    | ((draft: Parameters<TutorSave>[0]) => string | Promise<string>)
-    | null => {
-    if (target.save) return target.save;
-    const attachment = target.itemForReader();
-    if (!attachment?.id || attachment.libraryID === undefined) return null;
-    const { id, libraryID } = attachment;
-    return (draft) => saveReaderAnnotation(libraryID, id, draft);
-  };
   let commentFocus: { window: PdfWindow; timer?: ReaderTimer } | null = null;
   const cancelCommentFocus = (window?: PdfWindow): void => {
     if (!commentFocus || (window && window !== commentFocus.window)) return;
@@ -151,56 +93,8 @@ export function createReaderAnnotationsModule(
     const current = ports.capturePresentation(window);
     return () => scope.isCurrent() && current();
   };
-  const selectedAnnotation = (): AnnotationRuntime | null => {
-    const key = ports.selectedAnnotationKey();
-    return key
-      ? (target
-          .itemForReader?.()
-          ?.getAnnotations?.()
-          .find((item) => item.key === key) ?? null)
-      : null;
-  };
   const statusText = (key: string, duration: number): void =>
     ports.showStatus(t(key, ports.language()), duration);
-  const selectedForBatch = (result: BatchOutcome): readonly AnnotationRuntime[] => {
-    const keys = new Set<string>();
-    try {
-      const selected = selectedAnnotationIDs(ports.reader);
-      if (selected.length) {
-        // Read primitives from the host array without changing native selection.
-        for (let i = 0; i < selected.length; i++) {
-          const key = selected[i];
-          if (typeof key === 'string' && key) keys.add(key);
-          else result.unavailable = (result.unavailable ?? 0) + 1;
-        }
-      } else {
-        const key = ports.selectedAnnotationKey();
-        if (key) keys.add(key);
-      }
-      if (!keys.size) return [];
-
-      const byKey = new Map<string, AnnotationRuntime>();
-      for (const annotation of target.itemForReader?.()?.getAnnotations?.() ?? []) {
-        try {
-          const key = annotation.key;
-          if (keys.has(key)) byKey.set(key, annotation);
-        } catch (error) {
-          ports.debug(`read Reader annotation key failed: ${String(error)}`);
-        }
-      }
-      const targets: AnnotationRuntime[] = [];
-      for (const key of keys) {
-        const target = byKey.get(key);
-        if (target) targets.push(target);
-        else result.unavailable = (result.unavailable ?? 0) + 1;
-      }
-      return targets;
-    } catch (error) {
-      ports.debug(`resolve selected Reader annotations failed: ${String(error)}`);
-      result.failed = keys.size || 1;
-      return [];
-    }
-  };
   const requestCommentFocus = (
     window: PdfWindow,
     key: string,
@@ -268,76 +162,69 @@ export function createReaderAnnotationsModule(
     const params = target.selectionParams?.(window);
     const selection = window.getSelection();
     const hasDomSelection = selection && !selection.isCollapsed;
-    const filtered = readerSelectionIsFiltered(window);
-    const filteredPdf = !!hasDomSelection && filtered && !readerReadingMode(window);
-    const parts = filteredPdf ? filteredReaderPdfSelection(window, selection) : null;
-    const computed =
-      hasDomSelection && !filteredPdf ? computeSelectionPosition(window, selection) : null;
-    if (
-      hasDomSelection &&
-      (filteredPdf ? !parts?.length : !computed || computed.position === null)
-    ) {
-      ports.showStatus(
-        computed?.failure === 'unsupported-page-span'
-          ? t('reader.annotation.unsupportedSpan', ports.language())
-          : t('reader.annotation.invalidGeometry', ports.language()),
-        2000,
-      );
-      return;
-    }
-    const useNativeParams =
-      !filtered &&
-      params?.annotation &&
-      (!hasDomSelection ||
-        normalizeAnnotationText(params.annotation.text ?? '') ===
-          normalizeAnnotationText(readerSelectionText(window, selection)));
-    let drafts: readonly {
-      readonly text?: string;
-      readonly position?: unknown;
-      readonly sortIndex?: string;
-      readonly pageLabel?: string;
-    }[];
-    if (parts?.length) drafts = parts;
-    else if (useNativeParams) drafts = [params.annotation];
-    else {
-      if (!selection || !computed || computed.position === null) {
+    const unchanged = selection && captureReaderSelection(window, selection);
+    const present = () => current() && (!unchanged || unchanged());
+    const owns = hasDomSelection
+      ? (candidate: PdfWindow) => candidate === window && present()
+      : null;
+    let key: string | undefined;
+    let native = false;
+    try {
+      const source = target.save ? null : readerAnnotationSource(ports.reader);
+      if (!target.save && !source) {
+        if (present()) statusText('reader.annotation.noAttachment', 2000);
+        return;
+      }
+      const filtered = readerSelectionIsFiltered(window);
+      const split = hasDomSelection && filtered && !readerReadingMode(window);
+      const parts = split ? filteredReaderPdfSelection(window, selection) : null;
+      const computed =
+        hasDomSelection && !split ? computeSelectionPosition(window, selection) : null;
+      if (!present()) return;
+      if (hasDomSelection && (split ? !parts?.length : !computed?.position)) {
+        statusText(
+          computed?.failure === 'unsupported-page-span'
+            ? 'reader.annotation.unsupportedSpan'
+            : 'reader.annotation.invalidGeometry',
+          2000,
+        );
+        return;
+      }
+      const text =
+        hasDomSelection && !parts
+          ? normalizeAnnotationText(readerSelectionText(window, selection))
+          : '';
+      const original = !filtered && params?.annotation;
+      const useNative =
+        original && (!hasDomSelection || normalizeAnnotationText(original.text ?? '') === text);
+      native = !!useNative;
+      const ranges = parts ?? (useNative ? [original] : computed ? [{ ...computed, text }] : null);
+      if (!ranges) {
         statusText('reader.selection.none', 1500);
         return;
       }
-      drafts = [{ ...computed, text: readerSelectionText(window, selection) }];
-    }
-    const save = prepareSave();
-    if (!save) {
-      if (current()) statusText('reader.annotation.noAttachment', 2000);
-      return;
-    }
-    const unchanged =
-      hasDomSelection && selection.rangeCount === 1 ? captureRange(window, selection) : null;
-    const present = unchanged ? () => current() && unchanged() : current;
-    const owns = unchanged && ((candidate: PdfWindow) => candidate === window && present());
-    pendingSelection = owns;
-    let key: string | undefined;
-    try {
+      const drafts = ranges.map(({ text = '', position, sortIndex, pageLabel }) => ({
+        type: annotationType,
+        color,
+        text: normalizeAnnotationText(text),
+        position,
+        sortIndex,
+        pageLabel,
+      }));
+      if (!present()) return;
+      pendingSelection = owns;
       if (filtered) {
         const valid = await validateReaderSelection(window);
         if (!present()) return;
-        if (!valid) {
-          ports.showStatus(t('bodySelection.changed', ports.language()), 2000);
-          return;
+        if (!valid) return statusText('bodySelection.changed', 2000);
+      }
+      if (target.save) {
+        for (const draft of drafts) {
+          if (!present()) return;
+          const saved = target.save(draft);
+          key ??= saved;
         }
-      }
-      for (const { text = '', position, sortIndex, pageLabel } of drafts) {
-        if (target.save && !present()) return;
-        const savedKey = await save({
-          type: annotationType,
-          color,
-          text: normalizeAnnotationText(text),
-          position,
-          sortIndex,
-          pageLabel,
-        });
-        key ??= savedKey;
-      }
+      } else key = await source!.create(drafts);
     } catch (error) {
       ports.debug(`create Reader annotation failed: ${String(error)}`);
       if (present()) statusText('reader.annotation.createFailed', 4000);
@@ -348,7 +235,7 @@ export function createReaderAnnotationsModule(
     if (!key || !present()) return;
     ports.clearNativeSelection();
     ports.rememberAnnotation(key);
-    if (!useNativeParams) {
+    if (!native) {
       selection?.removeAllRanges();
       if (!focusComment) ports.setModeNormal();
     }
@@ -361,129 +248,119 @@ export function createReaderAnnotationsModule(
   const deleteAnnotation = async (window: PdfWindow): Promise<void> => {
     if (ports.target.save) return;
     const current = capturePresentation(window);
+    const attached = captureView(window);
     if (!current()) return;
     const language = ports.language();
-    const target = selectedAnnotation();
-    if (!target?.eraseTx) {
-      statusText('reader.annotation.selectFirst', 2000);
-      return;
-    }
-    const owner = readerOwnerWindow(ports.reader);
-    if (!owner) {
-      ports.showStatus(`✗ ${t('status.readerAnnotationDeleteUnconfirmable', language)}`, 2000);
-      return;
-    }
     const summary = t('target.readerAnnotation', language);
+    const notice = (prefix: string, key: string, duration = 2000) => {
+      if (current())
+        ports.showStatus(prefix + t(key, language).replace('{target}', summary), duration);
+    };
     try {
+      const key = ports.selectedAnnotationKey();
+      const source = readerAnnotationSource(ports.reader);
+      const item = key && source?.get(key);
+      if (!item || !source) return statusText('reader.annotation.selectFirst', 2000);
+      const owner = readerOwnerWindow(ports.reader);
+      if (!owner) return notice('✗ ', 'status.readerAnnotationDeleteUnconfirmable');
       const prompt = t('confirm.readerAnnotationDelete', language).replace('{target}', summary);
-      if (!owner.confirm(prompt)) {
-        if (current())
-          ports.showStatus(
-            `→ ${t('status.destructiveCancelled', language).replace('{target}', summary)}`,
-            2000,
-          );
-        return;
-      }
+      if (!owner.confirm(prompt)) return notice('→ ', 'status.destructiveCancelled');
+      const confirmed = () =>
+        current() &&
+        readerOwnerWindow(ports.reader) === owner &&
+        ports.selectedAnnotationKey() === key;
       if (!current()) return;
-      await deleteReaderAnnotation(target);
-      if (!current()) return;
+      const retire = await source.erase(key, item, confirmed);
+      if (!retire) return notice('✗ ', 'status.readerAnnotationDeleteFailed');
+      // Confirmation may deliver blur after erase has begun. It retires feedback,
+      // not the exact view's responsibility to forget the committed deletion.
+      if (!attached()) return;
+      ports.clearAnnotation(key);
       try {
-        if (ports.selectedAnnotationKey() === target.key) clearAnnotationSelection(ports.reader);
+        retire();
       } catch (error) {
         ports.debug(`clear deleted Reader annotation selection failed: ${String(error)}`);
       }
-      if (!current()) return;
-      ports.clearAnnotation(target.key);
-      ports.showStatus(
-        `✓ ${t('status.readerAnnotationDeleteComplete', language).replace('{target}', summary)}`,
-        1500,
-      );
+      notice('✓ ', 'status.readerAnnotationDeleteComplete', 1500);
     } catch (error) {
       ports.debug(`delete Reader annotation failed: ${String(error)}`);
-      if (current())
-        ports.showStatus(
-          `✗ ${t('status.readerAnnotationDeleteFailed', language).replace('{target}', summary)}`,
-          2000,
-        );
+      notice('✗ ', 'status.readerAnnotationDeleteFailed');
     }
   };
-  const recolor = async (window: PdfWindow, color: AnnotationColor): Promise<void> => {
-    if (target.save) return;
+  const batch = async (
+    window: PdfWindow,
+    action: 'text' | 'comment' | AnnotationColor,
+  ): Promise<void> => {
     const current = capturePresentation(window);
-    if (!current()) return;
-    const result: BatchOutcome = { done: 0 };
-    const targets: readonly RecolorTarget[] = selectedForBatch(result);
-    if (!current()) return;
-    let canRecolor: (key: string) => boolean;
-    try {
-      canRecolor = readerAnnotationWriteGuard(ports.reader);
-    } catch (error) {
-      ports.debug(`read Reader annotation permissions failed: ${String(error)}`);
-      result.failed = (result.failed ?? 0) + targets.length;
-      if (current())
-        ports.showStatus(batchStatus('readerAnnotationRecolor', result, ports.language()), 1500);
-      return;
-    }
-    for (const target of targets) {
-      if (!current()) return;
-      try {
-        if (
-          target.deleted ||
-          target.annotationIsExternal ||
-          target.isEditable?.() === false ||
-          typeof target.saveTx !== 'function' ||
-          !canRecolor(target.key)
-        ) {
-          result.unavailable = (result.unavailable ?? 0) + 1;
-        } else if (target.annotationColor === color) {
-          result.unchanged = (result.unchanged ?? 0) + 1;
-        } else if (current()) {
-          target.annotationColor = color;
-          const saved = await target.saveTx({ skipSelect: true });
-          if (saved === false) result.unchanged = (result.unchanged ?? 0) + 1;
-          else result.done++;
-        }
-      } catch (error) {
-        result.failed = (result.failed ?? 0) + 1;
-        ports.debug(`recolor Reader annotation failed: ${String(error)}`);
-      }
-    }
-    if (current())
-      ports.showStatus(batchStatus('readerAnnotationRecolor', result, ports.language()), 1500);
-  };
-  const copyAnnotation = (window: PdfWindow, comment: boolean): void => {
-    const current = capturePresentation(window);
-    if (!current()) return;
-    const result: BatchOutcome = { done: 0 };
+    if (target.save || !current()) return;
+    const copy = action === 'text' || action === 'comment';
+    const result = { done: 0, unchanged: 0, unavailable: 0, failed: 0, missingData: 0 };
     const parts: string[] = [];
-    for (const annotation of selectedForBatch(result)) {
-      try {
-        if (annotation.deleted) {
-          result.unavailable = (result.unavailable ?? 0) + 1;
-          continue;
-        }
-        const raw = comment ? annotation.annotationComment : annotation.annotationText;
-        const text = raw ? normalizeAnnotationText(raw) : '';
-        if (text) parts.push(text);
-        else result.missingData = (result.missingData ?? 0) + 1;
-      } catch (error) {
-        result.failed = (result.failed ?? 0) + 1;
-        ports.debug(`read Reader annotation for copy failed: ${String(error)}`);
+    const writes: (() => Promise<boolean>)[] = [];
+    try {
+      const source = readerAnnotationSource(ports.reader);
+      const selected = selectedAnnotationIDs(ports.reader);
+      const keys = new Set<string>();
+      const add = (key: unknown) => {
+        if (typeof key === 'string' && key) keys.add(key);
+        else result.unavailable++;
+      };
+      if (selected.length) {
+        for (let i = 0; i < selected.length; i++) add(selected[i]);
+      } else {
+        const key = ports.selectedAnnotationKey();
+        if (key) add(key);
       }
-    }
-    if (!current()) return;
-    if (parts.length) {
-      try {
+      // Capture all records and old colors before awaiting the first write. The next
+      // key may disappear, move or receive a competing edit while the host is busy.
+      for (const key of keys) {
+        try {
+          const item = source?.get(key);
+          if (!item || !source) result.unavailable++;
+          else if (copy) {
+            const field = action === 'comment' ? item.annotationComment : item.annotationText;
+            const text = normalizeAnnotationText(field ?? '');
+            if (text) parts.push(text);
+            else result.missingData++;
+          } else {
+            const previous = item.annotationColor ?? '';
+            if (previous === action) result.unchanged++;
+            else writes.push(() => source.recolor(key, item, previous, action, current));
+          }
+        } catch (error) {
+          result.failed++;
+          ports.debug(`read Reader annotation failed: ${String(error)}`);
+        }
+      }
+      if (parts.length && current()) {
         ports.copyText(parts.join('\n\n'));
         result.done = parts.length;
-      } catch (error) {
-        result.failed = (result.failed ?? 0) + parts.length;
-        ports.debug(`copy Reader annotations failed: ${String(error)}`);
       }
+      for (const write of writes) {
+        if (!current()) return;
+        try {
+          if (await write()) result.done++;
+          else result.unavailable++;
+        } catch (error) {
+          result.failed++;
+          ports.debug(`recolor Reader annotation failed: ${String(error)}`);
+        }
+      }
+    } catch (error) {
+      result.failed += parts.length || 1;
+      ports.debug(`Reader annotation batch failed: ${String(error)}`);
     }
     if (current())
-      ports.showStatus(batchStatus('readerAnnotationCopy', result, ports.language()), 1500);
+      ports.showStatus(
+        batchStatus(
+          copy ? 'readerAnnotationCopy' : 'readerAnnotationRecolor',
+          result,
+          ports.language(),
+        ),
+        1500,
+      );
   };
+  const recolor = (window: PdfWindow, color: AnnotationColor) => batch(window, color);
   const openComment = (window: PdfWindow): boolean => {
     let key: string | undefined;
     try {
@@ -497,56 +374,44 @@ export function createReaderAnnotationsModule(
     requestCommentFocus(window, key);
     return true;
   };
+  const byColor =
+    (run: (window: PdfWindow, color: AnnotationColor) => void, color: AnnotationColor) =>
+    (window: PdfWindow) =>
+      run(window, color);
+  const applyFilter = (color: AnnotationColor | null) => () => {
+    if (!setAnnotationColorFilter(ports.reader, color ? [color] : []))
+      return statusText('reader.annotation.filterUnavailable', 2000);
+    filter = color;
+    statusText(color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared', 1200);
+  };
+  const commands: Record<ReaderAnnotationAction, (window: PdfWindow) => void> = {
+    editAnnotation: (window) => {
+      if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
+    },
+    deleteAnnotation,
+    yankAnnotation: (window) => batch(window, 'text'),
+    yankAnnotationComment: (window) => batch(window, 'comment'),
+    underlineSelection: (window) =>
+      highlight(window, ports.defaultHighlightColor(), false, 'underline'),
+    addNote: (window) => highlight(window, ports.defaultHighlightColor(), true),
+    highlightYellow: byColor(highlight, COLORS.yellow),
+    highlightRed: byColor(highlight, COLORS.red),
+    highlightGreen: byColor(highlight, COLORS.green),
+    highlightBlue: byColor(highlight, COLORS.blue),
+    highlightPurple: byColor(highlight, COLORS.purple),
+    recolorYellow: byColor(recolor, COLORS.yellow),
+    recolorRed: byColor(recolor, COLORS.red),
+    recolorGreen: byColor(recolor, COLORS.green),
+    recolorPurple: byColor(recolor, COLORS.purple),
+    filterYellow: applyFilter(COLORS.yellow),
+    filterRed: applyFilter(COLORS.red),
+    filterGreen: applyFilter(COLORS.green),
+    filterBlue: applyFilter(COLORS.blue),
+    filterPurple: applyFilter(COLORS.purple),
+    filterClear: applyFilter(null),
+  };
   const execute = scope.guard((action: ReaderAnnotationAction, window: PdfWindow) => {
-    if (!capturePresentation(window)()) return;
-    switch (action) {
-      case 'editAnnotation':
-        if (!openComment(window)) statusText('reader.annotation.selectFirst', 2000);
-        return;
-      case 'deleteAnnotation':
-        void deleteAnnotation(window);
-        return;
-      case 'recolorYellow':
-      case 'recolorRed':
-      case 'recolorGreen':
-      case 'recolorPurple':
-        void recolor(window, ACTION_COLOR[action]);
-        return;
-      case 'highlightYellow':
-      case 'highlightRed':
-      case 'highlightGreen':
-      case 'highlightBlue':
-      case 'highlightPurple':
-        void highlight(window, ACTION_COLOR[action]);
-        return;
-      case 'underlineSelection':
-        void highlight(window, ports.defaultHighlightColor(), false, 'underline');
-        return;
-      case 'addNote':
-        void highlight(window, ports.defaultHighlightColor(), true);
-        return;
-      case 'yankAnnotation':
-      case 'yankAnnotationComment':
-        copyAnnotation(window, action === 'yankAnnotationComment');
-        return;
-      case 'filterYellow':
-      case 'filterRed':
-      case 'filterGreen':
-      case 'filterBlue':
-      case 'filterPurple':
-      case 'filterClear': {
-        const color = action === 'filterClear' ? null : ACTION_COLOR[action];
-        if (!setAnnotationColorFilter(ports.reader, color ? [color] : [])) {
-          statusText('reader.annotation.filterUnavailable', 2000);
-          return;
-        }
-        filter = color;
-        statusText(color ? 'reader.annotation.filterSet' : 'reader.annotation.filterCleared', 1200);
-        return;
-      }
-      default:
-        return unhandledAction(action);
-    }
+    if (capturePresentation(window)()) commands[action](window);
   });
   return {
     filterColor: () => filter,
@@ -562,7 +427,7 @@ export function createReaderAnnotationsModule(
         label: ACTION_LABELS.underlineSelection[language],
         run: () => {
           ports.beginSelectionAction();
-          void highlight(window, ports.defaultHighlightColor(), false, 'underline');
+          commands.underlineSelection(window);
         },
       },
       {
@@ -570,7 +435,7 @@ export function createReaderAnnotationsModule(
         label: t('reader.selection.actions.highlightAndComment', language),
         run: () => {
           ports.beginSelectionAction(true);
-          void highlight(window, ports.defaultHighlightColor(), true);
+          commands.addNote(window);
         },
       },
       {

@@ -25,11 +25,10 @@ export interface AnnotationRuntime {
   annotationSortIndex?: string;
   annotationPageLabel?: string;
   readonly tags?: readonly { readonly tag: string }[];
-  saveTx(): Promise<unknown>;
-  eraseTx?(): Promise<unknown>;
 }
 
 export interface ItemRuntime extends AnnotationRuntime {
+  saveTx(): Promise<unknown>;
   readonly parentItemID?: number;
   readonly parentID?: number;
   readonly itemType?: string;
