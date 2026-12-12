@@ -63,6 +63,14 @@ interface Range {
   sortIndex: string;
 }
 
+interface NativeFaults {
+  lockedPopup?: boolean;
+  proposal?: (annotation: Annotation) => Annotation;
+  popupRect?: (position: Position) => readonly number[];
+  beforeSetPopup?: () => void;
+  save?: (annotation: Annotation) => Annotation | null;
+}
+
 interface ClosestTarget {
   closest(selector: string): ClosestTarget | null;
 }
@@ -83,7 +91,7 @@ function dispatch(target: EventTarget, type: string, fields: Record<string, unkn
   return event;
 }
 
-function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
+function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: NativeFaults = {}) {
   const pdf = new EventTarget();
   const readerDocument = new EventTarget();
   const iframe = {};
@@ -111,7 +119,9 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
   const window = Object.assign(pdf, { document, getSelection: () => dom }) as unknown as Window;
   const state = { primaryViewSelectionPopup: undefined as Popup | undefined };
   const manager = {
-    addAnnotation: vi.fn((annotation: Annotation) => ({ ...annotation, id: 'saved' })),
+    addAnnotation: vi.fn((annotation: Annotation): Annotation | null =>
+      faults.save ? faults.save(annotation) : { ...annotation, id: 'saved' },
+    ),
   };
   const body = (glyph: string) => !'xuz'.includes(glyph);
   const textPages = pageTexts.map((text) => ({
@@ -131,14 +141,18 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
     const glyph = rect && pageIndex !== null && pageTexts[pageIndex]?.[rect[0]! / 10];
     return !glyph || body(glyph);
   });
-  const releaseAdmission = leaseReaderTextAdmission(
-    window,
-    accepts,
-    () => true,
-    () => layout,
-    ({ pageIndex }) => pageIndex !== null && ready.has(pageIndex),
-  );
-  cleanups.push(releaseAdmission);
+  const admit = () => {
+    cleanups.push(
+      leaseReaderTextAdmission(
+        window,
+        accepts,
+        () => true,
+        () => layout,
+        ({ pageIndex }) => pageIndex !== null && ready.has(pageIndex),
+      ),
+    );
+  };
+  admit();
   const drawn = new Map<number, Position>();
   const pages = textPages.map((_page, pageIndex) => ({
     pageIndex,
@@ -177,7 +191,8 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
     _pages: pages,
     _textAnnotationFocused: () => commentFocused,
     _getPageLabel: (pageIndex: number) => String(pageIndex + 1),
-    getClientRectForPopup: (position: Position) => position.rects[0] ?? [],
+    getClientRectForPopup: (position: Position) =>
+      faults.popupRect ? faults.popupRect(position) : (position.rects[0] ?? []),
     pointerEventToPosition: (event: PointerEvent) => ({
       pageIndex: event.clientY > 20 ? 1 : 0,
       rects: [[event.clientX, event.clientY % 20]],
@@ -199,16 +214,21 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
     ): Annotation | null {
       const [first, next] = [...ranges].sort((a, b) => a.pageIndex - b.pageIndex);
       if (!first || first.collapsed) return null;
-      return {
+      // The pinned native proposal retains the first native Range's position by identity.
+      const position = first.position;
+      if (next) Object.assign(position, { nextPageRects: next.position.rects });
+      const annotation = {
         type,
         color,
-        position: next ? { ...first.position, nextPageRects: next.position.rects } : first.position,
+        position,
         pageLabel: String(first.pageIndex + 1),
         text: next ? `${first.text} ${next.text}` : first.text,
         sortIndex: first.sortIndex,
       };
+      return faults.proposal ? faults.proposal(annotation) : annotation;
     },
     _onSetSelectionPopup(popup?: Popup) {
+      faults.beforeSetPopup?.();
       state.primaryViewSelectionPopup = popup;
     },
     _onAddAnnotation: (annotation: Annotation) => manager.addAnnotation(annotation),
@@ -257,8 +277,16 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
   );
   const originalRender = view._render;
   const originalSave = manager.addAnnotation;
-  const release = leaseNativeBodySelection(reader, window, () => current, vi.fn());
-  cleanups.push(release);
+  if (faults.lockedPopup) {
+    Object.defineProperty(view, '_onSetSelectionPopup', { configurable: false });
+  }
+  const debug = vi.fn();
+  const mount = () => {
+    const release = leaseNativeBodySelection(reader, window, () => current, debug);
+    cleanups.push(release);
+    return release;
+  };
+  const release = mount();
   function pointer(type: string, fields: Record<string, unknown> = {}) {
     return dispatch(pdf, type, {
       target: viewer,
@@ -315,11 +343,22 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG']) {
     copy,
     release,
     accepts,
+    debug,
+    mount,
+    replaceDocument() {
+      Object.defineProperty(window, 'document', {
+        value: Object.assign(new EventTarget(), {
+          documentElement: document.documentElement,
+          createElement: document.createElement,
+        }),
+      });
+      admit();
+    },
     setDomHead(offset: number | null, emit = true) {
       dom.rangeCount = offset === null ? 0 : 1;
       dom.isCollapsed = offset === null;
       dom.focusOffset = offset ?? 0;
-      if (emit) dispatch(document, 'selectionchange');
+      if (emit) dispatch(window.document, 'selectionchange');
     },
     setLayout: (value: boolean) => {
       layout = value;
@@ -459,7 +498,7 @@ describe('native PDF Body-Only selection', () => {
       type: 'underline',
       color: '#ff0',
     });
-    expect(saved.id).toBe('saved');
+    expect(saved?.id).toBe('saved');
     expect(t.originalSave.mock.calls.map(([annotation]) => annotation)).toEqual([
       {
         type: 'underline',
@@ -619,6 +658,245 @@ describe('native PDF Body-Only selection', () => {
     dispatch(t.ownerDocument, 'focusin', { target: {} });
     expect(readerHasNativeBodyGesture(t.window)).toBe(false);
     expect(t.copy()).toMatchObject({ 'text/plain': 'AxBxC' });
+  });
+
+  it('leaves native selection usable when part of the patch cannot install', async () => {
+    const t = harness(undefined, { lockedPopup: true });
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    expect(t.styles.size).toBe(0);
+    expect(readerHasNativeBodyGesture(t.window)).toBe(false);
+    expect(t.drawn.get(0)?.rects).toEqual([[0, 0, 46, 10]]);
+    expect(t.state.primaryViewSelectionPopup?.annotation.text).toBe('AxBxC');
+    expect(t.copy()).toEqual({ 'text/plain': 'AxBxC', 'text/html': '<p>AxBxC</p>' });
+    expect(t.debug).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an admitted drag to native paint if a newly loaded page cannot install', () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    expect(t.drawn.get(0)?.rects).toEqual(ragged);
+    const page = { pageIndex: 6, _pageIndex: 6, _pushSelection() {} };
+    Object.defineProperty(page, '_pushSelection', { configurable: false });
+    t.view._pages.push(page);
+    t.view._render();
+    expect(t.styles.size).toBe(0);
+    expect(t.drawn.get(0)?.rects).toEqual([[0, 0, 46, 10]]);
+    expect(t.copy()['text/plain']).toBe('AxBxC');
+    expect(t.debug).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['equal geometry from another source', 'replaced ranges during callback'])(
+    'refuses a native proposal with %s',
+    (failure) => {
+      const faults: NativeFaults = {};
+      const t = harness(undefined, faults);
+      t.pointer('pointerdown');
+      t.select([t.range(0)]);
+      faults.proposal = (value) => {
+        if (failure === 'equal geometry from another source') return structuredClone(value);
+        t.view._selectionRanges = [t.range(0)];
+        return value;
+      };
+      const proposal = t.view._getAnnotationFromSelectionRanges(
+        t.view._selectionRanges,
+        'highlight',
+        '#ff0',
+      )!;
+      t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation: proposal });
+      t.view._onAddAnnotation(proposal);
+      expect(t.originalSave).not.toHaveBeenCalled();
+      expect(t.state.primaryViewSelectionPopup).toBeUndefined();
+    },
+  );
+
+  it('does not replace a newer native popup when old geometry returns or publishes late', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    const candidate = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges)!;
+    const ordinary = {
+      rect: [1, 2, 3, 4],
+      annotation: { ...structuredClone(candidate), text: 'newer native popup' },
+    };
+    faults.popupRect = () => {
+      t.view._onSetSelectionPopup(ordinary);
+      return [6, 7, 8, 9];
+    };
+    t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation: candidate });
+    expect(t.state.primaryViewSelectionPopup).toBe(ordinary);
+
+    faults.popupRect = undefined;
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.view._onSetSelectionPopup(ordinary);
+    };
+    t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation: candidate });
+    expect(t.state.primaryViewSelectionPopup).toBe(ordinary);
+  });
+
+  it('preserves the native popup when its projected rectangle is malformed', () => {
+    const t = harness(undefined, { popupRect: () => [0, 1, Infinity, 3] });
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    expect(t.state.primaryViewSelectionPopup).toMatchObject({
+      annotation: { text: 'AxBxC' },
+      rect: [1, 2, 3, 4],
+    });
+  });
+
+  it('does not let a duplicate pointerup or stale popup act on a new equal selection', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    const old = t.state.primaryViewSelectionPopup!;
+    t.pointer('pointerup');
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    await Promise.resolve();
+    expect(t.styles.size).toBe(1);
+    expect(t.copy()['text/plain']).toBe('A B C');
+    t.finish();
+    await Promise.resolve();
+    const fresh = t.state.primaryViewSelectionPopup!;
+    t.manager.addAnnotation({ ...old.annotation, type: 'highlight', color: '#ff0' });
+    expect(t.originalSave).not.toHaveBeenCalled();
+    t.manager.addAnnotation({ ...fresh.annotation, type: 'underline', color: '#ff0' });
+    expect(t.originalSave).toHaveBeenCalledTimes(1);
+    expect(t.originalSave.mock.calls[0]?.[0]).toMatchObject({ text: 'A B C', type: 'underline' });
+  });
+
+  it('does not save a delayed native tool proposal after the drag is cancelled', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.pointer('pointerup');
+    const proposal = t.view._getAnnotationFromSelectionRanges(
+      t.view._selectionRanges,
+      'highlight',
+      '#ff0',
+    )!;
+    t.pointer('pointercancel');
+    await Promise.resolve();
+    t.view._onAddAnnotation(proposal);
+    expect(t.originalSave).not.toHaveBeenCalled();
+    expect(t.copy()['text/plain']).toBe('AxBxC');
+  });
+
+  it('dispatches a native popup payload at most once even when the first save reenters', async () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0), t.range(1), t.range(4)]);
+    t.finish();
+    await Promise.resolve();
+    const popup = t.state.primaryViewSelectionPopup!;
+    const payload = { ...popup.annotation, type: 'highlight', color: '#ff0' };
+    faults.save = (part) => {
+      if (part.position.pageIndex === 0) {
+        expect(t.manager.addAnnotation(payload)).toBeNull();
+      }
+      return { ...part, id: `saved-${part.position.pageIndex}` };
+    };
+    const unrelated = { ...payload, text: 'same position, different annotation' };
+    expect(t.manager.addAnnotation(unrelated)).toBeNull();
+    const saved = t.manager.addAnnotation(payload);
+    expect(saved?.id).toBe('saved-0');
+    expect(t.manager.addAnnotation(payload)).toBe(saved);
+    expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0, 4]);
+  });
+
+  it.each(['changes the document', 'returns an unrelated receipt'])(
+    'stops multipart dispatch when the first native save %s',
+    async (failure) => {
+      const faults: NativeFaults = {};
+      const t = harness(undefined, faults);
+      t.pointer('pointerdown');
+      t.select([t.range(0), t.range(1), t.range(4)]);
+      t.finish();
+      await Promise.resolve();
+      const popup = t.state.primaryViewSelectionPopup!;
+      const payload = { ...popup.annotation, type: 'highlight', color: '#ff0' };
+      faults.save = (part) => {
+        if (failure === 'changes the document') {
+          t.replaceDocument();
+          return { ...part, id: 'first-save' };
+        }
+        return { ...part, position: { ...part.position, pageIndex: 3 }, id: 'another-annotation' };
+      };
+      const saved = t.manager.addAnnotation(payload);
+      expect(saved?.id ?? null).toBe(failure === 'changes the document' ? 'first-save' : null);
+      t.manager.addAnnotation(payload);
+      expect(t.originalSave.mock.calls.map(([part]) => part.position.pageIndex)).toEqual([0]);
+    },
+  );
+
+  it('does not replay either old native commit path on a reused window with a new document', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0), t.range(1), t.range(4)]);
+    t.finish();
+    await Promise.resolve();
+    const popup = t.state.primaryViewSelectionPopup!;
+    const addFromView = t.view._onAddAnnotation;
+    const payload = { ...popup.annotation, type: 'highlight', color: '#ff0' };
+    t.replaceDocument();
+    t.manager.addAnnotation(payload);
+    addFromView(payload);
+    expect(t.originalSave).not.toHaveBeenCalled();
+    expect(readerHasNativeBodyGesture(t.window)).toBe(false);
+  });
+
+  it('publishes and saves the successor popup when a reused Window mounts before old disposal', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    const previous = t.state.primaryViewSelectionPopup!;
+
+    t.replaceDocument();
+    t.mount();
+    t.release();
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    const current = t.state.primaryViewSelectionPopup!;
+    expect(current.annotation.position).not.toBe(previous.annotation.position);
+    expect(t.copy()['text/plain']).toBe('A B C');
+    t.manager.addAnnotation({ ...previous.annotation, type: 'highlight', color: '#ff0' });
+    expect(t.originalSave).not.toHaveBeenCalled();
+    t.manager.addAnnotation({ ...current.annotation, type: 'highlight', color: '#ff0' });
+    expect(t.originalSave.mock.calls[0]?.[0].text).toBe('A B C');
+  });
+
+  it('does not write an old native fallback when the fallback callback installs another popup', async () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    const old = t.state.primaryViewSelectionPopup!;
+    const successor = {
+      ...structuredClone(old),
+      annotation: { ...structuredClone(old.annotation), text: 'another selection' },
+    };
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.view._onSetSelectionPopup(successor);
+    };
+    t.setLayout(false);
+    t.manager.addAnnotation({ ...old.annotation, type: 'highlight', color: '#ff0' });
+    expect(t.state.primaryViewSelectionPopup).toBe(successor);
+    expect(t.originalSave).not.toHaveBeenCalled();
   });
 });
 
