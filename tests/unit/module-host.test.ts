@@ -6,6 +6,19 @@ function logger() {
 }
 
 describe('module contribution lifetimes', () => {
+  it('publishes callbacks only when the entire factory has returned', () => {
+    const host = new ModuleHost(logger(), () => true);
+    const writes: string[] = [];
+    const apply = host.activate('tags', (scope) => {
+      const invoke = scope.bind<string>('main-normal', 'addTag', (name) => writes.push(name));
+      expect(invoke('partial')).toBe(false);
+      return invoke;
+    });
+    expect(apply('complete')).toBe(true);
+    expect(writes).toEqual(['complete']);
+    host.dispose();
+  });
+
   it('keeps one action independent across binding contexts', () => {
     const host = new ModuleHost(logger(), () => true);
     const selected = { main: '', reader: '' };
@@ -66,6 +79,25 @@ describe('module contribution lifetimes', () => {
     expect(active('current target')).toBe(true);
     expect(selection.value).toBe('current target');
     expect(() => oldScope.bind('reader-normal', 'addTag', () => undefined)).toThrow();
+  });
+
+  it('does not roll back a replacement if a retired factory throws on its way out', () => {
+    const host = new ModuleHost(logger(), () => true);
+    const writes: string[] = [];
+    let invoke!: (name: string) => boolean;
+    expect(() =>
+      host.activate('tags', () => {
+        host.release('tags');
+        invoke = host.activate('tags', (scope) =>
+          scope.bind<string>('main-normal', 'addTag', (name) => writes.push(name)),
+        );
+        throw new Error('old activation');
+      }),
+    ).toThrow('old activation');
+    expect(invoke('kept')).toBe(true);
+    expect(writes).toEqual(['kept']);
+    host.dispose();
+    expect(invoke('late')).toBe(false);
   });
 
   it('rejects a retired family after partial rollback and reattachment under the same ID', () => {

@@ -43,30 +43,32 @@ describe('Reader navigation module lifetime', () => {
     const navigate = vi.fn();
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
     const ports = minimalPorts();
-    const module = createReaderNavigationModule(host, {
-      ...ports,
-      sidebar: { ...ports.sidebar, language: () => 'en' },
-      showStatus: vi.fn(),
-      layout: {
-        figures: () => {
-          started.resolve();
-          return pending.promise;
+    const module = host.activate('reader-navigation', (scope) =>
+      createReaderNavigationModule(scope, {
+        ...ports,
+        sidebar: { ...ports.sidebar, language: () => 'en' },
+        showStatus: vi.fn(),
+        layout: {
+          figures: () => {
+            started.resolve();
+            return pending.promise;
+          },
+          isCurrent: () => true,
         },
-        isCurrent: () => true,
-      },
-      navigationHost: {
-        canNavigate: () => true,
-        prepareOutline: async (_window: PdfWindow, current: () => boolean) => ({
-          navigate,
-          outline: [],
-          isCurrent: current,
-        }),
-      } as unknown as ReaderNavigationHost,
-      actions: {
-        ...ports.actions,
-        invocationCurrent: () => () => true,
-      },
-    });
+        navigationHost: {
+          canNavigate: () => true,
+          prepareOutline: async (_window: PdfWindow, current: () => boolean) => ({
+            navigate,
+            outline: [],
+            isCurrent: current,
+          }),
+        } as unknown as ReaderNavigationHost,
+        actions: {
+          ...ports.actions,
+          invocationCurrent: () => () => true,
+        },
+      }),
+    );
     expect(module.executeAction('nextFigure', {} as PdfWindow, 1)).toBe(true);
     await started.promise;
     host.dispose();
@@ -92,16 +94,18 @@ describe('Reader navigation module lifetime', () => {
     const ports = minimalPorts();
     const failure = new Error('native navigation host unavailable');
     expect(() =>
-      createReaderNavigationModule(host, {
-        ...ports,
-        get navigationHost(): never {
-          throw failure;
-        },
-      }),
+      host.activate('reader-navigation', (scope) =>
+        createReaderNavigationModule(scope, {
+          ...ports,
+          get navigationHost(): never {
+            throw failure;
+          },
+        }),
+      ),
     ).toThrow(failure);
     expect(host.actionOwner('reader-outline', 'uiCancel')).toBeUndefined();
 
-    createReaderNavigationModule(host, ports);
+    host.activate('reader-navigation', (scope) => createReaderNavigationModule(scope, ports));
     expect(host.actionOwner('reader-outline', 'uiCancel')).toBe('reader-navigation');
     host.dispose();
   });
@@ -142,26 +146,28 @@ describe('Reader navigation module lifetime', () => {
     );
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
     const ports = minimalPorts();
-    const module = createReaderNavigationModule(host, {
-      ...ports,
-      sidebar: { ...ports.sidebar, language: () => 'en' },
-      actions: {
-        ...ports.actions,
-        executeNavigation,
-        reader,
-        itemForReader: () => ({
-          key: 'attachment',
-          getAnnotations: () => annotations,
-          saveTx: async () => undefined,
-        }),
-        selectedAnnotationKey: () => state.selectedAnnotationIDs[0] ?? null,
-        filterColor: () => COLORS.red,
-        rememberAnnotation,
-        invocationCurrent: () => () => active,
-        showStatus,
-        debug: vi.fn(),
-      },
-    });
+    const module = host.activate('reader-navigation', (scope) =>
+      createReaderNavigationModule(scope, {
+        ...ports,
+        sidebar: { ...ports.sidebar, language: () => 'en' },
+        actions: {
+          ...ports.actions,
+          executeNavigation,
+          reader,
+          itemForReader: () => ({
+            key: 'attachment',
+            getAnnotations: () => annotations,
+            saveTx: async () => undefined,
+          }),
+          selectedAnnotationKey: () => state.selectedAnnotationIDs[0] ?? null,
+          filterColor: () => COLORS.red,
+          rememberAnnotation,
+          invocationCurrent: () => () => active,
+          showStatus,
+          debug: vi.fn(),
+        },
+      }),
+    );
     const add = (key: string, sortIndex: string, extra?: Partial<AnnotationRuntime>) =>
       annotations.push({
         key,
@@ -311,7 +317,9 @@ describe('Reader navigation module lifetime', () => {
       debug: () => undefined,
     } as unknown as ReaderNavigationModulePorts;
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => current);
-    const module = createReaderNavigationModule(host, ports);
+    const module = host.activate('reader-navigation', (scope) =>
+      createReaderNavigationModule(scope, ports),
+    );
     module.startSmooth(window, 'j', { action: 'scrollDown', axis: 'y', direction: 1 }, () => true);
     expect(scroll).toHaveBeenCalledOnce();
     expect(frames.has(1)).toBe(true);

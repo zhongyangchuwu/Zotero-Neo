@@ -92,7 +92,7 @@ describe('worksets module lifecycle', () => {
     const f = fixture();
     let current = true;
     const firstHost = new ModuleHost(f.logger, () => current);
-    const old = createWorksetsModule(firstHost, f.ports);
+    const old = firstHost.activate('worksets', (scope) => createWorksetsModule(scope, f.ports));
     expect(old.toggleCurrentTarget(false)).toBe(true);
     expect(old.selection.values()).toEqual([{ libraryID: 1, itemID: 10 }]);
     const captured = old.selection.values();
@@ -101,7 +101,9 @@ describe('worksets module lifecycle', () => {
     expect(old.marks.visualRange()).toBeDefined();
     current = false;
     const replacementHost = new ModuleHost(f.logger, () => true);
-    const replacement = createWorksetsModule(replacementHost, f.ports);
+    const replacement = replacementHost.activate('worksets', (scope) =>
+      createWorksetsModule(scope, f.ports),
+    );
     expect(old.selection.size).toBe(0);
     expect(old.selection.removeCaptured(captured)).toBe(false);
     expect(old.marks.visualRange()).toBeUndefined();
@@ -118,12 +120,14 @@ describe('worksets module lifecycle', () => {
     const error = new Error('theme failed');
     const append = vi.mocked(f.ports.window.document.body.append);
     const host = new ModuleHost(f.logger, () => true);
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: () => {
-        throw error;
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: () => {
+          throw error;
+        },
+      }),
+    );
     expect(() => module.manageSelection()).toThrow(error);
     const overlay = append.mock.calls[0]?.[0] as HTMLElement;
     expect(overlay.remove).toHaveBeenCalledOnce();
@@ -144,9 +148,11 @@ describe('worksets module lifecycle', () => {
         },
       },
     };
-    expect(() => createWorksetsModule(host, ports)).toThrow(error);
+    expect(() => host.activate('worksets', (scope) => createWorksetsModule(scope, ports))).toThrow(
+      error,
+    );
     expect(f.ports.refreshItemDecorations).toHaveBeenCalled();
-    const replacement = createWorksetsModule(host, f.ports);
+    const replacement = host.activate('worksets', (scope) => createWorksetsModule(scope, f.ports));
     expect(replacement.selection.size).toBe(0);
     host.dispose();
     expect(f.release).toHaveBeenCalledOnce();
@@ -155,7 +161,7 @@ describe('worksets module lifecycle', () => {
   it('retires a Visual range before opening the persistent-selection inspector', () => {
     const f = fixture();
     const host = new ModuleHost(f.logger, () => true);
-    const module = createWorksetsModule(host, f.ports);
+    const module = host.activate('worksets', (scope) => createWorksetsModule(scope, f.ports));
     module.enter();
     module.executeVisual('mainSelectDown', 1);
     expect(module.marks.visualRange()).toEqual({ first: 0, last: 1, count: 2 });
@@ -171,13 +177,15 @@ describe('worksets module lifecycle', () => {
     const host = new ModuleHost(f.logger, () => true);
     const attached = new Set<HTMLElement>();
     const release = vi.fn((root: HTMLElement) => attached.delete(root));
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: (root) => {
-        attached.add(root);
-        return () => release(root);
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: (root) => {
+          attached.add(root);
+          return () => release(root);
+        },
+      }),
+    );
     for (let i = 0; i < 40; i++) {
       module.manageSelection();
       expect(attached.size).toBe(1);
@@ -193,14 +201,16 @@ describe('worksets module lifecycle', () => {
     const host = new ModuleHost(f.logger, () => true);
     const releaseTheme = vi.fn();
     let overlay: HTMLElement | undefined;
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: (root) => {
-        overlay = root;
-        host.dispose();
-        return releaseTheme;
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: (root) => {
+          overlay = root;
+          host.dispose();
+          return releaseTheme;
+        },
+      }),
+    );
     module.manageSelection();
     expect(module.isPanelOpen).toBe(false);
     expect(releaseTheme).toHaveBeenCalledOnce();
@@ -214,18 +224,20 @@ describe('worksets module lifecycle', () => {
     const original = new Error('old theme acquisition failed');
     const roots: HTMLElement[] = [];
     const releaseReplacement = vi.fn();
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: (root) => {
-        roots.push(root);
-        if (roots.length === 1) {
-          module.closePanel();
-          module.manageSelection();
-          throw original;
-        }
-        return releaseReplacement;
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: (root) => {
+          roots.push(root);
+          if (roots.length === 1) {
+            module.closePanel();
+            module.manageSelection();
+            throw original;
+          }
+          return releaseReplacement;
+        },
+      }),
+    );
     expect(() => module.manageSelection()).toThrow(original);
     expect(module.isPanelOpen).toBe(true);
     expect(roots[0]?.remove).toHaveBeenCalled();
@@ -245,18 +257,20 @@ describe('worksets module lifecycle', () => {
     const releaseOld = vi.fn(() => {
       throw original;
     });
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: (root) => {
-        roots.push(root);
-        if (roots.length === 1) {
-          module.closePanel();
-          module.manageSelection();
-          return releaseOld;
-        }
-        return releaseReplacement;
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: (root) => {
+          roots.push(root);
+          if (roots.length === 1) {
+            module.closePanel();
+            module.manageSelection();
+            return releaseOld;
+          }
+          return releaseReplacement;
+        },
+      }),
+    );
     expect(() => module.manageSelection()).toThrow(original);
     expect(releaseOld).toHaveBeenCalledOnce();
     expect(module.isPanelOpen).toBe(true);
@@ -278,17 +292,19 @@ describe('worksets module lifecycle', () => {
       });
       const host = new ModuleHost(f.logger, () => true);
       const roots: HTMLElement[] = [];
-      const module = createWorksetsModule(host, {
-        ...f.ports,
-        themeRoot: (root) => {
-          roots.push(root);
-          if (roots.length !== 1) return () => {};
-          return () => {
-            module.manageSelection();
-            if (closeReplacement) module.closePanel();
-          };
-        },
-      });
+      const module = host.activate('worksets', (scope) =>
+        createWorksetsModule(scope, {
+          ...f.ports,
+          themeRoot: (root) => {
+            roots.push(root);
+            if (roots.length !== 1) return () => {};
+            return () => {
+              module.manageSelection();
+              if (closeReplacement) module.closePanel();
+            };
+          },
+        }),
+      );
       module.manageSelection();
       module.closePanel();
       expect(roots[1]?.focus).toHaveBeenCalledOnce();
@@ -304,16 +320,18 @@ describe('worksets module lifecycle', () => {
     const host = new ModuleHost(f.logger, () => true);
     const releaseAppearance = vi.fn();
     expect(() =>
-      createWorksetsModule(host, {
-        ...f.ports,
-        appearance: {
-          ...f.ports.appearance,
-          observe: () => {
-            host.dispose();
-            return releaseAppearance;
+      host.activate('worksets', (scope) =>
+        createWorksetsModule(scope, {
+          ...f.ports,
+          appearance: {
+            ...f.ports.appearance,
+            observe: () => {
+              host.dispose();
+              return releaseAppearance;
+            },
           },
-        },
-      }),
+        }),
+      ),
     ).toThrow(Error);
     expect(releaseAppearance).toHaveBeenCalledOnce();
   });
@@ -323,15 +341,17 @@ describe('worksets module lifecycle', () => {
     const host = new ModuleHost(f.logger, () => true);
     const failure = new Error('owned theme release failed');
     let overlay: HTMLElement | undefined;
-    const module = createWorksetsModule(host, {
-      ...f.ports,
-      themeRoot: (root) => {
-        overlay = root;
-        return () => {
-          throw failure;
-        };
-      },
-    });
+    const module = host.activate('worksets', (scope) =>
+      createWorksetsModule(scope, {
+        ...f.ports,
+        themeRoot: (root) => {
+          overlay = root;
+          return () => {
+            throw failure;
+          };
+        },
+      }),
+    );
     module.manageSelection();
     vi.mocked(f.ports.refreshItemDecorations).mockClear();
     expect(() => host.dispose()).toThrow(failure);

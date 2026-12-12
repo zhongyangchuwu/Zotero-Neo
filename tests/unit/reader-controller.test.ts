@@ -1095,8 +1095,8 @@ function createHistorySession(
   const unavailable = (): never => {
     throw new Error('Unexpected Main fixture operation');
   };
-  mainScope.activate('library', () =>
-    createLibraryModule(mainScope.host, {
+  mainScope.activate('library', (owner) =>
+    createLibraryModule(owner, {
       window: ownerWindow,
       logger,
       status: () => {},
@@ -1113,8 +1113,8 @@ function createHistorySession(
       scopeActivation: unavailable,
     }),
   );
-  mainScope.activate('notes', () =>
-    createNotesModule(mainScope.host, {
+  mainScope.activate('notes', (owner) =>
+    createNotesModule(owner, {
       window: ownerWindow,
       logger,
       language: () => 'en',
@@ -1122,8 +1122,8 @@ function createHistorySession(
       selectNote: unavailable,
     }),
   );
-  mainScope.activate('tags', () =>
-    createTagModule(mainScope.host, {
+  mainScope.activate('tags', (owner) =>
+    createTagModule(owner, {
       logger,
       preferences,
       choose: () => null,
@@ -1133,8 +1133,8 @@ function createHistorySession(
       applyFilter: async () => 0,
     }),
   );
-  mainScope.activate('collections', () =>
-    createCollectionsModule(mainScope.host, {
+  mainScope.activate('collections', (owner) =>
+    createCollectionsModule(owner, {
       window: ownerWindow,
       logger,
       language: () => 'en',
@@ -1144,8 +1144,8 @@ function createHistorySession(
       captureCurrent: () => () => true,
     }),
   );
-  mainScope.activate('extensions', () =>
-    createExtensionsModule(mainScope.host, {
+  mainScope.activate('extensions', (owner) =>
+    createExtensionsModule(owner, {
       window: ownerWindow,
       logger,
       bindings: () => snapshot,
@@ -1153,8 +1153,8 @@ function createHistorySession(
       language: () => 'en',
     }),
   );
-  mainScope.activate('workspace', () =>
-    createWorkspaceModule(mainScope.host, {
+  mainScope.activate('workspace', (owner) =>
+    createWorkspaceModule(owner, {
       window: ownerWindow,
       logger,
       language: () => 'en',

@@ -4,28 +4,16 @@ import { ACTIONS_BY_CONTEXT, type ActionId } from './actions';
 import type { BindingContext } from './binding-types';
 import type { BuiltinModuleId } from './module-catalog';
 
-/** A module owns this child lifetime, never the containing window or another module. */
-export interface ModuleScope {
-  isCurrent(): boolean;
-  add(cleanup: Cleanup): Cleanup;
-  /** A local matcher owns this entire context and checks the scope at dispatch. */
-  claimContext(context: BindingContext): void;
-  /** Contributes an existing command/context pair and returns its payload-typed invocation. */
-  bind<Request>(
-    context: BindingContext,
-    action: ActionId,
-    run: (request: Request) => void,
-  ): (request: Request) => boolean;
-  /** One checked invoker for a whole family sharing a payload and lifetime. */
-  bindGroup<Action extends ActionId, Args extends unknown[]>(
-    groups: readonly [BindingContext, readonly Action[]][],
-    run: (action: Action, ...args: Args) => void,
-  ): (action: Action, ...args: Args) => boolean;
-}
+/** Features get their own lifetime, never the registry or another module. */
+export type ModuleScope = Pick<
+  ModuleLifetime,
+  'isCurrent' | 'add' | 'claimContext' | 'bind' | 'bindGroup' | 'latest'
+>;
 
 type ActionOwners = Map<BindingContext, Map<ActionId, BuiltinModuleId>>;
 
-class ModuleLifetime implements ModuleScope {
+class ModuleLifetime {
+  ready = false;
   readonly #cleanup = new CleanupScope();
   readonly #failure = new CleanupFailure();
   readonly #logger: Logger;
@@ -81,14 +69,19 @@ class ModuleLifetime implements ModuleScope {
   }
 
   bind<Request>(
-    context: BindingContext,
+    context: BindingContext | readonly BindingContext[],
     action: ActionId,
     run: (request: Request) => void,
   ): (request: Request) => boolean {
-    this.#claim(context, action);
-    return (request) => {
-      if (!this.isCurrent()) return false;
-      run(request);
+    if (typeof context === 'string') this.#claim(context, action);
+    else for (const mode of context) this.#claim(mode, action);
+    return this.#checked(run);
+  }
+
+  #checked<Args extends unknown[]>(run: (...args: Args) => void) {
+    return (...args: Args) => {
+      if (!this.ready || !this.isCurrent()) return false;
+      run(...args);
       return true;
     };
   }
@@ -99,10 +92,38 @@ class ModuleLifetime implements ModuleScope {
   ): (action: Action, ...args: Args) => boolean {
     for (const [context, actions] of groups)
       for (const action of actions) this.#claim(context, action);
-    return (action, ...args) => {
-      if (!this.isCurrent()) return false;
-      run(action, ...args);
-      return true;
+    return this.#checked(run);
+  }
+
+  /** Reserve before acquisition. Only a refusal (null) leaves the previous owner in place. */
+  latest() {
+    type Entry = { release?: Cleanup; closed?: true };
+    let active: Entry | undefined;
+    this.add(() => active?.release?.());
+    return (start: (current: () => boolean, close: Cleanup) => Cleanup | null | void) => {
+      if (!this.isCurrent()) return;
+      const previous = active;
+      const entry: Entry = {};
+      active = entry;
+      const current = () => this.isCurrent() && active === entry && !entry.closed;
+      const close = () => {
+        entry.closed = true;
+        entry.release = undefined;
+      };
+      let release: Cleanup | null | void = null;
+      try {
+        release = start(current, close);
+      } finally {
+        if (release === null && active === entry && this.isCurrent()) active = previous;
+        else {
+          try {
+            if (release && current()) entry.release = release;
+            else if (release) release();
+          } finally {
+            previous?.release?.();
+          }
+        }
+      }
     };
   }
 
@@ -117,7 +138,8 @@ class ModuleLifetime implements ModuleScope {
  * the host only enforces contribution identity and retirement, not business dispatch policy.
  */
 export class ModuleHost {
-  readonly #modules = new Map<BuiltinModuleId, ModuleLifetime>();
+  // A failed factory has no live resources. Startup skips it; an explicit new attach can retry.
+  readonly #modules = new Map<BuiltinModuleId, ModuleLifetime | null>();
   readonly #actions: ActionOwners = new Map();
   readonly #logger: Logger;
   readonly #ownerIsCurrent: () => boolean;
@@ -136,18 +158,31 @@ export class ModuleHost {
     return !this.#disposed && this.#ownerIsCurrent();
   }
 
+  status(id: BuiltinModuleId) {
+    const entry = this.#modules.get(id);
+    if (entry === undefined) return;
+    return entry === null ? 'failed' : entry.ready ? 'enabled' : 'pending';
+  }
+
   activate<Api>(id: BuiltinModuleId, activate: (scope: ModuleScope) => Api): Api {
-    if (this.#disposed || this.#modules.has(id))
+    if (this.#disposed || this.#modules.get(id))
       throw new Error(`Cannot attach module ${id} to a retired or occupied host`);
     const scope = new ModuleLifetime(id, this.#logger, () => this.isCurrent(), this.#actions);
     this.#modules.set(id, scope);
     try {
-      return activate(scope);
+      const api = activate(scope);
+      if (!scope.isCurrent() || this.#modules.get(id) !== scope)
+        throw new Error(`Module retired during activation: ${id}`);
+      scope.ready = true;
+      return api;
     } catch (error) {
-      try {
-        this.release(id);
-      } catch {
-        // Each failed release is already diagnosed; retain the original activation error.
+      if (this.#modules.get(id) === scope) {
+        this.#modules.set(id, null);
+        try {
+          this.#retire(scope);
+        } catch {
+          // Release failures are diagnosed individually. Preserve the activation error.
+        }
       }
       throw error;
     }
@@ -160,12 +195,15 @@ export class ModuleHost {
   /** Base lifecycle retirement when an owning host dependency disappears. */
   release(id: BuiltinModuleId): void {
     const scope = this.#modules.get(id);
-    if (!scope) return;
     this.#modules.delete(id);
+    if (scope) this.#retire(scope);
+  }
+
+  #retire(scope: ModuleLifetime): void {
     // Normal shutdown has already cleared the registry. Only partial rollback
     // needs to revoke individual entries, before cleanup can re-enter the host.
     for (const actions of this.#actions.values())
-      for (const [action, owner] of actions) if (owner === id) actions.delete(action);
+      for (const [action, owner] of actions) if (owner === scope.id) actions.delete(action);
     scope.dispose();
   }
 

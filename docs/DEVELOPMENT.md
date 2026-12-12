@@ -202,7 +202,9 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 ### 模块基座与启动配置
 
-`src/core/module-host.ts` 提供按 MainWindow 或 ReaderSession 隔离的模块宿主及独立模块作用域。同步激活失败会释放部分资源并保留原错误；动作贡献按 `(BindingContext, ActionId)` 唯一登记，返回有类型的调用入口。退出先使全部回调失效，再完成其余释放，即使某次清理失败也不会中断其他模块。
+每个 MainWindow 或 ReaderSession 有自己的模块宿主。`src/core/module-host.ts` 在调用工厂前占用模块 ID，工厂只接收自己的作用域。工厂返回后，已登记的 `(BindingContext, ActionId)` 才能执行。激活失败会释放已取得的资源，保留原错误，不撤销重入期间挂载的后继实例。退出时先停用全部回调，再逐个释放资源。
+
+模块需要反复打开选择器时，用 `scope.latest()` 管理一次只允许一个的请求。打开被拒绝（返回 `null`）时原请求仍有效；取消或替换后，旧请求不能再确认，也不能关闭新面板。
 
 `src/modules/index.ts` 按模块 ID 定义完整的静态清单，并建立精确上下文与动作的归属索引。`src/modules/runtime.ts` 将两者与绑定解析一起提供给 Core；创建 Runtime 时不再遍历静态依赖图。
 

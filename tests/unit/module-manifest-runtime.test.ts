@@ -7,6 +7,7 @@ import {
 } from '../../src/core/module-catalog';
 import type { PreferenceReader } from '../../src/core/preferences';
 import { actionContribution, BUILTIN_MODULES } from '../../src/modules';
+import type { ModuleScope } from '../../src/core/module-host';
 import { DEFAULT_BINDING_SNAPSHOT } from '../../src/input/bindings';
 
 function setup(initial: Record<string, boolean> = {}) {
@@ -66,9 +67,7 @@ describe('module runtime lifecycle', () => {
     const owner = {};
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
     expect(main.state('library').status).toBe('pending');
-    main.activate('library', () =>
-      main.host.activate('library', (scope) => scope.bind('main-normal', 'openSearch', () => {})),
-    );
+    main.activate('library', (scope) => scope.bind('main-normal', 'openSearch', () => {}));
     expect(main.available('main-normal', 'openSearch')).toBe(true);
     for (const state of runtime.inspect(owner).filter(({ id }) => !isOptionalModule(id))) {
       expect(state).toMatchObject({
@@ -86,13 +85,11 @@ describe('module runtime lifecycle', () => {
     const first = runtime.createScope({ kind: 'main', identity: {}, isCurrent: () => true });
     const second = runtime.createScope({ kind: 'main', identity: {}, isCurrent: () => true });
     const cleanup = vi.fn();
-    const failed = vi.fn(() =>
-      first.host.activate('tags', (scope) => {
-        scope.add(cleanup);
-        scope.bind('main-normal', 'addTag', () => {});
-        throw new Error('broken tags');
-      }),
-    );
+    const failed = vi.fn((scope: ModuleScope) => {
+      scope.add(cleanup);
+      scope.bind('main-normal', 'addTag', () => {});
+      throw new Error('broken tags');
+    });
     expect(first.activate('tags', failed)).toBeNull();
     expect(cleanup).toHaveBeenCalledOnce();
     expect(first.host.actionOwner('main-normal', 'addTag')).toBeUndefined();
@@ -100,9 +97,7 @@ describe('module runtime lifecycle', () => {
     expect(first.activate('tags', failed)).toBeNull();
     expect(failed).toHaveBeenCalledOnce();
     expect(
-      second.activate('tags', () =>
-        second.host.activate('tags', (scope) => scope.bind('main-normal', 'addTag', () => {})),
-      ),
+      second.activate('tags', (scope) => scope.bind('main-normal', 'addTag', () => {})),
     ).not.toBeNull();
     expect(second.available('main-normal', 'addTag')).toBe(true);
     expect(first.available('main-normal', 'addTag')).toBe(false);
@@ -124,12 +119,10 @@ describe('module runtime lifecycle', () => {
       mainOwner: () => owner,
       mainOpener: () => receiver,
     });
-    other.activate('library', () =>
-      other.host.activate('library', (scope) => {
-        scope.bind('reader-normal', 'findAllItems', () => {});
-        return scope.bind('reader-normal', 'mainAddByIdentifier', () => {});
-      }),
-    );
+    other.activate('library', (scope) => {
+      scope.bind('reader-normal', 'findAllItems', () => {});
+      return scope.bind('reader-normal', 'mainAddByIdentifier', () => {});
+    });
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
     const projected = () =>
@@ -144,11 +137,7 @@ describe('module runtime lifecycle', () => {
     receiver = opener;
     expect(projected().length).toBeGreaterThan(0);
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
-    main.activate('library', () =>
-      main.host.activate('library', (scope) =>
-        scope.bind('reader-normal', 'findAllItems', () => {}),
-      ),
-    );
+    main.activate('library', (scope) => scope.bind('reader-normal', 'findAllItems', () => {}));
     expect(reader.available('reader-normal', 'findAllItems')).toBe(true);
     expect(reader.available('reader-normal', 'mainYankCitekey')).toBe(false);
     main.dispose();

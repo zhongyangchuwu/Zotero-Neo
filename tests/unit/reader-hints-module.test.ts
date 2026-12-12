@@ -132,7 +132,10 @@ function fixture() {
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
   const makeModule = () => {
     const host = new ModuleHost(logger, () => current);
-    return { host, module: createReaderHintsModule(host, ports) };
+    return {
+      host,
+      module: host.activate('reader-hints', (scope) => createReaderHintsModule(scope, ports)),
+    };
   };
   const key = (value: string) =>
     ({

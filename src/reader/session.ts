@@ -240,8 +240,8 @@ export class ReaderSession {
     try {
       this.#library = tutor
         ? null
-        : this.#modules.activate('library', () =>
-            createReaderLibraryModule(this.#modules.host, {
+        : this.#modules.activate('library', (owner) =>
+            createReaderLibraryModule(owner, {
               status: (message) => this.showStatus(message),
               language,
               logger,
@@ -249,8 +249,8 @@ export class ReaderSession {
           );
       this.#hints = tutor
         ? null
-        : this.#modules.activate('reader-hints', () =>
-            createReaderHintsModule(this.#modules.host, {
+        : this.#modules.activate('reader-hints', (owner) =>
+            createReaderHintsModule(owner, {
               reader,
               viewForWindow: (window) => this.#viewLifecycle.capture(window)?.view ?? null,
               executeNavigation: (pdfWindow, intent, perform) =>
@@ -267,8 +267,8 @@ export class ReaderSession {
         this.setMode('normal');
         pdfWindow.focus();
       });
-      this.#annotations = this.#modules.activate('reader-annotations', () =>
-        createReaderAnnotationsModule(this.#modules.host, {
+      this.#annotations = this.#modules.activate('reader-annotations', (owner) =>
+        createReaderAnnotationsModule(owner, {
           reader,
           target: tutor ?? {
             itemForReader,
@@ -333,8 +333,8 @@ export class ReaderSession {
       });
       this.#workspace = tutor
         ? null
-        : this.#modules.activate('workspace', () =>
-            createReaderWorkspaceModule(this.#modules.host, {
+        : this.#modules.activate('workspace', (owner) =>
+            createReaderWorkspaceModule(owner, {
               isViewCurrent,
               toggleSplit: (type) => this.#navigationHost.toggleSplit(type),
               focusDirection: (direction) => this.#navigationHost.focusDirection(direction),
@@ -345,8 +345,8 @@ export class ReaderSession {
       this.#scope.add(() => layout.dispose());
       this.#startNavigation = () => {
         if (this.#modules.enabled('reader-navigation')) return;
-        this.#navigationModule = this.#modules.activate('reader-navigation', () => {
-          const module = createReaderNavigationModule(this.#modules.host, {
+        this.#navigationModule = this.#modules.activate('reader-navigation', (owner) => {
+          const module = createReaderNavigationModule(owner, {
             reader,
             navigationHost: this.#navigationHost,
             layout,
@@ -428,8 +428,8 @@ export class ReaderSession {
           return module;
         });
       };
-      this.#selection = this.#modules.activate('reader-selection', () =>
-        createReaderSelectionModule(this.#modules.host, {
+      this.#selection = this.#modules.activate('reader-selection', (owner) =>
+        createReaderSelectionModule(owner, {
           reader,
           layout,
           activeWindow: () => this.#navigationHost.activePdfWindow(),

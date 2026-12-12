@@ -190,42 +190,44 @@ function workflowHarness(language: AppLanguage = 'en') {
     const { open } = owner;
     return () => session.window === window && session.picker === owner && owner.open === open;
   };
-  const actions = createCollectionsModule(host, {
-    window,
-    logger,
-    language: () => language,
-    status: (message) => status(session, message),
-    navigate,
-    captureCurrent,
-    choose: (source, confirm, options) => {
-      if (session.picker.open) return null;
-      const confirmMany = options?.confirmMany;
-      const opening = picker.open(window, session, 'collections', {
-        source,
-        layout: options?.layout,
-        multiSelect: options?.multiSelect,
-        confirmMany: confirmMany
-          ? (candidates) => confirmMany(candidates, isCurrent, session.picker.committedQuery)
-          : undefined,
-        confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
-      });
-      const owner = session.picker;
-      const isCurrent = () =>
-        session.window === window &&
-        session.picker.open &&
-        session.picker === owner &&
-        session.picker.scope === 'collections';
-      void opening;
-      return () => {
-        if (
+  const actions = host.activate('collections', (scope) =>
+    createCollectionsModule(scope, {
+      window,
+      logger,
+      language: () => language,
+      status: (message) => status(session, message),
+      navigate,
+      captureCurrent,
+      choose: (source, confirm, options) => {
+        if (session.picker.open) return null;
+        const confirmMany = options?.confirmMany;
+        const opening = picker.open(window, session, 'collections', {
+          source,
+          layout: options?.layout,
+          multiSelect: options?.multiSelect,
+          confirmMany: confirmMany
+            ? (candidates) => confirmMany(candidates, isCurrent, session.picker.committedQuery)
+            : undefined,
+          confirm: (candidate) => confirm(candidate, isCurrent, session.picker.committedQuery),
+        });
+        const owner = session.picker;
+        const isCurrent = () =>
+          session.window === window &&
           session.picker.open &&
           session.picker === owner &&
-          session.picker.scope === 'collections'
-        )
-          picker.close(session);
-      };
-    },
-  });
+          session.picker.scope === 'collections';
+        void opening;
+        return () => {
+          if (
+            session.picker.open &&
+            session.picker === owner &&
+            session.picker.scope === 'collections'
+          )
+            picker.close(session);
+        };
+      },
+    }),
+  );
   let resolved: ItemTargetSet = {
     source: 'main',
     items: [first],

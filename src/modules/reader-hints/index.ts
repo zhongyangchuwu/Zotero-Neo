@@ -1,4 +1,4 @@
-import type { ModuleHost } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import type { Logger } from '../../core/logging';
 import type { NavigationExecution, NavigationIntent } from '../../core/navigation';
 import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../../reader/types';
@@ -37,30 +37,28 @@ export interface ReaderHintsModule {
 
 /** Owns one Reader's hints and native activations; input and navigation policy stay with the Surface. */
 export function createReaderHintsModule(
-  host: ModuleHost,
+  scope: ModuleScope,
   ports: ReaderHintsModuleHost,
 ): ReaderHintsModule {
-  return host.activate('reader-hints', (scope) => {
-    const hints = new ReaderTargetHints<ReaderCopyTarget | IdentifierTarget>({
-      ...ports,
-      isCurrent: () => scope.isCurrent(),
-      choose: (target, source, current) => {
-        if (target.kind === 'native' || target.kind === 'text')
-          followReaderLink(ports, hints, source, target, current);
-        else ports.copyText(target.text);
-      },
-    });
-    scope.add(() => hints.close());
-    return {
-      targets: hints,
-      followLink: scope.bind<PdfWindow>('reader-normal', 'followLink', (window) =>
-        hints.open('follow', window, (view) => identifierHintTargets(view, window)),
-      ),
-      copyTarget: scope.bind<PdfWindow>('reader-normal', 'copyTarget', (window) =>
-        hints.open('copy', window, (view) =>
-          readerCopyTargets(ports.reader, view, window, ports.text),
-        ),
-      ),
-    };
+  const hints = new ReaderTargetHints<ReaderCopyTarget | IdentifierTarget>({
+    ...ports,
+    isCurrent: () => scope.isCurrent(),
+    choose: (target, source, current) => {
+      if (target.kind === 'native' || target.kind === 'text')
+        followReaderLink(ports, hints, source, target, current);
+      else ports.copyText(target.text);
+    },
   });
+  scope.add(() => hints.close());
+  return {
+    targets: hints,
+    followLink: scope.bind<PdfWindow>('reader-normal', 'followLink', (window) =>
+      hints.open('follow', window, (view) => identifierHintTargets(view, window)),
+    ),
+    copyTarget: scope.bind<PdfWindow>('reader-normal', 'copyTarget', (window) =>
+      hints.open('copy', window, (view) =>
+        readerCopyTargets(ports.reader, view, window, ports.text),
+      ),
+    ),
+  };
 }

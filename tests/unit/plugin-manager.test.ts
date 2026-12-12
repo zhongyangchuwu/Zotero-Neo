@@ -959,13 +959,15 @@ function createModuleFixture(themeRoot?: (root: HTMLElement) => () => void) {
   const { window, session, bodyChildren } = createPickerHarness();
   const logger = { debug: vi.fn(), diagnostic: vi.fn() };
   const host = new ModuleHost(logger, () => true);
-  const module = createExtensionsModule(host, {
-    window,
-    logger,
-    bindings: () => DEFAULT_BINDING_SNAPSHOT,
-    themeRoot: themeRoot ?? ((root) => session.theme.add(root)),
-    language: () => 'en',
-  });
+  const module = host.activate('extensions', (scope) =>
+    createExtensionsModule(scope, {
+      window,
+      logger,
+      bindings: () => DEFAULT_BINDING_SNAPSHOT,
+      themeRoot: themeRoot ?? ((root) => session.theme.add(root)),
+      language: () => 'en',
+    }),
+  );
   return { host, module, bodyChildren };
 }
 

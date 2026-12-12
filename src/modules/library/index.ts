@@ -1,10 +1,9 @@
-import { CleanupFailure, type Cleanup } from '../../core/cleanup';
+import type { Cleanup } from '../../core/cleanup';
 import type { MainWindow } from '../../core/contracts';
 import type { ItemTargetSet } from '../../core/item-target';
 import type { Logger } from '../../core/logging';
-import type { ModuleHost } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import type { ActionId } from '../../core/actions';
-import type { BindingContext } from '../../core/binding-types';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { MainCurrentTarget, MainSelectionSource } from '../../main/action-targets';
 import type { PickerOpenOptions } from '../../main/picker/types';
@@ -94,94 +93,85 @@ export interface LibraryModule {
 }
 
 /** Owns one Main window's Library workflows; shared navigation and input stay with the Surface. */
-export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost): LibraryModule {
-  return host.activate('library', (scope) => {
-    const status = (message: string, milliseconds?: number) => {
-      if (scope.isCurrent()) ports.status(message, milliseconds);
-    };
-    const navigation = new LibraryNavigation({
-      window: ports.window,
-      logger: ports.logger,
-      status,
-      panel: ports.panel,
-      focusPanel: ports.focusPanel,
-      isCurrent: () => scope.isCurrent(),
-    });
-    const isCurrent = (): boolean => scope.isCurrent();
-    const execute = (intent: NavigationIntent, operation: NavigationOperation) =>
-      ports.executeNavigation({ ...intent, isCurrent }, operation);
-    const localFind = new MainLocalFind({
-      window: ports.window,
-      status,
-      themeRoot: ports.themeRoot,
-      isCurrent,
-      navigate: (cause, move) => {
-        execute(
-          { ...cause, surface: 'main' },
-          {
-            dispatch: 'inline',
-            start: () => ({
-              kind: 'immediate',
-              outcome: move()
-                ? { kind: 'completed', evidence: 'settled-change' }
-                : { kind: 'unchanged' },
-            }),
-          },
-        );
-      },
-    });
-    let releaseChooser: Cleanup | null = null;
-    scope.add(() => {
-      const release = releaseChooser;
-      releaseChooser = null;
-      const failure = new CleanupFailure();
-      failure.run(() => localFind.close(false));
-      failure.run(() => release?.());
-      failure.rethrow();
-    });
-    const bind = <Request>(action: ActionId, run: (request: Request) => void) =>
-      scope.bind<Request>('main-normal', action, run);
-    const search = (direction?: 1 | -1) => {
-      if (!mainTreeFocused(ports.window, 'items')) {
-        status('✗ Focus the items list first');
-        return;
-      }
-      ports.leaveVisual();
-      if (!scope.isCurrent()) return;
-      if (direction) localFind.repeat(direction);
-      else localFind.open();
-    };
-    const openSearch = bind<void>('openSearch', () => search());
-    const next = bind<void>('findNext', () => search(1));
-    const previous = bind<void>('findPrevious', () => search(-1));
-    const quickSearch = bind<void>('mainQuickSearch', () => {
-      ports.leaveVisual();
-      if (!scope.isCurrent()) return;
-      ports.prepareQuickSearch();
-      if (scope.isCurrent() && !focusMainQuickSearch(ports.window))
-        status('✗ Quick Search is unavailable in this view');
-    });
-    const advancedSearch = bind<void>('mainAdvancedSearch', () => {
-      ports.leaveVisual();
-      if (!scope.isCurrent()) return;
-      void openMainAdvancedSearch(ports.window)
-        .then((opened) => {
-          if (!opened) status('✗ Advanced Search is unavailable');
-        })
-        .catch((error) => {
-          ports.logger.debug(`open Advanced Search failed: ${String(error)}`);
-          status('✗ Unable to open Advanced Search');
-        });
-    });
-    const bindFind = (
-      context: BindingContext,
-      surface: NavigationSurface,
-      kind: 'all' | 'collection',
-    ) => {
-      const action = kind === 'all' ? 'findAllItems' : 'findCollectionItems';
-      return scope.bind<void>(context, action, () => {
-        const release = ports.choose(kind, {
+export function createLibraryModule(scope: ModuleScope, ports: LibraryModuleHost): LibraryModule {
+  const status = (message: string, milliseconds?: number) => {
+    if (scope.isCurrent()) ports.status(message, milliseconds);
+  };
+  const navigation = new LibraryNavigation({
+    window: ports.window,
+    logger: ports.logger,
+    status,
+    panel: ports.panel,
+    focusPanel: ports.focusPanel,
+    isCurrent: () => scope.isCurrent(),
+  });
+  const isCurrent = (): boolean => scope.isCurrent();
+  const execute = (intent: NavigationIntent, operation: NavigationOperation) =>
+    ports.executeNavigation({ ...intent, isCurrent }, operation);
+  const localFind = new MainLocalFind({
+    window: ports.window,
+    status,
+    themeRoot: ports.themeRoot,
+    isCurrent,
+    navigate: (cause, move) => {
+      execute(
+        { ...cause, surface: 'main' },
+        {
+          dispatch: 'inline',
+          start: () => ({
+            kind: 'immediate',
+            outcome: move()
+              ? { kind: 'completed', evidence: 'settled-change' }
+              : { kind: 'unchanged' },
+          }),
+        },
+      );
+    },
+  });
+  const choose = scope.latest();
+  scope.add(() => localFind.close(false));
+  const bind = <Request>(action: ActionId, run: (request: Request) => void) =>
+    scope.bind<Request>('main-normal', action, run);
+  const search = (direction?: 1 | -1) => {
+    if (!mainTreeFocused(ports.window, 'items')) {
+      status('✗ Focus the items list first');
+      return;
+    }
+    ports.leaveVisual();
+    if (!scope.isCurrent()) return;
+    if (direction) localFind.repeat(direction);
+    else localFind.open();
+  };
+  const openSearch = bind<void>('openSearch', () => search());
+  const next = bind<void>('findNext', () => search(1));
+  const previous = bind<void>('findPrevious', () => search(-1));
+  const quickSearch = bind<void>('mainQuickSearch', () => {
+    ports.leaveVisual();
+    if (!scope.isCurrent()) return;
+    ports.prepareQuickSearch();
+    if (scope.isCurrent() && !focusMainQuickSearch(ports.window))
+      status('✗ Quick Search is unavailable in this view');
+  });
+  const advancedSearch = bind<void>('mainAdvancedSearch', () => {
+    ports.leaveVisual();
+    if (!scope.isCurrent()) return;
+    void openMainAdvancedSearch(ports.window)
+      .then((opened) => {
+        if (!opened) status('✗ Advanced Search is unavailable');
+      })
+      .catch((error) => {
+        ports.logger.debug(`open Advanced Search failed: ${String(error)}`);
+        status('✗ Unable to open Advanced Search');
+      });
+  });
+  const contexts = ['main-normal', 'reader-normal'] as const;
+  const bindFind = (kind: 'all' | 'collection') => {
+    const action = kind === 'all' ? 'findAllItems' : 'findCollectionItems';
+    return scope.bind<NavigationSurface>(contexts, action, (surface) =>
+      choose((isCurrent, onClose) =>
+        ports.choose(kind, {
           source: createItemsProvider(ports.window, kind, ports.language()),
+          onClose,
           confirm: async (candidate) => {
             if (!isCurrent()) return;
             const result = await ports.selectItem(Number(candidate.id), {
@@ -193,144 +183,124 @@ export function createLibraryModule(host: ModuleHost, ports: LibraryModuleHost):
             if (result.kind === 'failed') throw result.error;
             if (result.kind === 'unavailable') throw new Error('Library selection is unavailable');
           },
-        });
-        if (!release) return;
-        if (scope.isCurrent()) releaseChooser = release;
-        else release();
-      });
-    };
-    const find = {
-      main: {
-        all: bindFind('main-normal', 'main', 'all'),
-        collection: bindFind('main-normal', 'main', 'collection'),
+        }),
+      ),
+    );
+  };
+  const find = { all: bindFind('all'), collection: bindFind('collection') };
+  const identifier = scope.bind<void>(contexts, 'mainAddByIdentifier', () => {
+    ports.prepareIdentifierLookup();
+    if (!scope.isCurrent()) return;
+    try {
+      if (!openMainIdentifierLookup(ports.window))
+        status(t('status.identifierLookupUnavailable', ports.language()));
+    } catch (error) {
+      ports.logger.debug(`add by identifier failed: ${String(error)}`);
+      status(t('status.identifierLookupFailed', ports.language()));
+    }
+  });
+  const copy = (targets: ItemTargetSet) =>
+    status(batchStatus('citekeys', copyCitekeys(targets, ports.logger), ports.language()));
+  const yank = scope.bind<ItemTargetSet<'main'>>('main-normal', 'mainYankCitekey', copy);
+  const open = (item: Zotero.Item | null, action: 'mainOpenPDF' | 'mainActivate') => {
+    execute(
+      action === 'mainOpenPDF'
+        ? { kind: 'action', action, surface: 'main', mainPanel: ports.panel() }
+        : { kind: 'action', action, surface: 'main' },
+      {
+        dispatch: 'serial-navigation',
+        start: (attempt) => ({
+          kind: 'deferred',
+          settled: navigation
+            .openPDF(item, () => scope.isCurrent() && attempt.isCurrent(), ports.language())
+            .then((opened) =>
+              opened ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
+            ),
+        }),
       },
-      reader: {
-        all: bindFind('reader-normal', 'reader', 'all'),
-        collection: bindFind('reader-normal', 'reader', 'collection'),
-      },
-    };
-    const identifier = (context: BindingContext) =>
-      scope.bind<void>(context, 'mainAddByIdentifier', () => {
-        ports.prepareIdentifierLookup();
-        if (!scope.isCurrent()) return;
-        try {
-          if (!openMainIdentifierLookup(ports.window))
-            status(t('status.identifierLookupUnavailable', ports.language()));
-        } catch (error) {
-          ports.logger.debug(`add by identifier failed: ${String(error)}`);
-          status(t('status.identifierLookupFailed', ports.language()));
-        }
+    );
+  };
+  const openItem = bind<Zotero.Item | null>('mainOpenPDF', (item) => open(item, 'mainOpenPDF'));
+  const activate = bind<Zotero.Item | null>('mainActivate', (item) => {
+    if (ports.panel() === 'collections')
+      execute({ kind: 'action', action: 'mainActivate', surface: 'main' }, ports.scopeActivation());
+    else open(item, 'mainActivate');
+  });
+  const trash = (request: LibraryTrashRequest): void => {
+    void navigation
+      .trashSelectedItems(request.selection, request.currentTarget, ports.language())
+      .then((trashed) => {
+        if (trashed && scope.isCurrent()) request.afterTrash?.();
       });
-    const identifiers = { main: identifier('main-normal'), reader: identifier('reader-normal') };
-    const copy = (targets: ItemTargetSet) =>
-      status(batchStatus('citekeys', copyCitekeys(targets, ports.logger), ports.language()));
-    const yank = scope.bind<ItemTargetSet<'main'>>('main-normal', 'mainYankCitekey', copy);
-    const open = (item: Zotero.Item | null, action: 'mainOpenPDF' | 'mainActivate') => {
+  };
+  const trashItems = scope.bind(['main-normal', 'main-select'], 'mainTrashItems', trash);
+  const restore = bind<void>('mainRestoreTrashedItems', () => {
+    void navigation.restoreLastTrashedItems(ports.language());
+  });
+  type Motion = { count: number; shouldDebounce?: boolean };
+  const bindMotion = (
+    action: Exclude<MainPanelNavigationAction, 'mainOpenPDF'>,
+    direction: MotionDirection,
+  ) =>
+    bind<Motion>(action, (request) => {
       execute(
-        action === 'mainOpenPDF'
-          ? { kind: 'action', action, surface: 'main', mainPanel: ports.panel() }
-          : { kind: 'action', action, surface: 'main' },
+        { kind: 'action', action, surface: 'main', mainPanel: ports.panel() },
         {
-          dispatch: 'serial-navigation',
-          start: (attempt) => ({
-            kind: 'deferred',
-            settled: navigation
-              .openPDF(item, () => scope.isCurrent() && attempt.isCurrent(), ports.language())
-              .then((opened) =>
-                opened ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
-              ),
+          dispatch: 'inline',
+          admission: direction === 1 || direction === -1 ? 'motion' : undefined,
+          start: () => ({
+            kind: 'immediate',
+            outcome: navigation.navigate(direction, request.count, request.shouldDebounce)
+              ? { kind: 'completed', evidence: 'settled-change' }
+              : { kind: 'unchanged' },
           }),
         },
       );
-    };
-    const openItem = bind<Zotero.Item | null>('mainOpenPDF', (item) => open(item, 'mainOpenPDF'));
-    const activate = bind<Zotero.Item | null>('mainActivate', (item) => {
-      if (ports.panel() === 'collections')
-        execute(
-          { kind: 'action', action: 'mainActivate', surface: 'main' },
-          ports.scopeActivation(),
-        );
-      else open(item, 'mainActivate');
     });
-    const trash = (request: LibraryTrashRequest): void => {
-      void navigation
-        .trashSelectedItems(request.selection, request.currentTarget, ports.language())
-        .then((trashed) => {
-          if (trashed && scope.isCurrent()) request.afterTrash?.();
-        });
-    };
-    const trashBindings = {
-      'main-normal': scope.bind('main-normal', 'mainTrashItems', trash),
-      'main-select': scope.bind('main-select', 'mainTrashItems', trash),
-    };
-    const restore = bind<void>('mainRestoreTrashedItems', () => {
-      void navigation.restoreLastTrashedItems(ports.language());
-    });
-    type Motion = { count: number; shouldDebounce?: boolean };
-    const bindMotion = (
-      action: Exclude<MainPanelNavigationAction, 'mainOpenPDF'>,
-      direction: MotionDirection,
-    ) =>
-      bind<Motion>(action, (request) => {
-        execute(
-          { kind: 'action', action, surface: 'main', mainPanel: ports.panel() },
-          {
-            dispatch: 'inline',
-            admission: direction === 1 || direction === -1 ? 'motion' : undefined,
-            start: () => ({
-              kind: 'immediate',
-              outcome: navigation.navigate(direction, request.count, request.shouldDebounce)
-                ? { kind: 'completed', evidence: 'settled-change' }
-                : { kind: 'unchanged' },
-            }),
-          },
-        );
-      });
-    const motions = {
-      1: bindMotion('mainNavDown', 1),
-      '-1': bindMotion('mainNavUp', -1),
-      first: bindMotion('mainNavFirst', 'first'),
-      last: bindMotion('mainNavLast', 'last'),
-    };
-    const trees = {
-      mainTreeToggle: bind<void>('mainTreeToggle', () => {
-        void navigation.toggleTree();
-      }),
-      mainTreeOpenOnly: bind<void>('mainTreeOpenOnly', () => {
-        void navigation.openTree();
-      }),
-      mainTreeCloseOnly: bind<void>('mainTreeCloseOnly', () => {
-        void navigation.closeTree();
-      }),
-      mainTreeExpand: bind<void>('mainTreeExpand', () => navigation.expandTree()),
-      mainTreeCollapse: bind<void>('mainTreeCollapse', () => navigation.collapseTree()),
-      mainTreeParent: bind<void>('mainTreeParent', () => navigation.parentTree()),
-      mainTreeExpandAll: bind<void>('mainTreeExpandAll', () => navigation.expandAll()),
-      mainTreeCollapseAll: bind<void>('mainTreeCollapseAll', () => navigation.collapseAll()),
-    };
-    return {
-      get isLocalFindOpen() {
-        return scope.isCurrent() && localFind.isOpen;
-      },
-      handleLocalFindKey: (event) => {
-        if (scope.isCurrent()) localFind.handleKey(event);
-      },
-      closeLocalFind: () => {
-        if (scope.isCurrent()) localFind.close();
-      },
-      openSearch: () => openSearch(),
-      repeatFind: (direction) => (direction > 0 ? next() : previous()),
-      quickSearch: () => quickSearch(),
-      advancedSearch: () => advancedSearch(),
-      findItems: (kind, surface) => find[surface][kind](),
-      addByIdentifier: (surface) => identifiers[surface](),
-      yankCitekeys: yank,
-      openItem,
-      activate,
-      trash: (request, context) => trashBindings[context](request),
-      restoreLastTrashed: () => restore(),
-      navigate: (direction, count, shouldDebounce) => motions[direction]({ count, shouldDebounce }),
-      tree: (action) => trees[action](),
-    };
-  });
+  const motions = {
+    1: bindMotion('mainNavDown', 1),
+    '-1': bindMotion('mainNavUp', -1),
+    first: bindMotion('mainNavFirst', 'first'),
+    last: bindMotion('mainNavLast', 'last'),
+  };
+  const trees = {
+    mainTreeToggle: bind<void>('mainTreeToggle', () => {
+      void navigation.toggleTree();
+    }),
+    mainTreeOpenOnly: bind<void>('mainTreeOpenOnly', () => {
+      void navigation.openTree();
+    }),
+    mainTreeCloseOnly: bind<void>('mainTreeCloseOnly', () => {
+      void navigation.closeTree();
+    }),
+    mainTreeExpand: bind<void>('mainTreeExpand', () => navigation.expandTree()),
+    mainTreeCollapse: bind<void>('mainTreeCollapse', () => navigation.collapseTree()),
+    mainTreeParent: bind<void>('mainTreeParent', () => navigation.parentTree()),
+    mainTreeExpandAll: bind<void>('mainTreeExpandAll', () => navigation.expandAll()),
+    mainTreeCollapseAll: bind<void>('mainTreeCollapseAll', () => navigation.collapseAll()),
+  };
+  return {
+    get isLocalFindOpen() {
+      return scope.isCurrent() && localFind.isOpen;
+    },
+    handleLocalFindKey: (event) => {
+      if (scope.isCurrent()) localFind.handleKey(event);
+    },
+    closeLocalFind: () => {
+      if (scope.isCurrent()) localFind.close();
+    },
+    openSearch,
+    repeatFind: (direction) => (direction > 0 ? next() : previous()),
+    quickSearch,
+    advancedSearch,
+    findItems: (kind, surface) => find[kind](surface),
+    addByIdentifier: () => identifier(),
+    yankCitekeys: yank,
+    openItem,
+    activate,
+    trash: (request) => trashItems(request),
+    restoreLastTrashed: restore,
+    navigate: (direction, count, shouldDebounce) => motions[direction]({ count, shouldDebounce }),
+    tree: (action) => trees[action](),
+  };
 }

@@ -23,26 +23,28 @@ function harness() {
   } as unknown as MainWindow;
   let chooser: { open: boolean; options: PickerOpenOptions } | null = null;
   let acquiring: (() => void) | null = null;
-  const notes = createNotesModule(host, {
-    window,
-    logger,
-    language: () => 'en',
-    choose: (options) => {
-      if (chooser?.open) return null;
-      const invocation = { open: true, options };
-      chooser = invocation;
-      acquiring?.();
-      return () => {
-        invocation.open = false;
-        options.onClose?.('retire');
-      };
-    },
-    selectNote: async (itemID, surface, isCurrent, afterSelection) => {
-      selected.push([itemID, surface]);
-      if (isCurrent()) await afterSelection();
-      return { kind: 'completed', evidence: 'settled-change', recorded: true };
-    },
-  });
+  const notes = host.activate('notes', (scope) =>
+    createNotesModule(scope, {
+      window,
+      logger,
+      language: () => 'en',
+      choose: (options) => {
+        if (chooser?.open) return null;
+        const invocation = { open: true, options };
+        chooser = invocation;
+        acquiring?.();
+        return () => {
+          invocation.open = false;
+          options.onClose?.('retire');
+        };
+      },
+      selectNote: async (itemID, surface, isCurrent, afterSelection) => {
+        selected.push([itemID, surface]);
+        if (isCurrent()) await afterSelection();
+        return { kind: 'completed', evidence: 'settled-change', recorded: true };
+      },
+    }),
+  );
   return {
     host,
     notes,
