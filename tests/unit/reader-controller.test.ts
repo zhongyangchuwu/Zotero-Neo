@@ -1933,6 +1933,8 @@ describe('Reader annotation creation ownership', () => {
       return {
         selectNodeContents: (value: typeof first) => {
           node = value;
+          // A real Range resets both endpoints, including when reused across pages.
+          start = 0;
           end = value.textContent.length;
         },
         setStart: (_node: typeof first, offset: number) => {

@@ -56,6 +56,7 @@ export function readerPdfSource(reader: ReaderRuntime): ReaderPdfSource | null {
     isCurrent: current,
     viewport(targetWindow, mappedPages) {
       if (!current() || targetWindow.closed) return null;
+      const document = targetWindow.document;
       const primaryPresentation = readerPresentationView(reader, true);
       const isPrimary = primaryPresentation?._iframeWindow === targetWindow;
       const presentation = isPrimary ? primaryPresentation : readerPresentationView(reader, false);
@@ -65,6 +66,7 @@ export function readerPdfSource(reader: ReaderRuntime): ReaderPdfSource | null {
       const app = pdfWindow?.PDFViewerApplication;
       const targetPdf = app?.pdfDocument;
       if (!pdfWindow || pdfWindow.closed || !targetPdf) return null;
+      const pdfDocument = pdfWindow.document;
       if (targetPdf !== pdf) {
         // A split has a separate PDF.js proxy. It must be showing the same PDF.
         const other = targetPdf.fingerprints ?? targetPdf._pdfInfo?.fingerprints;
@@ -78,15 +80,32 @@ export function readerPdfSource(reader: ReaderRuntime): ReaderPdfSource | null {
       }
       // Native Reading Mode has no PDF.js viewport. Only its exact Range→PDF
       // mappings supplied by selection may request layout through that presentation.
-      const indexes =
-        presentation === view
-          ? app?.pdfViewer?._getVisiblePages?.().views.map(({ id }) => id - 1)
-          : mappedPages;
-      if (!indexes) return null;
-      const pages = [...new Set(indexes)].filter(
-        (index) => Number.isSafeInteger(index) && index >= 0 && index < count,
-      );
-      return { identity: targetPdf, presentation, document: targetWindow.document, pages };
+      const pages = new Set<number>();
+      if (presentation === view) {
+        const views = app?.pdfViewer?._getVisiblePages?.()?.views;
+        if (!Array.isArray(views)) return null;
+        for (const entry of views) {
+          const id = entry?.id;
+          if (Number.isSafeInteger(id) && id >= 1 && id <= count) pages.add(id - 1);
+        }
+      } else {
+        if (!mappedPages) return null;
+        for (const index of mappedPages)
+          if (Number.isSafeInteger(index) && index >= 0 && index < count) pages.add(index);
+      }
+      if (
+        !current() ||
+        targetWindow.closed ||
+        targetWindow.document !== document ||
+        readerPresentationView(reader, isPrimary) !== presentation ||
+        (isPrimary ? internal?._primaryView : internal?._secondaryView) !== view ||
+        view?._iframeWindow !== pdfWindow ||
+        pdfWindow.closed ||
+        pdfWindow.document !== pdfDocument ||
+        pdfWindow.PDFViewerApplication?.pdfDocument !== targetPdf
+      )
+        return null;
+      return { identity: targetPdf, presentation, document, pages: [...pages] };
     },
   };
 }

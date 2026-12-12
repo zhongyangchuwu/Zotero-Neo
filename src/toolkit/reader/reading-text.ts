@@ -1,5 +1,12 @@
 import type { ReaderLinkPosition } from './contracts';
 import { currentReaderPresentation } from './presentation';
+import { validTextPosition } from './selection-pages';
+
+export function readingSourceBlockId(text: Text): string | null {
+  const path = text.parentElement?.closest<HTMLElement>('[data-ref-path]')?.dataset.refPath;
+  const id = path?.split('.', 1)[0];
+  return id && /^\d+$/u.test(id) ? `native:${id}` : null;
+}
 
 interface ReadingTextBlock {
   readonly id: string;
@@ -23,6 +30,10 @@ export function projectReadingViewport(
   const presentation = currentReaderPresentation(window);
   const mapRange = presentation?.getAnnotationFromRange;
   if (!root || !presentation || !mapRange || !(window.innerHeight > 0)) return undefined;
+  const current = () =>
+    window.document === document &&
+    document.getElementById('sdt-content') === root &&
+    currentReaderPresentation(window) === presentation;
 
   // Top-level reflow blocks are in vertical document order. Bound native mapping
   // even if unusually many small blocks fit in one viewport.
@@ -36,6 +47,8 @@ export function projectReadingViewport(
   }
   const before = previous?.isCurrent() ? previous.blocks : undefined;
   const blocks = new Map<Element, readonly ReadingTextBlock[]>();
+  let reusedAll = !!before;
+  let range: Range | undefined;
   for (let i = low; i < Math.min(children.length, low + 32); i++) {
     const block = children[i]!;
     const rect = block.getBoundingClientRect();
@@ -46,6 +59,7 @@ export function projectReadingViewport(
       blocks.set(block, reused);
       continue;
     }
+    reusedAll = false;
     const groups = new Map<string, Text[]>();
     const walker = document.createTreeWalker(block, 4);
     let characters = 0;
@@ -60,60 +74,50 @@ export function projectReadingViewport(
       const parent = text.parentElement;
       if (!text.data.trim() || !parent?.closest('[data-text-index]') || parent.closest('[hidden]'))
         continue;
-      const id = parent.closest<HTMLElement>('[data-ref-path]')?.dataset.refPath?.split('.', 1)[0];
-      if (!id || !/^\d+$/u.test(id)) continue;
-      const group = groups.get(`native:${id}`);
+      const id = readingSourceBlockId(text);
+      if (!id) continue;
+      const group = groups.get(id);
       if (group) group.push(text);
-      else groups.set(`native:${id}`, [text]);
-    }
-    if (groups.size > 32) {
-      blocks.set(block, []);
-      continue;
+      else {
+        groups.set(id, [text]);
+        if (groups.size > 32) {
+          groups.clear();
+          break;
+        }
+      }
     }
     const projected: ReadingTextBlock[] = [];
-    const range = document.createRange();
     for (const [id, nodes] of groups) {
       const first = nodes[0]!;
       const last = nodes[nodes.length - 1]!;
       let position: ReaderLinkPosition | null = null;
       try {
-        range.setStart(first, 0);
-        range.setEnd(last, last.length);
-        const candidate = mapRange.call(presentation, range, 'highlight')?.position;
-        if (
-          candidate &&
-          Number.isInteger(candidate.pageIndex) &&
-          candidate.pageIndex >= 0 &&
-          candidate.rects?.length &&
-          !candidate.nextPageRects?.length
-        )
-          position = candidate;
+        const fragment = (range ??= document.createRange());
+        fragment.setStart(first, 0);
+        fragment.setEnd(last, last.length);
+        const candidate = mapRange.call(presentation, fragment, 'highlight')?.position;
+        if (validTextPosition(candidate) && !candidate.nextPageRects?.length) position = candidate;
       } catch {
         // A detached or unsupported group is not an exclusion.
       }
+      if (!current()) return undefined;
       projected.push({ id, nodes, position });
     }
     blocks.set(block, projected);
   }
-  if (before && before.size === blocks.size) {
-    let same = true;
-    for (const block of blocks.keys()) {
-      if (!before.has(block)) {
-        same = false;
-        break;
-      }
-    }
-    if (same) return previous;
-  }
+  if (!current()) return undefined;
+  if (reusedAll && before?.size === blocks.size) return previous;
   const pages = new Set<number>();
   for (const groups of blocks.values())
     for (const { position } of groups) if (position) pages.add(position.pageIndex);
   return {
     blocks,
     pages: [...pages].sort((a, b) => a - b),
-    isCurrent: () =>
-      window.document === document &&
-      document.getElementById('sdt-content') === root &&
-      currentReaderPresentation(window) === presentation,
+    isCurrent: () => {
+      if (!current()) return false;
+      for (const groups of blocks.values())
+        for (const { nodes } of groups) if (nodes.some((node) => !node.isConnected)) return false;
+      return true;
+    },
   };
 }

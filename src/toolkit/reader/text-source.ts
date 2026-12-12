@@ -3,6 +3,12 @@ import { readerReadingMode } from './presentation';
 import { isDeadObject } from '../../platform/cross-compartment';
 import type { Pointer } from './contracts';
 import { readerTextNodeAllowed } from './text-admission';
+import {
+  PDF_PAGE_SELECTOR,
+  PDF_TEXT_SELECTOR,
+  pdfPageIndex,
+  pdfSpanText,
+} from './painted-text-layer';
 
 export interface ReaderTextRect {
   readonly left: number;
@@ -20,25 +26,34 @@ export interface ReaderTextSpan {
   readonly sourcePageIndex?: number;
 }
 
-/** Reads displayed source text in DOM order, retaining exact source node identity for both presentations. */
-export function readerTextSpans(
+export function finiteTextRect(rect: ReaderTextRect): boolean {
+  return (
+    Number.isFinite(rect.left) &&
+    Number.isFinite(rect.right) &&
+    Number.isFinite(rect.top) &&
+    Number.isFinite(rect.bottom)
+  );
+}
+
+function* readerTextSpanStream(
   window: Window,
   pages?: ReadonlySet<number>,
-): readonly ReaderTextSpan[] {
-  const result: ReaderTextSpan[] = [];
+): IterableIterator<ReaderTextSpan> {
+  const document = window.document;
   if (readerReadingMode(window)) {
-    if (pages) return result;
-    const root = window.document.getElementById('sdt-content')!;
-    const walker = window.document.createTreeWalker(root, 4);
+    if (pages) return;
+    const root = document.getElementById('sdt-content')!;
+    const walker = document.createTreeWalker(root, 4);
+    let range: Range | undefined;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const textNode = node as Text;
       if (!textNode.length || !textNode.parentElement?.closest('[data-text-index]')) continue;
-      const range = window.document.createRange();
+      range ??= document.createRange();
       range.selectNodeContents(textNode);
       const rect = range.getBoundingClientRect();
-      if (!readerTextNodeAllowed(window, textNode, rect)) continue;
-      if (rect.height > 0 && [rect.left, rect.right, rect.top, rect.bottom].every(Number.isFinite))
-        result.push({
+      if (!readerTextNodeAllowed(window, textNode)) continue;
+      if (rect.height > 0 && finiteTextRect(rect))
+        yield {
           textNode,
           text: textNode.data,
           rect,
@@ -46,40 +61,48 @@ export function readerTextSpans(
             textNode.parentElement?.closest(
               'p,figcaption,li,td,th,pre,blockquote,h1,h2,h3,h4,h5,h6',
             ) ?? root,
-        });
+        };
     }
-    return result;
+    return;
   }
   const selector = pages
-    ? Array.from(pages, (page) => `.page[data-page-number="${page + 1}"] .textLayer span`).join(',')
-    : '.textLayer span';
-  if (!selector) return result;
-  for (const node of window.document.querySelectorAll(selector)) {
-    const span = node as HTMLElement;
-    const pageIndex =
-      Number(span.closest?.<HTMLElement>('.page[data-page-number]')?.dataset.pageNumber) - 1;
+    ? Array.from(
+        pages,
+        (page) => `.page[data-page-number="${page + 1}"] ${PDF_TEXT_SELECTOR}`,
+      ).join(',')
+    : PDF_TEXT_SELECTOR;
+  if (!selector) return;
+  const spans = document.querySelectorAll<HTMLElement>(selector);
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i]!;
+    const textNode = pdfSpanText(span);
+    if (!textNode) continue;
+    const pageIndex = pdfPageIndex(span.closest?.<HTMLElement>(PDF_PAGE_SELECTOR) ?? null);
     if (pages && !pages.has(pageIndex)) continue;
-    const textNode = span.firstChild;
-    if (textNode?.nodeType !== 3 || !(textNode as Text).length || !textNode.isConnected) continue;
+    // Classify ink, not the span's line box (which includes PDF font leading).
+    if (!readerTextNodeAllowed(window, textNode)) continue;
     const rect = span.getBoundingClientRect();
-    // PDF.js span line boxes include font leading; classify the text Range so
-    // motion, copying and annotation use the same source geometry.
-    if (!readerTextNodeAllowed(window, textNode as Text)) continue;
     if (
-      ![rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
-        Number.isFinite,
-      ) ||
-      rect.height <= 0
+      finiteTextRect(rect) &&
+      Number.isFinite(rect.width) &&
+      Number.isFinite(rect.height) &&
+      rect.height > 0
     )
-      continue;
-    result.push({
-      textNode: textNode as Text,
-      text: (textNode as Text).data,
-      rect,
-      ...(Number.isInteger(pageIndex) && pageIndex >= 0 ? { sourcePageIndex: pageIndex } : {}),
-    });
+      yield {
+        textNode,
+        text: textNode.data,
+        rect,
+        ...(Number.isInteger(pageIndex) && pageIndex >= 0 ? { sourcePageIndex: pageIndex } : {}),
+      };
   }
-  return result;
+}
+
+/** Reads displayed source text in DOM order, retaining exact source node identity for both presentations. */
+export function readerTextSpans(
+  window: Window,
+  pages?: ReadonlySet<number>,
+): readonly ReaderTextSpan[] {
+  return [...readerTextSpanStream(window, pages)];
 }
 
 /** Return actual reflow paragraph groups; unstructured PDF text is not relabeled as paragraphs. */
@@ -88,19 +111,17 @@ export function readerTextParagraphs(
 ): readonly (readonly ReaderTextSpan[])[] | null {
   if (!readerReadingMode(window)) return null;
   const paragraphs: ReaderTextSpan[][] = [];
-  let previous: object | undefined;
-  for (const span of readerTextSpans(window)) {
-    if (span.paragraph === previous && paragraphs.length)
-      paragraphs[paragraphs.length - 1]!.push(span);
+  for (const span of readerTextSpanStream(window)) {
+    const last = paragraphs.at(-1);
+    if (last && last[0]!.paragraph === span.paragraph) last.push(span);
     else paragraphs.push([span]);
-    previous = span.paragraph;
   }
   return paragraphs;
 }
 
 export function firstReaderTextPosition(window: Window): Pointer | null {
-  const first = readerTextSpans(window)[0];
-  return first ? { textNode: first.textNode, offset: 0 } : null;
+  for (const { textNode } of readerTextSpanStream(window)) return { textNode, offset: 0 };
+  return null;
 }
 
 /** Gecko can leave a caret at an Element boundary after skipping user-select:none content. */
@@ -113,23 +134,16 @@ export function readerTextBoundaryPosition(
   const boundary = window.document.createRange();
   boundary.setStart(node, offset);
   boundary.collapse(true);
-  const spans = [...readerTextSpans(window)];
-  if (direction === 'backward') spans.reverse();
-  for (const span of spans) {
-    if (span.textNode === node)
-      return { textNode: span.textNode, offset: Math.min(offset, span.textNode.length) };
-    const start = boundary.comparePoint(span.textNode, 0);
-    const end = boundary.comparePoint(span.textNode, span.textNode.length);
-    if (direction === 'forward') {
-      if (start >= 0) return { textNode: span.textNode, offset: 0 };
-    } else {
-      if (end <= 0) return { textNode: span.textNode, offset: span.textNode.length };
-    }
+  const forward = direction === 'forward';
+  let edge: Text | null = null;
+  for (const { textNode } of readerTextSpanStream(window)) {
+    if (textNode === node) return { textNode, offset: Math.min(offset, textNode.length) };
+    if (forward && boundary.comparePoint(textNode, 0) >= 0) return { textNode, offset: 0 };
+    if (!forward && boundary.comparePoint(textNode, textNode.length) > 0)
+      return edge ? { textNode: edge, offset: edge.length } : { textNode, offset: 0 };
+    edge = textNode;
   }
-  const edge = spans.at(-1);
-  return edge
-    ? { textNode: edge.textNode, offset: direction === 'forward' ? edge.textNode.length : 0 }
-    : null;
+  return edge ? { textNode: edge, offset: edge.length } : null;
 }
 
 /** Acquires one exact-view style lease; an old release cannot remove a replacement's marker. */
