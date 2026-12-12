@@ -1,4 +1,4 @@
-import { CleanupFailure } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope, type Cleanup } from '../../core/cleanup';
 import {
   cloneInto,
   cloneIntoWithFunctions,
@@ -8,10 +8,15 @@ import {
 import { asElement, asKeyboardEvent } from '../../platform/dom';
 import type { ReaderNativeOutlineEntry, ReaderRuntime } from './contracts';
 import { readerIsClosed, readerOwnerWindow, readerWindow } from './host';
-import { outlineReadingPosition } from './outline-follow-position';
+import { captureOutlineMotion, outlineReadingPosition } from './outline-follow-position';
 import { readerPresentationView } from './presentation';
 import type { NativeReaderRuntime, NativeReaderViewRuntime } from './private-types';
-import { readerOutlineMutation, readerSidebarState } from './sidebar';
+import {
+  observeReaderSidebar,
+  readerOpenSidebarPane,
+  readerSidebarState,
+  readerSidebarTargetHidden,
+} from './sidebar';
 import { visibleElement, visibleWindow } from './visibility';
 
 const FOLLOW = 'data-zv-outline-follow';
@@ -29,33 +34,16 @@ type SelectOutlineEntry = (
   compare: (candidate: number, other: number | null) => number | null,
 ) => number | null;
 
-type Cleanup = () => void;
-
 function release(cleanups: readonly Cleanup[]): void {
   const failure = new CleanupFailure();
   for (const cleanup of cleanups) failure.run(cleanup);
   failure.rethrow();
 }
 
-function listen(
-  cleanups: Cleanup[],
-  target: EventTarget,
-  event: string,
-  listener: EventListener,
-  options: boolean | AddEventListenerOptions = false,
-): void {
-  const capture = typeof options === 'boolean' ? options : options.capture;
-  cleanups.push(() => {
-    if (!isDeadObject(target)) target.removeEventListener(event, listener, capture);
-  });
-  target.addEventListener(event, listener, options);
-}
-
 interface Presentation {
   readonly view: NativeReaderViewRuntime;
   readonly window: Window;
   readonly document: Document;
-  dispose?: Cleanup;
 }
 
 function activePresentation(reader: ReaderRuntime): Presentation | null {
@@ -162,63 +150,36 @@ function revealNearest(window: Window, outline: HTMLElement, row: HTMLElement): 
 }
 
 /** One displayed view's motion signals; JSX and native selection remain owned by Zotero. */
-function watchView(presentation: Presentation, request: () => void): Cleanup {
-  const { document } = presentation;
-  const window = presentation.window as Window & typeof globalThis;
-  const cleanups: Cleanup[] = [];
+function watchView(pane: FollowPane, request: () => void): void {
+  const { document, lifetime } = pane;
+  const window = pane.window as Window & typeof globalThis;
   const sections = document.querySelector('body > .sections');
-  let trailing: number | undefined;
-  let generation = 0;
-  let retired = false;
   const motion = (): void => {
-    if (retired || isDeadObject(window) || window.document !== document) return;
-    request();
-    if (!sections || retired) return;
-    const pending = ++generation;
-    if (trailing !== undefined) window.clearTimeout(trailing);
-    // Scrolled EPUB publishes its native start range after the scroll event.
-    trailing = window.setTimeout(() => {
-      if (pending === generation) {
-        trailing = undefined;
-        request();
-      }
-    }, 240);
+    if (!lifetime.disposed && !isDeadObject(window) && window.document === document) request();
   };
-  const dispose = (): void => {
-    if (retired) return;
-    retired = true;
-    generation += 1;
-    release(cleanups.splice(0));
-  };
-  try {
-    cleanups.push(() => {
-      if (trailing !== undefined && !isDeadObject(window)) window.clearTimeout(trailing);
-    });
-    listen(cleanups, window, 'scroll', motion, cloneInto({ capture: true, passive: true }, window));
-    listen(cleanups, window, 'resize', motion);
-    if (window.ResizeObserver) {
-      const size = new window.ResizeObserver(motion);
-      cleanups.push(() => size.disconnect());
-      size.observe(document.getElementById('viewer') ?? document.body);
-      const container = document.getElementById('viewerContainer');
-      if (container) size.observe(container);
-    }
-    if (sections) {
-      // Paginated EPUB moves by CSS offsets without firing scroll.
-      const pagination = new window.MutationObserver(motion);
-      cleanups.push(() => pagination.disconnect());
+  lifetime.addEventListener(
+    window,
+    'scroll',
+    motion,
+    cloneInto({ capture: true, passive: true }, window),
+  );
+  lifetime.addEventListener(window, 'resize', motion);
+  if (!lifetime.disposed && window.ResizeObserver) {
+    const size = new window.ResizeObserver(motion);
+    lifetime.add(() => size.disconnect());
+    if (!lifetime.disposed) size.observe(document.getElementById('viewer') ?? document.body);
+    const container = document.getElementById('viewerContainer');
+    if (container && !lifetime.disposed) size.observe(container);
+  }
+  if (sections && !lifetime.disposed) {
+    // Paginated EPUB moves by CSS offsets without firing scroll.
+    const pagination = new window.MutationObserver(motion);
+    lifetime.add(() => pagination.disconnect());
+    if (!lifetime.disposed)
       pagination.observe(
         sections,
         cloneInto({ childList: true, attributes: true, attributeFilter: ['style'] }, window),
       );
-    }
-    return dispose;
-  } catch (error) {
-    const failure = new CleanupFailure();
-    failure.record(error);
-    failure.run(dispose);
-    failure.rethrow();
-    throw error;
   }
 }
 
@@ -262,21 +223,20 @@ function fenceNativeReveal(row: HTMLElement, window: Window, suppress: () => boo
   };
 }
 
-interface Highlight {
+interface FollowPane extends Presentation {
   readonly root: HTMLElement;
-  row: HTMLElement;
+  readonly lifetime: CleanupScope;
+  index?: { data: readonly ReaderNativeOutlineEntry[]; entries: OutlineEntry[] };
+  moved?: () => boolean;
+  row?: HTMLElement;
+  arrow?: KeyboardEvent;
   reveal?: { readonly row: HTMLElement; readonly dispose: Cleanup };
 }
 
 class OutlineSurface {
-  readonly #cleanups: Cleanup[] = [];
-  #view: Presentation | null = null;
-  #index: { data: readonly ReaderNativeOutlineEntry[]; entries: OutlineEntry[] } | null = null;
-  #highlight: Highlight | null = null;
-  #style: HTMLStyleElement | null = null;
-  #arrow: KeyboardEvent | null = null;
-  #frame: number | null = null;
-  #disposed = false;
+  readonly #lifetime = new CleanupScope();
+  #pane: FollowPane | null = null;
+  #frame?: { readonly id: number };
 
   constructor(
     readonly window: Window & typeof globalThis,
@@ -288,7 +248,7 @@ class OutlineSurface {
 
   #current(): boolean {
     return (
-      !this.#disposed &&
+      !this.#lifetime.disposed &&
       !isDeadObject(this.window) &&
       !readerIsClosed(this.reader) &&
       readerWindow(this.reader) === this.window &&
@@ -297,132 +257,145 @@ class OutlineSurface {
   }
 
   readonly #request = (): void => {
-    if (!this.#current() || this.#frame !== null) return;
-    this.#frame = this.window.requestAnimationFrame(() => {
-      this.#frame = null;
-      try {
-        this.sync(true);
-      } catch (error) {
-        release([() => this.#clear(), () => this.reportError(error)]);
-      }
-    });
+    if (!this.#current() || this.#frame) return;
+    const frame = {
+      id: this.window.requestAnimationFrame(() => {
+        if (this.#frame !== frame) return;
+        this.#frame = undefined;
+        try {
+          this.sync(true);
+        } catch (error) {
+          release([() => this.#retirePane(), () => this.reportError(error)]);
+        }
+      }),
+    };
+    this.#frame = frame;
   };
 
   start(): void {
     const { window, document } = this;
-    const observer = new window.MutationObserver((records) => {
-      if (!this.#current()) return;
-      const changed = records.some(readerOutlineMutation);
-      if (changed) this.#index = null;
-      if (
-        !changed &&
-        !records.some(
-          (record) =>
-            record.type === 'attributes' && !!asElement(record.target)?.closest('#outlineView'),
-        )
-      )
-        return;
-      // Patch the new native active row in this observer turn, before its delayed effect runs.
-      try {
-        if (this.#highlight) this.#patchReveal(this.#highlight);
-      } catch (error) {
-        this.reportError(error);
-      }
-      this.#request();
+    const style = document.createElement('style');
+    style.textContent = STYLE;
+    this.#lifetime.add(() => {
+      if (!isDeadObject(style)) style.remove();
     });
-    this.#cleanups.push(() => observer.disconnect());
-    observer.observe(
-      document.body,
-      cloneInto(
-        {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: ['class', 'id', 'aria-label'],
-        },
-        window,
-      ),
+    document.head.append(style);
+    this.#lifetime.add(
+      observeReaderSidebar(window, document, (outlineChanged, appearanceChanged) => {
+        if (!appearanceChanged || !this.#current()) return;
+        const pane = this.#pane;
+        if (pane) {
+          if (outlineChanged) pane.index = undefined;
+          // Patch the new native active row before its delayed native effect runs.
+          try {
+            if (pane.row && this.#paneCurrent(pane)) this.#patchReveal(pane);
+          } catch (error) {
+            this.reportError(error);
+          }
+        }
+        this.#request();
+      }),
     );
     for (const event of ['focusin', 'visibilitychange'])
-      listen(this.#cleanups, document, event, this.#request, true);
-    listen(this.#cleanups, window, 'resize', this.#request);
-    listen(
-      this.#cleanups,
+      this.#lifetime.addEventListener(document, event, this.#request, true);
+    this.#lifetime.addEventListener(window, 'resize', this.#request);
+    this.#lifetime.addEventListener(
       document,
       'keydown',
       (event) => {
-        if (!this.#current()) return;
+        const pane = this.#pane;
+        if (!pane || !this.#current()) return;
         const key = asKeyboardEvent(event);
-        this.#arrow =
+        pane.arrow =
           key &&
           (key.key === 'ArrowUp' || key.key === 'ArrowDown') &&
-          this.#highlight?.root.contains(asElement(event.target))
+          pane.root.contains(asElement(event.target))
             ? key
-            : null;
+            : undefined;
       },
       cloneInto({ capture: true, passive: true }, window),
     );
-    this.sync(false);
+    this.sync();
   }
 
-  sync(render: boolean): void {
-    if (!this.#current()) return;
-    const state = readerSidebarState(this.reader);
+  #outlineRoot(state = readerSidebarState(this.reader)): HTMLElement | null {
+    if (
+      !state?.outline?.length ||
+      readerOpenSidebarPane(state) !== 'outline' ||
+      this.document.hidden
+    )
+      return null;
     const root = this.document.getElementById('outlineView');
+    return root && !readerSidebarTargetHidden(root) && visibleElement(this.window, root)
+      ? root
+      : null;
+  }
+
+  #sameView(pane: FollowPane, source: Presentation | null): boolean {
+    return (
+      !!source &&
+      pane.view === source.view &&
+      pane.window === source.window &&
+      pane.document === source.document
+    );
+  }
+
+  #paneCurrent(pane: FollowPane): boolean {
+    return (
+      this.#pane === pane &&
+      this.#current() &&
+      this.#outlineRoot() === pane.root &&
+      this.#sameView(pane, activePresentation(this.reader))
+    );
+  }
+
+  #sample() {
+    if (!this.#current()) return null;
+    const state = readerSidebarState(this.reader);
     const data = state?.outline;
-    const next =
-      state?.sidebarOpen &&
-      state.sidebarView === 'outline' &&
-      !this.document.hidden &&
-      data?.length &&
-      root &&
-      !root.closest('.viewWrapper.hidden') &&
-      visibleElement(this.window, root)
-        ? activePresentation(this.reader)
-        : null;
-    const previous = this.#view;
-    const changed =
-      previous?.view !== next?.view ||
-      previous?.window !== next?.window ||
-      previous?.document !== next?.document;
-    if (changed) {
-      this.#view = null;
-      release([() => this.#clear(), () => previous?.dispose?.()]);
-      if (next && this.#current()) {
-        this.#view = next;
-        try {
-          const stop = watchView(next, () => {
-            if (this.#view === next) this.#request();
-          });
-          if (this.#view === next) next.dispose = stop;
-          else stop();
-        } catch (error) {
-          if (this.#view === next) this.#view = null;
-          throw error;
-        }
+    const root = data?.length ? this.#outlineRoot(state) : null;
+    const source = root ? activePresentation(this.reader) : null;
+    return root && source && data ? { root, source, data } : null;
+  }
+
+  sync(render = false): void {
+    let sample = this.#sample();
+    let pane = this.#pane;
+    if (pane && (!sample || pane.root !== sample.root || !this.#sameView(pane, sample.source))) {
+      this.#retirePane();
+      if (this.#pane) return;
+      sample = this.#sample();
+      pane = null;
+    }
+    if (!sample) return;
+    const { root, source, data } = sample;
+    if (!pane) {
+      const next: FollowPane = { ...source, root, lifetime: new CleanupScope() };
+      this.#pane = pane = next;
+      try {
+        watchView(next, () => {
+          if (this.#pane === next) this.#request();
+        });
+      } catch (error) {
+        const failure = new CleanupFailure();
+        failure.record(error);
+        if (this.#pane === next) failure.run(() => this.#retirePane());
+        failure.rethrow();
       }
     }
-    if (!this.#current()) return;
-    if (!next || !root || !data) {
-      this.#index = null;
-      return;
-    }
+    if (this.#pane !== pane || !this.#current()) return;
     if (!render) {
-      if (
-        changed ||
-        this.#index?.data !== data ||
-        (this.#highlight && this.#highlight.root !== root)
-      )
-        this.#request();
-      else if (this.#highlight) this.#patchReveal(this.#highlight);
+      if (pane.row && !root.contains(pane.row)) pane.index = undefined;
+      if (pane.index?.data !== data || pane.moved?.()) this.#request();
+      else if (pane.row) this.#patchReveal(pane);
       return;
     }
+    pane.moved = captureOutlineMotion(pane.view, pane.window, pane.document);
     const { entries } =
-      this.#index?.data === data
-        ? this.#index
-        : (this.#index = { data, entries: outlineEntries(data) });
-    const compare = outlineReadingPosition(next.view, next.window, next.document);
+      pane.index?.data === data
+        ? pane.index
+        : (pane.index = { data, entries: outlineEntries(data) });
+    const compare = outlineReadingPosition(pane.view, pane.window, pane.document);
     const selected = compare
       ? this.select(entries, (candidate, other) => {
           const location = entries[candidate]?.item.location;
@@ -432,65 +405,50 @@ class OutlineSurface {
             : null;
         })
       : null;
+    if (!this.#paneCurrent(pane) || readerSidebarState(this.reader)?.outline !== data) {
+      this.#request();
+      return;
+    }
     const row = renderedRow(root, entries, selected);
-    if (!this.#current()) return;
-    if (!row || this.#highlight?.root !== root) this.#clear();
-    if (!row || this.#highlight?.row === row) return;
-    if (this.#highlight) {
-      if (!isDeadObject(this.#highlight.row)) this.#highlight.row.removeAttribute(CURRENT);
-      this.#highlight.row = row;
-    } else {
-      this.#highlight = { root, row };
-      root.setAttribute(FOLLOW, '');
+    if (!row) {
+      this.#clear(pane);
+      return;
     }
-    if (!this.#style) {
-      const style = this.document.createElement('style');
-      style.textContent = STYLE;
-      this.#style = style;
-      this.#cleanups.push(() => {
-        if (!isDeadObject(style)) style.remove();
-      });
-      this.document.head.append(style);
+    const changed = pane.row !== row;
+    if (changed) {
+      if (pane.row && !isDeadObject(pane.row)) pane.row.removeAttribute(CURRENT);
+      if (!pane.row) root.setAttribute(FOLLOW, '');
+      pane.row = row;
+      row.setAttribute(CURRENT, '');
     }
-    row.setAttribute(CURRENT, '');
-    this.#patchReveal(this.#highlight);
-    revealNearest(this.window, root, row);
+    this.#patchReveal(pane);
+    if (changed && this.#pane === pane) revealNearest(this.window, root, row);
   }
 
-  #patchReveal(highlight: Highlight): void {
-    const { root, reveal } = highlight;
-    const row = root.isConnected ? root.querySelector<HTMLElement>('.item.active') : null;
+  #patchReveal(pane: FollowPane): void {
+    const { root, reveal } = pane;
+    const row = root.querySelector<HTMLElement>('.item.active');
     if (row === reveal?.row) return;
-    highlight.reveal = undefined;
+    pane.reveal = undefined;
     reveal?.dispose();
-    if (this.#highlight !== highlight || !row || typeof row.scrollIntoView !== 'function') return;
-    const dispose = fenceNativeReveal(row, this.window, () => {
-      if (
-        this.#highlight !== highlight ||
-        this.#arrow?.eventPhase ||
-        !this.#current() ||
-        !root.isConnected ||
-        !root.contains(row) ||
-        !row.classList.contains('active')
-      )
-        return false;
-      const state = readerSidebarState(this.reader);
-      return (
-        !!state?.sidebarOpen &&
-        state.sidebarView === 'outline' &&
-        !root.closest('.viewWrapper.hidden')
-      );
-    });
-    if (this.#highlight === highlight) highlight.reveal = { row, dispose };
+    if (this.#pane !== pane || !row || typeof row.scrollIntoView !== 'function') return;
+    const dispose = fenceNativeReveal(
+      row,
+      this.window,
+      () =>
+        !pane.arrow?.eventPhase &&
+        this.#paneCurrent(pane) &&
+        root.contains(row) &&
+        row.classList.contains('active'),
+    );
+    if (this.#pane === pane) pane.reveal = { row, dispose };
     else dispose();
   }
 
-  #clear(): void {
-    const highlight = this.#highlight;
-    this.#highlight = null;
-    this.#arrow = null;
-    if (!highlight) return;
-    const { root, row, reveal } = highlight;
+  #clear(pane: FollowPane): void {
+    const { root, row, reveal } = pane;
+    pane.row = pane.reveal = pane.arrow = undefined;
+    if (!row) return;
     release([
       () => reveal?.dispose(),
       () => {
@@ -502,23 +460,25 @@ class OutlineSurface {
     ]);
   }
 
+  #retirePane(): void {
+    const pane = this.#pane;
+    this.#pane = null;
+    if (!pane) return;
+    const failure = new CleanupFailure();
+    failure.run(() => this.#clear(pane));
+    pane.lifetime.dispose(failure);
+    failure.rethrow();
+  }
+
   dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    const view = this.#view;
     const frame = this.#frame;
-    this.#view = null;
-    this.#frame = null;
-    this.#index = null;
-    this.#style = null;
-    release([
-      () => {
-        if (frame !== null && !isDeadObject(this.window)) this.window.cancelAnimationFrame(frame);
-      },
-      () => this.#clear(),
-      () => view?.dispose?.(),
-      ...this.#cleanups.splice(0),
-    ]);
+    this.#frame = undefined;
+    const failure = new CleanupFailure();
+    this.#lifetime.dispose(failure);
+    failure.run(() => this.#retirePane());
+    if (frame && !isDeadObject(this.window))
+      failure.run(() => this.window.cancelAnimationFrame(frame.id));
+    failure.rethrow();
   }
 }
 
@@ -547,7 +507,7 @@ export function observeReaderOutline(
           : null;
       if (surface && (surface.window !== window || surface.document !== document)) retire();
       if (disposed) return;
-      if (surface) surface.sync(false);
+      if (surface) surface.sync();
       else if (window && document?.head && document.body) {
         const next = new OutlineSurface(window, document, reader, select, reportError);
         surface = next;

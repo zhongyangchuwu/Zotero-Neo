@@ -20,11 +20,10 @@ import {
   type ActionId,
 } from '../core/actions';
 import { keyGuideConfig, neoCommandLanguage, pickerMouseEnabled } from '../core/preferences';
-import { bindingsForMode, resolveBindings } from '../input/bindings';
+import { resolveBindings } from '../input/bindings';
 import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { compositionOwnsKey } from '../input/composition';
-import { keyGuideTimeout } from '../input/key-guide-config';
-import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
+import type { KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
 import { isDeadObject } from '../platform/cross-compartment';
 import { asElement, isEditableElement } from '../platform/dom';
@@ -69,7 +68,7 @@ import {
 import { mainCursorItem, resolveMainEffectiveTargets } from './action-targets';
 import { MAIN_ITEM_TARGET } from './main-item-target';
 import { createExtensionsModule } from '../modules/extensions';
-import { MainItemStateDecoration } from './item-state-decoration';
+import { installItemDecoration } from './item-state-decoration';
 import { MainNavigationExecutor } from './jump-history';
 import { createCollectionsModule } from '../modules/collections';
 import { installMainViewLifecycle } from './view-lifecycle';
@@ -91,7 +90,6 @@ class MainWindowController implements MainWindowControllerApi {
   #stopping = false;
   readonly #navigation: MainNavigation;
   readonly #picker: FuzzyPicker;
-  readonly #itemDecorations = new MainItemStateDecoration();
   readonly #navigationExecutor: MainNavigationExecutor;
 
   constructor(dependencies: MainWindowControllerDependencies) {
@@ -228,7 +226,7 @@ class MainWindowController implements MainWindowControllerApi {
         language,
         appearance: session.interactionAppearance,
         themeRoot,
-        refreshItemDecorations: () => this.#itemDecorations.refresh(window),
+        refreshItemDecorations: () => session.itemDecoration?.refresh(),
         prepareSelectionPanel: () => {
           this.#navigation.panel(window, session);
         },
@@ -257,7 +255,7 @@ class MainWindowController implements MainWindowControllerApi {
         prepareIdentifierLookup: () => {
           this.#picker.close(session);
           if (worksets?.isVisual) worksets?.cancel();
-          this.resetMainInput(session);
+          session.input.reset();
         },
         choose,
         selectItem: async (itemID, intent) => {
@@ -338,7 +336,7 @@ class MainWindowController implements MainWindowControllerApi {
     if (mainSelectedItemRefs(window).length <= 1) return;
     const row = mainItemCursorRow(window);
     if (row !== undefined && selectMainItemCursorAnchor(window, row))
-      this.#itemDecorations.refresh(window);
+      session.itemDecoration?.refresh();
   }
 
   private session(window: MainWindow): MainWindowSession | undefined {
@@ -402,7 +400,7 @@ class MainWindowController implements MainWindowControllerApi {
       session.cleanup.add(() => editors.dispose());
       this.attachModules(window, session, isCurrent);
       if (!isCurrent()) return;
-      const decoration = this.#itemDecorations.addWindow(
+      const decoration = installItemDecoration(
         window,
         () => session.modules?.worksets?.marks ?? null,
         session.interactionAppearance,
@@ -442,7 +440,7 @@ class MainWindowController implements MainWindowControllerApi {
         const release = installMainViewLifecycle(window, this.#dependencies.logger, () => {
           if (!isCurrent() || ownsView !== current || !current()) return;
           session.modules?.worksets?.refresh();
-          this.#itemDecorations.refresh(window);
+          session.itemDecoration?.refresh();
         });
         if (!isCurrent() || ownsView !== current) release();
         else releaseView = release;
@@ -508,7 +506,7 @@ class MainWindowController implements MainWindowControllerApi {
         session.syncLibrary?.();
         if (!isCurrent()) return;
         this.#navigation.observeFocus(window, session);
-        if (session.settings.contains(event.target)) this.resetMainInput(session);
+        if (session.settings.contains(event.target)) session.input.reset();
         this.syncSurfaceActivation(window, session);
       });
       if (!isCurrent()) return;
@@ -542,7 +540,6 @@ class MainWindowController implements MainWindowControllerApi {
     session.syncLibrary = undefined;
     const decoration = session.itemDecoration;
     session.itemDecoration = null;
-    decoration?.retire();
     const failure = new CleanupFailure();
     failure.run(() =>
       this.#dependencies.logger.debug(`main window detached sessions=${this.#sessions.size}`),
@@ -552,6 +549,8 @@ class MainWindowController implements MainWindowControllerApi {
     );
     if (modules) failure.run(() => modules.scope.dispose());
     failure.run(() => decoration?.dispose());
+    // A disposer can mount another session on the same native rows.
+    failure.run(() => this.#sessions.get(key)?.session?.itemDecoration?.refresh());
     failure.run(() => session.dispose());
     failure.rethrow();
   }
@@ -574,7 +573,7 @@ class MainWindowController implements MainWindowControllerApi {
     resolved.modules?.extensions?.close();
     resolved.modules?.worksets?.closePanel();
     resolved.modules?.library?.closeLocalFind();
-    this.resetMainInput(resolved);
+    resolved.input.reset();
     try {
       window.focus();
       if (this.session(window) !== resolved) return false;
@@ -587,14 +586,9 @@ class MainWindowController implements MainWindowControllerApi {
     }
   }
 
-  private resetMainInput(session: MainWindowSession): void {
-    session.input.reset();
-    session.prefixGuide.clear();
-  }
-
   private deactivateMainSurface(session: MainWindowSession): void {
     if (session.modules?.worksets?.isVisual) session.modules?.worksets?.leave();
-    this.resetMainInput(session);
+    session.input.reset();
   }
 
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
@@ -842,13 +836,13 @@ class MainWindowController implements MainWindowControllerApi {
   ): void {
     if (this.session(window) !== session) return;
     if (mainIdentifierLookupOwnsInput(window)) {
-      this.resetMainInput(session);
+      session.input.reset();
       return;
     }
     if (event._zvMainHandled) return;
     event._zvMainHandled = true;
     if (session.settings.open) {
-      this.resetMainInput(session);
+      session.input.reset();
       // The owned modal handles Tab, Escape and recording in its actual DOM realm.
       if (session.settings.contains(event.target)) return;
       if (compositionOwnsKey(event, false)) {
@@ -879,7 +873,7 @@ class MainWindowController implements MainWindowControllerApi {
     }
     const target = asElement(event.target);
     if (target?.closest?.('#zotero-neo-invitation')) {
-      this.resetMainInput(session);
+      session.input.reset();
       return;
     }
     const targetWindow = target?.ownerDocument?.defaultView;
@@ -907,7 +901,7 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     const editable = isEditableElement(active) ? active : isEditableElement(target) ? target : null;
     if (editable) {
-      session.prefixGuide.clear();
+      session.input.reset();
       if (event.key === 'Escape' && !compositionOwnsKey(event, false)) {
         event.preventDefault();
         event.stopPropagation();
@@ -927,99 +921,82 @@ class MainWindowController implements MainWindowControllerApi {
     const key = keyString(event);
     if (!key) return;
     const mode = this.bindingMode(session);
-    if (event.key.toLowerCase() === 'escape' && session.input.cancel(mode)) {
-      event.preventDefault();
-      event.stopPropagation();
-      session.prefixGuide.clear();
-      return;
-    }
-    if (event.key.toLowerCase() === 'backspace' && session.input.backspace(mode)) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.refreshKeyGuide(window, session);
-      if (session.input.keyBuffer.length) {
-        session.input.scheduleReset(KEY_GUIDE_CONFIG.idleTimeoutMs, () =>
-          session.prefixGuide.clear(),
-        );
-      }
-      return;
-    }
-    const bindings = bindingsForMode(this.sessionBindings(session), mode);
-    const decision = session.input.advance(mode, bindings, key, true);
-    if (decision.kind === 'pass') {
-      this.refreshKeyGuide(window, session);
-      return;
-    }
-    if (decision.kind === 'execute') {
+    const { input } = session;
+    input.sync();
+    const result = input.press(event, key, mode, this.sessionBindings(session), (ambiguous) => {
+      const current = captureMainLibrary(window);
+      const focus = window.document.activeElement;
+      const target = ambiguous ? this.captureCommandTarget(session) : null;
+      return {
+        current: () =>
+          this.session(window) === session &&
+          current() &&
+          window.document.activeElement === focus &&
+          this.bindingMode(session) === mode &&
+          resolveActiveSurface(window).kind === 'main',
+        view: () => ({
+          input,
+          mode,
+          bindings: this.sessionBindings(session),
+          ...keyGuideConfig(this.#dependencies.preferences),
+          language: this.keyGuideLanguage(),
+          document: window.document,
+          theme: session.theme,
+        }),
+        execute: (action, count) => {
+          if (target?.() && isContextAction(mode, action))
+            this.execute(action, window, session, count);
+        },
+      };
+    });
+    if (result === 'pass') return;
+    if (result !== 'consumed') {
+      const { action, count } = result;
       if (
-        decision.action === 'mainCancelTarget' &&
+        action === 'mainCancelTarget' &&
         event.key.toLowerCase() === 'escape' &&
         (!mainTreeFocused(window, 'items') ||
           !(session.modules?.worksets?.isVisual || mainSelectedItemRefs(window).length > 1))
-      ) {
-        session.prefixGuide.clear();
+      )
         return;
-      }
       if (
-        (decision.action === 'mainEnterSelect' || decision.action === 'mainToggleSelection') &&
+        (action === 'mainEnterSelect' || action === 'mainToggleSelection') &&
         !mainTreeFocused(window, 'items')
-      ) {
-        session.prefixGuide.clear();
+      )
         return;
-      }
-      if (!isContextAction(mode, decision.action)) {
-        event.preventDefault();
-        event.stopPropagation();
-        session.prefixGuide.clear();
-        return;
-      }
-      const direction = focusDirectionForAction(decision.action);
-      if (direction) {
-        if (this.#navigation.focusDirection(window, session, direction)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        return;
-      }
+      const direction = focusDirectionForAction(action);
+      if (direction && !this.#navigation.focusDirection(window, session, direction)) return;
       event.preventDefault();
       event.stopPropagation();
-      session.prefixGuide.clear();
-      this.execute(decision.action, window, session, decision.count, event.repeat);
+      if (!direction && isContextAction(mode, action))
+        this.execute(action, window, session, count, event.repeat);
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    this.refreshKeyGuide(window, session);
-    if (decision.kind === 'count') return;
-    session.input.schedule(decision, keyGuideTimeout(decision), (resolved) => {
-      session.prefixGuide.clear();
-      if (resolved.kind !== 'execute') return;
-      if (this.bindingMode(session) !== mode || !isContextAction(mode, resolved.action)) return;
-      const direction = focusDirectionForAction(resolved.action);
-      if (direction) {
-        this.#navigation.focusDirection(window, session, direction);
-        return;
-      }
-      this.execute(resolved.action, window, session, resolved.count);
-    });
   }
 
-  private refreshKeyGuide(window: MainWindow, session: MainWindowSession): void {
-    session.prefixGuide.refresh(() => {
-      const mode = this.bindingMode(session);
-      const config = keyGuideConfig(this.#dependencies.preferences);
-      return {
-        input: session.input,
-        mode,
-        bindings: bindingsForMode(this.sessionBindings(session), mode),
-        enabled: config.enabled,
-        language: this.keyGuideLanguage(),
-        delayMs: config.delayMs,
-        fontSizePx: config.fontSizePx,
-        document: window.document,
-        theme: session.theme,
-      };
-    });
+  // A short binding may resolve hundreds of milliseconds after the keydown. A
+  // missing selection event must not let that command acquire a different item.
+  private captureCommandTarget({ window, modules }: MainWindowSession) {
+    const worksets = modules?.worksets;
+    const selected = worksets?.selection.values();
+    const native = mainSelectedItemRefs(window);
+    const cursor = currentMainItemCursorRef(window);
+    return () => {
+      const now = currentMainItemCursorRef(window);
+      if (cursor?.itemID !== now?.itemID || cursor?.libraryID !== now?.libraryID) return false;
+      const refs = mainSelectedItemRefs(window);
+      if (
+        refs.length !== native.length ||
+        refs.some(
+          (ref, i) => ref.itemID !== native[i].itemID || ref.libraryID !== native[i].libraryID,
+        )
+      )
+        return false;
+      const items = worksets?.selection.values();
+      return items?.length === selected?.length && !items?.some((ref, i) => selected?.[i] !== ref);
+    };
   }
 
   private keyGuideLanguage(): KeyGuideLanguage {

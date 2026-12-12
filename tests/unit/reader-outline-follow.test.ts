@@ -141,9 +141,9 @@ function pdfView() {
   });
   return {
     view,
-    scroll(top: number): void {
+    scroll(top: number, notify = true): void {
       container.scrollTop = top;
-      container.dispatchEvent(new Event('scroll', { cancelable: true }));
+      if (notify) container.dispatchEvent(new Event('scroll', { cancelable: true }));
     },
   };
 }
@@ -308,6 +308,32 @@ describe('reader outline following', () => {
     expect(highlighted()).toEqual([]);
   });
 
+  it('restores native reveal on a replaced presentation before polling and recovers motion without an event', async () => {
+    const first = pdfView();
+    const second = pdfView();
+    const items = [pdfItem('Page', 0), pdfItem('One', 0, 700), pdfItem('Two', 0, 500)];
+    printRows(row(0, 'Page', { active: true }) + row(1, 'One') + row(2, 'Two'));
+    const active = document.querySelector<HTMLElement>('.item.active')!;
+    const reveal = vi.fn();
+    Object.defineProperty(active, 'scrollIntoView', { configurable: true, value: reveal });
+    const { internal } = reader(first.view, items);
+    internal._secondaryView = second.view;
+    await flush();
+    expect(highlighted()).toEqual(['outline-0']);
+
+    internal._lastViewPrimary = false;
+    const nearest = { block: 'nearest', inline: 'nearest' } as const;
+    active.scrollIntoView(nearest);
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(nearest);
+
+    vi.advanceTimersByTime(250);
+    await flush();
+    second.scroll(40, false);
+    vi.advanceTimersByTime(250);
+    await flush();
+    expect(highlighted()).toEqual(['outline-1']);
+  });
+
   it('follows Snapshot positions in the active split and retires queued work from a hidden view', async () => {
     const first = viewFrame();
     const second = viewFrame();
@@ -417,5 +443,14 @@ describe('reader outline following', () => {
     view._iframeWindow.dispatchEvent(new Event('resize'));
     await flush();
     expect(highlighted()).toEqual(['outline-0']);
+
+    // A scroll can arrive before Zotero publishes the new start range, without a
+    // subsequent native notification. The existing owner poll must still catch it.
+    view._iframeWindow.dispatchEvent(new Event('scroll'));
+    await flush();
+    flow.startRange = range;
+    vi.advanceTimersByTime(250);
+    await flush();
+    expect(highlighted()).toEqual(['outline-2']);
   });
 });

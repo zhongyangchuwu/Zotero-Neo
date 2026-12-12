@@ -16,7 +16,7 @@ Zotero Neo 在 Zotero 之上增加交互能力，不维护另一套文档、选�
 
 ### 1. 输入与交互作用域
 
-`src/input/` 负责按键归一化、语义 token、序列/count 匹配、已解析绑定，以及 `src/input/engine.ts` 中的纯 reducer。`src/input/runtime.ts` 为每个输入处理方维护待完成序列、count 和定时器。`src/ui/key-guide-runtime.ts` 单独负责按键指引展示；局部控件使用 `src/input/local-binding-runtime.ts`。
+`src/input/` 负责按键归一化、语义 token、绑定和序列匹配。`BindingSnapshot` 每个模式只有一棵匹配树，后续键提示也读这棵树。`GuidedInput` 为主窗口和阅读器管理待完成的输入、超时动作和指引。局部控件使用 `LocalBindingRuntime`，两者共用 `InputRuntime`。
 
 宿主判定原生输入、可编辑输入和输入法组合状态，并负责焦点、动作执行与生命周期。`BindingContext` 表示精确的输入处理方/能力契约，不是 Surface mode；上下文不继承其他模式的绑定，也不使用全局后备绑定。Main 和 Reader 具有 Normal/Visual 交互，Note 具有 Normal/Insert。Main Visual 的 `main-select` 上下文只在临时范围存在时适用，不取决于 Persistent Selection。批注评论输入和引用增强的局部控件由各自功能持有，Reader controller 通过共享 `featureInputFocused` / `_textAnnotationFocused` seam 让 Zotero 原生处理在精确视图获得焦点时让出按键；这不是额外 Reader mode。输入法与文本输入见[输入说明](../TROUBLESHOOTING.md#为什么输入中文时-enter-或-esc-没有执行命令)；完整上下文和按键清单由命令参考维护。
 

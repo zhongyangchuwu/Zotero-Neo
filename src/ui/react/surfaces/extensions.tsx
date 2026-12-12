@@ -2,9 +2,10 @@ import { React } from '../runtime';
 import { createReactView } from '../view';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import { THEME_VARS } from '../../theme';
-import type {
-  ExtensionsReactCommand,
-  ExtensionsReactModel,
+import {
+  EXTENSION_LINKS,
+  type ExtensionsReactCommand,
+  type ExtensionsReactModel,
 } from '../../../modules/extensions/react-model';
 
 export const EXTENSIONS_REACT_CSS = `
@@ -30,6 +31,13 @@ export const EXTENSIONS_REACT_CSS = `
 .neo-extensions-links{margin-top:18px;display:flex;flex-wrap:wrap;gap:8px 14px;color:${THEME_VARS.muted}}.neo-extensions-links button{padding:0;border:0;background:none;color:${THEME_VARS.accent};font:inherit;text-decoration:underline;cursor:pointer}
 `;
 
+const INLINE_SUBMIT = {
+  source: ['install-lookup', 'Continue', '继续'],
+  choose: null,
+  install: ['install-confirm', 'Install', '安装'],
+  uninstall: ['uninstall-confirm', 'Uninstall', '卸载'],
+} as const;
+
 function InlineExtensionAction({
   inline,
   text,
@@ -41,30 +49,29 @@ function InlineExtensionAction({
 }) {
   const installing = inline.kind === 'install';
   const source = inline.kind === 'source';
-  const submit = inline.kind !== 'choose' && (
-    <button
-      type="button"
-      data-neo-ui-part={
-        source ? 'install-lookup' : installing ? 'install-confirm' : 'uninstall-confirm'
-      }
-      disabled={source && inline.resolving}
-      onClick={() => dispatch({ type: 'inline-submit' })}
-    >
-      {source
-        ? text('Continue', '继续')
-        : installing
-          ? text('Install', '安装')
-          : text('Uninstall', '卸载')}
-    </button>
-  );
-  const back = (
-    <button
-      type="button"
-      data-neo-ui-part="inline-back"
-      onClick={() => dispatch({ type: 'inline-dismiss' })}
-    >
-      {text('Back', '返回')}
-    </button>
+  const choice = inline.kind === 'choose';
+  const options = source ? inline.curated : choice ? inline.candidates : null;
+  const submit = INLINE_SUBMIT[inline.kind];
+  const controls = (
+    <>
+      {submit && (
+        <button
+          type="button"
+          data-neo-ui-part={submit[0]}
+          disabled={source && inline.resolving}
+          onClick={() => dispatch({ type: 'inline-submit' })}
+        >
+          {text(submit[1], submit[2])}
+        </button>
+      )}
+      <button
+        type="button"
+        data-neo-ui-part="inline-back"
+        onClick={() => dispatch({ type: 'inline-dismiss' })}
+      >
+        {text('Back', '返回')}
+      </button>
+    </>
   );
 
   return (
@@ -73,65 +80,58 @@ function InlineExtensionAction({
       data-neo-ui-part="inline"
       aria-label={text('Extension action', '扩展操作')}
     >
-      {source ? (
-        <>
-          <div className="neo-extensions-inline-line">
-            <input
-              className="neo-extensions-input"
-              data-neo-ui-part="install-input"
-              type="text"
-              aria-label={text('Extension install source', '扩展安装来源')}
-              placeholder={text(
-                'GitHub owner/repo, release page, or HTTPS XPI URL',
-                'GitHub owner/repo、发布页或 HTTPS XPI 链接',
-              )}
-              autoComplete="off"
-              spellCheck={false}
-              readOnly={inline.resolving}
-            />
-            {submit}
-            {back}
-          </div>
-          <div className="neo-extensions-inline-line">
-            <span>{text('Curated:', '精选扩展：')}</span>
-            {inline.curated.map(({ label, description }, index) => (
+      {source && (
+        <div className="neo-extensions-inline-line">
+          <input
+            className="neo-extensions-input"
+            data-neo-ui-part="install-input"
+            type="text"
+            aria-label={text('Extension install source', '扩展安装来源')}
+            placeholder={text(
+              'GitHub owner/repo, release page, or HTTPS XPI URL',
+              'GitHub owner/repo、发布页或 HTTPS XPI 链接',
+            )}
+            autoComplete="off"
+            spellCheck={false}
+            readOnly={inline.resolving}
+          />
+          {controls}
+        </div>
+      )}
+      {choice && <strong>{text('Choose an XPI file', '选择一个 XPI 安装文件')}</strong>}
+      {options && (
+        <div
+          className={source ? 'neo-extensions-inline-line' : 'neo-extensions-candidates'}
+          data-neo-ui-part={choice ? 'install-candidates' : undefined}
+        >
+          {source && <span>{text('Curated:', '精选扩展：')}</span>}
+          {options.map((option, index) => {
+            const curated = 'label' in option;
+            const selected = choice && index === inline.selected;
+            return (
               <button
-                key={label}
+                key={curated ? option.label : index}
                 type="button"
-                data-neo-curated-index={index}
-                disabled={inline.resolving}
-                onClick={() => dispatch({ type: 'curated', index })}
+                className={curated ? undefined : 'neo-extensions-candidate'}
+                data-neo-curated-index={curated ? index : undefined}
+                data-neo-candidate-index={curated ? undefined : index}
+                data-neo-ui-part={selected ? 'install-selected' : undefined}
+                aria-pressed={choice ? selected : undefined}
+                disabled={source && inline.resolving}
+                onClick={() => dispatch({ type: curated ? 'curated' : 'choose', index })}
               >
-                {label}
-                {description && (
-                  <span className="neo-extensions-inline-file"> · {description}</span>
-                )}
+                {curated ? option.label : option.name}
+                {curated
+                  ? option.description && (
+                      <span className="neo-extensions-inline-file"> · {option.description}</span>
+                    )
+                  : option.version && ` · ${option.version}`}
               </button>
-            ))}
-          </div>
-        </>
-      ) : inline.kind === 'choose' ? (
-        <>
-          <strong>{text('Choose an XPI file', '选择一个 XPI 安装文件')}</strong>
-          <div className="neo-extensions-candidates" data-neo-ui-part="install-candidates">
-            {inline.candidates.map(({ name, version }, index) => (
-              <button
-                key={index}
-                type="button"
-                className="neo-extensions-candidate"
-                data-neo-candidate-index={index}
-                data-neo-ui-part={index === inline.selected ? 'install-selected' : undefined}
-                aria-pressed={index === inline.selected}
-                onClick={() => dispatch({ type: 'choose', index })}
-              >
-                {name}
-                {version ? ` · ${version}` : ''}
-              </button>
-            ))}
-          </div>
-          <div className="neo-extensions-actions">{back}</div>
-        </>
-      ) : (
+            );
+          })}
+        </div>
+      )}
+      {!source && !choice && (
         <>
           <strong>
             {installing
@@ -153,12 +153,9 @@ function InlineExtensionAction({
               </div>
             </>
           )}
-          <div className="neo-extensions-actions">
-            {submit}
-            {back}
-          </div>
         </>
       )}
+      {!source && <div className="neo-extensions-actions">{controls}</div>}
     </section>
   );
 }
@@ -194,18 +191,12 @@ function ExtensionsView({
       </button>
     );
   };
-  const links = plugin
-    ? [
-        { label: 'Homepage', url: plugin.homepageURL, kind: 'homepage' as const },
-        {
-          label: 'Repository',
-          url: plugin.repositoryURL === plugin.homepageURL ? undefined : plugin.repositoryURL,
-          kind: 'repository' as const,
-        },
-        { label: 'README', url: plugin.readmeURL, kind: 'readme' as const },
-        { label: 'Git log', url: plugin.gitLogURL, kind: 'git-log' as const },
-      ].filter((link) => link.url)
-    : [];
+  const links =
+    plugin &&
+    EXTENSION_LINKS.filter(
+      ([kind, , field]) =>
+        plugin[field] && (kind !== 'repository' || plugin[field] !== plugin.homepageURL),
+    );
   return (
     <section className="neo-extensions-panel">
       <header className="neo-extensions-header">
@@ -358,16 +349,16 @@ function ExtensionsView({
                 {plugin.description ||
                   text('No description provided by the plugin.', '此扩展未提供说明。')}
               </div>
-              {links.length > 0 && (
+              {links && links.length > 0 && (
                 <div className="neo-extensions-links">
-                  {links.map((link) => (
+                  {links.map(([kind, label, field]) => (
                     <button
-                      key={link.kind}
+                      key={kind}
                       type="button"
-                      title={link.url}
-                      onClick={() => dispatch({ type: 'link', kind: link.kind })}
+                      title={plugin[field]}
+                      onClick={() => dispatch({ type: 'link', kind })}
                     >
-                      {link.label}
+                      {label}
                     </button>
                   ))}
                 </div>

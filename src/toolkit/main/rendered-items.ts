@@ -1,5 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
-import { CleanupFailure } from '../../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../../core/cleanup';
 import type { ItemRef } from '../../core/item-ref';
 import { mainItemRefAtRow, mainLibraryElement, mainPane } from './host';
 
@@ -16,7 +16,7 @@ export interface MainItemMarkerStyle {
 export interface MainRenderedItemDecoration {
   render(
     appearance: MainItemMarkerStyle,
-    classes: (index: number | undefined, ref: ItemRef | undefined) => ReadonlySet<string>,
+    classes: (index: number | undefined, ref: ItemRef | undefined) => readonly string[] | undefined,
   ): void;
   dispose(): void;
 }
@@ -65,16 +65,11 @@ export function installMainRenderedItemDecoration(
   names: readonly string[],
   onChange: () => void,
 ): MainRenderedItemDecoration {
-  let root: HTMLElement | null | undefined;
-  let rowObserver: MutationObserver | null = null;
-  let rootObserver: MutationObserver | null = null;
+  let mounted: { root: HTMLElement | null; cleanup: CleanupScope } | undefined;
   let disposed = false;
   let renderedAppearance = appearance;
   const doc = window.document;
   const style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style') as HTMLStyleElement;
-  const refresh = (): void => {
-    if (!disposed) onChange();
-  };
   const rows = (target: HTMLElement | null | undefined): HTMLElement[] =>
     target ? ([...target.querySelectorAll('.row[id*="-row-"]')] as HTMLElement[]) : [];
   const observer = (listener: MutationCallback): MutationObserver | null => {
@@ -85,47 +80,49 @@ export function installMainRenderedItemDecoration(
     }
   };
   const releaseRoot = (): void => {
-    const previousRowObserver = rowObserver;
-    const previousRootObserver = rootObserver;
-    const previousRoot = root;
-    rowObserver = null;
-    rootObserver = null;
-    root = undefined;
+    const previous = mounted;
+    mounted = undefined;
+    if (!previous) return;
     const failure = new CleanupFailure();
-    failure.run(() => previousRowObserver?.disconnect());
-    failure.run(() => previousRootObserver?.disconnect());
-    if (previousRoot) {
-      failure.run(() => previousRoot.removeEventListener('scroll', refresh, true));
-      failure.run(() => {
-        for (const row of rows(previousRoot)) failure.run(() => row.classList.remove(...names));
-      });
-    }
+    previous.cleanup.dispose(failure);
+    for (const row of rows(previous.root)) failure.run(() => row.classList.remove(...names));
     failure.rethrow();
   };
   const syncRoot = (): void => {
     const table = mainPane(window)?.itemsView?.tree?._topDiv;
-    const next =
+    const root =
       table?.querySelectorAll && table.isConnected !== false
         ? table
         : mainLibraryElement(window, 'item-tree-main-default');
-    if (next === root) return;
+    if (mounted?.root === root) return;
     releaseRoot();
-    root = next;
-    const replacementTarget =
-      root?.parentElement ?? mainLibraryElement(window, 'zotero-items-tree');
-    if (replacementTarget) {
-      rootObserver = observer(refresh);
-      rootObserver?.observe(replacementTarget, { childList: true, subtree: root === null });
+    if (disposed) return;
+    const cleanup = new CleanupScope();
+    mounted = { root, cleanup };
+    const refresh = () => {
+      if (!cleanup.disposed) onChange();
+    };
+    const watch = (node: Node, options: MutationObserverInit) => {
+      const changes = observer(refresh);
+      if (!changes) return;
+      try {
+        changes.observe(node, options);
+      } finally {
+        cleanup.add(() => changes.disconnect());
+      }
+    };
+    try {
+      const parent = root?.parentElement ?? mainLibraryElement(window, 'zotero-items-tree');
+      if (parent) watch(parent, { childList: true, subtree: !root });
+      if (!root || cleanup.disposed) return;
+      cleanup.addEventListener(root, 'scroll', refresh, true);
+      if (!cleanup.disposed)
+        watch(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['id'] });
+    } catch (error) {
+      if (mounted?.cleanup === cleanup) mounted = undefined;
+      cleanup.dispose();
+      throw error;
     }
-    if (!root) return;
-    root.addEventListener('scroll', refresh, true);
-    rowObserver = observer(refresh);
-    rowObserver?.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['id'],
-    });
   };
   const dispose = (): void => {
     if (disposed) return;
@@ -158,12 +155,13 @@ export function installMainRenderedItemDecoration(
         style.textContent = decorationCss(nextAppearance);
       }
       syncRoot();
-      for (const row of rows(root)) {
+      for (const row of rows(mounted?.root)) {
         const match = /-row-(\d+)$/.exec(row.id);
         const index = match ? Number(match[1]) : undefined;
         const ref = index === undefined ? undefined : mainItemRefAtRow(window, index);
         const desired = classes(index, ref);
-        for (const name of names) row.classList.toggle(name, desired.has(name));
+        if (disposed) return;
+        for (const name of names) row.classList.toggle(name, desired?.includes(name) ?? false);
       }
     },
     dispose,

@@ -1,3 +1,4 @@
+import { CleanupFailure, CleanupScope } from '../../core/cleanup';
 import { isDeadObject } from '../../platform/cross-compartment';
 import {
   eventElement,
@@ -45,7 +46,7 @@ export function installNoteLinks(window: Window, open: (uri: SafeURI) => boolean
   const mac = /^Mac/.test(window.navigator.platform);
   const cursor = linkCursor(document, `${EDITOR} :hover`);
   const pointer = { clientX: 0, clientY: 0 };
-  let disposed = false;
+  const scope = new CleanupScope();
   let composing = false;
   let pointerInside = false;
   let modified = false;
@@ -53,7 +54,9 @@ export function installNoteLinks(window: Window, open: (uri: SafeURI) => boolean
   let press: { point: ClientPoint; editor: Element; href: string } | null = null;
 
   function current(): boolean {
-    return !disposed && !isDeadObject(window) && window.document === document;
+    return (
+      !scope.disposed && !isDeadObject(window) && !window.closed && window.document === document
+    );
   }
 
   function modifier(event: LinkModifiers): boolean {
@@ -174,41 +177,35 @@ export function installNoteLinks(window: Window, open: (uri: SafeURI) => boolean
     refreshCursor();
   }
 
-  window.addEventListener('pointerdown', down, true);
-  window.addEventListener('mousedown', compatibilityMouse, true);
-  window.addEventListener('mouseup', compatibilityMouse, true);
-  window.addEventListener('click', click, true);
-  window.addEventListener('pointermove', move, true);
-  window.addEventListener('pointerup', move, true);
-  window.addEventListener('pointercancel', leave, true);
-  window.addEventListener('dragstart', leave, true);
-  window.addEventListener('keydown', keys, true);
-  window.addEventListener('keyup', keys, true);
-  window.addEventListener('compositionstart', compositionStart, true);
-  window.addEventListener('compositionend', compositionEnd, true);
-  window.addEventListener('scroll', scroll, true);
-  window.addEventListener('blur', blur);
-  root.addEventListener('pointerleave', leave);
+  const listen = <K extends keyof WindowEventMap>(
+    type: K,
+    handler: (event: WindowEventMap[K]) => void,
+  ) => scope.addEventListener(window, type, handler as EventListener, true);
+  scope.add(cursor.dispose);
+  try {
+    listen('pointerdown', down);
+    listen('mousedown', compatibilityMouse);
+    listen('mouseup', compatibilityMouse);
+    listen('click', click);
+    listen('pointermove', move);
+    listen('pointerup', move);
+    listen('pointercancel', leave);
+    listen('dragstart', leave);
+    listen('keydown', keys);
+    listen('keyup', keys);
+    listen('compositionstart', compositionStart);
+    listen('compositionend', compositionEnd);
+    listen('scroll', scroll);
+    scope.addEventListener(window, 'blur', blur);
+    scope.addEventListener(root, 'pointerleave', leave);
+  } catch (error) {
+    scope.dispose();
+    throw error;
+  }
   return () => {
-    if (disposed) return;
-    disposed = true;
     press = null;
-    if (isDeadObject(window)) return;
-    window.removeEventListener('pointerdown', down, true);
-    window.removeEventListener('mousedown', compatibilityMouse, true);
-    window.removeEventListener('mouseup', compatibilityMouse, true);
-    window.removeEventListener('click', click, true);
-    window.removeEventListener('pointermove', move, true);
-    window.removeEventListener('pointerup', move, true);
-    window.removeEventListener('pointercancel', leave, true);
-    window.removeEventListener('dragstart', leave, true);
-    window.removeEventListener('keydown', keys, true);
-    window.removeEventListener('keyup', keys, true);
-    window.removeEventListener('compositionstart', compositionStart, true);
-    window.removeEventListener('compositionend', compositionEnd, true);
-    window.removeEventListener('scroll', scroll, true);
-    window.removeEventListener('blur', blur);
-    root.removeEventListener('pointerleave', leave);
-    cursor.dispose();
+    const failure = new CleanupFailure();
+    scope.dispose(isDeadObject(window) ? undefined : failure);
+    failure.rethrow();
   };
 }

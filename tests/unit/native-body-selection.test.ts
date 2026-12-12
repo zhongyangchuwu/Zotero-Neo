@@ -117,7 +117,10 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: Nati
     focusOffset: 0,
   };
   const window = Object.assign(pdf, { document, getSelection: () => dom }) as unknown as Window;
-  const state = { primaryViewSelectionPopup: undefined as Popup | undefined };
+  const state = {
+    primaryViewSelectionPopup: undefined as Popup | undefined,
+    secondaryViewSelectionPopup: undefined as Popup | undefined,
+  };
   const manager = {
     addAnnotation: vi.fn((annotation: Annotation): Annotation | null =>
       faults.save ? faults.save(annotation) : { ...annotation, id: 'saved' },
@@ -233,7 +236,12 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: Nati
     },
     _onAddAnnotation: (annotation: Annotation) => manager.addAnnotation(annotation),
   };
-  const internal = { _primaryView: view, _state: state, _annotationManager: manager };
+  const internal = {
+    _primaryView: view,
+    _secondaryView: undefined as typeof view | undefined,
+    _state: state,
+    _annotationManager: manager,
+  };
   const reader = { itemID: 3, _iframeWindow: owner, _internalReader: internal };
   const releasePresentation = leaseReaderPresentation(window, view, () => current);
   cleanups.push(releasePresentation);
@@ -326,6 +334,7 @@ function harness(pageTexts = ['AxBxC', 'DuE', 'z', 'Unused', 'FG'], faults: Nati
   }
   return {
     pdf,
+    reader,
     window,
     ownerDocument,
     iframe,
@@ -525,6 +534,35 @@ describe('native PDF Body-Only selection', () => {
         position: { pageIndex: 4, rects: [[0, 0, 16, 10]] },
       },
     ]);
+  });
+
+  it('routes only an exact split popup through the shared manager after its peer retires', async () => {
+    const primary = harness();
+    const secondary = harness(['HxI']);
+    secondary.release();
+    secondary.view._primary = false;
+    secondary.view._onSetSelectionPopup = (popup) => {
+      primary.state.secondaryViewSelectionPopup = popup;
+    };
+    primary.reader._internalReader._secondaryView = secondary.view;
+    cleanups.push(
+      leaseNativeBodySelection(primary.reader, secondary.window, () => true, secondary.debug),
+    );
+    for (const pane of [primary, secondary]) {
+      pane.pointer('pointerdown');
+      pane.select([pane.range(0)]);
+      pane.finish();
+    }
+    await Promise.resolve();
+    const first = primary.state.primaryViewSelectionPopup!.annotation;
+    const second = primary.state.secondaryViewSelectionPopup!.annotation;
+    const wrongSplit = { ...first, type: 'highlight', color: '#ff0' };
+    expect(secondary.view._onAddAnnotation(wrongSplit)).toBeNull();
+    primary.release();
+    expect(primary.manager.addAnnotation(wrongSplit)).toBeNull();
+    primary.manager.addAnnotation({ ...second, type: 'underline', color: '#ff0' });
+    expect(primary.originalSave.mock.calls.map(([part]) => part.text)).toEqual(['H I']);
+    expect(secondary.originalSave).not.toHaveBeenCalled();
   });
 
   it('saves legal parts through the native active annotation tool too', () => {
@@ -759,6 +797,22 @@ describe('native PDF Body-Only selection', () => {
     expect(t.originalSave).not.toHaveBeenCalled();
   });
 
+  it('replaces a just-published projection when the native setter revokes its layout', () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    faults.beforeSetPopup = () => {
+      faults.beforeSetPopup = undefined;
+      t.setLayout(false);
+    };
+    t.finish();
+    const popup = t.state.primaryViewSelectionPopup!;
+    expect(popup.annotation.text).toBe('AxBxC');
+    t.manager.addAnnotation({ ...popup.annotation, type: 'highlight', color: '#ff0' });
+    expect(t.originalSave.mock.calls[0]?.[0].text).toBe('AxBxC');
+  });
+
   it('preserves the native popup when its projected rectangle is malformed', () => {
     const t = harness(undefined, { popupRect: () => [0, 1, Infinity, 3] });
     t.pointer('pointerdown');
@@ -768,6 +822,83 @@ describe('native PDF Body-Only selection', () => {
       annotation: { text: 'AxBxC' },
       rect: [1, 2, 3, 4],
     });
+  });
+
+  it('uses the native popup if projected geometry cannot be read', () => {
+    const t = harness(undefined, {
+      popupRect: () => {
+        throw new Error('The projected PDF page is unavailable');
+      },
+    });
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    expect(t.state.primaryViewSelectionPopup?.annotation.text).toBe('AxBxC');
+  });
+
+  it('does not publish through a setter replaced while calculating projected geometry', async () => {
+    const faults: NativeFaults = {};
+    const t = harness(undefined, faults);
+    t.pointer('pointerdown');
+    t.select([t.range(0)]);
+    t.finish();
+    await Promise.resolve();
+    const previous = t.state.primaryViewSelectionPopup!;
+    const replacement = { ...previous, annotation: { ...previous.annotation, text: 'native' } };
+    const publish = t.view._onSetSelectionPopup;
+    faults.popupRect = () => {
+      t.view._onSetSelectionPopup = (popup) => {
+        t.state.primaryViewSelectionPopup = popup;
+      };
+      return [6, 7, 8, 9];
+    };
+    const proposal = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges)!;
+    publish({ rect: [1, 2, 3, 4], annotation: proposal });
+    expect(t.state.primaryViewSelectionPopup).toBe(previous);
+    expect(
+      t.manager.addAnnotation({ ...previous.annotation, type: 'highlight', color: '#ff0' }),
+    ).toBeNull();
+    t.release();
+    expect(t.state.primaryViewSelectionPopup).toBe(previous);
+    t.view._onSetSelectionPopup(replacement);
+    expect(t.state.primaryViewSelectionPopup).toBe(replacement);
+  });
+
+  it('does not extend a release that occurred before the host selected text', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.pointer('pointerup');
+    t.select([t.range(0)]);
+    const annotation = t.view._getAnnotationFromSelectionRanges(t.view._selectionRanges)!;
+    t.view._onSetSelectionPopup({ rect: [1, 2, 3, 4], annotation });
+    await Promise.resolve();
+    expect(t.state.primaryViewSelectionPopup?.annotation.text).toBe('AxBxC');
+    expect(t.copy()['text/plain']).toBe('AxBxC');
+    expect(readerHasNativeBodyGesture(t.window)).toBe(false);
+  });
+
+  it('does not extend a released range while native DOM endpoints are pending', async () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0, 0, 3)]);
+    t.pointer('pointerup');
+    t.select([t.range(0)]);
+    t.setDomHead(5, false);
+    await Promise.resolve();
+    expect(t.drawn.get(0)?.rects).toEqual([[0, 0, 46, 10]]);
+    expect(t.copy()['text/plain']).toBe('AxBxC');
+    expect(readerHasNativeBodyGesture(t.window)).toBe(false);
+  });
+
+  it('does not extend a drag when the next mouse move proves its release was lost', () => {
+    const t = harness();
+    t.pointer('pointerdown');
+    t.select([t.range(0, 0, 3)]);
+    t.pointer('pointermove', { pointerType: 'mouse', buttons: 0 });
+    t.select([t.range(0)]);
+    expect(t.styles.size).toBe(0);
+    expect(t.copy()['text/plain']).toBe('AxBxC');
+    expect(readerHasNativeBodyGesture(t.window)).toBe(false);
   });
 
   it('does not let a duplicate pointerup or stale popup act on a new equal selection', async () => {
@@ -780,6 +911,9 @@ describe('native PDF Body-Only selection', () => {
     t.pointer('pointerdown');
     t.select([t.range(0)]);
     await Promise.resolve();
+    // An old event can arrive after the browser has reused the mouse pointer ID.
+    t.pointer('pointerup', { timeStamp: 0 });
+    t.pointer('pointercancel', { timeStamp: 0 });
     expect(t.styles.size).toBe(1);
     expect(t.copy()['text/plain']).toBe('A B C');
     t.finish();

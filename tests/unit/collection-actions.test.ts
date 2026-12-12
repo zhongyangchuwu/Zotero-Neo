@@ -7,6 +7,7 @@ import {
   type CollectionConfirmation,
 } from '../../src/modules/collections/actions';
 import { MAIN_ITEM_TARGET } from '../../src/main/main-item-target';
+import type { PickerItem } from '../../src/main/picker/model';
 import { setCollectionMembership } from '../../src/operations/item-collections';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import type { MainWindowSession } from '../../src/main/session';
@@ -52,7 +53,10 @@ function targetHarness(
       get: (id: number) => byID.get(id) ?? false,
       keepTopLevel: (values: Zotero.Item[]) => values,
     },
-    Collections: { get: (id: number) => (id === 10 ? collection : false) },
+    Collections: {
+      get: (id: number) => (id === 10 ? collection : false),
+      getByLibrary: () => [collection],
+    },
     Libraries: { get: () => ({ editable: true, archived: false, libraryType: 'user' }) },
     DB: createCollectionTransactionDB(),
   });
@@ -152,6 +156,7 @@ describe('CollectionMembershipActions', () => {
 
     const status = vi.fn();
     let confirm: CollectionConfirmation | undefined;
+    let candidates: Promise<readonly PickerItem[]>;
     const actions = new CollectionMembershipActions({
       window: h.window,
       logger: { debug: vi.fn() } as never,
@@ -159,7 +164,8 @@ describe('CollectionMembershipActions', () => {
       isCurrent: () => true,
       status,
       navigate: vi.fn(async () => undefined),
-      choose: (_source, callback) => {
+      choose: (source, callback) => {
+        candidates = source.load();
         confirm = callback;
       },
       captureCurrent: () => () => true,
@@ -175,9 +181,7 @@ describe('CollectionMembershipActions', () => {
     h.selection.clear();
     h.selection.add({ libraryID: 1, itemID: 2 });
     expect(confirm).toBeDefined();
-    await expect(
-      confirm!({ id: 10, title: 'Inbox', search: 'Inbox' }, () => true, ''),
-    ).resolves.toEqual({
+    await expect(confirm!((await candidates!)[0]!, () => true, '')).resolves.toEqual({
       keepOpen: true,
       message: 'The selection changed. Select the items again.',
     });
@@ -189,9 +193,7 @@ describe('CollectionMembershipActions', () => {
     h.selection.add({ libraryID: 1, itemID: 2 });
     actions.open(request, true);
     h.byID.delete(first.id);
-    await expect(
-      confirm!({ id: 10, title: 'Inbox', search: 'Inbox' }, () => true, ''),
-    ).resolves.toBeUndefined();
+    await expect(confirm!((await candidates!)[0]!, () => true, '')).resolves.toBeUndefined();
     expect(first.addToCollection).not.toHaveBeenCalled();
     expect(second.getCollections()).toEqual([10]);
     expect(status).toHaveBeenLastCalledWith(

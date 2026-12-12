@@ -701,7 +701,6 @@ export function encodeBindingOverrides(bindings: BindingSnapshot): string {
 // Preferences are serialized; retain only the latest value, not an edit history.
 let lastSerializedBindings = '';
 let lastResolvedBindings = DEFAULT_BINDING_SNAPSHOT;
-const MODE_BINDINGS = new WeakMap<BindingSnapshot, Map<BindingContext, BindingSnapshot>>();
 
 export function resolveBindings(raw: string): BindingSnapshot {
   if (raw === lastSerializedBindings) return lastResolvedBindings;
@@ -719,14 +718,4 @@ export function resolveBindings(raw: string): BindingSnapshot {
   }
   lastSerializedBindings = raw;
   return (lastResolvedBindings = resolved);
-}
-
-export function bindingsForMode(bindings: BindingSnapshot, mode: BindingContext): BindingSnapshot {
-  let modes = MODE_BINDINGS.get(bindings);
-  if (!modes) MODE_BINDINGS.set(bindings, (modes = new Map()));
-  const cached = modes.get(mode);
-  if (cached) return cached;
-  const projected = new BindingSnapshot(bindings.entries.filter((entry) => entry.mode === mode));
-  modes.set(mode, projected);
-  return projected;
 }

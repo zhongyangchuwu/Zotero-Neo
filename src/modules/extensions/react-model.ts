@@ -54,3 +54,16 @@ export type ExtensionsReactCommand =
   | { readonly type: 'curated'; readonly index: number }
   | { readonly type: 'select'; readonly index: number }
   | { readonly type: 'link'; readonly kind: 'homepage' | 'repository' | 'readme' | 'git-log' };
+
+// One resource inventory for the detail links, shortcuts and link dispatch.
+export const EXTENSION_LINKS = [
+  ['homepage', 'Homepage', 'homepageURL', 'pluginsHomepage'],
+  ['repository', 'Repository', 'repositoryURL', undefined],
+  ['readme', 'README', 'readmeURL', 'pluginsReadme'],
+  ['git-log', 'Git log', 'gitLogURL', 'pluginsGitLog'],
+] as const satisfies readonly (readonly [
+  Extract<ExtensionsReactCommand, { type: 'link' }>['kind'],
+  string,
+  keyof InstalledPlugin,
+  string | undefined,
+])[];

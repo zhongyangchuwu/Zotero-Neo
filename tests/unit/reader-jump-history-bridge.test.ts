@@ -678,22 +678,30 @@ describe('ReaderJumpHistoryBridge', () => {
     h.bridge.dispose();
   });
 
-  it('cannot assign one terminal save to two producers sharing a native promise', async () => {
-    const h = harness();
-    const completion = Promise.withResolvers<void>();
-    h.view._pushHistoryPoint = () => completion.promise;
-    h.bridge.sync();
+  it.each([false, true])(
+    'cannot assign one terminal save to two producers sharing a native promise (retained: %s)',
+    async (retained) => {
+      const h = harness();
+      const completion = Promise.withResolvers<void>();
+      h.view._pushHistoryPoint = () => completion.promise;
+      h.bridge.sync();
+      const previous = h.view._pushHistoryPoint!;
+      if (retained) {
+        h.bridge.releaseWindow(h.pdfWindow);
+        h.bridge.sync();
+      }
 
-    expect(h.view._pushHistoryPoint?.()).toBe(completion.promise);
-    expect(h.view._pushHistoryPoint?.()).toBe(completion.promise);
-    h.history.save?.(historyLocation(7, 77, 87));
-    completion.resolve();
-    await completion.promise;
+      expect(h.view._pushHistoryPoint?.()).toBe(completion.promise);
+      expect(previous.call(h.view)).toBe(completion.promise);
+      h.history.save?.(historyLocation(7, 77, 87));
+      completion.resolve();
+      await completion.promise;
 
-    expect(h.nativeSave).toHaveBeenCalledOnce();
-    expect(h.receipts).toEqual([]);
-    h.bridge.dispose();
-  });
+      expect(h.nativeSave).toHaveBeenCalledOnce();
+      expect(h.receipts).toEqual([]);
+      h.bridge.dispose();
+    },
+  );
 
   it('does not assign a delayed request to a newer command that reused its identity', async () => {
     const h = harness();
@@ -880,6 +888,42 @@ describe('ReaderJumpHistoryBridge', () => {
       }
     }
   });
+
+  it.each([false, true])(
+    'keeps a retired producer’s terminal save separate from a successor (own save: %s)',
+    async (hasOwnSave) => {
+      const h = harness();
+      h.setDeferredProducerSaves(true);
+      h.setPosition({ pageIndex: 3, top: 33, left: 43 });
+      const retired = h.view._pushHistoryPoint?.();
+      h.bridge.releaseWindow(h.pdfWindow);
+      h.bridge.sync();
+
+      const target = { pageIndex: 8, top: 88, left: 98 };
+      const successor = Promise.withResolvers<void>();
+      h.nativePush.mockImplementationOnce(() => successor.promise);
+      const running = h.bridge.runOwned(
+        h.view,
+        makeAttempt({ kind: 'record', evidence: 'native-hard' }),
+        () => h.view._pushHistoryPoint?.(),
+        (_value, completion) => hardOutcome(completion),
+      );
+
+      // Both reactions run in the same microtask checkpoint. The old save passes
+      // through the new wrapper, but belongs to the old promise's terminal reaction.
+      h.resolveProducerSave(0);
+      if (hasOwnSave) h.history.save?.(historyLocation(target.pageIndex, target.top, target.left));
+      successor.resolve();
+      await retired;
+      expect(await running).toEqual(
+        hasOwnSave
+          ? { kind: 'completed', evidence: 'native-hard', destination: expectedLocation(target) }
+          : { kind: 'unavailable' },
+      );
+      expect(h.receipts).toEqual([]);
+      h.bridge.dispose();
+    },
+  );
 
   it('delegates retained native callbacks without letting them observe a replacement patch', async () => {
     const h = harness();

@@ -3,7 +3,6 @@ import { ACTION_IDS, isActionId, type ActionId } from '../../src/core/actions';
 import type { BindingMap, KeyToken } from '../../src/core/binding-types';
 import {
   DEFAULT_BINDINGS,
-  bindingsForMode,
   compileBindings,
   encodeBindingOverrides,
   migrateBindingOverrides,
@@ -352,7 +351,7 @@ describe('binding parsing and overrides', () => {
       ['', 'scrollDown'],
       [override, 'scrollUp'],
     ] as const) {
-      const active = bindingsForMode(resolveBindings(raw), 'reader-normal');
+      const active = resolveBindings(raw);
       const decision = press({ ...normalState(), bindings: active, allowCountPrefix: true }, 'j');
       if (expected === undefined) expect(decision.kind).toBe('pass');
       else expect(decision).toMatchObject({ kind: 'execute', action: expected });
@@ -364,12 +363,8 @@ describe('binding parsing and overrides', () => {
       'reader-normal:j': 'scrollDown',
       'main-normal:j': 'mainNavDown',
     });
-    expect(bindingsForMode(bindings, 'reader-normal').bindings).toEqual({
-      'reader-normal:j': 'scrollDown',
-    });
-    expect(bindingsForMode(bindings, 'main-normal').bindings).toEqual({
-      'main-normal:j': 'mainNavDown',
-    });
+    expect(bindings.node('reader-normal', [])?.children).toEqual({ j: { action: 'scrollDown' } });
+    expect(bindings.node('main-normal', [])?.children).toEqual({ j: { action: 'mainNavDown' } });
   });
 
   it('honors explicit history-key overrides independently', () => {

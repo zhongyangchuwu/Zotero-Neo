@@ -144,6 +144,22 @@ describe('PrefixGuideRuntime', () => {
     h.guide.dispose();
   });
 
+  it('does not move a queued hint into a replacement document', () => {
+    const h = guideHarness(true);
+    h.input.advance('main-normal', h.bindings, x, true);
+    h.guide.refresh(h.current);
+    const replacement = document.implementation.createHTMLDocument();
+    h.update({ document: replacement });
+    h.run(1);
+    expect(replacement.body.childElementCount).toBe(0);
+    expect(h.theme.add).not.toHaveBeenCalled();
+    h.update({ document });
+    h.guide.refresh(h.current);
+    h.run(2);
+    expect(firstLabel(h.mounted)).toBe(ACTION_LABELS.nextTab.en);
+    h.guide.dispose();
+  });
+
   it('uses the live binding and enabled state at show time, then hides on disable and disposal', () => {
     const h = guideHarness();
     h.input.advance('main-normal', h.bindings, x, true);

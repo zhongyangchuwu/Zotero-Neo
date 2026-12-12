@@ -16,13 +16,16 @@ export class PickerRuntime {
   scope: PickerScope = 'all';
   view: NativeReactView<PickerReactModel> | null = null;
   status = '';
-  loadingText = '';
-  loadError = '';
+  load: { phase: 'loading' | 'ready' | 'failed'; selectedID?: PickerItem['id'] } = {
+    phase: 'loading',
+  };
+  get selectedID() {
+    return this.load.phase === 'ready' ? this.filtered[this.selected]?.id : this.load.selectedID;
+  }
   overlay: HTMLElement | null = null;
   input: HTMLInputElement | null = null;
   composing = false;
   committedQuery = '';
-  queryRevision = 0;
   queue: Promise<void> | null = null;
   get confirming(): boolean {
     return this.queue !== null;
@@ -33,11 +36,11 @@ export class PickerRuntime {
   items: PickerItem[] = [];
   filtered: PickerItem[] = [];
   selected = 0;
-  panes: 1 | 2 = 2;
+  get panes() {
+    return this.options?.layout?.panes ?? 2;
+  }
   /** IDs survive filtering; the snapshots support providers whose queries return only visible rows. */
   marked: Map<PickerItem['id'], PickerItem> | null = null;
-  /** Selected identity retained until the current source/query produces authoritative results. */
-  pendingSelectionID: PickerItem['id'] | undefined;
   focusPane: 'search' | 'list' | 'preview' = 'search';
   provider: PickerProvider | null = null;
   localBindings: LocalBindingRuntime | null = null;

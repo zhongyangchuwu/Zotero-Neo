@@ -9,7 +9,7 @@ const packageAssets = resolve(root, 'assets/package');
 const buildRoot = resolve(root, 'build/addon');
 const outputXpi = resolve(root, 'zotero-neo.xpi');
 
-rmSync(resolve(root, 'build'), { recursive: true, force: true });
+rmSync(buildRoot, { recursive: true, force: true });
 rmSync(outputXpi, { force: true });
 mkdirSync(buildRoot, { recursive: true });
 cpSync(packageAssets, buildRoot, { recursive: true });
