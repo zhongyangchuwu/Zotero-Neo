@@ -28,10 +28,18 @@ interface ReaderNavigationHostDependencies {
   readonly debug: (message: string) => void;
 }
 
-interface ReaderOutlineAccess {
+type PositionLocation = NonNullable<ReaderNativeOutlineEntry['location']>;
+type PositionDistance = (position: ReaderLinkPosition, top: number, clone: boolean) => number;
+
+interface ReaderPositionNavigation {
   readonly view: ReaderViewRuntime;
-  readonly outline: readonly ReaderNativeOutlineEntry[];
   isCurrent(): boolean;
+  navigate(location: PositionLocation, admit?: () => boolean): Promise<boolean>;
+}
+
+interface ReaderOutlineAccess extends ReaderPositionNavigation {
+  readonly outline: readonly ReaderNativeOutlineEntry[];
+  distance(): PositionDistance | null;
 }
 
 function livePresentationWindow(view: NativeReaderViewRuntime | undefined): PdfWindow | null {
@@ -40,10 +48,67 @@ function livePresentationWindow(view: NativeReaderViewRuntime | undefined): PdfW
   return window && !isDeadObject(window) ? window : null;
 }
 
+function outlineDistance(
+  window: PdfWindow,
+  view: NativeReaderViewRuntime,
+  outer: Window | undefined,
+): PositionDistance | null {
+  const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
+  const location = viewer?._location;
+  const pageNumber = location?.pageNumber ?? viewer?.currentPageNumber;
+  if (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1)
+    return null;
+  const pageIndex = pageNumber - 1;
+  const page = viewer?._pages?.[pageIndex] ?? viewer?.getPageView?.(pageIndex);
+  const container = viewer?.container;
+  const viewport = page?.viewport;
+  let top: number | undefined;
+  if (container && page?.div && viewport?.convertToPdfPoint) {
+    const bounds = container.getBoundingClientRect();
+    const rect = page.div.getBoundingClientRect();
+    const point = viewport.convertToPdfPoint(
+      Math.max(0, bounds.left + container.clientLeft - rect.left),
+      Math.max(0, bounds.top + container.clientTop - rect.top),
+    );
+    if (Number.isFinite(point?.[1])) top = point[1];
+  }
+  const scale = viewport?.scale;
+  const rounding = scale && Number.isFinite(scale) && scale > 0 ? 1 / scale : 0;
+  const tolerance = rounding + (top === undefined ? 0.5 : 0.01);
+  const currentTop = top ?? location?.top;
+  if (currentTop === undefined || !Number.isFinite(currentTop)) return null;
+  return (position, targetTop, clone) => {
+    if (
+      outer &&
+      container &&
+      view.getPositionBoundingViewRect &&
+      Number.isFinite(container.scrollTop) &&
+      Number.isFinite(container.scrollHeight) &&
+      container.clientHeight > 0
+    ) {
+      const native = clone ? cloneInto(position, outer) : position;
+      const y = view.getPositionBoundingViewRect(native)?.[1];
+      if (typeof y === 'number' && Number.isFinite(y)) {
+        const aligned = Math.max(0, Math.min(y, container.scrollHeight - container.clientHeight));
+        const distance = aligned - container.scrollTop;
+        return Math.abs(distance) <= 1 ? 0 : distance;
+      }
+    }
+    const distance = currentTop - targetTop;
+    return position.pageIndex - pageIndex || (Math.abs(distance) <= tolerance ? 0 : distance);
+  };
+}
+
 /** Exact-view host delegation; action choice, traversal order and history policy stay in Reader. */
 export class ReaderNavigationHost {
-  readonly #readingModeRequests = new Map<boolean, { readonly enabled: boolean }>();
-  readonly #readingModeTransitions = new Map<boolean, Promise<void>>();
+  readonly #readingMode = new WeakMap<
+    NativeReaderViewRuntime,
+    {
+      readonly internal: NonNullable<NativeReaderRuntime['_internalReader']>;
+      readonly enabled: boolean;
+      readonly pending: Promise<boolean>;
+    }
+  >();
   readonly #dependencies: ReaderNavigationHostDependencies;
   readonly #reader: NativeReaderRuntime;
   #outlineLoading: {
@@ -62,17 +127,14 @@ export class ReaderNavigationHost {
     isCurrent: () => boolean,
   ): Promise<ReaderOutlineAccess | null> {
     const internal = this.#reader._internalReader;
-    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
     const primary = readerPresentationView(this.#reader, true);
-    if (!view?.navigate) return null;
-    const current = (): boolean =>
-      isCurrent() &&
-      this.activePdfWindow() === window &&
-      this.#reader._internalReader === internal &&
-      readerPresentationView(this.#reader, true) === primary &&
-      readerHasPresentation(this.#reader, view);
-    if (view.initializedPromise) await view.initializedPromise;
-    if (!current()) return null;
+    const origin = this.#capturePositionNavigation(
+      window,
+      () => isCurrent() && readerPresentationView(this.#reader, true) === primary,
+    );
+    if (!origin) return null;
+    if (origin.view.initializedPromise) await origin.view.initializedPromise;
+    if (!origin.isCurrent()) return null;
     if (internal?._state?.outline == null && typeof primary?.setSidebarView === 'function') {
       let loading = this.#outlineLoading;
       if (!loading || loading.view !== primary) {
@@ -85,84 +147,56 @@ export class ReaderNavigationHost {
         if (this.#outlineLoading === loading) this.#outlineLoading = null;
       }
     }
-    return current()
+    return origin.isCurrent()
       ? {
-          view,
+          view: origin.view,
+          navigate: origin.navigate,
           get outline() {
             return internal?._state?.outline ?? [];
           },
-          isCurrent: current,
+          isCurrent: origin.isCurrent,
+          distance: () => outlineDistance(window, origin.view, this.#reader._iframeWindow),
         }
       : null;
   }
 
-  /** Retains unrounded viewport position and native scroll-clamping semantics for traversal. */
-  outlinePosition(
+  #capturePositionNavigation(
     window: PdfWindow,
-  ): { readonly pageIndex: number; readonly top: number; readonly tolerance: number } | null {
-    const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
-    const location = viewer?._location;
-    const pageNumber = location?.pageNumber ?? viewer?.currentPageNumber;
-    if (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1)
-      return null;
-    const pageIndex = pageNumber - 1;
-    const page = viewer?._pages?.[pageIndex] ?? viewer?.getPageView?.(pageIndex);
-    const container = viewer?.container;
-    let top: number | undefined;
-    if (container && page?.div && page.viewport?.convertToPdfPoint) {
-      const containerRect = container.getBoundingClientRect();
-      const pageRect = page.div.getBoundingClientRect();
-      const point = page.viewport.convertToPdfPoint(
-        Math.max(0, containerRect.left + container.clientLeft - pageRect.left),
-        Math.max(0, containerRect.top + container.clientTop - pageRect.top),
-      );
-      if (Number.isFinite(point[1])) top = point[1];
-    }
-    const scale = page?.viewport?.scale;
-    const rounding = scale && Number.isFinite(scale) && scale > 0 ? 1 / scale : 0;
-    const tolerance = rounding + (top === undefined ? 0.5 : 0.01);
-    top ??= location?.top;
-    return top !== undefined && Number.isFinite(top) ? { pageIndex, top, tolerance } : null;
-  }
-
-  outlineTargetDistance(
-    view: ReaderViewRuntime,
-    position: ReaderLinkPosition,
-    clonePosition: boolean,
-  ): number | null {
-    const nativeView = view as NativeReaderViewRuntime;
-    const window = nativeView._iframeWindow as NativePdfWindow | undefined;
-    const container = window?.PDFViewerApplication?.pdfViewer?.container;
+    admit: () => boolean,
+  ): (ReaderPositionNavigation & { readonly view: NativeReaderViewRuntime }) | null {
+    if (!admit() || isDeadObject(window)) return null;
+    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
+    if (typeof view?.navigate !== 'function') return null;
+    const internal = this.#reader._internalReader;
     const outer = this.#reader._iframeWindow;
-    if (
-      !container ||
-      !outer ||
-      !nativeView.getPositionBoundingViewRect ||
-      !Number.isFinite(container.scrollTop) ||
-      !Number.isFinite(container.scrollHeight) ||
-      container.clientHeight <= 0
-    )
-      return null;
-    const nativePosition = clonePosition ? cloneInto(position, outer) : position;
-    const top = nativeView.getPositionBoundingViewRect(nativePosition)[1];
-    if (!Number.isFinite(top)) return null;
-    const aligned = Math.max(0, Math.min(top!, container.scrollHeight - container.clientHeight));
-    const distance = aligned - container.scrollTop;
-    return Math.abs(distance) <= 1 ? 0 : distance;
-  }
-
-  /** Native navigate() resolves before adjacent-page animation; semantic jumps must land immediately. */
-  navigatePosition(
-    view: ReaderViewRuntime,
-    location: { readonly position: ReaderLinkPosition },
-  ): void | Promise<void> {
-    const outer = this.#reader._iframeWindow;
-    const nativeView = view as NativeReaderViewRuntime;
-    if (!outer || !nativeView.navigate) return;
-    return nativeView.navigate(
-      cloneInto(location, outer),
-      cloneInto({ block: 'start' as const, behavior: 'instant' as const }, outer),
-    );
+    if (outer && isDeadObject(outer)) return null;
+    const outerDocument = outer?.document;
+    const document = window.document;
+    const current = (): boolean =>
+      admit() &&
+      this.activePdfWindow() === window &&
+      !this.#reader._isTabClosed &&
+      this.#reader._internalReader === internal &&
+      this.#reader._iframeWindow === outer &&
+      (!outer || (!isDeadObject(outer) && outer.document === outerDocument)) &&
+      window.document === document &&
+      readerHasPresentation(this.#reader, view) &&
+      view._iframeWindow === window;
+    return {
+      view,
+      isCurrent: current,
+      async navigate(location, targetCurrent) {
+        if (!outer || targetCurrent?.() === false || !current()) return false;
+        const navigate = view.navigate;
+        if (typeof navigate !== 'function') return false;
+        const request = cloneInto(location, outer);
+        // Native navigate() resolves before adjacent-page animation.
+        const options = cloneInto({ block: 'start' as const, behavior: 'instant' as const }, outer);
+        if (targetCurrent?.() === false || !current() || view.navigate !== navigate) return false;
+        await navigate.call(view, request, options);
+        return targetCurrent?.() !== false && current();
+      },
+    };
   }
 
   canNavigate(window: PdfWindow): boolean {
@@ -170,64 +204,75 @@ export class ReaderNavigationHost {
     return typeof view?.navigate === 'function';
   }
 
-  navigateToRegion(
+  preparePositionNavigation(
     window: PdfWindow,
-    location: { readonly position: ReaderLinkPosition },
-  ): void | Promise<void> {
-    const view = readerViewForWindow(this.#reader, window) as NativeReaderViewRuntime | null;
-    if (!view || this.activePdfWindow() !== window) return;
-    return this.navigatePosition(view, location);
+    isCurrent: () => boolean,
+  ): ReaderPositionNavigation | null {
+    return this.#capturePositionNavigation(window, isCurrent);
   }
 
   /** Switch only the initiating split; native Reader owns location transfer and overlay creation. */
-  async toggleReadingMode(window: PdfWindow): Promise<void> {
+  async toggleReadingMode(window: PdfWindow, isCurrent: () => boolean = () => true): Promise<void> {
     const internal = this.#reader._internalReader;
+    const setReadingMode = internal?._setReadingMode;
     const primary = readerPresentationView(this.#reader, true)?._iframeWindow === window;
     if (
-      !internal?._setReadingMode ||
-      (!primary && readerPresentationView(this.#reader, false)?._iframeWindow !== window)
+      !internal ||
+      !setReadingMode ||
+      readerPresentationView(this.#reader, primary)?._iframeWindow !== window
     )
       return;
-    const previous =
-      this.#readingModeRequests.get(primary)?.enabled ??
-      !!(primary ? internal._primarySDTView : internal._secondarySDTView);
-    const request = { enabled: !previous };
-    this.#readingModeRequests.set(primary, request);
-    const preceding = this.#readingModeTransitions.get(primary) ?? Promise.resolve();
-    const transition = preceding
+    const field = primary ? '_primarySDTView' : '_secondarySDTView';
+    const sourceField = primary ? '_primaryView' : '_secondaryView';
+    const source = internal[sourceField];
+    if (!source) return;
+    const sourceWindow = source._iframeWindow;
+    const document = sourceWindow?.document;
+    const current = (): boolean =>
+      isCurrent() &&
+      !this.#reader._isTabClosed &&
+      this.#reader._internalReader === internal &&
+      internal[sourceField] === source &&
+      source._iframeWindow === sourceWindow &&
+      sourceWindow?.document === document;
+    const preceding = this.#readingMode.get(source);
+    const previous = preceding?.internal === internal ? preceding : undefined;
+    const enabled = !(previous?.enabled ?? !!internal[field]);
+    const pending = (previous?.pending ?? Promise.resolve())
       .catch(() => undefined)
       .then(async () => {
-        if (this.#reader._internalReader !== internal || this.#reader._isTabClosed) return;
-        // The SDK serializes toggles but returns before SDTView initializes its DOM.
-        // Destroying that view before initializedPromise resolves breaks native teardown.
-        const existing = primary ? internal._primarySDTView : internal._secondarySDTView;
-        if (!request.enabled) await existing?.initializedPromise;
-        if (this.#reader._internalReader !== internal || this.#reader._isTabClosed) return;
-        await internal._setReadingMode!(primary, request.enabled);
-        if (request.enabled)
-          await (primary ? internal._primarySDTView : internal._secondarySDTView)
-            ?.initializedPromise;
+        if (!current()) return false;
+        // Native returns before the new SDT DOM initializes. Wait before destroying it.
+        const before = internal[field];
+        if (!enabled) await before?.initializedPromise;
+        if (!current() || internal[field] !== before) return false;
+        await setReadingMode.call(internal, primary, enabled);
+        if (!current()) return false;
+        const after = internal[field];
+        if (enabled) await after?.initializedPromise;
+        return internal[field] === after;
       });
-    this.#readingModeTransitions.set(primary, transition);
+    const request = { internal, enabled, pending };
+    this.#readingMode.set(source, request);
     try {
-      await transition;
+      if (!(await pending) || this.#readingMode.get(source) !== request || !current()) return;
+      const view = readerPresentationView(this.#reader, primary);
+      this.#dependencies.syncViews();
       if (
-        this.#readingModeRequests.get(primary) !== request ||
-        this.#reader._internalReader !== internal ||
-        this.#reader._isTabClosed
+        this.#readingMode.get(source) !== request ||
+        !current() ||
+        (this.#reader.tabID && !readerTabIsActive(this.#reader))
       )
         return;
+      const hostPrimary = internal._lastViewPrimary ?? internal._state?.primary;
+      if (
+        (hostPrimary ?? primary) === primary &&
+        readerPresentationView(this.#reader, primary) === view
+      )
+        view?.focus?.();
     } finally {
-      if (this.#readingModeRequests.get(primary) === request)
-        this.#readingModeRequests.delete(primary);
-      if (this.#readingModeTransitions.get(primary) === transition)
-        this.#readingModeTransitions.delete(primary);
+      if (this.#readingMode.get(source) === request) this.#readingMode.delete(source);
     }
-    this.#dependencies.syncViews();
-    if (this.#reader.tabID && !readerTabIsActive(this.#reader)) return;
-    const hostPrimary = internal._lastViewPrimary ?? internal._state?.primary;
-    if (hostPrimary !== undefined && hostPrimary !== primary) return;
-    readerPresentationView(this.#reader, primary)?.focus?.();
   }
 
   zoom(direction: 'in' | 'out' | 'reset', steps: number): void {
@@ -466,21 +511,17 @@ export class ReaderNavigationHost {
     const secondary = readerPresentationView(this.#reader, false)?._iframeWindow;
     if (!primary || !secondary || !internal?.splitType) return null;
     const activePrimary = this.#dependencies.activePdfWindow() !== secondary;
-    const targetPrimary =
-      internal.splitType === 'vertical'
-        ? direction === 'left' && !activePrimary
-          ? true
-          : direction === 'right' && activePrimary
-            ? false
-            : null
-        : direction === 'up' && !activePrimary
-          ? true
-          : direction === 'down' && activePrimary
-            ? false
-            : null;
-    return targetPrimary === null
-      ? null
-      : { primary: targetPrimary, window: targetPrimary ? primary : secondary };
+    const vertical = internal.splitType === 'vertical';
+    const towardOther = vertical
+      ? activePrimary
+        ? 'right'
+        : 'left'
+      : activePrimary
+        ? 'down'
+        : 'up';
+    return direction === towardOther
+      ? { primary: !activePrimary, window: activePrimary ? secondary : primary }
+      : null;
   }
 }
 

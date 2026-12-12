@@ -6,15 +6,17 @@ interface MarkExtraItem {
   extra?: string;
 }
 
+function markPage(window: Window, pageNumber: number): HTMLElement | null {
+  return window.document.querySelector<HTMLElement>(`.page[data-page-number="${pageNumber}"]`);
+}
+
 export function readerMarkPosition(window: Window): { pageIndex: number | null; ratio: number } {
   try {
     const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
     const container = viewer?.container ?? window.document.getElementById('viewerContainer');
     if (viewer && container) {
       const pageNumber = viewer.currentPageNumber ?? 1;
-      const page = window.document.querySelector<HTMLElement>(
-        `.page[data-page-number="${pageNumber}"]`,
-      );
+      const page = markPage(window, pageNumber);
       const ratio =
         page && page.offsetHeight > 0
           ? (container.scrollTop - page.offsetTop + container.clientHeight / 2) / page.offsetHeight
@@ -35,16 +37,13 @@ export function readerMarkTolerance(
   pages: number,
 ): number {
   if (pageIndex !== null) {
-    const page = window.document.querySelector<HTMLElement>(
-      `.page[data-page-number="${pageIndex + 1}"]`,
-    );
-    if (page && page.offsetHeight > 0) return 1 / page.offsetHeight;
-  } else {
-    const container = window.document.scrollingElement ?? window.document.documentElement;
-    const range = container.scrollHeight - container.clientHeight;
-    if (range > 0) return pages / range;
+    const height = markPage(window, pageIndex + 1)?.offsetHeight ?? 0;
+    return height > 0 ? 1 / height : 0.000001;
   }
-  return 0.000001;
+  const document = window.document;
+  const container = document.scrollingElement ?? document.documentElement;
+  const range = container.scrollHeight - container.clientHeight;
+  return range > 0 ? pages / range : 0.000001;
 }
 export function readerPageCount(window: Window): number {
   return (window as NativePdfWindow).PDFViewerApplication?.pdfViewer?.pagesCount ?? 1;

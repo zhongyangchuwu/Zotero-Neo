@@ -219,6 +219,17 @@ describe('Reader caption targets', () => {
     expect(test.figures).not.toHaveBeenCalled();
   });
 
+  it('does not return ready entries when their notification retires the source', async () => {
+    const test = harness([]);
+    test.figures.mockResolvedValue([region('title', 'caption', 'Figure 1: Overview')]);
+    test.onChange.mockImplementation(() => {
+      if (test.targets.state === 'ready') test.isCurrent.mockReturnValue(false);
+    });
+
+    await expect(test.targets.load()).resolves.toEqual([]);
+    expect(test.targets.state).toBe('unavailable');
+  });
+
   it('does not expose a late result after the loaded PDF source retires', async () => {
     const test = harness([]);
     const pending = Promise.withResolvers<readonly DocumentRegion[]>();

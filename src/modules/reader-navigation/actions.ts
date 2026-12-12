@@ -10,11 +10,13 @@ import type { ItemRuntime, PdfWindow, ReaderRuntime } from '../../reader/types';
 import {
   readerLoadedAnnotationIDs,
   selectReaderAnnotation,
+  type ReaderNavigationHost,
   type ReaderNativeNavigation,
 } from '../../toolkit';
 import type { ReaderNavigation } from './navigation';
 import type { ReaderMarks } from './marks';
 import type { ReaderNativeSidebar } from './native-sidebar';
+import { smoothScrollSpec } from './smooth-scroll';
 
 export type ReaderNavigationAction = (typeof READER_NAVIGATION_ACTIONS)[number];
 export function isReaderNavigationAction(action: ActionId): action is ReaderNavigationAction {
@@ -49,6 +51,7 @@ export interface ReaderNavigationActionPorts {
 export function bindReaderNavigationActions(
   scope: ModuleScope,
   navigation: ReaderNavigation,
+  host: ReaderNavigationHost,
   marks: ReaderMarks | null,
   sidebar: ReaderNativeSidebar,
   ports: ReaderNavigationActionPorts,
@@ -59,16 +62,22 @@ export function bindReaderNavigationActions(
     [['reader-normal', READER_NAVIGATION_ACTIONS]],
     (action, window: PdfWindow, count: number) => {
       const number = Math.max(1, count || 1);
-      const motion = (intent: NavigationIntent, scroll: () => boolean): void => {
-        ports.executeNavigation(window, intent, () => scroll(), {
-          admission: 'motion',
-          onUnavailable: scroll,
+      const run = (
+        intent: NavigationIntent,
+        perform: (native?: ReaderNativeNavigation) => unknown,
+        admission?: 'replace' | 'motion',
+      ): void => {
+        ports.executeNavigation(window, intent, perform, {
+          admission,
+          onUnavailable: () => {
+            if (isCurrent()) perform();
+          },
         });
       };
       switch (action) {
         case 'toggleReadingMode': {
           const current = ports.invocationCurrent(window);
-          void navigation.toggleReadingMode(window).catch((error: unknown) => {
+          void host.toggleReadingMode(window, isCurrent).catch((error: unknown) => {
             ports.debug(`Reader reading mode failed: ${String(error)}`);
             if (scope.isCurrent() && current())
               ports.showStatus(t('reader.navigation.readingModeFailed', language()), 3000);
@@ -78,59 +87,61 @@ export function bindReaderNavigationActions(
         case 'scrollDown':
         case 'scrollUp':
         case 'scrollLeft':
-        case 'scrollRight': {
-          const amount = ports.scrollStep() * number;
-          const x = action === 'scrollLeft' ? -amount : action === 'scrollRight' ? amount : 0;
-          const y = action === 'scrollUp' ? -amount : action === 'scrollDown' ? amount : 0;
-          motion({ kind: 'action', action, surface: 'reader', isCurrent }, () => {
-            ports.clearAnnotation();
-            ports.scrollBy(window, x, y);
-            return true;
-          });
-          break;
-        }
+        case 'scrollRight':
         case 'halfPageDown':
         case 'halfPageUp':
         case 'fullPageDown':
         case 'fullPageUp': {
-          const direction = action.endsWith('Up') ? -1 : 1;
-          const factor = action.startsWith('half') ? 0.5 : 1;
-          motion({ kind: 'action', action, surface: 'reader', isCurrent }, () => {
-            ports.clearAnnotation();
-            ports.scrollBy(window, 0, direction * factor * ports.viewport(window) * number, true);
-            return true;
-          });
+          const step = smoothScrollSpec(action);
+          const delta = step ? step.direction * ports.scrollStep() * number : 0;
+          const pages = (action.endsWith('Up') ? -1 : 1) * (action.startsWith('half') ? 0.5 : 1);
+          run(
+            { kind: 'action', action, surface: 'reader', isCurrent },
+            () => {
+              ports.clearAnnotation();
+              if (step) {
+                ports.scrollBy(
+                  window,
+                  step.axis === 'x' ? delta : 0,
+                  step.axis === 'y' ? delta : 0,
+                );
+              } else {
+                ports.scrollBy(window, 0, pages * ports.viewport(window) * number, true);
+              }
+              return true;
+            },
+            'motion',
+          );
           break;
         }
         case 'scrollTop':
         case 'scrollCenter':
         case 'scrollBottom':
-          motion({ kind: 'action', action, surface: 'reader', isCurrent }, () =>
-            ports.scrollToPagePosition(
-              window,
-              action === 'scrollTop' ? 'top' : action === 'scrollCenter' ? 'center' : 'bottom',
-            ),
+          run(
+            { kind: 'action', action, surface: 'reader', isCurrent },
+            () =>
+              ports.scrollToPagePosition(
+                window,
+                action === 'scrollTop' ? 'top' : action === 'scrollCenter' ? 'center' : 'bottom',
+              ),
+            'motion',
           );
           break;
         case 'prevPage':
         case 'nextPage': {
           const direction = action === 'prevPage' ? -number : number;
-          const navigate = (): void => navigation.navigatePage(direction, window);
-          ports.executeNavigation(
-            window,
+          run(
             { kind: 'action', action, surface: 'reader', isCurrent },
-            (native) => navigation.navigatePage(direction, window, native),
-            { admission: 'motion', onUnavailable: navigate },
+            (native) => host.navigatePage(direction, window, native),
+            'motion',
           );
           break;
         }
         case 'firstPage':
         case 'lastPage': {
           const last = action === 'lastPage';
-          const supported = navigation.pageNavigationSupported(window);
-          const navigate = (): void => navigation.navigateBoundary(count, last, window);
-          ports.executeNavigation(
-            window,
+          const supported = host.pageNavigationSupported(window);
+          run(
             {
               kind: 'action',
               action,
@@ -138,36 +149,30 @@ export function bindReaderNavigationActions(
               readerPath: supported ? 'explicit-page' : 'fallback-scroll',
               isCurrent,
             },
-            (native) => navigation.navigateBoundary(count, last, window, native),
-            { admission: supported ? 'replace' : 'motion', onUnavailable: navigate },
+            (native) => host.navigateBoundary(count, last, window, native),
+            supported ? 'replace' : 'motion',
           );
           break;
         }
         case 'zoomIn':
         case 'zoomOut':
         case 'zoomReset':
-          navigation.zoom(
+          host.zoom(
             action === 'zoomIn' ? 'in' : action === 'zoomOut' ? 'out' : 'reset',
             action === 'zoomReset' ? 1 : number,
           );
           break;
         case 'openSearch':
-          navigation.openSearch(window);
+          host.openSearch(window);
           break;
         case 'clearSearch':
-          navigation.clearSearch();
+          host.clearSearch();
           break;
         case 'findNext':
         case 'findPrevious': {
           const next = action === 'findNext';
-          const find = (): void => {
-            navigation.find(next, window);
-          };
-          ports.executeNavigation(
-            window,
-            { kind: 'action', action, surface: 'reader', isCurrent },
-            (native) => navigation.find(next, window, native),
-            { onUnavailable: find },
+          run({ kind: 'action', action, surface: 'reader', isCurrent }, (native) =>
+            host.find(next, window, native),
           );
           break;
         }
@@ -268,8 +273,10 @@ export function bindReaderNavigationActions(
               outcome.kind === 'cancelled'
             )
               return;
-            if (outcome.kind === 'completed') ports.rememberAnnotation(target.key);
-            else if (outcome.kind !== 'unchanged' || target.key !== key) {
+            if (outcome.kind === 'completed') {
+              ports.rememberAnnotation(target.key);
+              if (!current() || (execution && !execution.isCurrent())) return;
+            } else if (outcome.kind !== 'unchanged' || target.key !== key) {
               ports.showStatus(t('reader.annotation.navigationUnavailable', language()), 2000);
               return;
             }

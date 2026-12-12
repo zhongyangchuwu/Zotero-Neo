@@ -146,7 +146,6 @@ function harness(itemID = 42) {
     bindings: () => compileBindings({ 'reader-normal:gb': 'navigateBack' }),
     language: () => 'zh-CN',
     showStatus,
-    debug,
   });
 
   return {
@@ -231,19 +230,19 @@ describe('ReaderNavigation', () => {
         },
       );
 
-      test.navigation.navigateBoundary(0, true, active);
+      test.host.navigateBoundary(0, true, active);
       expect(viewer.currentPageNumber).toBe(pages);
       expect(container.scrollTop).toBe(container.scrollHeight - container.clientHeight);
 
-      test.navigation.navigateBoundary(5, true, active);
+      test.host.navigateBoundary(5, true, active);
       expect(viewer.currentPageNumber).toBe(5);
       expect(container.scrollTop).toBe(4000);
 
-      test.navigation.navigateBoundary(0, false, active);
+      test.host.navigateBoundary(0, false, active);
       expect(viewer.currentPageNumber).toBe(1);
       expect(container.scrollTop).toBe(0);
 
-      test.navigation.navigateBoundary(9, false, active);
+      test.host.navigateBoundary(9, false, active);
       expect(viewer.currentPageNumber).toBe(9);
       expect(container.scrollTop).toBe(8000);
     },
@@ -308,7 +307,7 @@ describe('ReaderNavigation', () => {
   it('does not dispatch an active primary search from an inactive secondary view', () => {
     const test = harness();
 
-    expect(test.navigation.find(true, test.secondary)).toEqual({
+    expect(test.host.find(true, test.secondary)).toEqual({
       kind: 'unchanged',
     });
 
@@ -334,22 +333,22 @@ describe('ReaderNavigation', () => {
     Reflect.set(test.primary, 'dispatchEvent', dispatchPdf);
     Reflect.set(test.primary.document, 'dispatchEvent', dispatchPdfDocument);
 
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(test.toggleFindPopup).toHaveBeenCalledExactlyOnceWith({ open: false });
     expect(blur).not.toHaveBeenCalled();
 
     const replacementClose = vi.fn();
     const replacement = { ...test.internal, toggleFindPopup: replacementClose };
     Reflect.set(test.reader, '_internalReader', replacement);
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(replacementClose).toHaveBeenCalledExactlyOnceWith({ open: false });
     expect(test.toggleFindPopup).toHaveBeenCalledOnce();
 
     Reflect.deleteProperty(replacement, 'toggleFindPopup');
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(blur).toHaveBeenCalledOnce();
     outerDocument.activeElement = null;
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(blur).toHaveBeenCalledOnce();
 
     const otherBlur = vi.fn();
@@ -363,13 +362,13 @@ describe('ReaderNavigation', () => {
       document: otherDocument,
       dispatchEvent: dispatchOuter,
     });
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(otherBlur).toHaveBeenCalledOnce();
     expect(blur).toHaveBeenCalledOnce();
 
     Reflect.set(test.reader, '_iframeWindow', undefined);
     Reflect.set(replacement, 'toggleFindPopup', replacementClose);
-    test.navigation.clearSearch();
+    test.host.clearSearch();
     expect(replacementClose).toHaveBeenCalledOnce();
     expect(test.toggleFindPopup).toHaveBeenCalledOnce();
     expect(dispatchOuter).not.toHaveBeenCalled();
@@ -461,6 +460,58 @@ describe('ReaderNavigation', () => {
     expect(navigate).toHaveBeenCalledOnce();
   });
 
+  it('does not announce a delayed caption landing for a replacement view sharing its window', async () => {
+    const test = harness();
+    test.localFigures.mockResolvedValue([
+      figureRegion('model', 1, [50, 100, 500, 140], 'Figure 2: Model'),
+    ]);
+    const [target] = await test.captions.load();
+    const pending = Promise.withResolvers<void>();
+    const oldNavigate = vi.fn(() => pending.promise);
+    Reflect.set(test.internal._primaryView, 'navigate', oldNavigate);
+
+    const landing = test.navigation.navigateCaption(target, test.primary, () => true);
+    expect(oldNavigate).toHaveBeenCalledOnce();
+    const newNavigate = vi.fn();
+    Reflect.set(test.internal, '_primaryView', {
+      _iframeWindow: test.primary,
+      navigate: newNavigate,
+    });
+    pending.resolve();
+
+    await expect(landing).resolves.toBe(false);
+    expect(newNavigate).not.toHaveBeenCalled();
+    expect(test.showStatus).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the PDF viewport when the native target bounds are missing', async () => {
+    const test = harness();
+    const position = { pageIndex: 1, rects: [[10, 60, 40, 70]] };
+    Reflect.set(test.internal, '_state', {
+      outline: [{ title: 'Results', location: { position } }],
+    });
+    Reflect.set(test.primary, 'PDFViewerApplication', {
+      pdfViewer: {
+        _location: { pageNumber: 1, top: 100 },
+        container: { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 },
+      },
+    });
+    Reflect.set(test.internal._primaryView, 'getPositionBoundingViewRect', () => null);
+    const navigate = vi.fn();
+    Reflect.set(test.internal._primaryView, 'navigate', navigate);
+
+    await expect(
+      test.navigation.traverseOutline('heading', 1, test.primary, () => true),
+    ).resolves.toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
+      { position },
+      {
+        block: 'start',
+        behavior: 'instant',
+      },
+    );
+  });
+
   it('fails closed for unavailable navigation and uses the injected document fallback', () => {
     const test = harness();
     const internal = test.reader._internalReader;
@@ -471,9 +522,9 @@ describe('ReaderNavigation', () => {
       throw new Error('reader reloaded');
     });
 
-    test.navigation.zoom('out', 1);
-    test.navigation.navigateBoundary(0, true, test.primary);
-    test.navigation.find(true);
+    test.host.zoom('out', 1);
+    test.host.navigateBoundary(0, true, test.primary);
+    test.host.find(true);
 
     expect(test.showStatus).toHaveBeenCalledWith('Zoom unavailable', 1500);
     expect(test.showStatus).toHaveBeenCalledWith('No active search — press / to search', 1500);

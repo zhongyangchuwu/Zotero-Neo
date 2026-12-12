@@ -5,14 +5,12 @@ import { documentCaptionIdentity } from '../../document-analysis/local-rules';
 import { readerWindow, type ReaderNavigationHost } from '../../toolkit';
 import type { PdfWindow, ReaderRuntime } from '../../reader/types';
 import { outlineEntryKind } from './outline-presentation';
-import type { ReaderNativeOutlineEntry } from '../../toolkit/reader';
+import type { ReaderNativeOutlineEntry, ReaderViewRuntime } from '../../toolkit/reader';
 import {
   captionOrdinal,
   type ReaderCaptionTarget,
   type ReaderCaptionTargets,
 } from './caption-targets';
-import type { ReaderNativeNavigation } from '../../toolkit';
-import type { NavigationOutcome } from '../../core/navigation';
 
 interface ReaderNavigationDependencies {
   readonly reader: ReaderRuntime;
@@ -21,22 +19,105 @@ interface ReaderNavigationDependencies {
   readonly language: () => string;
   readonly bindings: () => BindingSnapshot;
   readonly showStatus: (message: string, duration?: number) => void;
-  readonly debug: (message: string) => void;
+}
+
+type CaptionKind = ReaderCaptionTarget['kind'];
+type TargetKind = 'heading' | CaptionKind;
+type Location = NonNullable<ReaderNativeOutlineEntry['location']>;
+
+interface Target {
+  readonly location: Location;
+  readonly top: number;
+  readonly label: string;
+  readonly clone: boolean;
+}
+
+function targetAt(location: Location | undefined, label: string, clone: boolean): Target | null {
+  if (!location) return null;
+  const position = location.position;
+  if (
+    !position ||
+    !Number.isInteger(position.pageIndex) ||
+    position.pageIndex < 0 ||
+    !Array.isArray(position.rects)
+  )
+    return null;
+  let top = -Infinity;
+  for (const rect of position.rects) {
+    if (!Array.isArray(rect) || rect.length < 4 || !rect.every(Number.isFinite)) return null;
+    top = Math.max(top, rect[1], rect[3]);
+  }
+  return Number.isFinite(top) ? { location, top, label, clone } : null;
+}
+
+function outlineTargets(
+  outline: readonly ReaderNativeOutlineEntry[],
+  category: TargetKind,
+  captions: ReaderCaptionTargets,
+  local?: readonly ReaderCaptionTarget[],
+): Target[] {
+  const targets: Target[] = [];
+  const heading = category === 'heading';
+  const visit = (entries: readonly ReaderNativeOutlineEntry[]): void => {
+    for (const entry of entries) {
+      const identity = heading ? null : documentCaptionIdentity(entry.title);
+      const kind = heading ? outlineEntryKind(entry.title, 0) : identity?.kind;
+      if (heading ? kind === 'section' || kind === 'subsection' : kind === category) {
+        const correction = heading ? captions.headingPosition(entry) : null;
+        const target = targetAt(
+          correction ? { position: correction } : entry.location,
+          identity?.label ?? '',
+          correction !== null,
+        );
+        if (target) targets.push(target);
+      }
+      if (entry.items) visit(entry.items);
+    }
+  };
+  visit(outline);
+  if (local?.length) {
+    const key = (target: Target) =>
+      `${target.location.position.pageIndex}:${target.label.toLowerCase()}`;
+    const byIdentity = new Map<string, number>();
+    targets.forEach((target, index) => byIdentity.set(key(target), index));
+    for (const caption of local) {
+      if (caption.kind !== category) continue;
+      const target = targetAt(caption.location, caption.label, true);
+      if (!target) continue;
+      const id = key(target);
+      const index = byIdentity.get(id);
+      if (index === undefined) {
+        byIdentity.set(id, targets.length);
+        targets.push(target);
+      } else if (
+        caption.association === 'geometry' ||
+        caption.association === 'backend' ||
+        target.top > targets[index].top
+      ) {
+        // Keep the numbered bookmark's ordering and label, but land at the entire group.
+        targets[index] = { ...target, label: targets[index].label };
+      }
+    }
+  }
+  return targets.sort(
+    (a, b) =>
+      a.location.position.pageIndex - b.location.position.pageIndex ||
+      (local ? captionOrdinal(a.label) - captionOrdinal(b.label) : 0) ||
+      b.top - a.top,
+  );
 }
 
 /** Semantic traversal over the Reader's shared native navigation host. */
 export class ReaderNavigation {
   readonly #dependencies: ReaderNavigationDependencies;
-  readonly #host: ReaderNavigationHost;
   #captionLookup: (() => boolean) | null = null;
   readonly #landings = new WeakMap<
-    Document,
-    { kind: 'figure' | 'table'; page: number; label: string }
+    ReaderViewRuntime,
+    { document: Document; kind: CaptionKind; page: number; label: string }
   >();
 
   constructor(dependencies: ReaderNavigationDependencies) {
     this.#dependencies = dependencies;
-    this.#host = dependencies.host;
   }
 
   /** Only the initiating view can cancel a lookup, and only before native navigation starts. */
@@ -46,197 +127,90 @@ export class ReaderNavigation {
 
   /** Uses authored, resolved Outline locations and the exact view's native history producer. */
   async traverseOutline(
-    category: 'heading' | 'figure' | 'table',
+    category: TargetKind,
     direction: -1 | 1,
     pdfWindow: PdfWindow,
     isCurrent: () => boolean,
   ): Promise<boolean> {
-    if (!this.#host.canNavigate(pdfWindow)) {
-      this.#dependencies.showStatus('✗ Outline navigation unavailable', 2000);
+    if (!isCurrent()) return false;
+    const { host, captions, showStatus, language, reader } = this.#dependencies;
+    if (!host.canNavigate(pdfWindow)) {
+      showStatus('✗ Outline navigation unavailable', 2000);
       return false;
     }
+    const caption = category === 'heading' ? null : category;
     let outline;
-    let captions: readonly ReaderCaptionTarget[] = [];
-    if (category !== 'heading') {
-      this.#captionLookup = isCurrent;
-      if (this.#dependencies.captions.state !== 'ready')
-        this.#dependencies.showStatus(
-          `→ ${t('reader.sidebar.captionsLoading', this.#dependencies.language())}`,
-          3000,
-        );
-    }
+    let local: readonly ReaderCaptionTarget[] | undefined;
+    const current = () => isCurrent();
     try {
-      outline = await this.#host.prepareOutline(pdfWindow, isCurrent);
-      if (!outline) return false;
-      // Printed heading correction is native; captions belong to the loaded local PDF.
-      if (category === 'heading') await this.#dependencies.captions.loadHeadings();
-      else captions = await this.#dependencies.captions.load();
+      if (caption) {
+        this.#captionLookup = current;
+        if (captions.state !== 'ready')
+          showStatus(`→ ${t('reader.sidebar.captionsLoading', language())}`, 3000);
+      }
+      outline = await host.prepareOutline(pdfWindow, current);
+      if (!outline?.isCurrent()) return false;
+      if (caption) local = await captions.load();
+      else await captions.loadHeadings();
     } finally {
-      if (this.#captionLookup === isCurrent) this.#captionLookup = null;
+      if (this.#captionLookup === current) this.#captionLookup = null;
     }
     if (!outline.isCurrent()) return false;
-    const entries: {
-      entry: ReaderNativeOutlineEntry;
-      label: string;
-      page: number;
-      top: number;
-      order: number;
-      clonePosition: boolean;
-    }[] = [];
-    let order = 0;
-    const visit = (
-      outline: readonly ReaderNativeOutlineEntry[],
-      depth: number,
-      clonePosition = false,
-    ): void => {
-      for (const entry of outline) {
-        const currentOrder = order++;
-        const kind = outlineEntryKind(entry.title, depth);
-        const heading = kind === 'section' || kind === 'subsection';
-        // Some authored bookmarks precede their printed heading by a page. Keep their
-        // hierarchy and identity, but land at the genuine semantic heading when available.
-        const headingPosition =
-          category === 'heading' && heading
-            ? this.#dependencies.captions.headingPosition(entry)
-            : null;
-        const position = headingPosition ?? entry.location?.position;
-        if (
-          position &&
-          Number.isInteger(position.pageIndex) &&
-          position.pageIndex >= 0 &&
-          Array.isArray(position.rects) &&
-          (kind === category ||
-            (category === 'heading' && (kind === 'section' || kind === 'subsection')))
-        ) {
-          let top = -Infinity;
-          for (const rect of position.rects) {
-            if (!Array.isArray(rect) || rect.length < 4 || !rect.every(Number.isFinite)) {
-              top = -Infinity;
-              break;
-            }
-            top = Math.max(top, rect[1], rect[3]);
-          }
-          if (Number.isFinite(top))
-            entries.push({
-              entry: headingPosition
-                ? { ...entry, location: { position: headingPosition } }
-                : entry,
-              label:
-                category === 'heading' ? '' : (documentCaptionIdentity(entry.title)?.label ?? ''),
-              page: position.pageIndex,
-              top,
-              order: currentOrder,
-              clonePosition: clonePosition || headingPosition !== null,
-            });
-        }
-        if (entry.items) visit(entry.items, depth + 1, clonePosition);
-      }
-    };
-    visit(outline.outline, 0);
-    if (category !== 'heading') {
-      const seen = new Map(
-        entries.map((entry) => [`${entry.page}:${entry.label.toLowerCase()}`, entry]),
-      );
-      for (const caption of captions) {
-        if (caption.kind !== category) continue;
-        const top = Math.max(
-          ...caption.location.position.rects.map((rect) => Math.max(rect[1], rect[3])),
-        );
-        if (!Number.isFinite(top)) continue;
-        const key = `${caption.location.position.pageIndex}:${caption.label.toLowerCase()}`;
-        const existing = seen.get(key);
-        if (existing) {
-          // A resolved group retains all panels and its caption, including tables
-          // whose caption already starts at the authored bookmark's top.
-          if (
-            caption.association === 'geometry' ||
-            caption.association === 'backend' ||
-            top > existing.top
-          ) {
-            existing.entry = caption;
-            existing.top = top;
-            existing.clonePosition = true;
-          }
-          continue;
-        }
-        const added = {
-          entry: caption,
-          label: caption.label,
-          page: caption.location.position.pageIndex,
-          top,
-          order: order++,
-          clonePosition: true,
-        };
-        entries.push(added);
-        seen.set(key, added);
-      }
-    }
-    if (!entries.length) {
-      this.#dependencies.showStatus(
-        category === 'heading'
+
+    const targets = outlineTargets(outline.outline, category, captions, local);
+    if (!outline.isCurrent()) return false;
+    if (!targets.length) {
+      showStatus(
+        !caption
           ? '✗ no headings in Outline'
           : t(
-              this.#dependencies.captions.state === 'unavailable'
+              captions.state === 'unavailable'
                 ? 'reader.sidebar.captionsUnavailable'
-                : category === 'figure'
+                : caption === 'figure'
                   ? 'reader.navigation.noFigures'
                   : 'reader.navigation.noTables',
-              this.#dependencies.language(),
+              language(),
             ),
         4500,
       );
       return false;
     }
-    entries.sort(
-      (a, b) =>
-        a.page - b.page ||
-        (category === 'heading' ? 0 : captionOrdinal(a.label) - captionOrdinal(b.label)) ||
-        b.top - a.top ||
-        a.order - b.order,
-    );
-    if (!readerWindow(this.#dependencies.reader)) return false;
-    const position = this.#host.outlinePosition(pdfWindow);
-    if (!position) {
-      this.#dependencies.showStatus('✗ PDF position unavailable', 2000);
+    if (!readerWindow(reader)) return false;
+    const distance = outline.distance();
+    if (!outline.isCurrent()) return false;
+    if (!distance) {
+      showStatus('✗ PDF position unavailable', 2000);
       return false;
     }
-    const relative = (entry: (typeof entries)[number]): number => {
-      const targetPosition = entry.entry.location?.position;
-      if (targetPosition) {
-        const distance = this.#host.outlineTargetDistance(
-          outline.view,
-          targetPosition,
-          entry.clonePosition,
-        );
-        if (distance !== null) return distance;
-      }
-      if (entry.page !== position.pageIndex) return entry.page - position.pageIndex;
-      const distance = position.top - entry.top;
-      return Math.abs(distance) <= position.tolerance ? 0 : distance;
-    };
-    // Two columns can land on the same pixel. Continue by identity only while the
-    // initiating pane is still at that target; after a scroll, use the viewport.
-    const last = this.#landings.get(pdfWindow.document);
+    const relative = (target: Target) =>
+      distance(target.location.position, target.top, target.clone);
+    // Two columns may land on the same pixel. Continue by identity only until the user scrolls.
+    const last = this.#landings.get(outline.view);
     const index =
-      last?.kind === category
-        ? entries.findIndex(
-            (entry) =>
-              entry.page === last.page && entry.label === last.label && relative(entry) === 0,
+      last?.kind === category && last.document === pdfWindow.document
+        ? targets.findIndex(
+            ({ location, label, top, clone }) =>
+              label === last.label &&
+              location.position.pageIndex === last.page &&
+              distance(location.position, top, clone) === 0,
           )
         : -1;
     const target =
       index >= 0
-        ? entries[(index + direction + entries.length) % entries.length]
+        ? targets[(index + direction + targets.length) % targets.length]
         : direction > 0
-          ? (entries.find((entry) => relative(entry) > 0) ?? entries[0])
-          : (entries.findLast((entry) => relative(entry) < 0) ?? entries.at(-1));
-    if (!target?.entry.location || !outline.isCurrent()) return false;
-    if (category !== 'heading' && !this.#dependencies.captions.sourceCurrent()) return false;
-    if (!outline.isCurrent()) return false;
-    await this.#host.navigatePosition(outline.view, target.entry.location);
-    if (!outline.isCurrent()) return false;
-    if (category !== 'heading' && target.label)
-      this.#reportLanding(pdfWindow, category, target.label, target.page);
+          ? (targets.find((target) => relative(target) > 0) ?? targets[0])
+          : (targets.findLast((target) => relative(target) < 0) ?? targets[targets.length - 1]);
+    if (
+      !(await outline.navigate(
+        target.location,
+        caption ? () => captions.sourceCurrent() : undefined,
+      )) ||
+      !outline.isCurrent()
+    )
+      return false;
+    if (caption && target.label)
+      this.#reportLanding(pdfWindow.document, outline.view, caption, target);
     return true;
   }
 
@@ -246,30 +220,24 @@ export class ReaderNavigation {
     pdfWindow: PdfWindow,
     isCurrent: () => boolean,
   ): Promise<boolean> {
-    if (
-      !this.#dependencies.captions.sourceCurrent(target) ||
-      this.#host.activePdfWindow() !== pdfWindow ||
-      !this.#host.canNavigate(pdfWindow)
-    )
-      return false;
-    await this.#host.navigateToRegion(pdfWindow, target.location);
-    if (
-      !isCurrent() ||
-      this.#host.activePdfWindow() !== pdfWindow ||
-      !this.#dependencies.captions.sourceCurrent(target)
-    )
-      return false;
-    this.#reportLanding(pdfWindow, target.kind, target.label, target.location.position.pageIndex);
+    const { host, captions } = this.#dependencies;
+    const origin = host.preparePositionNavigation(
+      pdfWindow,
+      () => isCurrent() && captions.sourceCurrent(target),
+    );
+    if (!origin || !(await origin.navigate(target.location)) || !origin.isCurrent()) return false;
+    this.#reportLanding(pdfWindow.document, origin.view, target.kind, target);
     return true;
   }
 
   #reportLanding(
-    pdfWindow: PdfWindow,
-    kind: 'figure' | 'table',
-    label: string,
-    pageIndex: number,
+    document: Document,
+    view: ReaderViewRuntime,
+    kind: CaptionKind,
+    { label, location }: Pick<Target, 'label' | 'location'>,
   ): void {
-    this.#landings.set(pdfWindow.document, { kind, page: pageIndex, label });
+    const pageIndex = location.position.pageIndex;
+    this.#landings.set(view, { document, kind, page: pageIndex, label });
     const language = this.#dependencies.language();
     const object = t(`reader.sidebar.${kind}`, language);
     const page = t('reader.navigation.page', language).replace('{page}', String(pageIndex + 1));
@@ -286,54 +254,5 @@ export class ReaderNavigation {
       `→ ${object} ${label} · ${page}${key ? ` · ${key} ${t('action.navigateBack', language)}` : ''}`,
       3600,
     );
-  }
-
-  toggleReadingMode(window: PdfWindow): Promise<void> {
-    return this.#host.toggleReadingMode(window);
-  }
-
-  zoom(direction: 'in' | 'out' | 'reset', steps: number): void {
-    this.#host.zoom(direction, steps);
-  }
-
-  pageNavigationSupported(pdfWindow?: PdfWindow): boolean {
-    return this.#host.pageNavigationSupported(pdfWindow);
-  }
-
-  navigatePage(
-    direction: number,
-    pdfWindow?: PdfWindow,
-    navigation?: ReaderNativeNavigation,
-  ): void {
-    this.#host.navigatePage(direction, pdfWindow, navigation);
-  }
-
-  /**
-   * Resolves a counted page start, the first page, or the document bottom in the active view.
-   * An uncounted last-page jump uses one native XYZ destination; count overrides the boundary.
-   */
-  navigateBoundary(
-    count: number,
-    last: boolean,
-    pdfWindow: PdfWindow,
-    navigation?: ReaderNativeNavigation,
-  ): void {
-    this.#host.navigateBoundary(count, last, pdfWindow, navigation);
-  }
-
-  openSearch(pdfWindow: PdfWindow): void {
-    this.#host.openSearch(pdfWindow);
-  }
-
-  clearSearch(): void {
-    this.#host.clearSearch();
-  }
-
-  find(
-    next: boolean,
-    pdfWindow?: PdfWindow,
-    navigation?: ReaderNativeNavigation,
-  ): NavigationOutcome | Promise<NavigationOutcome> | void {
-    return this.#host.find(next, pdfWindow, navigation);
   }
 }

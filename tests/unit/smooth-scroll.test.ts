@@ -364,6 +364,23 @@ describe('ReaderSmoothScroller', () => {
     },
   );
 
+  it('preserves the native frame failure if hold completion also throws', () => {
+    const window = fakePdfWindow();
+    const { scroller } = createHarness({ 'scroll.mode': 'follow' });
+    const failure = new Error('view detached');
+    window.requestAnimationFrame.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    const finished = vi.fn((error?: unknown) => {
+      expect(error).toBe(failure);
+      throw new Error('completion failed');
+    });
+    expect(() => scroller.start(window.pdfWindow, 'j', down, finished)).toThrow(failure);
+    expect(finished).toHaveBeenCalledOnce();
+    expect(scroller.isRepeat(keyboardEvent('j'))).toBe(false);
+  });
+
   it('maps only continuous Reader scroll actions to geometry specs', () => {
     expect(smoothScrollSpec('scrollDown')).toEqual({
       action: 'scrollDown',

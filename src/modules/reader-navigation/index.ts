@@ -72,12 +72,12 @@ export function createReaderNavigationModule(
         ...ports.marks,
         isCurrent: () => scope.isCurrent(),
         scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
-          for (let attempt = 0; attempt <= 10; attempt += 1) {
-            if (!scope.isCurrent() || !invocationCurrent() || !ports.markViewCurrent(window))
-              return false;
+          const current = () =>
+            scope.isCurrent() && invocationCurrent() && ports.markViewCurrent(window);
+          for (let retry = 0; current(); retry++) {
             const top = readerPageRatioTop(window, pageIndex, ratio);
-            if (top !== null) return ports.scrollTo(window, top);
-            if (attempt === 10) return false;
+            if (top !== null) return current() && ports.scrollTo(window, top);
+            if (retry === 10) break;
             const { promise, resolve } = Promise.withResolvers<void>();
             setTimeout(resolve, 80);
             await promise;
@@ -132,18 +132,19 @@ export function createReaderNavigationModule(
     scope.add(() => sidebar?.dispose());
     const smooth = new ReaderSmoothScroller(ports.smooth);
     scope.add(() => smooth.dispose());
+    const navigationHost = ports.navigationHost;
     const navigation = new ReaderNavigation({
       reader: ports.reader,
       captions,
-      host: ports.navigationHost,
+      host: navigationHost,
       language: ports.sidebar.language,
       bindings: ports.sidebar.bindings,
       showStatus: ports.showStatus,
-      debug: ports.debug,
     });
     const executeAction = bindReaderNavigationActions(
       scope,
       navigation,
+      navigationHost,
       marks,
       sidebar,
       ports.actions,
@@ -164,9 +165,22 @@ export function createReaderNavigationModule(
         { kind: 'action', action: spec.action, surface: 'reader', isCurrent },
         (native) => {
           if (native.policy.kind !== 'record') return start();
-          const { promise, resolve } = Promise.withResolvers<boolean>();
-          if (!smooth.start(window, key, spec, () => resolve(isCurrent()), isCurrent))
-            resolve(false);
+          const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+          try {
+            const started = smooth.start(
+              window,
+              key,
+              spec,
+              (...error) => {
+                if (error.length) reject(error[0]);
+                else resolve(isCurrent());
+              },
+              isCurrent,
+            );
+            if (!started) resolve(false);
+          } catch (error) {
+            reject(error);
+          }
           return promise;
         },
         { admission: 'motion', onUnavailable: start },
