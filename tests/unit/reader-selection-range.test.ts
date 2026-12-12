@@ -115,7 +115,6 @@ function harness(
   const invalidateNativeSelection = vi.fn();
   const noteOwner = vi.fn();
   const updateIndicator = vi.fn();
-  const showStatus = vi.fn();
   const scrollBy = vi.fn();
   const openFlash = vi.fn();
   const untheme = vi.fn();
@@ -133,7 +132,6 @@ function harness(
       invalidateNativeSelection,
       noteOwner,
       updateIndicator,
-      showStatus,
       scrollContainer: () => container,
       scrollBy,
       openFlash,
@@ -147,7 +145,6 @@ function harness(
     invalidateNativeSelection,
     noteOwner,
     updateIndicator,
-    showStatus,
     scrollBy,
     openFlash,
     themeRoot,
@@ -369,7 +366,6 @@ describe('ReaderSelectionRange', () => {
     expect(test.mode()).toBe('visual');
     expect(test.invalidateNativeSelection).toHaveBeenCalledOnce();
     expect(test.setBaseAndExtent).toHaveBeenNthCalledWith(1, test.node, 1, test.node, 3);
-    expect(test.showStatus).toHaveBeenCalledWith('✓ selection started', 650);
 
     test.owner.swapEnds(test.pdfWindow);
     expect(test.setBaseAndExtent).toHaveBeenNthCalledWith(2, test.node, 3, test.node, 1);

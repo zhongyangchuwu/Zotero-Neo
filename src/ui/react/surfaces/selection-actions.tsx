@@ -13,7 +13,8 @@ export const SELECTION_ACTIONS_REACT_CSS = `
 .neo-selection-actions .result-title { letter-spacing:.04em; margin-bottom:8px; }
 .neo-selection-actions .preview { padding:6px 8px; margin-bottom:8px; border-radius:var(--neo-radius-small); background:var(--zotero-neo-elevated); color:var(--zotero-neo-muted); white-space:normal; }
 .neo-selection-actions .status { padding:8px; color:var(--zotero-neo-text); }
-.neo-selection-actions .row { padding:5px 8px; border-radius:var(--neo-radius-small); color:var(--zotero-neo-text); }
+.neo-selection-actions .row { display:block; width:100%; padding:5px 8px; border:0; border-radius:var(--neo-radius-small); background:transparent; color:var(--zotero-neo-text); font:inherit; text-align:start; cursor:pointer; pointer-events:auto; }
+.neo-selection-actions .row:hover { background:var(--zotero-neo-elevated); }
 .neo-selection-actions .row.selected { background:var(--zotero-neo-selected); color:var(--zotero-neo-selected-text); font-weight:600; }
 .neo-selection-actions .result { white-space:pre-wrap; user-select:text; -moz-user-select:text; padding:8px; border-radius:var(--neo-radius-small); background:var(--zotero-neo-elevated); color:var(--zotero-neo-text); }
 .neo-selection-actions .help { margin-top:8px; color:var(--zotero-neo-muted); }
@@ -22,7 +23,7 @@ export const SELECTION_ACTIONS_REACT_CSS = `
 export function mountSelectionActionsReactView(
   root: HTMLElement,
   initialModel: SelectionActionsReactModel,
-  _dispatch: (command: SelectionActionsReactCommand) => void,
+  dispatch: (command: SelectionActionsReactCommand) => void,
 ): ReactView<SelectionActionsReactModel> {
   return createReactView(
     root,
@@ -45,11 +46,25 @@ export function mountSelectionActionsReactView(
             ) : (
               <>
                 {model.actions.map((label, index) => (
-                  <div key={index} className={`row${index === model.selected ? ' selected' : ''}`}>
+                  <button
+                    type="button"
+                    key={index}
+                    className={`row${index === model.selected ? ' selected' : ''}`}
+                    onPointerDown={(event) => {
+                      // Zotero clears the PDF selection at window mousedown, before React sees it.
+                      // Cancel the compatibility mouse event, not the subsequent button click.
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      dispatch({ type: 'activate', index });
+                    }}
+                  >
                     {index < 9 ? index + 1 : '·'}
                     {'  '}
                     {label}
-                  </div>
+                  </button>
                 ))}
                 <div className="help">{t('reader.selection.actions.hints', model.language)}</div>
               </>

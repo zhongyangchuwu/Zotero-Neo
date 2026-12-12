@@ -98,7 +98,7 @@ const runtime: NativeUIRuntime = {
         return mountSelectionActionsReactView(
           root,
           model as SelectionActionsReactModel,
-          () => {},
+          dispatch,
         ) as ReactView<unknown>;
       default:
         throw new Error(`Unsupported native UI surface: ${String(surface)}`);

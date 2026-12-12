@@ -25,6 +25,52 @@ export const ACTION_GROUPS = [
 ] as const;
 export type ActionGroup = (typeof ACTION_GROUPS)[number];
 
+const FIGURE_INTENTS = ['图表', '图片', '插图', 'figures', 'images', 'pictures', 'charts'];
+const TABLE_INTENTS = ['图表', '表格', 'tables'];
+
+/** Bilingual search terms, independent of display labels and effective bindings. */
+const ACTION_SEARCH_ALIASES: Partial<Record<ActionId, readonly string[]>> = {
+  nextFigure: [
+    ...FIGURE_INTENTS,
+    '下一张图片',
+    '下一幅图',
+    'next figure',
+    'next image',
+    'next picture',
+    'next chart',
+  ],
+  prevFigure: [
+    ...FIGURE_INTENTS,
+    '上一张图片',
+    '上一幅图',
+    'previous figure',
+    'previous image',
+    'previous picture',
+    'previous chart',
+  ],
+  nextTable: [...TABLE_INTENTS, '下一张表格', 'next table'],
+  prevTable: [...TABLE_INTENTS, '上一张表格', 'previous table'],
+  focusReaderOutline: [
+    '图表',
+    '图表目录',
+    '图表列表',
+    '插图目录',
+    '表格目录',
+    'figure directory',
+    'figure list',
+    'chart directory',
+    'list of figures',
+    'table directory',
+    'table list',
+    'list of tables',
+    'figures and tables',
+  ],
+};
+
+export function searchAliasesForAction(action: ActionId): readonly string[] | undefined {
+  return ACTION_SEARCH_ALIASES[action];
+}
+
 export function contextLabel(context: BindingContext, language: ShortcutLanguage): string {
   return t(`context.${context}`, language);
 }
@@ -80,6 +126,7 @@ export interface ShortcutCatalogEntry {
   readonly action: ActionId;
   readonly group: ActionGroup;
   readonly label: string;
+  readonly searchAliases?: readonly string[];
   readonly keys: readonly string[];
   readonly defaultKeys: readonly string[];
   readonly source: 'default' | 'custom' | 'unbound';
@@ -102,6 +149,7 @@ export function shortcutCatalog(
         action,
         group: actionGroup(action),
         label: ACTION_LABELS[action][language],
+        searchAliases: searchAliasesForAction(action),
         keys,
         defaultKeys,
         source: !keys.length

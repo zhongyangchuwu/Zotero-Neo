@@ -542,10 +542,18 @@ export function createReaderAnnotationsModule(
         },
         {
           id: 'neo.add-note',
-          label: ACTION_LABELS.addNote[language],
+          label: t('reader.selection.actions.highlightAndComment', language),
           run: () => {
             ports.beginSelectionAction(true);
             void highlight(window, ports.defaultHighlightColor(), true);
+          },
+        },
+        {
+          id: 'neo.highlight',
+          label: t('reader.selection.actions.highlight', language),
+          run: () => {
+            ports.beginSelectionAction();
+            void highlight(window, ports.defaultHighlightColor());
           },
         },
       ],

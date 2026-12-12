@@ -94,11 +94,13 @@ describe('ZIP package contract', () => {
       );
       zipDirectory(source, secondArchive);
 
-      expect(readFileSync(secondArchive)).toEqual(readFileSync(firstArchive));
+      expect(readFileSync(secondArchive).equals(readFileSync(firstArchive))).toBe(true);
       expect(listZipMembers(firstArchive)).toEqual(expectedMembers);
-      expect(readZipMember(firstArchive, 'content/tutor.pdf')).toEqual(
-        readFileSync(join(repositoryRoot, 'assets/package/content/tutor.pdf')),
-      );
+      expect(
+        readZipMember(firstArchive, 'content/tutor.pdf').equals(
+          readFileSync(join(repositoryRoot, 'assets/package/content/tutor.pdf')),
+        ),
+      ).toBe(true);
       expect(readZipMember(firstArchive, 'content/tutor.xhtml').toString()).toBe('<window/>');
       expect(readZipMember(firstArchive, 'LICENSE')).toEqual(
         readFileSync(join(repositoryRoot, 'LICENSE')),

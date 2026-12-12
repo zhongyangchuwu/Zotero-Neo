@@ -134,9 +134,9 @@
   We examine what readers report doing after the abstract, which sections they find difficult and what a survey can tell us about one reader’s path through a paper.
 ][
   #margin[读完摘要，你先看哪里？][
-    点一下正文，按 #key("]")，等提示出现。
+    点一下正文，按 #key("]")，等提示出现。没看清就等它消失，再按一次。
 
-    在当前提示中找到“下一个图”，按对应的字母，看看其他读者怎么选。
+    找到“下一个图”（next figure），按提示里的字母，看看其他读者怎么选。
   ]
 ]
 #v(15pt)
@@ -298,7 +298,7 @@
   #margin[选中一个词][
     让左侧引文完整显示在屏幕内。点一下正文，按 #key("v")，输入 selection 后面的四字母单词，再按 #key("Enter")。
 
-    确认选区后，依次按 #key("z") #key("y") 加上黄色高亮。点高亮可写评论。
+    看清选中的词，再按 #key("Enter") 打开选区操作，选择高亮。点一下高亮，写下评论。
 
     按 #key("Esc") 可取消当前操作；若显示“原生输入”，先按 #key("Esc") 再试。
   ]
@@ -337,7 +337,7 @@
   The next time you open a paper, try starting with a question from your own work. Find the evidence you would show a colleague, then check the passage that explains how the authors obtained it.
 ][
   #gloss[需要提示时][
-    从这里往前找图，可以按 #key("[") 看提示，也可以用页脚。普通 Reader 中按 #key(":") 可搜索当前可用的命令。
+    按 #key("[") 看看怎么往前找图。换到自己的论文，忘了按键就点正文，按 #key(":") 搜“图表”。
 
     #go(<approach>)[回到三遍阅读法 ›]
   ]

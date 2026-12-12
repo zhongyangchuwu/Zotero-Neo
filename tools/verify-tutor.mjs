@@ -56,8 +56,7 @@ async function exercise(expectedProfile, expectedData) {
       (e) => !e.hidden && e.label?.includes('Neo'),
     );
     check(entries.length === 1 && !entries[0].disabled, 'Expected one enabled Tutor entry');
-    entries[0].doCommand();
-    menu.open = false;
+    popup.activateItem(entries[0]);
     await until(current, 'Tutor window did not open');
     win = current();
     const element = (id) => win.document.getElementById(id);
@@ -73,9 +72,11 @@ async function exercise(expectedProfile, expectedData) {
       pdf().document.querySelector('.textLayer span') &&
       !reader()._state.annotations.length;
     await until(ready, 'Expected a clean, seven-page native PDF');
+    await until(() => win.document.hasFocus(), 'Help left Tutor in the background');
     const key = async (text) => {
       check(
         current() === win &&
+          win.document.hasFocus() &&
           win.document.activeElement === element('stage').querySelector('browser'),
         'Tutor lost Reader focus',
       );
@@ -88,6 +89,7 @@ async function exercise(expectedProfile, expectedData) {
           ']': ['BracketRight', 221],
           '[': ['BracketLeft', 219],
           Enter: ['Enter', 13],
+          ArrowDown: ['ArrowDown', 40],
         }[k] ?? [`Key${k.toUpperCase()}`, k.toUpperCase().charCodeAt(0)];
         const event = new win.KeyboardEvent('', { key: k, code, keyCode });
         tip.keydown(event);
@@ -118,13 +120,37 @@ async function exercise(expectedProfile, expectedData) {
     await key('vbias');
     await key(['Enter']);
     await until(() => pdf().getSelection().toString() === 'bias', 'Expected the single word bias');
-    await key('zy');
+    await key(['Enter']);
+    const menuRows = () =>
+      [...pdf().document.querySelectorAll('#zv-selection-actions .row')].map((e) => e.innerText);
+    await until(() => menuRows().length, 'Expected visible selection actions');
+    const actions = menuRows();
+    const highlight = actions.findIndex(
+      (label) => /高亮|highlight/i.test(label) && !/评论|comment/i.test(label),
+    );
+    check(
+      highlight >= 0 && actions.some((label) => /评论|comment/i.test(label)),
+      `Missing highlight or comment action: ${actions.join(', ')}`,
+    );
+    await key(Array(highlight).fill('ArrowDown'));
+    const button = pdf().document.querySelector('#zv-selection-actions button.selected');
+    check(button?.innerText === actions[highlight], 'Keyboard navigation missed Highlight');
+    const rect = button.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    check(button.contains(pdf().document.elementFromPoint(x, y)), 'Highlight is obscured');
+    // A DOM click() bypasses the Reader's mousedown, which can clear the selection.
+    const utils = Components.utils.unwaiveXrays(pdf()).windowUtils;
+    for (const type of ['mousemove', 'mousedown', 'mouseup']) {
+      utils.sendMouseEvent(type, x, y, 0, type === 'mousemove' ? 0 : 1, 0);
+      await delay(50);
+    }
     await until(
       () =>
         reader()._state.annotations.some(
-          (a) => a.text === 'bias' && a.position.pageIndex === 5 && a.color === '#ffd400',
+          (a) => a.text === 'bias' && a.position.pageIndex === 5 && a.type === 'highlight',
         ),
-      'Expected yellow practice highlight',
+      'Expected a practice highlight on exactly the chosen word',
     );
     element('reset').doCommand();
     await until(ready, 'Reset did not restore a clean first page');
@@ -136,7 +162,7 @@ async function exercise(expectedProfile, expectedData) {
       before.every((n, i) => n === after[i]),
       'Tutor changed library counts',
     );
-    return { zotero: z.version, offline: Services.io.offline, route, before, after };
+    return { zotero: z.version, offline: Services.io.offline, route, actions, before, after };
   } finally {
     menu.open = false;
     if (win && !win.closed) win.close();

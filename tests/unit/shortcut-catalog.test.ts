@@ -83,6 +83,9 @@ describe('unified shortcut catalog consumers', () => {
         'reader-normal:<Space>ro': null,
         'reader-normal:x': 'focusReaderOutline',
         'reader-normal:]a': null,
+        'reader-normal:]f': null,
+        'reader-normal:zx': 'nextFigure',
+        'reader-normal:]t': null,
       }),
     );
     const catalog = shortcutCatalog(bindings, 'zh-CN');
@@ -91,6 +94,17 @@ describe('unified shortcut catalog consumers', () => {
         (entry) => entry.context === 'reader-normal' && entry.action === 'focusReaderOutline',
       ),
     ).toMatchObject({ keys: ['x'], defaultKeys: ['<Space>ro'], source: 'custom' });
+    expect(
+      catalog.find(
+        (entry) => entry.context === 'reader-outline' && entry.action === 'focusReaderOutline',
+      ),
+    ).toMatchObject({ keys: ['<Space>ro'], source: 'default' });
+    expect(catalog.filter((entry) => entry.action === 'nextFigure')).toMatchObject([
+      { context: 'reader-normal', keys: ['zx'], defaultKeys: [']f'], source: 'custom' },
+    ]);
+    expect(
+      catalog.find((entry) => entry.context === 'reader-normal' && entry.action === 'nextTable'),
+    ).toMatchObject({ keys: [], defaultKeys: [']t'], source: 'unbound' });
     expect(
       catalog.find(
         (entry) => entry.context === 'reader-normal' && entry.action === 'nextAnnotation',

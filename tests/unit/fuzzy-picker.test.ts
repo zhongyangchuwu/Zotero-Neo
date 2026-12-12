@@ -916,6 +916,69 @@ describe('command palette provider', () => {
     expect(session.picker.filtered.map((candidate) => candidate.id)).toEqual(['mainOpenPDF']);
   });
 
+  it.each(['zh-CN', 'en'] as const)(
+    'finds figure, table, and directory intents in the %s Reader palette',
+    async (language) => {
+      const { window, session } = createPickerHarnessWithFocusStub();
+      const picker = createFuzzyPicker();
+      const execute = vi.fn<CommandPaletteContext['execute']>();
+      const context: CommandPaletteContext = {
+        mode: 'normal',
+        bindingMode: 'reader-normal',
+        actions: READER_NORMAL_ACTIONS,
+        language,
+        bindings: resolveBindings(
+          JSON.stringify({ 'reader-normal:]f': null, 'reader-normal:zx': 'nextFigure' }),
+        ),
+        execute,
+      };
+      await picker.open(window, session, 'commands', commandPickerOptions(context));
+      const input = session.picker.input as HTMLInputElement & EmittingElement;
+      const search = (query: string) => {
+        input.value = query;
+        input.emit('input');
+      };
+      const intents =
+        language === 'zh-CN'
+          ? [
+              ['图表', 'nextFigure', 'zx'],
+              ['图表', 'focusReaderOutline', '<Space>ro'],
+              ['图表目录', 'focusReaderOutline', '<Space>ro'],
+              ['图片', 'nextFigure', 'zx'],
+              ['上一张图', 'prevFigure', '[f'],
+              ['表格', 'nextTable', ']t'],
+              ['下一张表', 'nextTable', ']t'],
+              ['上一张表', 'prevTable', '[t'],
+            ]
+          : [
+              ['figure', 'nextFigure', 'zx'],
+              ['figure directory', 'focusReaderOutline', '<Space>ro'],
+              ['image', 'nextFigure', 'zx'],
+              ['previous picture', 'prevFigure', '[f'],
+              ['Tables', 'nextTable', ']t'],
+              ['next table', 'nextTable', ']t'],
+              ['previous table', 'prevTable', '[t'],
+            ];
+      for (const [query, action, key] of intents) {
+        search(query);
+        const index = session.picker.filtered.findIndex((item) => item.id === action);
+        expect(pickerModel(session).rows[index]?.text, query).toContain(key);
+      }
+
+      const directionalIntent = language === 'zh-CN' ? '下一张图' : 'next picture';
+      search(directionalIntent);
+      expect(session.picker.filtered[0]?.id).toBe('nextFigure');
+      const row = pickerModel(session).rows[0]?.text;
+      expect(row).toContain('zx');
+      expect(row).not.toContain(']f');
+      expect(row).not.toContain(directionalIntent);
+      expect(pickerModel(session).previewBody).toContain('zx');
+      picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
+      await session.picker.queue;
+      expect(execute).toHaveBeenCalledWith('nextFigure', 0);
+    },
+  );
+
   it('keeps Reader and Main command catalogs context-specific', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
     const picker = createFuzzyPicker();
@@ -943,7 +1006,7 @@ describe('command palette provider', () => {
     const mainContext: CommandPaletteContext = {
       mode: 'main',
       bindingMode: 'main-normal',
-      actions: MAIN_EXECUTABLE_ACTIONS,
+      actions: [...MAIN_EXECUTABLE_ACTIONS, 'nextFigure', 'focusReaderOutline'],
       language: 'en',
       bindings: compileBindings({
         'main-normal:x': 'findAllItems',
@@ -958,6 +1021,11 @@ describe('command palette provider', () => {
     expect(mainIds).toContain('switchTab');
     expect(mainIds).not.toContain('toggleMarksExplorer');
     expect(mainIds).not.toContain('highlightYellow');
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    input.value = '图表';
+    input.emit('input');
+    expect(session.picker.filtered.map((item) => item.id)).not.toContain('nextFigure');
+    expect(session.picker.filtered.map((item) => item.id)).not.toContain('focusReaderOutline');
   });
 
   it('closes on Escape and restores the prior focus target', async () => {

@@ -529,6 +529,10 @@ export class ReaderNativeSidebar {
       label,
       open,
       cost: t('reader.sidebar.captionsCost', language),
+      scanLabel:
+        state === 'idle' || state === 'unavailable'
+          ? t('reader.sidebar.scanCaptions', language)
+          : null,
       status:
         state !== 'ready' || !entries.length
           ? t(
@@ -549,11 +553,15 @@ export class ReaderNativeSidebar {
             .slice(caption.title.indexOf(caption.label) + caption.label.length)
             .replace(/^\s*[:：.．、]\s*/, '')
             .trimStart();
+          const page = t('reader.sidebar.page', language).replace(
+            '{page}',
+            String(caption.location.position.pageIndex + 1),
+          );
           return [
             {
               index,
-              title: caption.title,
-              label: `${OUTLINE_ICON[kind]} ${caption.label} · ${description}`,
+              title: `${caption.title} · ${page}`,
+              label: `${t(`reader.sidebar.${kind}`, language)} ${caption.label} · ${page}${description ? ` · ${description}` : ''}`,
             },
           ];
         });
@@ -763,10 +771,16 @@ export class ReaderNativeSidebar {
             this.jumpMark(command.char);
           else if (command.type === 'delete-mark' && typeof command.char === 'string')
             this.deleteMark(command.char);
+        } else if (command.type === 'scan-captions') {
+          void this.#host.captions.load();
         } else if (command.type === 'caption' && Number.isInteger(command.index)) {
           const target = this.#host.captions.entries[command.index];
           const window = this.#host.activePdfWindow();
-          if (target && window) this.#host.onCaptionTarget(target, window);
+          if (target && window && this.#host.captions.sourceCurrent(target)) {
+            // Return ownership before capturing the jump; never reclaim focus after async work.
+            window.focus();
+            this.#host.onCaptionTarget(target, window);
+          }
         }
       },
     });

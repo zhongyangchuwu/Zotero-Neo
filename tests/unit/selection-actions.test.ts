@@ -9,15 +9,21 @@ import type {
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
 } from '../../src/core/contracts';
+import type { SelectionActionsReactCommand } from '../../src/modules/reader-selection/react-model';
 import type { PdfWindow } from '../../src/reader/types';
 
-const selectionBridge = vi.hoisted(() => ({ load: null as Promise<void> | null }));
+const selectionBridge = vi.hoisted(() => ({
+  load: null as Promise<void> | null,
+  activate: null as ((command: SelectionActionsReactCommand) => void) | null,
+}));
 
 vi.mock('../../src/platform/native-ui', () => ({
   mountNativeReactView: (options: {
     isCurrent: () => boolean;
+    dispatch: (command: SelectionActionsReactCommand) => void;
     onError: (error: unknown) => void;
   }) => {
+    selectionBridge.activate = options.dispatch;
     let disposed = false;
     const ready = selectionBridge.load
       ? selectionBridge.load.catch((error: unknown) => {
@@ -68,6 +74,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   selectionBridge.load = null;
+  selectionBridge.activate = null;
   if (originalComponents === undefined) Reflect.deleteProperty(globalThis, 'Components');
   else Reflect.set(globalThis, 'Components', originalComponents);
 });
@@ -247,6 +254,37 @@ describe('ReaderSelectionActions', () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith(context);
     expect(palette.isOpen).toBe(false);
+  });
+
+  it('executes the clicked row only once and rejects clicks from a retired menu', async () => {
+    const created = createWindow();
+    const first = vi.fn();
+    const result = Promise.withResolvers<{ body: string }>();
+    const second = vi.fn(() => result.promise);
+    const palette = createPalette({
+      actions: () => [
+        { id: 'first', label: 'First', run: first },
+        { id: 'second', label: 'Second', run: second },
+      ],
+      themeRoot: () => () => {},
+      copyText: () => {},
+      showStatus: () => {},
+      debug: () => {},
+    });
+
+    palette.open(created.pdfWindow, context);
+    const retired = selectionBridge.activate!;
+    palette.open(created.pdfWindow, { ...context, text: 'current selection' });
+    await Promise.resolve();
+    retired({ type: 'activate', index: 0 });
+    const active = selectionBridge.activate!;
+    active({ type: 'activate', index: 1 });
+    active({ type: 'activate', index: 1 });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledExactlyOnceWith({ ...context, text: 'current selection' });
+    result.resolve({ body: 'complete' });
+    await Promise.resolve();
+    palette.close();
   });
 
   it('isolates the action context from later caller mutation', async () => {

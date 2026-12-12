@@ -76,6 +76,9 @@ export class Tutor {
           },
           { once: true },
         );
+        // Focusing the nested PDF alone can leave Help's owner as Gecko's active window.
+        // Hand off now, not after loading the paper when the user may have switched away.
+        if (!owner.closed && owner.document.hasFocus()) win.focus();
         const exit = document.getElementById('exit')!;
         const reset = document.getElementById('reset')!;
         const notice = document.getElementById('notice')!;

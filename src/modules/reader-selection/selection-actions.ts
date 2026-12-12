@@ -344,7 +344,10 @@ export class ReaderSelectionActions {
       surface: 'selection-actions',
       root: overlay,
       model: this.#model(),
-      dispatch: () => {},
+      dispatch: ({ index }) => {
+        if (generation === this.#generation && this.#ready && this.#stage === 'menu')
+          void this.#execute(index);
+      },
       isCurrent: () =>
         this.#window === pdfWindow &&
         this.#overlay === overlay &&

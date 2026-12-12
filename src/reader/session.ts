@@ -37,6 +37,7 @@ import { InputRuntime, type InputTimerHost } from '../input/runtime';
 import { keyGuideTimeout } from '../input/key-guide-config';
 import { KEY_GUIDE_CONFIG, type KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
+import { shortcutsForAction } from '../input/shortcut-catalog';
 import { BindingSnapshot, type BindingContext, type KeyToken } from '../core/binding-types';
 import { t } from '../i18n';
 import {
@@ -1560,13 +1561,34 @@ export class ReaderSession {
           : 'reader.selection.mode',
         language,
       );
-      const hints = t('reader.selection.modeHints', language).replace(
-        '{count}',
-        String(selected.length),
-      );
+      const hints = [
+        label,
+        t('reader.selection.count', language).replace('{count}', String(selected.length)),
+      ];
+      const bindings = this.availableBindings();
+      for (const [action, message] of [
+        [
+          'openSelectionActions',
+          this.#annotations ? 'reader.selection.annotateHint' : 'reader.selection.actionsHint',
+        ],
+        ['copySelection', 'reader.selection.copyHint'],
+        ['flashText', 'reader.selection.endpointHint'],
+        ['exitMode', 'reader.selection.cancelHint'],
+      ] as const) {
+        if (!selected && (action === 'openSelectionActions' || action === 'copySelection'))
+          continue;
+        const keys = shortcutsForAction(bindings, 'reader-select', action);
+        const key = keys.find((key) => key === '<Enter>' || key === '<Esc>') ?? keys[0];
+        if (key)
+          hints.push(
+            t(message, language).replace('{key}', () =>
+              key.replace(/^<(Enter|Esc|Return)>$/u, '$1'),
+            ),
+          );
+      }
       this.renderIndicator(root, {
         visible: true,
-        text: `${label} · ${hints}${pending ? `  ${pending}` : ''}`,
+        text: `${hints.join(' · ')}${pending ? `  ${pending}` : ''}`,
         kind: 'visual',
       });
       return;

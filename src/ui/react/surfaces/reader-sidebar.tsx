@@ -21,6 +21,13 @@ export const READER_SIDEBAR_REACT_CSS = `
   border-radius: var(--neo-radius-small);
   padding: 4px; text-align: start; cursor: pointer;
 }
+#zv-reader-captions button:hover {
+  background: var(--zotero-neo-selected); color: var(--zotero-neo-selected-text);
+}
+#zv-reader-captions .zv-caption-scan {
+  border: 1px solid var(--zotero-neo-border); margin-block: 4px;
+  text-align: center; white-space: normal; font-weight: 600;
+}
 #zv-reader-captions [data-zv-caption-kind="figure"] > summary { color: var(--zotero-neo-mode-insert-text); }
 #zv-reader-captions [data-zv-caption-kind="table"] > summary { color: var(--zotero-neo-mode-visual-text); }
 #zv-reader-captions :focus-visible { outline: 2px solid var(--zotero-neo-focus-ring); outline-offset: -2px; }
@@ -80,9 +87,20 @@ export function mountReaderSidebarReactView(
         </details>
       ) : (
         <details open={model.open}>
-          <summary data-tabstop="1" tabIndex={0} aria-label={model.label} title={model.cost}>
-            ▧ / ▤
+          <summary data-tabstop="1" tabIndex={0} title={model.cost}>
+            {model.label}
           </summary>
+          {model.scanLabel && (
+            <button
+              type="button"
+              className="zv-caption-scan"
+              data-tabstop="1"
+              title={model.cost}
+              onClick={() => dispatch({ type: 'scan-captions' })}
+            >
+              {model.scanLabel}
+            </button>
+          )}
           {model.status ? (
             <div className="zv-caption-status" role="status">
               {model.status}
@@ -90,8 +108,8 @@ export function mountReaderSidebarReactView(
           ) : (
             model.groups.map((group) => (
               <details key={group.kind} data-zv-caption-kind={group.kind} open={group.open}>
-                <summary data-tabstop="1" tabIndex={0} aria-label={group.label}>
-                  {group.kind === 'figure' ? '▧' : '▤'} {group.entries.length}
+                <summary data-tabstop="1" tabIndex={0}>
+                  {group.label}
                 </summary>
                 {group.entries.map((entry) => (
                   <button

@@ -43,6 +43,25 @@ function create() {
 }
 
 describe('Tutor document lifetime', () => {
+  it.each([true, false])(
+    'hands off an active owner only at window startup (active = %s)',
+    async (active) => {
+      const tutor = create();
+      const page = practice();
+      const pending = Promise.withResolvers<void>();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(active);
+      vi.mocked(startTutorReader).mockReturnValueOnce({ ready: pending.promise, dispose: vi.fn() });
+      tutor.open(window);
+      page.load();
+      expect(page.win.focus).toHaveBeenCalledTimes(active ? 1 : 0);
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      pending.resolve();
+      await Promise.resolve();
+      expect(page.win.focus).toHaveBeenCalledTimes(active ? 1 : 0);
+      tutor.close();
+    },
+  );
+
   it('reports an unavailable isolated reader, retries cleanly and restores the initiating focus', async () => {
     const tutor = create();
     const before = document.createElement('input');
@@ -68,6 +87,7 @@ describe('Tutor document lifetime', () => {
     page.command('reset');
     await Promise.resolve();
     expect(message.hidden).toBe(true);
+    vi.mocked(page.win.focus).mockClear();
     tutor.open(window);
     expect(page.win.focus).toHaveBeenCalledOnce();
     page.command('exit');

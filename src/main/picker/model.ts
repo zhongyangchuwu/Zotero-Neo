@@ -22,6 +22,8 @@ export interface PickerItem {
   id: string | number;
   title: string;
   search: string;
+  /** Supplemental search terms, never rendered as part of the item. */
+  searchAliases?: readonly string[];
   citekey?: string;
   author?: string;
   year?: string;

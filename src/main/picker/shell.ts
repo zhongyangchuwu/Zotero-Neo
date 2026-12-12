@@ -599,9 +599,18 @@ export class FuzzyPicker {
       filtered = session.picker.items.slice(0, 100);
     } else {
       const ranked: Array<{ item: PickerItem; score: number }> = [];
+      const lowerNeedle = needle.toLowerCase();
       matches = 0;
       for (const item of session.picker.items) {
-        const score = fuzzyMatchScore(item.search, needle);
+        let score = fuzzyMatchScore(item.search, needle);
+        if (item.searchAliases) {
+          for (const alias of item.searchAliases) {
+            // Intent terms are literal matches; don't create new fuzzy subsequences.
+            if (!alias.includes(lowerNeedle)) continue;
+            const aliasScore = fuzzyMatchScore(alias, needle);
+            if (aliasScore !== null && (score === null || aliasScore > score)) score = aliasScore;
+          }
+        }
         if (score === null) continue;
         matches += 1;
         if (ranked.length === 100 && score <= ranked[99]!.score) continue;
