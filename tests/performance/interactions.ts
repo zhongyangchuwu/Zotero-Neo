@@ -87,21 +87,19 @@ function compose(raw: string, extensions: boolean): InteractionApp {
       for (const module of Object.values(BUILTIN_MODULES)) {
         if (!module.hosts.includes(scope.kind)) continue;
         // Register the real catalog's contributions; native action bodies stop at the host boundary.
-        scope.activate(module.id, () =>
-          scope.host.activate(module.id, (lifetime) => {
-            for (const { host, context, actions } of module.contributions) {
-              if (host !== scope.kind) continue;
-              let contextInvokers = invokers.get(context);
-              if (!contextInvokers) invokers.set(context, (contextInvokers = new Map()));
-              for (const action of actions) {
-                const invoke = lifetime.bind<number>(context, action, (count) => {
-                  handled += action.length + count + 1;
-                });
-                contextInvokers.set(action, invoke);
-              }
+        scope.activate(module.id, (lifetime) => {
+          for (const { host, context, actions } of module.contributions) {
+            if (host !== scope.kind) continue;
+            let contextInvokers = invokers.get(context);
+            if (!contextInvokers) invokers.set(context, (contextInvokers = new Map()));
+            for (const action of actions) {
+              const invoke = lifetime.bind<number>(context, action, (count) => {
+                handled += action.length + count + 1;
+              });
+              contextInvokers.set(action, invoke);
             }
-          }),
-        );
+          }
+        });
       }
     }
     return {

@@ -1,5 +1,5 @@
 import type { Cleanup } from '../../core/cleanup';
-import type { ModuleHost } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import {
   CollectionMembershipActions,
   type CollectionActionHost,
@@ -31,47 +31,39 @@ export interface CollectionsModule {
 
 /** Owns one window's collection workflows without taking ownership of the shared Picker. */
 export function createCollectionsModule(
-  host: ModuleHost,
+  scope: ModuleScope,
   ports: CollectionsModuleHost,
 ): CollectionsModule {
-  return host.activate('collections', (scope) => {
-    let releaseChooser: Cleanup | null = null;
-    scope.add(() => releaseChooser?.());
-    const actions = new CollectionMembershipActions({
-      ...ports,
-      isCurrent: () => scope.isCurrent(),
-      choose: (source, confirm, options) => {
-        const release = ports.choose(source, confirm, options);
-        if (!release) return;
-        if (scope.isCurrent()) releaseChooser = release;
-        else release();
-      },
-    });
-    const membership = ['addToCollection', 'removeFromCollection'] as const;
-    const apply = scope.bindGroup(
-      [
-        ['main-normal', membership],
-        ['reader-normal', membership],
-      ],
-      (action, request: CollectionTargetRequest) =>
-        actions.open(request, action === 'addToCollection'),
-    );
-    return {
-      add: (request) => apply('addToCollection', request),
-      remove: (request) => apply('removeFromCollection', request),
-      moveItems: scope.bind<CollectionTargetRequest>('main-normal', 'moveToCollection', (request) =>
-        actions.moveItems(request),
-      ),
-      find: scope.bind<void>('main-normal', 'findCollections', () => actions.find()),
-      addItems: scope.bind<void>('main-normal', 'addItemsToCurrentCollection', () =>
-        actions.addItems(),
-      ),
-      move: scope.bind<void>('main-normal', 'moveCollection', () => actions.move()),
-      create: scope.bind<void>('main-normal', 'createCollection', () => actions.create()),
-      rename: scope.bind<void>('main-normal', 'renameCollection', () => actions.rename()),
-      removeCollection: scope.bind<void>('main-normal', 'deleteCollection', () =>
-        actions.removeCollection(),
-      ),
-    };
+  const choose = scope.latest();
+  const actions = new CollectionMembershipActions({
+    ...ports,
+    isCurrent: () => scope.isCurrent(),
+    choose: (source, confirm, options) => choose(() => ports.choose(source, confirm, options)),
   });
+  const membership = ['addToCollection', 'removeFromCollection'] as const;
+  const apply = scope.bindGroup(
+    [
+      ['main-normal', membership],
+      ['reader-normal', membership],
+    ],
+    (action, request: CollectionTargetRequest) =>
+      actions.open(request, action === 'addToCollection'),
+  );
+  return {
+    add: (request) => apply('addToCollection', request),
+    remove: (request) => apply('removeFromCollection', request),
+    moveItems: scope.bind<CollectionTargetRequest>('main-normal', 'moveToCollection', (request) =>
+      actions.moveItems(request),
+    ),
+    find: scope.bind<void>('main-normal', 'findCollections', () => actions.find()),
+    addItems: scope.bind<void>('main-normal', 'addItemsToCurrentCollection', () =>
+      actions.addItems(),
+    ),
+    move: scope.bind<void>('main-normal', 'moveCollection', () => actions.move()),
+    create: scope.bind<void>('main-normal', 'createCollection', () => actions.create()),
+    rename: scope.bind<void>('main-normal', 'renameCollection', () => actions.rename()),
+    removeCollection: scope.bind<void>('main-normal', 'deleteCollection', () =>
+      actions.removeCollection(),
+    ),
+  };
 }

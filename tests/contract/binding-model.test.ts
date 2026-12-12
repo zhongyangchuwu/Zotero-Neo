@@ -72,14 +72,12 @@ function expectedBindings(overrides: Overrides): BindingSnapshot {
 function activate(scope: BuiltinModuleScope<ModuleHostKind>): void {
   for (const module of Object.values(BUILTIN_MODULES)) {
     if (!module.hosts.includes(scope.kind)) continue;
-    scope.activate(module.id, () =>
-      scope.host.activate(module.id, (lifetime) => {
-        for (const { host, context, actions } of module.contributions) {
-          if (host !== scope.kind) continue;
-          for (const action of actions) lifetime.bind(context, action, () => {});
-        }
-      }),
-    );
+    scope.activate(module.id, (lifetime) => {
+      for (const { host, context, actions } of module.contributions) {
+        if (host !== scope.kind) continue;
+        for (const action of actions) lifetime.bind(context, action, () => {});
+      }
+    });
   }
 }
 

@@ -73,11 +73,15 @@ function* graphemes(value: string, segmenter?: Intl.Segmenter): Iterable<Graphem
   }
 }
 
-/**
- * The PDF text layer splits glyphs across Text nodes. Normalize complete grapheme clusters
- * across nodes before storing the exact source start/end for each resulting UTF-16 unit.
- */
+/** Preserve exact source edges when complete graphemes normalize across text nodes. */
 export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): MappedTextIndex {
+  return buildTextIndex(segments);
+}
+
+function buildTextIndex(
+  segments: readonly SourceTextSegment[],
+  breaksBefore?: Set<Text>,
+): TokenTextIndex {
   const source = segments.map(({ text }) => text).join('');
   let segmentIndex = 0;
   let segmentStart = 0;
@@ -93,7 +97,10 @@ export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): Ma
   const output: string[] = [];
   const pointers: Pointer[] = [];
   const ends: Pointer[] = [];
+  let tokenBreaks: number[] | undefined;
   const emit = (value: string, start: Pointer, end: Pointer): void => {
+    if (breaksBefore?.size && breaksBefore.delete(start.textNode) && pointers.length)
+      (tokenBreaks ??= []).push(pointers.length);
     output.push(value);
     for (let offset = 0; offset < value.length; offset++) {
       pointers.push(start);
@@ -120,7 +127,8 @@ export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): Ma
       emit(character, start, end);
     }
   }
-  return { text: output.join(''), pointers, ends };
+  const index = { text: output.join(''), pointers, ends };
+  return tokenBreaks ? { ...index, tokenBreaks } : index;
 }
 
 /** Converts a normalized half-open range back to an exact DOM Selection range. */
@@ -183,20 +191,14 @@ function separatePdfSpans(previous: TokenTextRect, next: TokenTextRect): boolean
 
 /** Builds an ephemeral source map shared by Flash and local token motions. */
 export function buildTokenTextIndex(segments: readonly TokenTextSegment[]): TokenTextIndex {
-  const index = buildMappedTextIndex(segments);
-  const breaksBefore = new Set<Text>();
+  let breaksBefore: Set<Text> | undefined;
   for (let position = 1; position < segments.length; position += 1) {
     const previous = segments[position - 1]!.rect;
     const current = segments[position]!;
     if (previous && current.rect && separatePdfSpans(previous, current.rect))
-      breaksBefore.add(current.textNode);
+      (breaksBefore ??= new Set()).add(current.textNode);
   }
-  const tokenBreaks: number[] = [];
-  for (let offset = 0; offset < index.pointers.length && breaksBefore.size; offset += 1) {
-    if (breaksBefore.delete(index.pointers[offset]!.textNode) && offset > 0)
-      tokenBreaks.push(offset);
-  }
-  return tokenBreaks.length ? { ...index, tokenBreaks } : index;
+  return buildTextIndex(segments, breaksBefore);
 }
 
 /** Splits linguistic tokens at genuine visual PDF span boundaries. */

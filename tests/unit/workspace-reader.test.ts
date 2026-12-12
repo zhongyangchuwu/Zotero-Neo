@@ -18,7 +18,7 @@ function createHarness() {
     canFocusDirection: vi.fn(() => true),
   };
   const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
-  const module = createReaderWorkspaceModule(host, ports);
+  const module = host.activate('workspace', (scope) => createReaderWorkspaceModule(scope, ports));
   return {
     host,
     module,
@@ -73,12 +73,14 @@ describe('Reader workspace module', () => {
       return direction === 'right';
     });
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
-    module = createReaderWorkspaceModule(host, {
-      isViewCurrent: (candidate) => candidate === window,
-      toggleSplit: vi.fn(),
-      focusDirection,
-      canFocusDirection: vi.fn(() => true),
-    });
+    module = host.activate('workspace', (scope) =>
+      createReaderWorkspaceModule(scope, {
+        isViewCurrent: (candidate) => candidate === window,
+        toggleSplit: vi.fn(),
+        focusDirection,
+        canFocusDirection: vi.fn(() => true),
+      }),
+    );
 
     expect(module.focusDirection('left', window)).toBe(false);
     expect(nestedResult).toBe(true);

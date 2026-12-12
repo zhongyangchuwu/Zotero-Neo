@@ -13,7 +13,7 @@ import {
   type ModuleFlags,
   type ModuleHostKind,
 } from './module-catalog';
-import { ModuleHost } from './module-host';
+import { ModuleHost, type ModuleScope } from './module-host';
 import type { PreferenceReader } from './preferences';
 
 interface ModuleRuntimePolicy {
@@ -21,8 +21,7 @@ interface ModuleRuntimePolicy {
   actionContribution(context: BindingContext, action: ActionId): ModuleActionContribution | null;
 }
 
-type ActivationStatus = 'enabled' | 'failed' | 'pending';
-type ModuleStatus = ActivationStatus | 'disabled';
+type ModuleStatus = 'enabled' | 'failed' | 'pending' | 'disabled';
 interface ModuleInstanceState {
   readonly host: ModuleHostKind;
   readonly status: ModuleStatus;
@@ -179,7 +178,6 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly #runtime: BuiltinModuleRuntime;
   readonly #policy: ModuleRuntimePolicy;
   readonly #options: ModuleScopeOptions;
-  readonly #activations = new Map<BuiltinModuleId, ActivationStatus>();
   #bindingCache:
     | (Receivers & {
         source: BindingSnapshot;
@@ -219,51 +217,34 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     const status =
       isOptionalModule(id) && !this.#runtime.applied[id]
         ? 'disabled'
-        : (this.#activations.get(id) ?? 'pending');
+        : (this.host.status(id) ?? 'pending');
     return { host: this.kind, status };
   }
 
   enabled(id: BuiltinModuleId): boolean {
-    return this.isCurrent() && this.#activations.get(id) === 'enabled';
+    return this.isCurrent() && this.host.status(id) === 'enabled';
   }
 
-  /** A failed factory is isolated and never retried in this scope; ModuleHost rolls back acquisitions. */
-  activate<Api>(id: BuiltinModuleId<Kind>, create: () => Api): Api | null {
+  /** Startup attempts each applied module once. The host owns reservation, publication and rollback. */
+  activate<Api>(id: BuiltinModuleId<Kind>, create: (scope: ModuleScope) => Api): Api | null {
     if (
       !this.isCurrent() ||
-      this.#activations.has(id) ||
+      this.host.status(id) ||
       (isOptionalModule(id) && !this.#runtime.applied[id])
     )
       return null;
-    this.#activations.set(id, 'pending');
-    let result: Api | null = null;
     try {
-      result = create();
-      if (this.isCurrent()) this.#activations.set(id, 'enabled');
-      else {
-        this.host.release(id);
-        result = null;
-      }
+      return this.host.activate(id, create);
     } catch (error) {
-      this.#activations.set(id, 'failed');
-      result = null;
-      try {
-        this.host.release(id);
-      } catch (cleanupError) {
-        reportDiagnosticError(
-          this.#runtime.logger,
-          `Module ${id} activation cleanup failed`,
-          cleanupError,
-        );
-      }
       reportDiagnosticError(
         this.#runtime.logger,
         `Module ${id} activation failed (${this.kind})`,
         error,
       );
+      return null;
+    } finally {
+      this.#runtime.changed();
     }
-    this.#runtime.changed();
-    return result;
   }
 
   available(context: BindingContext, action: ActionId): boolean {

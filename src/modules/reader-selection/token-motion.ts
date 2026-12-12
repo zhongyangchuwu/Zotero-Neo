@@ -159,30 +159,25 @@ export function tokenAtPointer(
 function tokenSelectionResolver(
   tokens: readonly SourceToken[],
   anchor: Pointer,
-  focus: Pointer,
+  comparison: number,
 ): ((targetIndex: number) => DirectedTokenSelection | null) | null {
-  const comparison = compareTextPointers(anchor, focus);
   if (!Number.isFinite(comparison)) return null;
   const forward = comparison <= 0;
-  const anchorIndex = tokenAtPointer(tokens, anchor, forward ? 'start' : 'end');
-  const anchorToken = anchorIndex === null ? null : tokens[anchorIndex];
+  const anchorIndex = tokenAtPointer(tokens, anchor, forward ? 'start' : 'end') ?? -1;
+  const candidate = tokens[anchorIndex];
+  const intact =
+    candidate && sameTextPointer(anchor, forward ? candidate.start : candidate.end)
+      ? candidate
+      : null;
   return (targetIndex) => {
     const target = tokens[targetIndex];
     if (!target) return null;
-    if (
-      anchorIndex !== null &&
-      anchorToken &&
-      sameTextPointer(anchor, forward ? anchorToken.start : anchorToken.end)
-    ) {
-      const backward = targetIndex < anchorIndex || (targetIndex === anchorIndex && !forward);
-      return {
-        anchor: backward ? anchorToken.end : anchorToken.start,
-        focus: backward ? target.start : target.end,
-      };
-    }
+    const backward = intact
+      ? targetIndex < anchorIndex || (targetIndex === anchorIndex && !forward)
+      : tokenFocusUsesStart(target, anchor, forward);
     return {
-      anchor,
-      focus: tokenFocusUsesStart(target, anchor, forward) ? target.start : target.end,
+      anchor: intact ? (backward ? intact.end : intact.start) : anchor,
+      focus: backward ? target.start : target.end,
     };
   };
 }
@@ -193,7 +188,8 @@ export function selectionToToken(
   focus: Pointer,
   targetIndex: number,
 ): DirectedTokenSelection | null {
-  return tokenSelectionResolver(tokens, anchor, focus)?.(targetIndex) ?? null;
+  const resolve = tokenSelectionResolver(tokens, anchor, compareTextPointers(anchor, focus));
+  return resolve?.(targetIndex) ?? null;
 }
 
 /** Projects visual-line stops in linear time, resolving the fixed anchor only once. */
@@ -202,7 +198,7 @@ export function tokenSelectionChoices(
   anchor: Pointer,
   focus: Pointer,
 ): DirectedTokenSelection[] {
-  const resolve = tokenSelectionResolver(tokens, anchor, focus);
+  const resolve = tokenSelectionResolver(tokens, anchor, compareTextPointers(anchor, focus));
   if (!resolve) return [];
   const choices: DirectedTokenSelection[] = [];
   for (let index = 0; index < tokens.length; index++) {
@@ -230,8 +226,9 @@ export function horizontalTokenSelection(
         }
       : null;
   }
-  const forward = comparison <= 0;
-  const active = tokenAtPointer(tokens, focus, forward ? 'end' : 'start');
-  if (active === null) return null;
-  return selectionToToken(tokens, anchor, focus, active + direction);
+  if (!Number.isFinite(comparison)) return null;
+  const active = tokenAtPointer(tokens, focus, comparison < 0 ? 'end' : 'start');
+  return active === null
+    ? null
+    : (tokenSelectionResolver(tokens, anchor, comparison)?.(active + direction) ?? null);
 }

@@ -46,7 +46,7 @@ function harness() {
     },
     selectInLibrary,
   };
-  const workspace = createWorkspaceModule(host, ports);
+  const workspace = host.activate('workspace', (scope) => createWorkspaceModule(scope, ports));
   return {
     host,
     ports,

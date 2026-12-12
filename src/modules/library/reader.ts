@@ -1,6 +1,6 @@
 import type { ItemTargetSet } from '../../core/item-target';
 import type { Logger } from '../../core/logging';
-import type { ModuleHost } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import { batchStatus } from '../../i18n/batch-result';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import { copyCitekeys } from '../../operations/citekeys';
@@ -11,10 +11,10 @@ export interface ReaderLibraryModule {
 
 /** Reader citekeys use the Reader target even when no associated Main window is available. */
 export function createReaderLibraryModule(
-  host: ModuleHost,
+  scope: ModuleScope,
   ports: { status(message: string): void; language(): KeyGuideLanguage; logger: Logger },
 ): ReaderLibraryModule {
-  return host.activate('library', (scope) => ({
+  return {
     yankCitekeys: scope.bind<ItemTargetSet<'reader'>>(
       'reader-normal',
       'mainYankCitekey',
@@ -23,5 +23,5 @@ export function createReaderLibraryModule(
         if (scope.isCurrent()) ports.status(batchStatus('citekeys', result, ports.language()));
       },
     ),
-  }));
+  };
 }

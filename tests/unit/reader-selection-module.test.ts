@@ -103,7 +103,9 @@ function selectionModule(source?: PdfWindow) {
     showStatus: vi.fn(),
     debug: vi.fn(),
   };
-  const module = createReaderSelectionModule(host, ports);
+  const module = host.activate('reader-selection', (scope) =>
+    createReaderSelectionModule(scope, ports),
+  );
   return {
     module,
     host,

@@ -9,8 +9,8 @@ import {
   readerTextBoundaryPosition,
   readerTextSpans,
 } from '../../toolkit/reader';
-import { indexedStructuralTextPosition } from './text-boundary-motion';
-import { buildMappedTextIndex, mappedTextContains, type MappedTextIndex } from './token-boundaries';
+import { resolveStructuralTextPosition } from './text-boundary-motion';
+import type { MappedTextIndex } from './token-boundaries';
 import { isDeadObject } from '../../platform/cross-compartment';
 import { PDF_SELECTION_CURSOR_STYLE } from '../../ui/react/shells/reader';
 import type { FlashIntent, FlashSelectionTarget } from './flash';
@@ -56,7 +56,7 @@ interface SelectionView {
 
 interface RangeAnchor {
   readonly view: SelectionView;
-  pointer: Pointer;
+  readonly pointer: Pointer;
   preferredX: number | null;
 }
 
@@ -109,21 +109,14 @@ export class ReaderSelectionRange {
     const selection = pdfWindow.getSelection();
     if (!selection || !live() || !view.current()) return;
     const previous = this.#anchor;
-    const previousPointer = previous?.pointer;
     this.#host.invalidateNativeSelection();
-    if (
-      !view.current() ||
-      this.#anchor !== previous ||
-      previous?.pointer !== previousPointer ||
-      !live()
-    )
-      return;
+    if (!view.current() || this.#anchor !== previous || !live()) return;
     if (intent === 'visual-start') {
       this.#startVisual(view, start, end);
       return;
     }
     if (this.#host.mode() !== 'visual') return;
-    const owner = this.#ensureAnchor(view);
+    const owner = this.#ensureAnchor(view, selection);
     if (!owner) return;
     const anchor = owner.pointer;
     const previousFocus = textPointer(selection.focusNode, selection.focusOffset) ?? anchor;
@@ -133,21 +126,21 @@ export class ReaderSelectionRange {
     const tokens = readerTokens(pdfWindow, [anchor, focus]);
     const index = tokenAtPointer(tokens, focus, useStart ? 'start' : 'end');
     const next = index === null ? null : selectionToToken(tokens, anchor, previousFocus, index);
-    this.#commit(view, owner, anchor, next ?? { anchor, focus }, null, tokens);
+    this.#commit(owner, next ?? { anchor, focus }, null, tokens);
   }
 
   /** Moves the active token while retaining the whole anchor token when crossing it. */
   extendByToken(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    this.#extend(pdfWindow, direction, 'token');
+    this.#move(pdfWindow, direction, 'token');
   }
 
   /** Chooses the nearest complete-token endpoint on the next visual line. */
   extendByTokenLine(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    this.#extend(pdfWindow, direction, 'token-line');
+    this.#move(pdfWindow, direction, 'token-line');
   }
 
   extendByLine(pdfWindow: PdfWindow, direction: -1 | 1): void {
-    this.#extend(pdfWindow, direction, 'line');
+    this.#move(pdfWindow, direction, 'line');
   }
 
   modify(
@@ -156,18 +149,18 @@ export class ReaderSelectionRange {
     granularity: 'character' | 'word' | 'sentence' | 'paragraph',
     prepared?: readonly MappedTextIndex[] | null,
   ): void {
-    this.#modify(pdfWindow, direction, granularity, prepared);
+    this.#move(pdfWindow, direction === 'forward' ? 1 : -1, granularity, prepared);
   }
 
   extendLineBoundary(pdfWindow: PdfWindow, end: boolean): void {
-    this.#modify(pdfWindow, end ? 'forward' : 'backward', 'lineboundary');
+    this.#move(pdfWindow, end ? 1 : -1, 'lineboundary');
   }
 
   swapEnds(pdfWindow: PdfWindow): void {
     const view = this.#capture(pdfWindow);
     if (!view) return;
-    const owner = this.#ensureAnchor(view);
     const selection = pdfWindow.getSelection();
+    const owner = this.#ensureAnchor(view, selection);
     if (!owner || !selection?.rangeCount || selection.isCollapsed) return;
     const anchor = owner.pointer;
     const range = selection.getRangeAt(0);
@@ -176,7 +169,7 @@ export class ReaderSelectionRange {
       atStart ? range.endContainer : range.startContainer,
       atStart ? range.endOffset : range.startOffset,
     );
-    if (next) this.#commit(view, owner, anchor, { anchor: next, focus: anchor }, null);
+    if (next) this.#commit(owner, { anchor: next, focus: anchor });
   }
 
   /** Reuse tokens only inside the same synchronous action; never retain a full-document index. */
@@ -254,16 +247,16 @@ export class ReaderSelectionRange {
     const owner: RangeAnchor = { view, pointer, preferredX: null };
     this.#anchor = owner;
     this.#releaseFilter();
-    if (!this.#ownsAnchor(view, owner, pointer)) return;
+    if (!this.#ownsAnchor(owner)) return;
     const release = beginReaderTextSelection(view.window, pointer.textNode);
-    if (!this.#ownsAnchor(view, owner, pointer)) {
+    if (!this.#ownsAnchor(owner)) {
       release?.();
       return;
     }
     if (release) this.#filter = { window: view.window, release };
     this.#host.setModeVisual();
-    if (!this.#ownsAnchor(view, owner, pointer)) return;
-    if (focus) this.#commit(view, owner, pointer, { anchor: pointer, focus }, null);
+    if (!this.#ownsAnchor(owner)) return;
+    if (focus) this.#commit(owner, { anchor: pointer, focus });
     else this.#refresh(view, true);
   }
 
@@ -272,14 +265,13 @@ export class ReaderSelectionRange {
     return owner?.view === view && liveTextPointer(owner.pointer, view.document) ? owner : null;
   }
 
-  #ensureAnchor(view: SelectionView): RangeAnchor | null {
+  #ensureAnchor(view: SelectionView, selection: Selection | null): RangeAnchor | null {
     const previous = this.#anchor;
     const owner = this.#anchorFor(view);
     if (owner) {
-      this.#normalizeFocus(view, owner);
-      return view.current() && this.#anchor === owner ? owner : null;
+      if (selection) this.#normalizeFocus(owner, selection);
+      return this.#ownsAnchor(owner) ? owner : null;
     }
-    const selection = view.window.getSelection();
     const native = selection && textPointer(selection.anchorNode, selection.anchorOffset);
     const pointer = liveTextPointer(native, view.document)
       ? native
@@ -289,154 +281,144 @@ export class ReaderSelectionRange {
     return this.#anchor;
   }
 
-  #ownsAnchor(view: SelectionView, owner: RangeAnchor, at: Pointer): boolean {
-    return view.current() && this.#anchor === owner && owner.pointer === at;
+  #ownsAnchor(owner: RangeAnchor): boolean {
+    return owner.view.current() && this.#anchor === owner;
   }
 
-  #extend(window: PdfWindow, direction: -1 | 1, motion: 'token' | 'line' | 'token-line'): void {
-    const view = this.#capture(window);
-    if (view) this.#extendCaptured(view, direction, motion);
-  }
-
-  #extendCaptured(
-    view: SelectionView,
-    direction: -1 | 1,
-    motion: 'token' | 'line' | 'token-line',
-    invalidate = true,
-  ): void {
-    if (!view.current()) return;
-    const owner = this.#ensureAnchor(view);
-    const selection = view.window.getSelection();
-    const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
-    if (!owner || !focus) return;
-    const anchor = owner.pointer;
-    const spans = motion === 'token-line' ? readerTextSpans(view.window) : undefined;
-    const tokens =
-      motion === 'line' ? undefined : readerTokens(view.window, [anchor, focus], spans);
-    let next: DirectedTokenSelection | null | undefined;
-    let preferredX: number | null = null;
-    if (motion === 'token' && tokens) {
-      next = horizontalTokenSelection(tokens, anchor, focus, direction);
-    } else {
-      const choices = tokens && tokenSelectionChoices(tokens, anchor, focus);
-      const target = verticalTextPosition(
-        view.window,
-        focus,
-        direction,
-        owner.preferredX,
-        choices?.map((choice) => choice.focus),
-        spans,
-      );
-      if (target) {
-        preferredX = target.preferredX;
-        next = choices
-          ? choices.find((choice) => choice.focus === target.pointer)
-          : { anchor, focus: target.pointer };
-      }
-    }
-    if (
-      !next ||
-      !this.#ownsAnchor(view, owner, anchor) ||
-      !liveTextPointer(next.anchor, view.document) ||
-      !liveTextPointer(next.focus, view.document)
-    )
-      return;
-    if (invalidate) this.#host.invalidateNativeSelection();
-    this.#commit(view, owner, anchor, next, preferredX, tokens);
-  }
-
-  #modify(
+  #move(
     window: PdfWindow,
-    direction: 'forward' | 'backward',
-    granularity: 'character' | 'word' | 'sentence' | 'paragraph' | 'lineboundary',
+    direction: -1 | 1,
+    motion:
+      | 'token'
+      | 'token-line'
+      | 'line'
+      | 'character'
+      | 'word'
+      | 'lineboundary'
+      | 'sentence'
+      | 'paragraph',
     prepared?: readonly MappedTextIndex[] | null,
   ): void {
     const view = this.#capture(window);
     if (!view) return;
-    const owner = this.#ensureAnchor(view);
-    const anchor = owner?.pointer;
-    if (owner) owner.preferredX = null;
-    if (!view.current() || this.#anchor !== owner) return;
-    this.#host.invalidateNativeSelection();
-    if (!view.current() || this.#anchor !== owner || owner?.pointer !== anchor) return;
-    const selection = window.getSelection();
-    if (granularity === 'sentence' || granularity === 'paragraph') {
+    let selection = window.getSelection();
+    let owner = this.#ensureAnchor(view, selection);
+    const projected = motion === 'token' || motion === 'token-line' || motion === 'line';
+    if (!projected) {
+      if (owner) owner.preferredX = null;
+      if (!view.current() || this.#anchor !== owner) return;
+      this.#host.invalidateNativeSelection();
+      if (!view.current() || this.#anchor !== owner) return;
+      selection = window.getSelection();
+      const nativeDirection = direction === 1 ? 'forward' : 'backward';
+      if (motion !== 'sentence' && motion !== 'paragraph') {
+        if (view.current() && this.#anchor === owner) {
+          selection?.modify('extend', nativeDirection, motion);
+          if (this.#anchor === owner) this.#refresh(view, true);
+        }
+        return;
+      }
+
       const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
-      const paragraphs = prepared ?? readerTextParagraphs(window)?.map(buildMappedTextIndex);
-      const current = focus && paragraphs?.findIndex((index) => mappedTextContains(index, focus));
-      if (owner && anchor && focus && paragraphs && current != null && current >= 0) {
-        const target = indexedStructuralTextPosition(
-          paragraphs,
-          focus,
-          direction,
-          granularity,
-          current,
-        );
+      if (owner && focus) {
+        const paragraphs = prepared ?? readerTextParagraphs(window);
+        const target = paragraphs
+          ? resolveStructuralTextPosition(paragraphs, focus, nativeDirection, motion)
+          : undefined;
         if (target) {
-          this.#commit(view, owner, anchor, { anchor, focus: target }, null);
+          this.#commit(owner, { anchor: owner.pointer, focus: target });
           return;
         }
-        if (!prepared) {
+        if (target === null && !prepared) {
           this.#refresh(view, true);
           return;
         }
       }
-      this.#extendCaptured(view, direction === 'forward' ? 1 : -1, 'token', false);
+      if (!view.current()) return;
+      selection = window.getSelection();
+      owner = this.#ensureAnchor(view, selection);
+    }
+
+    const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
+    if (!owner || !focus) return;
+    const anchor = owner.pointer;
+    if (motion !== 'line' && motion !== 'token-line') {
+      const tokens = readerTokens(window, [anchor, focus]);
+      const next = horizontalTokenSelection(tokens, anchor, focus, direction);
+      if (next) this.#commit(owner, next, null, tokens, projected);
       return;
     }
-    if (view.current() && this.#anchor === owner && owner?.pointer === anchor) {
-      selection?.modify('extend', direction, granularity);
-      if (this.#anchor === owner && owner?.pointer === anchor) this.#refresh(view, true);
-    }
+
+    const spans = readerTextSpans(window);
+    const tokens =
+      motion === 'token-line' ? readerTokens(window, [anchor, focus], spans) : undefined;
+    const target = verticalTextPosition(
+      window,
+      focus,
+      direction,
+      owner.preferredX,
+      tokens && tokenSelectionChoices(tokens, anchor, focus),
+      spans,
+    );
+    if (target)
+      this.#commit(
+        owner,
+        target.selection ?? { anchor, focus: target.pointer },
+        target.preferredX,
+        tokens,
+        true,
+      );
   }
 
   /** All directed ranges commit through the same exact-view and live-source fences. */
   #commit(
-    view: SelectionView,
     owner: RangeAnchor,
-    previous: Pointer,
-    { anchor, focus }: DirectedTokenSelection,
-    preferredX: number | null,
+    next: DirectedTokenSelection,
+    preferredX: number | null = null,
     tokens?: readonly SourceToken[],
+    invalidate = false,
   ): void {
-    if (
-      !this.#ownsAnchor(view, owner, previous) ||
-      !liveTextPointer(anchor, view.document) ||
-      !liveTextPointer(focus, view.document)
-    )
-      return;
+    if (!this.#rangeIsLive(owner, next)) return;
+    if (invalidate) {
+      this.#host.invalidateNativeSelection();
+      if (!this.#rangeIsLive(owner, next)) return;
+    }
+    const { view } = owner;
     const selection = view.window.getSelection();
-    if (!selection || !this.#ownsAnchor(view, owner, previous)) return;
-    owner.pointer = anchor;
-    owner.preferredX = preferredX;
+    if (!selection || !this.#ownsAnchor(owner)) return;
+    const { anchor, focus } = next;
+    if (anchor !== owner.pointer) this.#anchor = owner = { view, pointer: anchor, preferredX };
+    else owner.preferredX = preferredX;
     setTextSelection(selection, anchor, focus);
-    if (this.#ownsAnchor(view, owner, anchor)) this.#refresh(view, true, tokens);
+    if (this.#ownsAnchor(owner)) this.#refresh(view, true, tokens);
   }
 
-  #normalizeFocus(view: SelectionView, owner: RangeAnchor): void {
-    const { window, document } = view;
+  #rangeIsLive(owner: RangeAnchor, { anchor, focus }: DirectedTokenSelection): boolean {
+    return (
+      this.#ownsAnchor(owner) &&
+      liveTextPointer(anchor, owner.view.document) &&
+      liveTextPointer(focus, owner.view.document)
+    );
+  }
+
+  #normalizeFocus(owner: RangeAnchor, selection: Selection): void {
+    const { window, document } = owner.view;
     if (!readerSelectionIsFiltered(window)) return;
-    const selection = window.getSelection();
-    const node = selection?.focusNode;
-    if (
-      !selection ||
-      !node ||
-      isDeadObject(node) ||
-      (isTextNode(node) && readerTextNodeAllowed(window, node))
-    )
+    const { focusNode: node, focusOffset: offset } = selection;
+    if (!node || isDeadObject(node) || (isTextNode(node) && readerTextNodeAllowed(window, node)))
       return;
     const anchor = owner.pointer;
     const boundary = document.createRange();
-    boundary.setStart(node, selection.focusOffset);
+    boundary.setStart(node, offset);
     boundary.collapse(true);
     const reverse = boundary.comparePoint(anchor.textNode, anchor.offset) > 0;
     const focus = readerTextBoundaryPosition(
       window,
       node,
-      selection.focusOffset,
+      offset,
       reverse ? 'backward' : 'forward',
     );
-    if (focus && liveTextPointer(focus, document) && this.#ownsAnchor(view, owner, anchor))
+    if (focus && liveTextPointer(focus, document) && this.#ownsAnchor(owner))
       setTextSelection(selection, anchor, focus);
   }
 
@@ -450,8 +432,8 @@ export class ReaderSelectionRange {
     if (!lease) return;
     const current = view.current;
     const owner = this.#anchorFor(view);
-    if (owner) this.#normalizeFocus(view, owner);
     const selection = window.getSelection();
+    if (owner && selection) this.#normalizeFocus(owner, selection);
     const anchor = owner?.pointer;
     const focus = (selection && textPointer(selection.focusNode, selection.focusOffset)) ?? anchor;
     if (!focus || !liveTextPointer(focus, document) || !current()) return;
@@ -464,7 +446,7 @@ export class ReaderSelectionRange {
     const tokens = actionTokens ?? readerTokens(window, anchor ? [focus, anchor] : [focus]);
     const forward = !anchor || compareTextPointers(anchor, focus) <= 0;
     const token = tokenAtPointer(tokens, focus, forward ? 'end' : 'start');
-    if (token !== null) this.#showActiveToken(view, tokens[token]!, current, lease);
+    if (token !== null) this.#showActiveToken(view, tokens[token]!, range, lease);
     if (!current()) return;
     this.#host.noteOwner();
     if (!current()) return;
@@ -496,16 +478,16 @@ export class ReaderSelectionRange {
   #showActiveToken(
     view: SelectionView,
     { start, end }: SourceToken,
-    current: () => boolean,
+    range: Range,
     lease: SelectionStyleLease,
   ): void {
+    const current = view.current;
     if (
       !current() ||
       !liveTextPointer(start, view.document) ||
       !liveTextPointer(end, view.document)
     )
       return;
-    const range = view.document.createRange();
     range.setStart(start.textNode, start.offset);
     range.setEnd(end.textNode, end.offset);
     for (const rect of Array.from(range.getClientRects() ?? [])) {

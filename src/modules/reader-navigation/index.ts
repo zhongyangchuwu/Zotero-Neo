@@ -1,4 +1,4 @@
-import type { ModuleHost } from '../../core/module-host';
+import type { ModuleScope } from '../../core/module-host';
 import {
   readerAnnotationPageRatio,
   readerPageRatioTop,
@@ -61,149 +61,145 @@ export interface ReaderNavigationModule {
 
 /** Owns the Reader navigation helpers and retires them together with their module scope. */
 export function createReaderNavigationModule(
-  host: ModuleHost,
+  scope: ModuleScope,
   ports: ReaderNavigationModulePorts,
 ): ReaderNavigationModule {
-  return host.activate('reader-navigation', (scope) => {
-    let sidebar: ReaderNativeSidebar | undefined;
-    const marks =
-      ports.marks &&
-      new ReaderMarks({
-        ...ports.marks,
-        isCurrent: () => scope.isCurrent(),
-        scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
-          const current = () =>
-            scope.isCurrent() && invocationCurrent() && ports.markViewCurrent(window);
-          for (let retry = 0; current(); retry++) {
-            const top = readerPageRatioTop(window, pageIndex, ratio);
-            if (top !== null) return current() && ports.scrollTo(window, top);
-            if (retry === 10) break;
-            const { promise, resolve } = Promise.withResolvers<void>();
-            setTimeout(resolve, 80);
-            await promise;
-          }
-          return false;
-        },
-        scrollDocumentToRatio: (window, ratio, invocationCurrent) => {
-          if (!scope.isCurrent() || !invocationCurrent()) return false;
-          const container = readerScrollContainer(window);
-          return ports.scrollTo(
-            window,
-            ratio * Math.max(0, container.scrollHeight - container.clientHeight),
-          );
-        },
-        annotationPageRatio: (window, annotation) =>
-          readerAnnotationPageRatio(window, annotation.annotationPosition),
-        onChange: () => {
-          try {
-            sidebar?.refreshMarks();
-          } catch (error) {
-            ports.debug(`reader bookmark presentation failed: ${String(error)}`);
-          }
-        },
+  let sidebar: ReaderNativeSidebar | undefined;
+  const marks =
+    ports.marks &&
+    new ReaderMarks({
+      ...ports.marks,
+      isCurrent: () => scope.isCurrent(),
+      scrollToPageRatio: async (window, pageIndex, ratio, invocationCurrent) => {
+        const current = () =>
+          scope.isCurrent() && invocationCurrent() && ports.markViewCurrent(window);
+        for (let retry = 0; current(); retry++) {
+          const top = readerPageRatioTop(window, pageIndex, ratio);
+          if (top !== null) return current() && ports.scrollTo(window, top);
+          if (retry === 10) break;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, 80);
+          await promise;
+        }
+        return false;
+      },
+      scrollDocumentToRatio: (window, ratio, invocationCurrent) => {
+        if (!scope.isCurrent() || !invocationCurrent()) return false;
+        const container = readerScrollContainer(window);
+        return ports.scrollTo(
+          window,
+          ratio * Math.max(0, container.scrollHeight - container.clientHeight),
+        );
+      },
+      annotationPageRatio: (window, annotation) =>
+        readerAnnotationPageRatio(window, annotation.annotationPosition),
+      onChange: () => {
+        try {
+          sidebar?.refreshMarks();
+        } catch (error) {
+          ports.debug(`reader bookmark presentation failed: ${String(error)}`);
+        }
+      },
+    });
+  if (marks) scope.add(() => marks.dispose());
+  const captions = new ReaderCaptionTargets(
+    ports.reader.itemID,
+    () => sidebar?.refreshCaptions(),
+    ports.debug,
+    () => scope.isCurrent(),
+    ports.layout,
+  );
+  scope.add(() => captions.dispose());
+  sidebar = new ReaderNativeSidebar({
+    ...ports.sidebar,
+    scope,
+    reader: ports.reader,
+    marks,
+    captions,
+    onCaptionTarget: (target, window) => {
+      if (!scope.isCurrent()) return;
+      const invocationCurrent = ports.beginCaptionJump(window);
+      if (!invocationCurrent || !scope.isCurrent() || !invocationCurrent()) return;
+      void navigation.navigateCaption(target, window, invocationCurrent).catch((error: unknown) => {
+        if (scope.isCurrent() && invocationCurrent())
+          ports.debug(`reader caption jump failed: ${String(error)}`);
       });
-    if (marks) scope.add(() => marks.dispose());
-    const captions = new ReaderCaptionTargets(
-      ports.reader.itemID,
-      () => sidebar?.refreshCaptions(),
-      ports.debug,
-      () => scope.isCurrent(),
-      ports.layout,
-    );
-    scope.add(() => captions.dispose());
-    sidebar = new ReaderNativeSidebar({
-      ...ports.sidebar,
-      scope,
-      reader: ports.reader,
-      marks,
-      captions,
-      onCaptionTarget: (target, window) => {
-        if (!scope.isCurrent()) return;
-        const invocationCurrent = ports.beginCaptionJump(window);
-        if (!invocationCurrent || !scope.isCurrent() || !invocationCurrent()) return;
-        void navigation
-          .navigateCaption(target, window, invocationCurrent)
-          .catch((error: unknown) => {
-            if (scope.isCurrent() && invocationCurrent())
-              ports.debug(`reader caption jump failed: ${String(error)}`);
-          });
-      },
-    });
-    scope.add(() => sidebar?.dispose());
-    const smooth = new ReaderSmoothScroller(ports.smooth);
-    scope.add(() => smooth.dispose());
-    const navigationHost = ports.navigationHost;
-    const navigation = new ReaderNavigation({
-      reader: ports.reader,
-      captions,
-      host: navigationHost,
-      language: ports.sidebar.language,
-      bindings: ports.sidebar.bindings,
-      showStatus: ports.showStatus,
-    });
-    const executeAction = bindReaderNavigationActions(
-      scope,
-      navigation,
-      navigationHost,
-      marks,
-      sidebar,
-      ports.actions,
-      ports.sidebar.language,
-    );
-    const startSmooth: ReaderNavigationModule['startSmooth'] = (
-      window,
-      key,
-      spec,
-      invocationCurrent,
-    ) => {
-      const isCurrent = (): boolean => scope.isCurrent() && invocationCurrent();
-      if (!isCurrent()) return;
-      const start = (): boolean =>
-        isCurrent() && smooth.start(window, key, spec, undefined, isCurrent);
-      ports.actions.executeNavigation(
-        window,
-        { kind: 'action', action: spec.action, surface: 'reader', isCurrent },
-        (native) => {
-          if (native.policy.kind !== 'record') return start();
-          const { promise, resolve, reject } = Promise.withResolvers<boolean>();
-          try {
-            const started = smooth.start(
-              window,
-              key,
-              spec,
-              (...error) => {
-                if (error.length) reject(error[0]);
-                else resolve(isCurrent());
-              },
-              isCurrent,
-            );
-            if (!started) resolve(false);
-          } catch (error) {
-            reject(error);
-          }
-          return promise;
-        },
-        { admission: 'motion', onUnavailable: start },
-      );
-    };
-    return {
-      smooth,
-      marks,
-      sidebar,
-      get captionJumpPending() {
-        return navigation.captionJumpPending;
-      },
-      executeAction,
-      startSmooth,
-      setMark: (window, key) =>
-        marks && scope.isCurrent()
-          ? marks.set(ports.reader, window, key, ports.actions.selectedAnnotationKey())
-          : Promise.resolve(),
-      jumpMark: (window, key) =>
-        marks?.jump(ports.reader, window, key, ports.actions.rememberAnnotation) ??
-        Promise.resolve(false),
-      clearMarks: () => marks?.clear(ports.reader) ?? Promise.resolve(),
-      deleteMark: (key) => marks?.delete(ports.reader, key) ?? Promise.resolve(),
-    };
+    },
   });
+  scope.add(() => sidebar?.dispose());
+  const smooth = new ReaderSmoothScroller(ports.smooth);
+  scope.add(() => smooth.dispose());
+  const navigationHost = ports.navigationHost;
+  const navigation = new ReaderNavigation({
+    reader: ports.reader,
+    captions,
+    host: navigationHost,
+    language: ports.sidebar.language,
+    bindings: ports.sidebar.bindings,
+    showStatus: ports.showStatus,
+  });
+  const executeAction = bindReaderNavigationActions(
+    scope,
+    navigation,
+    navigationHost,
+    marks,
+    sidebar,
+    ports.actions,
+    ports.sidebar.language,
+  );
+  const startSmooth: ReaderNavigationModule['startSmooth'] = (
+    window,
+    key,
+    spec,
+    invocationCurrent,
+  ) => {
+    const isCurrent = (): boolean => scope.isCurrent() && invocationCurrent();
+    if (!isCurrent()) return;
+    const start = (): boolean =>
+      isCurrent() && smooth.start(window, key, spec, undefined, isCurrent);
+    ports.actions.executeNavigation(
+      window,
+      { kind: 'action', action: spec.action, surface: 'reader', isCurrent },
+      (native) => {
+        if (native.policy.kind !== 'record') return start();
+        const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+        try {
+          const started = smooth.start(
+            window,
+            key,
+            spec,
+            (...error) => {
+              if (error.length) reject(error[0]);
+              else resolve(isCurrent());
+            },
+            isCurrent,
+          );
+          if (!started) resolve(false);
+        } catch (error) {
+          reject(error);
+        }
+        return promise;
+      },
+      { admission: 'motion', onUnavailable: start },
+    );
+  };
+  return {
+    smooth,
+    marks,
+    sidebar,
+    get captionJumpPending() {
+      return navigation.captionJumpPending;
+    },
+    executeAction,
+    startSmooth,
+    setMark: (window, key) =>
+      marks && scope.isCurrent()
+        ? marks.set(ports.reader, window, key, ports.actions.selectedAnnotationKey())
+        : Promise.resolve(),
+    jumpMark: (window, key) =>
+      marks?.jump(ports.reader, window, key, ports.actions.rememberAnnotation) ??
+      Promise.resolve(false),
+    clearMarks: () => marks?.clear(ports.reader) ?? Promise.resolve(),
+    deleteMark: (key) => marks?.delete(ports.reader, key) ?? Promise.resolve(),
+  };
 }

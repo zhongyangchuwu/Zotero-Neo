@@ -35,7 +35,6 @@ import {
   openPluginInfoURL,
   openPluginPreferences,
   setPluginEnabled,
-  uninstallPlugin,
   ZOTERO_NEO_PLUGIN_ID,
   type InstalledPlugin,
 } from './host';
@@ -51,8 +50,16 @@ type ExtensionPanelInline =
 
 interface ExtensionPanelOperation {
   readonly controller: AbortController;
-  cancel: (() => void) | null;
-  stoppable: boolean;
+  // Pending work can be stopped with abort alone; a native download also
+  // supplies a cancel hook. Null marks work that cannot be stopped.
+  cancel: 'pending' | (() => void) | null;
+}
+
+interface OperationOutcome {
+  readonly notice: string;
+  readonly report?: string[];
+  readonly pendingRestart?: boolean;
+  readonly inline?: ExtensionPanelInline;
 }
 
 /** One opening. Only the restart receipt belongs to the longer-lived window. */
@@ -62,25 +69,67 @@ class PanelState {
   previousElement: Element | null = null;
   view?: NativeReactView<ExtensionsReactModel>;
   localBindings: LocalBindingRuntime | null = null;
-  input: HTMLInputElement | null = null;
-  sourceInput: HTMLInputElement | null = null;
-  list: HTMLElement | null = null;
-  readonly composition = { active: false };
-  readonly sourceComposition = { active: false };
-  generation = 0;
-  loading = false;
-  operation: ExtensionPanelOperation | null = null;
+  composing: EventTarget | null = null;
+  load: symbol | string = '';
+  operation: ExtensionPanelOperation | 'settling' | null = null;
   inline: ExtensionPanelInline | null = null;
-  error = '';
   notice = '';
   report: string[] = [];
   plugins: InstalledPlugin[] = [];
-  filtered: InstalledPlugin[] = [];
+  #matches?: InstalledPlugin[];
   selected = 0;
   query = '';
 
   get busy(): boolean {
     return this.operation !== null;
+  }
+
+  get stoppable(): ExtensionPanelOperation | null {
+    const operation = this.operation;
+    return operation && operation !== 'settling' && operation.cancel !== null ? operation : null;
+  }
+
+  get loading(): boolean {
+    return typeof this.load === 'symbol';
+  }
+
+  get error(): string {
+    return typeof this.load === 'string' ? this.load : '';
+  }
+
+  get input(): HTMLInputElement | null {
+    return (this.view?.getElement('input') ?? null) as HTMLInputElement | null;
+  }
+
+  get sourceInput(): HTMLInputElement | null {
+    return this.inline?.kind === 'source'
+      ? ((this.view?.getElement('install-input') ?? null) as HTMLInputElement | null)
+      : null;
+  }
+
+  get list(): HTMLElement | null {
+    return this.view?.getElement('list') ?? null;
+  }
+
+  get filtered(): readonly InstalledPlugin[] {
+    return this.#matches ?? this.plugins;
+  }
+
+  get plugin(): InstalledPlugin | undefined {
+    return this.filtered[this.selected];
+  }
+
+  setResults(plugins: InstalledPlugin[], query: string, preserveSelection = false): void {
+    const selectedID = preserveSelection ? this.plugin?.id : undefined;
+    this.plugins = plugins;
+    this.query = query;
+    this.#matches = query.trim() ? filterInstalledPlugins(plugins, query) : undefined;
+    const index = selectedID ? this.filtered.findIndex(({ id }) => id === selectedID) : -1;
+    this.select(index >= 0 ? index : preserveSelection ? this.selected : 0);
+  }
+
+  select(index: number): void {
+    this.selected = Math.max(0, Math.min(this.filtered.length - 1, index));
   }
 }
 
@@ -135,7 +184,7 @@ export class PluginManagerPanel {
     return this.#state;
   }
   get isOpen(): boolean {
-    return this.isOpenView(this.#state.overlay);
+    return this.isOpenView(this.#state);
   }
 
   constructor(host: PluginManagerPanelHost) {
@@ -159,9 +208,9 @@ export class PluginManagerPanel {
       const create = (tag: string): HTMLElement => doc.createElementNS(H, tag);
       const overlay = create('div');
       state.overlay = overlay;
-      state.loading = true;
+      state.load = Symbol();
       state.previousElement = doc.activeElement;
-      const current = () => this.isOpenView(overlay);
+      const current = () => this.isOpenView(state);
       overlay.id = 'zv-plugin-manager';
       overlay.className = 'neo-appearance neo-extensions';
       overlay.tabIndex = -1;
@@ -177,54 +226,45 @@ export class PluginManagerPanel {
       if (!current()) return;
       cleanup.add(this.#host.themeRoot(overlay));
       if (!current()) return;
-      state.localBindings = new LocalBindingRuntime({
+      const bindings = new LocalBindingRuntime({
         bindings: this.#host.bindings,
-        execute: (action) => current() && this.dispatch(action),
+        execute: (action) => current() && this.dispatchAction(state, action),
         schedule: (callback, delay) => window.setTimeout(callback, delay),
         clearTimer: (timer) => window.clearTimeout(timer),
       });
-      cleanup.add(() => state.localBindings?.deactivate());
-      const deactivate = (): void => {
-        if (current()) state.localBindings?.deactivate();
-      };
+      state.localBindings = bindings;
+      cleanup.add(() => bindings.deactivate());
       const onComposition = (event: Event, active: boolean): void => {
-        if (!current()) return;
-        const composition = this.compositionFor(event.target);
-        if (!composition) return;
-        composition.active = active;
-        if (active) deactivate();
+        if (!current() || !event.target) return;
+        if (active) {
+          if (event.target !== state.input && event.target !== state.sourceInput) return;
+          state.composing = event.target;
+          bindings.deactivate();
+        } else if (state.composing === event.target) {
+          state.composing = null;
+        }
       };
-      const onInput = (event: Event): void => {
-        if (
-          !current() ||
-          !state.input ||
-          event.target !== state.input ||
-          !isCommittedInput(event, state.composition.active)
-        )
-          return;
-        state.query = state.input.value;
-        state.selected = 0;
-        this.filter();
-        this.render();
-        this.revealSelection(overlay);
-      };
-      const onFocus = (event: Event): void => {
+      const onFocus = (event: Event, leaving = false): void => {
         if (!current()) return;
-        deactivate();
+        bindings.deactivate();
+        const inFilter = event.target === state.input;
         // Gecko can dispatch focus before updating activeElement.
-        this.render(event.target === state.input ? 'plugins-input' : 'plugins-list');
-      };
-      const onFocusOut = (event: Event): void => {
-        if (!current()) return;
-        deactivate();
-        if (event.target === state.input) this.render('plugins-list');
+        if (!leaving || inFilter)
+          this.render(state, inFilter && !leaving ? 'plugins-input' : 'plugins-list');
       };
       const listen = cleanup.addEventListener.bind(cleanup, overlay);
       listen('compositionstart', (event) => onComposition(event, true));
       listen('compositionend', (event) => onComposition(event, false));
-      listen('input', onInput);
-      listen('focus', onFocus, true);
-      listen('focusout', onFocusOut);
+      listen('input', (event) => {
+        if (!current()) return;
+        const input = state.input;
+        if (!input || event.target !== input || !isCommittedInput(event, state.composing === input))
+          return;
+        state.setResults(state.plugins, input.value);
+        this.renderSelection(state);
+      });
+      listen('focus', (event) => onFocus(event), true);
+      listen('focusout', (event) => onFocus(event, true));
       listen('mousedown', (event) => {
         if (current() && event.target === overlay) this.close();
       });
@@ -232,9 +272,9 @@ export class PluginManagerPanel {
       const view = mountNativeReactView<ExtensionsReactModel, ExtensionsReactCommand>({
         surface: 'extensions',
         root,
-        model: this.model(),
+        model: this.model(state),
         dispatch: (command) => {
-          if (current()) this.dispatch(command);
+          if (current()) this.dispatchCommand(state, command);
         },
         isCurrent: current,
         loadingText: this.text('Preparing Plugin Manager…', '正在打开扩展管理器…'),
@@ -250,18 +290,14 @@ export class PluginManagerPanel {
       state.view = view;
       void view.ready.then(
         () => {
-          if (!current()) return;
-          state.input = view.getElement('input') as HTMLInputElement | null;
-          state.list = view.getElement('list');
-          this.syncSourceInput();
-          this.revealSelection(overlay);
+          this.revealSelection(state);
           if (current()) state.sourceInput?.focus();
         },
         () => undefined,
       );
 
       overlay.focus();
-      if (current()) void this.refresh();
+      if (current()) void this.load(state);
     } catch (error) {
       try {
         if (this.#state === state) this.close();
@@ -281,18 +317,17 @@ export class PluginManagerPanel {
 
   /** Retires the old interaction before releasing resources that may re-enter the module. */
   close(): void {
-    const { overlay, previousElement, cleanup, operation } = this.#state;
+    const { overlay, previousElement, cleanup, stoppable } = this.#state;
     if (!overlay) return;
     const idle = (this.#state = new PanelState());
     const failure = new CleanupFailure();
-    failure.run(() => this.abortOperation(operation));
+    if (stoppable) failure.run(() => this.abortOperation(stoppable));
     cleanup.dispose(failure);
     try {
       if (
         this.#host.isCurrent() &&
         this.#state === idle &&
-        !idle.overlay &&
-        overlay?.ownerDocument === this.#host.window.document &&
+        overlay.ownerDocument === this.#host.window.document &&
         previousElement?.isConnected
       )
         (previousElement as HTMLElement).focus();
@@ -307,8 +342,8 @@ export class PluginManagerPanel {
 
   handleKey(event: KeyboardEvent): void {
     const state = this.#state;
-    const overlay = state.overlay;
-    if (!this.isOpenView(overlay)) return;
+    if (!this.isOpenView(state)) return;
+    const { overlay } = state;
     let target = asElement(event.target);
     let control: Element | null = null;
     for (; target && target !== overlay; target = target.parentElement) {
@@ -323,34 +358,30 @@ export class PluginManagerPanel {
     const { localBindings, input, inline } = state;
     if (!target) return localBindings?.deactivate();
     if (
-      compositionOwnsKey(event, this.compositionFor(control)?.active ?? false) ||
+      compositionOwnsKey(event, control !== null && state.composing === control) ||
       event.getModifierState?.('AltGraph')
     ) {
       localBindings?.deactivate();
       event.stopPropagation();
       return;
     }
-    if (event.key === 'Escape' && event.repeat) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    if (inline) {
-      this.handleInlineKey(event, control, inline);
-      return;
-    }
+    const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
     if (
-      this.canStop() &&
       event.key === 'Escape' &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey &&
-      !event.shiftKey &&
-      (!control || control !== input)
+      (event.repeat || (plain && (inline || (state.stoppable && (!control || control !== input)))))
     ) {
       event.preventDefault();
       event.stopPropagation();
-      this.dispatch({ type: 'stop' });
+      if (!event.repeat) {
+        if (inline) this.dismissInline(state);
+        else this.stopOperation(state);
+      }
+      return;
+    }
+    if (inline) {
+      localBindings?.deactivate();
+      event.stopPropagation();
+      if (plain) this.handleInlineKey(state, event, control, inline);
       return;
     }
     const context = control && control === input ? 'plugins-input' : 'plugins-list';
@@ -361,57 +392,54 @@ export class PluginManagerPanel {
       if (localBindings?.handle(event, context, key)) {
         event.preventDefault();
         event.stopImmediatePropagation?.();
-      } else if (this.isOpenView(overlay)) {
-        this.render(context);
+      } else if (this.isOpenView(state)) {
+        this.render(state, context);
       }
     }
     event.stopPropagation();
   }
 
-  private compositionFor(target: EventTarget | null) {
-    const state = this.#state;
-    if (!target) return;
-    if (target === state.input) return state.composition;
-    if (target === state.sourceInput) return state.sourceComposition;
+  private dispatchCommand(state: PanelState, command: ExtensionsReactCommand): void {
+    switch (command.type) {
+      case 'action':
+        this.dispatchAction(state, command.action);
+        break;
+      case 'stop':
+        this.stopOperation(state);
+        break;
+      case 'inline-submit':
+        this.submitInline(state);
+        break;
+      case 'choose':
+      case 'curated':
+        if (
+          state.inline?.kind === (command.type === 'choose' ? 'choose' : 'source') &&
+          Number.isInteger(command.index)
+        )
+          this.submitInline(state, command.index);
+        break;
+      case 'inline-dismiss':
+        this.dismissInline(state);
+        break;
+      case 'select':
+        if (
+          state.inline ||
+          !Number.isInteger(command.index) ||
+          command.index < 0 ||
+          command.index >= state.filtered.length
+        )
+          break;
+        state.localBindings?.deactivate();
+        this.select(state, command.index);
+        if (this.isOpenView(state) && !state.inline) state.list?.focus();
+        break;
+      case 'link':
+        this.openPluginResource(state, command.kind, false);
+        break;
+    }
   }
 
-  private dispatch(intent: ExtensionsReactCommand | ActionId): boolean {
-    const state = this.#state;
-    const overlay = state.overlay;
-    if (!this.isOpenView(overlay)) return false;
-    if (typeof intent !== 'string') {
-      switch (intent.type) {
-        case 'stop':
-          this.stopOperation();
-          return true;
-        case 'inline-submit':
-          this.submitInline();
-          return true;
-        case 'choose':
-        case 'curated':
-          this.submitInline(intent.type, intent.index);
-          return true;
-        case 'inline-dismiss':
-          this.dismissInline();
-          return true;
-        case 'select':
-          if (
-            state.inline ||
-            !Number.isInteger(intent.index) ||
-            intent.index < 0 ||
-            intent.index >= state.filtered.length
-          )
-            return false;
-          state.localBindings?.deactivate();
-          this.select(intent.index);
-          if (this.isOpenView(overlay) && !state.inline) state.list?.focus();
-          return true;
-        case 'link':
-          this.openPluginResource(intent.kind, false);
-          return true;
-      }
-    }
-    const action = typeof intent === 'string' ? intent : intent.action;
+  private dispatchAction(state: PanelState, action: ActionId): boolean {
     if (
       state.inline ||
       (!isContextAction('plugins-list', action) && !isContextAction('plugins-input', action))
@@ -425,61 +453,57 @@ export class PluginManagerPanel {
         this.close();
         break;
       case 'uiSearch': {
-        const { input, overlay } = state;
+        const { input } = state;
         input?.focus();
-        if (this.isOpenView(overlay) && state.input === input) input?.select();
+        if (this.isOpenView(state) && state.input === input) input?.select();
         break;
       }
       case 'uiNext':
-        this.move(1);
+        this.select(state, state.selected + 1);
         break;
       case 'uiPrevious':
-        this.move(-1);
+        this.select(state, state.selected - 1);
         break;
       case 'uiFirst':
-        this.select(0);
+        this.select(state, 0);
         break;
       case 'uiLast':
-        this.select(Math.max(0, state.filtered.length - 1));
+        this.select(state, state.filtered.length - 1);
         break;
       case 'uiPageDown':
-        this.move(8);
+        this.select(state, state.selected + 8);
         break;
       case 'uiPageUp':
-        this.move(-8);
+        this.select(state, state.selected - 8);
         break;
       case 'pluginsRefresh':
-        void this.refresh();
+        void this.load(state);
         break;
       case 'pluginsInstall':
-        this.openInline('source');
+        if (!state.busy) this.setInline(state, { kind: 'source' });
         break;
       case 'pluginsUpdate':
-        void this.updateSelectedPlugin();
-        break;
       case 'pluginsUpdateAll':
-        void this.updateAllPlugins();
+        this.checkUpdates(state, action === 'pluginsUpdateAll');
         break;
       case 'pluginsUninstall':
-        this.openInline('uninstall');
+        this.requestUninstall(state);
         break;
       case 'pluginsEnable':
-        void this.setEnabled(true);
-        break;
       case 'pluginsDisable':
-        void this.setEnabled(false);
+        this.setEnabled(state, action === 'pluginsEnable');
         break;
       case 'pluginsPreferences':
-        this.openPluginResource('settings');
+        this.openPluginResource(state, 'settings');
         break;
       case 'pluginsHomepage':
-        this.openPluginResource('homepage');
+        this.openPluginResource(state, 'homepage');
         break;
       case 'pluginsReadme':
-        this.openPluginResource('readme');
+        this.openPluginResource(state, 'readme');
         break;
       case 'pluginsGitLog':
-        this.openPluginResource('git-log');
+        this.openPluginResource(state, 'git-log');
         break;
       default:
         return unhandledAction(action);
@@ -488,56 +512,36 @@ export class PluginManagerPanel {
   }
 
   async refresh(): Promise<void> {
-    const state = this.#state;
-    const overlay = state.overlay;
-    if (!this.isOpenView(overlay)) return;
-    const generation = ++state.generation;
-    const current = (): boolean => this.isOpenView(overlay) && state.generation === generation;
-    state.loading = true;
-    state.error = '';
-    this.render();
+    return this.load(this.#state);
+  }
+
+  private async load(state: PanelState): Promise<void> {
+    if (!this.isOpenView(state)) return;
+    const load = (state.load = Symbol());
+    const current = () => this.isOpenView(state) && state.load === load;
+    this.render(state);
     if (!current()) return;
+    let plugins: InstalledPlugin[] | undefined;
+    let message = '';
     try {
-      const plugins = await installedPlugins();
-      if (!current()) return;
-      const selectedID = state.filtered[state.selected]?.id;
-      state.plugins = plugins;
-      this.filter();
-      const selectedIndex = selectedID
-        ? state.filtered.findIndex((plugin) => plugin.id === selectedID)
-        : -1;
-      state.selected =
-        selectedIndex >= 0
-          ? selectedIndex
-          : Math.min(state.selected, Math.max(0, state.filtered.length - 1));
+      plugins = await installedPlugins();
     } catch (error) {
-      if (current()) {
-        state.error = this.text('Unable to load plugins.', '无法加载已安装的扩展。');
-        reportDiagnosticError(this.#host.logger, 'Plugin manager load failed', error);
-      }
-    } finally {
-      if (current()) {
-        state.loading = false;
-        this.render();
-        this.revealSelection(overlay);
-      }
+      if (!current()) return;
+      message = this.text('Unable to load plugins.', '无法加载已安装的扩展。');
+      reportDiagnosticError(this.#host.logger, 'Plugin manager load failed', error);
     }
+    if (!current()) return;
+    if (plugins) state.setResults(plugins, state.query, true);
+    state.load = message;
+    this.renderSelection(state);
   }
 
   private handleInlineKey(
+    state: PanelState,
     event: KeyboardEvent,
     control: Element | null,
     inline: ExtensionPanelInline,
   ): void {
-    const state = this.#state;
-    state.localBindings?.deactivate();
-    event.stopPropagation();
-    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      this.dispatch({ type: 'inline-dismiss' });
-      return;
-    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const delta = event.key === 'ArrowDown' ? 1 : -1;
       if (inline.kind === 'choose') {
@@ -546,7 +550,7 @@ export class PluginManagerPanel {
           0,
           Math.min(inline.candidates.length - 1, inline.selected + delta),
         );
-        this.setInline({ ...inline, selected }, control?.localName === 'button');
+        this.setInline(state, { ...inline, selected }, control?.localName === 'button');
       } else if (inline.kind === 'source' && !state.busy && control) {
         const { sourceInput, overlay } = state;
         if (control === sourceInput && sourceInput.value.trim()) return;
@@ -569,36 +573,30 @@ export class PluginManagerPanel {
       // Enter aimed at a native control, including its children, is not a panel confirmation.
       if (!event.repeat && control && control !== state.sourceInput) return;
       event.preventDefault();
-      if (!event.repeat) this.dispatch({ type: 'inline-submit' });
+      if (!event.repeat) this.submitInline(state);
     }
   }
 
-  private setInline(inline: ExtensionPanelInline | null, focus = true): void {
-    const state = this.#state;
-    const overlay = state.overlay;
-    if (!this.isOpenView(overlay)) return;
+  private setInline(state: PanelState, inline: ExtensionPanelInline | null, focus = true): void {
     state.localBindings?.deactivate();
+    if (state.composing && state.composing === state.sourceInput) state.composing = null;
+    if (!state.inline && inline) {
+      state.notice = '';
+      state.report = [];
+    }
     state.inline = inline;
-    this.render();
-    if (!this.isOpenView(overlay) || state.inline !== inline) return;
-    this.syncSourceInput();
-    this.revealSelection(overlay);
-    if (focus && this.isOpenView(overlay) && state.inline === inline)
-      (state.sourceInput ?? overlay)?.focus();
+    this.renderSelection(state);
+    if (focus && this.isOpenView(state) && state.inline === inline)
+      (state.sourceInput ?? state.overlay)?.focus();
   }
 
-  private openInline(kind: 'source' | 'uninstall'): void {
-    const state = this.#state;
-    if (state.busy || state.inline) return;
-    if (kind === 'source') {
-      this.clearNotice();
-      this.setInline({ kind });
-      return;
-    }
-    const plugin = state.filtered[state.selected];
-    if (state.loading || !plugin) return;
-    if (!plugin.canUninstall) {
+  private requestUninstall(state: PanelState): void {
+    const plugin = state.plugin;
+    if (state.busy || state.loading || !plugin) return;
+    if (plugin.canUninstall) this.setInline(state, { kind: 'uninstall', plugin });
+    else
       this.showNotice(
+        state,
         plugin.id === ZOTERO_NEO_PLUGIN_ID
           ? this.text(
               'Zotero Neo cannot uninstall itself.',
@@ -606,188 +604,170 @@ export class PluginManagerPanel {
             )
           : this.text(`${plugin.name} cannot be uninstalled.`, `无法卸载 ${plugin.name}。`),
       );
-      return;
-    }
-    this.clearNotice();
-    this.setInline({ kind: 'uninstall', plugin });
   }
 
-  private dismissInline(): void {
-    const state = this.#state;
+  private dismissInline(state: PanelState): void {
     if (!state.inline) return;
-    if (state.inline.kind === 'source' && this.canStop()) {
+    if (state.inline.kind === 'source' && state.stoppable) {
+      if (state.composing === state.sourceInput) state.composing = null;
       state.inline = null;
-      this.stopOperation(true);
-    } else this.setInline(null);
+      this.stopOperation(state, true);
+    } else this.setInline(state, null);
   }
 
-  private submitInline(
-    type: 'inline-submit' | 'choose' | 'curated' = 'inline-submit',
-    index?: number,
-  ): void {
-    const state = this.#state;
-    const inline = state.inline;
-    if (!inline || state.busy || (type !== 'inline-submit' && !Number.isInteger(index))) return;
+  private submitInline(state: PanelState, index?: number): void {
+    const { inline } = state;
+    if (!inline || state.busy) return;
     switch (inline.kind) {
       case 'source': {
         const input = state.sourceInput;
-        if (!input || type === 'choose' || state.sourceComposition.active) return;
-        const value = type === 'inline-submit' ? input.value.trim() : '';
+        if (!input || state.composing === input) return;
+        const value = index === undefined ? input.value.trim() : '';
         const entry = CURATED_EXTENSIONS[index ?? 0];
         if (!value && !entry) return;
         void this.run(
+          state,
+          inline,
           this.text('Finding install files…', '正在查找安装文件…'),
-          async ({ signal, isCurrent }) => {
+          async ({ signal }) => {
             const candidates = value
               ? await resolveExtensionCandidates(value, signal)
               : [await resolveCuratedExtension(entry, signal)];
-            if (!isCurrent()) return;
-            if (!candidates.length) {
-              state.notice = this.text('No XPI files found.', '未找到 XPI 文件。');
-              return;
-            }
-            state.notice = '';
-            this.setInline(
-              candidates.length === 1
-                ? { kind: 'install', candidate: candidates[0] }
-                : { kind: 'choose', candidates, selected: 0 },
-            );
+            if (!candidates.length) return this.text('No XPI files found.', '未找到 XPI 文件。');
+            return {
+              notice: '',
+              inline:
+                candidates.length === 1
+                  ? { kind: 'install', candidate: candidates[0] }
+                  : { kind: 'choose', candidates, selected: 0 },
+            };
           },
-          { stoppable: true, inline },
+          'single',
         );
-        return;
+        break;
       }
       case 'choose': {
-        if (type === 'curated') return;
         const candidate = inline.candidates[index ?? inline.selected];
-        if (candidate) this.setInline({ kind: 'install', candidate });
-        return;
+        if (candidate) this.setInline(state, { kind: 'install', candidate });
+        break;
       }
       case 'install':
       case 'uninstall':
-        if (type === 'inline-submit') this.confirm(inline);
+        this.confirm(state, inline);
     }
   }
 
-  private confirm(inline: Extract<ExtensionPanelInline, { kind: 'install' | 'uninstall' }>): void {
-    const state = this.#state;
+  private confirm(
+    state: PanelState,
+    inline: Extract<ExtensionPanelInline, { kind: 'install' | 'uninstall' }>,
+  ): void {
     const installing = inline.kind === 'install';
     const { name } = installing ? inline.candidate : inline.plugin;
     void this.run(
+      state,
+      inline,
       installing
         ? this.text(`Installing ${name}…`, `正在安装 ${name}…`)
         : this.text(`Uninstalling ${name}…`, `正在卸载 ${name}…`),
-      async (transport, showing) => {
+      async (transport) => {
         const result = installing
           ? await installExtension(inline.candidate, transport)
           : await uninstallExtension(inline.plugin.id);
-        if (!showing()) return;
-        if (result) {
-          this.#needsRestart ||= result.pendingRestart;
-          state.notice = installing
+        if (!result)
+          return transport.signal.aborted
+            ? undefined
+            : this.text('Installation cancelled.', '已取消安装。');
+        return {
+          pendingRestart: result.pendingRestart,
+          notice: installing
             ? this.text(`Installed ${name}.`, `已安装 ${name}。`)
-            : this.text(`Uninstalled ${name}.`, `已卸载 ${name}。`);
-        } else if (!transport.signal.aborted) {
-          state.notice = this.text('Installation cancelled.', '已取消安装。');
-        }
+            : this.text(`Uninstalled ${name}.`, `已卸载 ${name}。`),
+        };
       },
-      { inline, refresh: true, stoppable: installing, name },
+      installing ? 'single' : 'locked',
+      name,
     );
   }
 
-  private async updateSelectedPlugin(): Promise<void> {
-    const state = this.#state;
-    const plugin = state.filtered[state.selected];
-    if (!plugin || state.loading) return;
-    const name = plugin.name;
-    await this.run(
-      this.text(`Checking updates for ${name}…`, `正在检查 ${name} 的更新…`),
-      async (transport, showing) => {
-        const result = await updateExtension(plugin, transport);
-        if (!showing()) return;
-        if (result && typeof result === 'object') {
-          this.#needsRestart ||= result.pendingRestart;
-          state.notice = this.text(`Updated ${name}.`, `已更新 ${name}。`);
-        } else if (transport.signal.aborted) {
-          return;
-        } else if (result === 'current') {
-          state.notice = this.text(`No update available for ${name}.`, `${name} 已是最新版本。`);
-        } else if (result === 'skipped') {
-          state.notice = this.text(
-            `${name} has no supported update source.`,
-            `${name} 没有受支持的更新来源。`,
-          );
-        } else {
-          state.notice = this.text('Update cancelled.', '已取消更新。');
-        }
-      },
-      { refresh: true, stoppable: true, name },
-    );
-  }
-
-  private async updateAllPlugins(): Promise<void> {
-    const state = this.#state;
-    if (state.loading || state.busy || state.inline) return;
-    const plugins = state.plugins.filter(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID);
+  private checkUpdates(state: PanelState, all: boolean): void {
+    if (state.loading || state.busy) return;
+    const selected = all ? undefined : state.plugin;
+    if (!all && !selected) return;
+    const plugins = selected
+      ? [selected]
+      : state.plugins.filter(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID);
     if (!plugins.length) {
       this.showNotice(
+        state,
         this.text('No third-party plugins to update.', '没有可检查更新的第三方扩展。'),
       );
       return;
     }
-    await this.run(
-      this.text('Checking plugin updates…', '正在检查扩展更新…'),
-      async (transport, showing) => {
-        const updated: string[] = [];
-        const current: string[] = [];
-        const skipped: string[] = [];
-        const errors: string[] = [];
-        let failed = 0;
+    void this.run(
+      state,
+      null,
+      selected
+        ? this.text(`Checking updates for ${selected.name}…`, `正在检查 ${selected.name} 的更新…`)
+        : this.text('Checking plugin updates…', '正在检查扩展更新…'),
+      async (transport) => {
+        const tally = all
+          ? {
+              updated: [] as string[],
+              current: [] as string[],
+              skipped: [] as string[],
+              failed: 0,
+              errors: [] as string[],
+            }
+          : null;
         for (const [index, plugin] of plugins.entries()) {
           if (!transport.isCurrent()) break;
-          const name = `${plugin.name} (${index + 1}/${plugins.length})`;
-          const label = `${plugin.name}（${index + 1}/${plugins.length}）`;
-          this.showNotice(this.text(`Checking ${name}…`, `正在检查 ${label}…`));
+          const { name } = plugin;
+          const nativeTransport = tally
+            ? this.batchProgress(state, transport, name, `${index + 1}/${plugins.length}`)
+            : transport;
           if (!transport.isCurrent()) break;
           try {
-            const result = await updateExtension(plugin, {
-              ...transport,
-              progress: (bytes, total) => {
-                if (!transport.isCurrent()) return;
-                this.downloadNotice(name, bytes, total, label);
-              },
-            });
-            if (!showing()) break;
-            if (result === 'current') current.push(plugin.name);
-            else if (result === 'skipped') skipped.push(plugin.name);
-            else if (result) {
-              this.#needsRestart ||= result.pendingRestart;
-              updated.push(plugin.name);
-            } else if (!transport.signal.aborted) {
-              failed += 1;
-              errors.push(
-                this.text(`${plugin.name}: update cancelled.`, `${plugin.name}：已取消更新。`),
-              );
+            const result = await updateExtension(plugin, nativeTransport);
+            if (!this.isOpenView(state)) return;
+            const updated = result !== null && typeof result === 'object';
+            if (updated) this.#needsRestart ||= result.pendingRestart;
+            if (!tally) {
+              if (updated) return this.text(`Updated ${name}.`, `已更新 ${name}。`);
+              if (transport.signal.aborted) return;
+              if (result === 'current')
+                return this.text(`No update available for ${name}.`, `${name} 已是最新版本。`);
+              if (result === 'skipped')
+                return this.text(
+                  `${name} has no supported update source.`,
+                  `${name} 没有受支持的更新来源。`,
+                );
+              return this.text('Update cancelled.', '已取消更新。');
+            }
+            if (result === 'current') tally.current.push(name);
+            else if (result === 'skipped') tally.skipped.push(name);
+            else if (updated) tally.updated.push(name);
+            else if (!transport.signal.aborted) {
+              tally.failed += 1;
+              tally.errors.push(this.text(`${name}: update cancelled.`, `${name}：已取消更新。`));
             }
           } catch (error) {
-            if (!showing()) break;
+            if (!tally) throw error;
+            if (!this.isOpenView(state)) return;
             if (transport.signal.aborted && !(error instanceof ExtensionSourceWriteError)) break;
+            const message = this.operationError(error);
             if (error instanceof ExtensionSourceWriteError && error.change === 'install') {
-              updated.push(plugin.name);
-              errors.push(`${plugin.name}: ${this.operationError(error)}`);
+              tally.updated.push(name);
+              tally.errors.push(`${name}: ${message}`);
             } else {
-              failed += 1;
-              const message = this.operationError(error);
-              errors.push(
-                this.text(
-                  `${plugin.name} failed: ${message}`,
-                  `${plugin.name} 更新失败：${message}`,
-                ),
+              tally.failed += 1;
+              tally.errors.push(
+                this.text(`${name} failed: ${message}`, `${name} 更新失败：${message}`),
               );
             }
           }
         }
-        if (!showing()) return;
+        if (!tally) return;
+        const { updated, current, skipped, failed, errors } = tally;
         const report: string[] = [];
         for (const [names, english, chinese] of [
           [updated, 'Updated: ', '已更新：'],
@@ -798,121 +778,145 @@ export class PluginManagerPanel {
             report.push(this.text(english + names.join(', '), chinese + names.join('、')));
         }
         report.push(...errors);
-        state.report = report;
         const stopped = transport.signal.aborted;
-        state.notice = this.text(
-          `${stopped ? 'Update check stopped' : 'Update check finished'}: ${updated.length} updated, ${current.length} current, ${skipped.length} skipped, ${failed} failed.`,
-          `${stopped ? '已停止检查更新' : '更新检查已完成'}：${updated.length} 个已更新，${current.length} 个已是最新版本，${skipped.length} 个已跳过，${failed} 个失败。`,
-        );
+        return {
+          report,
+          notice: this.text(
+            `${stopped ? 'Update check stopped' : 'Update check finished'}: ${updated.length} updated, ${current.length} current, ${skipped.length} skipped, ${failed} failed.`,
+            `${stopped ? '已停止检查更新' : '更新检查已完成'}：${updated.length} 个已更新，${current.length} 个已是最新版本，${skipped.length} 个已跳过，${failed} 个失败。`,
+          ),
+        };
       },
-      { refresh: true, stoppable: true },
+      all ? 'batch' : 'single',
+      selected?.name,
     );
   }
 
+  private batchProgress(
+    state: PanelState,
+    transport: ExtensionTransport,
+    pluginName: string,
+    fraction: string,
+  ): ExtensionTransport {
+    const name = `${pluginName} (${fraction})`;
+    const label = `${pluginName}（${fraction}）`;
+    this.showNotice(state, this.text(`Checking ${name}…`, `正在检查 ${label}…`));
+    return {
+      ...transport,
+      progress: (bytes, total) => {
+        if (transport.isCurrent()) this.downloadNotice(state, name, bytes, total, label);
+      },
+    };
+  }
+
   private async run(
+    state: PanelState,
+    inline: ExtensionPanelInline | null,
     notice: string,
-    action: (transport: ExtensionTransport, showing: () => boolean) => Promise<void>,
-    options: {
-      refresh?: boolean;
-      stoppable?: boolean;
-      name?: string;
-      inline?: ExtensionPanelInline;
-    } = {},
+    action: (transport: ExtensionTransport) => Promise<OperationOutcome | string | undefined>,
+    cancellation: 'locked' | 'single' | 'batch',
+    name?: string,
   ): Promise<void> {
-    const state = this.#state;
-    const overlay = state.overlay;
-    const { inline = null, name } = options;
-    if (!this.isOpenView(overlay) || state.busy || state.inline !== inline) return;
-    const buttonFocused = overlay?.ownerDocument.activeElement?.localName === 'button';
+    if (!this.isOpenView(state) || state.busy || state.inline !== inline) return;
+    const { overlay } = state;
+    const resolving = inline?.kind === 'source';
+    const buttonFocused = overlay.ownerDocument.activeElement?.localName === 'button';
     const operation: ExtensionPanelOperation = {
       controller: createExtensionAbortController(),
-      cancel: null,
-      stoppable: options.stoppable ?? false,
+      cancel: cancellation === 'locked' ? null : 'pending',
     };
-    state.operation = operation;
     // Claim the operation before a render or focus restoration can re-enter the panel.
-    if (inline && inline.kind !== 'source') {
-      state.inline = null;
-      this.syncSourceInput();
-    }
+    state.operation = operation;
+    if (!resolving) state.inline = null;
     state.notice = notice;
     state.report = [];
-    const showing = (): boolean => this.isOpenView(overlay) && state.operation === operation;
+    const showing = () => this.isOpenView(state) && state.operation === operation;
     const signal = operation.controller.signal;
-    const isCurrent = (): boolean => showing() && !signal.aborted;
+    const isCurrent = () => showing() && !signal.aborted;
     const transport: ExtensionTransport = {
       signal,
       isCurrent,
       progress: (bytes, total) => {
-        if (isCurrent() && name) this.downloadNotice(name, bytes, total);
+        if (name && isCurrent()) this.downloadNotice(state, name, bytes, total);
       },
       registerCancel: (cancel) => {
-        if (isCurrent()) operation.cancel = cancel;
-        else cancel?.();
+        if (!isCurrent()) {
+          cancel?.();
+          return;
+        }
+        operation.cancel = cancel ?? (cancellation === 'batch' ? 'pending' : null);
+        if (!cancel && cancellation === 'single') {
+          // Do not render on the native approval callback's stack.
+          void Promise.resolve().then(() => {
+            if (!showing()) return;
+            const stop = state.view?.getElement('operation-stop');
+            const restoreFocus = stop && overlay.ownerDocument.activeElement === stop;
+            this.render(state);
+            if (restoreFocus && showing() && !overlay.contains(overlay.ownerDocument.activeElement))
+              overlay.focus();
+          });
+        }
       },
     };
-    const stopping = this.text('Stopping…', '正在停止…');
+    let outcome: OperationOutcome | string | undefined;
     try {
-      this.render();
+      this.render(state);
       if (isCurrent()) {
-        if (inline?.kind === 'source') state.sourceInput?.focus();
-        else if (buttonFocused || inline) overlay?.focus();
+        if (resolving) state.sourceInput?.focus();
+        else if (buttonFocused || inline) overlay.focus();
       }
-      if (isCurrent()) await action(transport, showing);
+      if (isCurrent()) outcome = await action(transport);
     } catch (error) {
       if (!signal.aborted || error instanceof ExtensionSourceWriteError) {
-        if (showing()) {
-          const message = this.operationError(error);
-          if (showing()) state.notice = message;
-        } else {
-          reportDiagnosticError(this.#host.logger, 'Plugin manager operation failed', error);
-        }
+        if (showing()) outcome = this.operationError(error);
+        else reportDiagnosticError(this.#host.logger, 'Plugin manager operation failed', error);
       }
     } finally {
       if (showing()) {
-        if (signal.aborted && state.notice === stopping) {
+        state.operation = 'settling';
+        // A committed mutation can finish after Stop; a stopped lookup cannot open a prompt.
+        if (outcome !== undefined && !(resolving && signal.aborted)) {
+          if (typeof outcome === 'string') state.notice = outcome;
+          else {
+            this.#needsRestart ||= outcome.pendingRestart ?? false;
+            state.notice = outcome.notice;
+            if (outcome.report) state.report = outcome.report;
+            if (outcome.inline) this.setInline(state, outcome.inline);
+          }
+        } else if (signal.aborted) {
           state.notice = this.text('Operation stopped.', '操作已停止。');
         }
-        operation.stoppable = false;
-        operation.cancel = null;
-        if (options.refresh) await this.refresh();
-        if (showing()) {
+        if (!resolving) await this.load(state);
+        if (this.isOpenView(state)) {
           state.operation = null;
-          this.render();
+          this.render(state);
         }
       }
     }
   }
 
-  private canStop(operation = this.#state.operation): operation is ExtensionPanelOperation {
-    return !!operation?.stoppable && !operation.controller.signal.aborted;
-  }
-
-  private stopOperation(dismissed = false): void {
-    const state = this.#state;
-    const { operation, overlay } = state;
-    if (!this.canStop(operation)) return;
-    const restoreFocus = dismissed || overlay?.ownerDocument.activeElement?.localName === 'button';
-    if (dismissed) this.syncSourceInput();
+  private stopOperation(state: PanelState, dismissed = false): void {
+    const operation = state.stoppable;
+    if (!operation) return;
+    const restoreFocus =
+      dismissed || state.overlay?.ownerDocument.activeElement?.localName === 'button';
     state.notice = this.text('Stopping…', '正在停止…');
     try {
       this.abortOperation(operation);
     } catch (error) {
       reportDiagnosticError(this.#host.logger, 'Plugin manager cancellation failed', error);
     }
-    if (!this.isOpenView(overlay) || state.operation !== operation) return;
-    this.render();
-    if (restoreFocus && this.isOpenView(overlay) && state.operation === operation) {
-      (state.sourceInput ?? overlay)?.focus();
-    }
+    if (!this.isOpenView(state) || state.operation !== operation) return;
+    this.render(state);
+    if (restoreFocus && this.isOpenView(state) && state.operation === operation)
+      (state.sourceInput ?? state.overlay)?.focus();
   }
 
-  private abortOperation(operation: ExtensionPanelOperation | null): void {
-    if (!operation || operation.controller.signal.aborted) return;
+  private abortOperation(operation: ExtensionPanelOperation): void {
     const cancel = operation.cancel;
     operation.cancel = null;
     operation.controller.abort();
-    cancel?.();
+    if (typeof cancel === 'function') cancel();
   }
 
   private operationError(error: unknown): string {
@@ -923,13 +927,13 @@ export class PluginManagerPanel {
     return extensionErrorText(error, this.#host.language() === 'zh-CN');
   }
 
-  private async setEnabled(enabled: boolean): Promise<void> {
-    const state = this.#state;
-    const plugin = state.filtered[state.selected];
+  private setEnabled(state: PanelState, enabled: boolean): void {
+    const plugin = state.plugin;
     if (!plugin || state.busy || state.loading) return;
     const name = plugin.name;
     if (plugin.enabled === enabled) {
       this.showNotice(
+        state,
         enabled
           ? this.text(`${name} is already enabled.`, `${name} 已启用。`)
           : this.text(`${name} is already disabled.`, `${name} 已停用。`),
@@ -938,6 +942,7 @@ export class PluginManagerPanel {
     }
     if (enabled ? !plugin.canEnable : !plugin.canDisable) {
       this.showNotice(
+        state,
         !enabled && plugin.id === ZOTERO_NEO_PLUGIN_ID
           ? this.text(
               'Zotero Neo cannot disable itself from inside Plugin Manager.',
@@ -952,24 +957,26 @@ export class PluginManagerPanel {
     const notice = enabled
       ? this.text(`Enabling ${name}…`, `正在启用 ${name}…`)
       : this.text(`Disabling ${name}…`, `正在停用 ${name}…`);
-    await this.run(
+    void this.run(
+      state,
+      null,
       notice,
-      async (transport) => {
+      async () => {
         await setPluginEnabled(plugin.id, enabled);
-        if (transport.isCurrent()) {
-          state.notice = enabled
-            ? this.text(`Enabled ${name}.`, `已启用 ${name}。`)
-            : this.text(`Disabled ${name}.`, `已停用 ${name}。`);
-        }
+        return enabled
+          ? this.text(`Enabled ${name}.`, `已启用 ${name}。`)
+          : this.text(`Disabled ${name}.`, `已停用 ${name}。`);
       },
-      { refresh: true },
+      'locked',
     );
   }
 
-  private openPluginResource(kind: InfoLink | 'settings', feedback = true): void {
-    const state = this.#state;
-    const overlay = state.overlay;
-    const plugin = state.filtered[state.selected];
+  private openPluginResource(
+    state: PanelState,
+    kind: InfoLink | 'settings',
+    feedback = true,
+  ): void {
+    const plugin = state.plugin;
     if (!plugin || state.busy || state.inline) return;
     const label = kind === 'git-log' ? 'git log' : kind;
     const target = kind === 'settings' ? plugin.preferencePaneID : plugin[INFO_URL[kind]];
@@ -984,40 +991,22 @@ export class PluginManagerPanel {
       notice = this.operationError(error);
       feedback = true;
     }
-    if (feedback && this.isOpenView(overlay)) this.showNotice(notice);
+    if (feedback && this.isOpenView(state) && !state.busy && !state.inline)
+      this.showNotice(state, notice);
   }
 
-  private filter(): void {
-    const state = this.#state;
-    state.filtered = filterInstalledPlugins(state.plugins, state.query);
-    state.selected = Math.min(state.selected, Math.max(0, state.filtered.length - 1));
+  private select(state: PanelState, index: number): void {
+    state.select(index);
+    this.renderSelection(state);
   }
 
-  private move(amount: number): void {
-    const state = this.#state;
-    if (!state.filtered.length) return;
-    this.select(state.selected + amount);
+  private renderSelection(state: PanelState): void {
+    this.render(state);
+    this.revealSelection(state);
   }
 
-  private select(index: number): void {
-    const state = this.#state;
-    state.selected = Math.max(0, Math.min(state.filtered.length - 1, index));
-    const overlay = state.overlay;
-    this.render();
-    this.revealSelection(overlay);
-  }
-
-  private syncSourceInput(): void {
-    const state = this.#state;
-    const input = state.inline?.kind === 'source' ? state.view?.getElement('install-input') : null;
-    if (input === state.sourceInput) return;
-    state.sourceInput = (input ?? null) as HTMLInputElement | null;
-    state.sourceComposition.active = false;
-  }
-
-  private revealSelection(overlay: HTMLElement | null): void {
-    if (!this.isOpenView(overlay)) return;
-    const state = this.#state;
+  private revealSelection(state: PanelState): void {
+    if (!this.isOpenView(state)) return;
     if (state.inline?.kind === 'choose') {
       state.view?.getElement('install-selected')?.scrollIntoView({ block: 'nearest' });
     } else if (!state.inline && !state.loading && !state.error) {
@@ -1025,30 +1014,31 @@ export class PluginManagerPanel {
     }
   }
 
-  private render(context?: PluginContext): void {
-    this.#state.view?.update(this.model(context));
+  private render(state: PanelState, context?: PluginContext): void {
+    state.view?.update(this.model(state, context));
   }
 
-  private clearNotice(): void {
-    this.#state.notice = '';
-    this.#state.report = [];
+  private showNotice(state: PanelState, notice: string): void {
+    state.notice = notice;
+    this.render(state);
   }
 
-  private showNotice(notice: string): void {
-    this.#state.notice = notice;
-    this.render();
-  }
-
-  private downloadNotice(name: string, bytes: number, total: number, label = name): void {
+  private downloadNotice(
+    state: PanelState,
+    name: string,
+    bytes: number,
+    total: number,
+    label = name,
+  ): void {
     const count = `${bytes}${total > 0 ? ` / ${total}` : ''}`;
     this.showNotice(
+      state,
       this.text(`Downloading ${name}: ${count} bytes`, `正在下载 ${label}：${count} 字节`),
     );
   }
 
-  private model(context?: PluginContext): ExtensionsReactModel {
-    const state = this.#state;
-    const plugin = state.filtered[state.selected];
+  private model(state: PanelState, context?: PluginContext): ExtensionsReactModel {
+    const plugin = state.plugin;
     const bindings = this.#host.bindings();
     const language = this.#host.language();
     const actions: string[] = [];
@@ -1120,7 +1110,7 @@ export class PluginManagerPanel {
               : this.text('No installed plugins', '没有已安装的扩展')
             : '',
       listStatus: loading ? 'muted' : state.error ? 'error' : 'normal',
-      canStop: this.canStop(),
+      canStop: !!state.stoppable,
       canInstall: enabled,
       canUpdate: canChange && !!plugin,
       canUpdateAll: canChange && state.plugins.some(({ id }) => id !== ZOTERO_NEO_PLUGIN_ID),
@@ -1134,22 +1124,20 @@ export class PluginManagerPanel {
       shortcuts: actions.length
         ? `${this.text('Shortcuts', '快捷键')}\n${actions.join('  ·  ')}`
         : this.text('No additional shortcuts available', '没有其他快捷键'),
-      footer: this.footer(bindings, context),
+      footer: this.footer(state, bindings, context),
     };
   }
 
-  private footer(bindings: BindingSnapshot, context?: PluginContext): string {
-    const state = this.#state;
+  private footer(state: PanelState, bindings: BindingSnapshot, context?: PluginContext): string {
     if (state.inline) {
       return state.inline.kind === 'choose'
         ? this.text('↑/↓ Select · Enter Continue · Esc Back', '↑/↓ 选择 · Enter 继续 · Esc 返回')
         : this.text('Enter Continue · Esc Back', 'Enter 继续 · Esc 返回');
     }
+    const input = context ? null : state.input;
     const ownedContext =
       context ??
-      (state.input && this.#host.window.document.activeElement === state.input
-        ? 'plugins-input'
-        : 'plugins-list');
+      (input && input.ownerDocument.activeElement === input ? 'plugins-input' : 'plugins-list');
     const key = (action: ActionId, preferred?: string): string | undefined => {
       const keys = shortcutsForAction(bindings, ownedContext, action);
       return preferred && keys.includes(preferred) ? preferred : keys[0];
@@ -1169,11 +1157,12 @@ export class PluginManagerPanel {
       .join(' · ');
   }
 
-  private isOpenView(overlay: HTMLElement | null): boolean {
+  private isOpenView(state: PanelState): state is PanelState & { overlay: HTMLElement } {
+    const { overlay } = state;
     return (
       this.#host.isCurrent() &&
+      this.#state === state &&
       overlay !== null &&
-      this.#state.overlay === overlay &&
       overlay.ownerDocument === this.#host.window.document &&
       overlay.isConnected
     );

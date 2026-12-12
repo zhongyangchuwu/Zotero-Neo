@@ -42,7 +42,7 @@ function harness() {
       throw new Error('Unexpected Scope activation');
     },
   };
-  const library = createLibraryModule(host, ports);
+  const library = host.activate('library', (scope) => createLibraryModule(scope, ports));
   return {
     host,
     library,
@@ -91,6 +91,21 @@ describe('Library module composition', () => {
 
     expect(chooser.open).toBe(false);
     expect(h.selectedItem).toBe(17);
+  });
+
+  it('rejects a stale confirmation after cancellation without retargeting the new chooser', async () => {
+    const h = harness();
+    h.library.findItems('all', 'main');
+    const old = h.chooser!;
+    old.open = false;
+    old.options.onClose?.('cancel');
+    h.library.findItems('collection', 'reader');
+    await old.options.confirm!(candidate, false);
+    expect(h.selectedItem).toBe(17);
+    expect(h.chooser!.open).toBe(true);
+    await h.chooser!.options.confirm!(candidate, false);
+    expect(h.selectedItem).toBe(18);
+    h.host.dispose();
   });
 
   it('does not close or admit work in another Main window when one module is retired', async () => {

@@ -132,7 +132,10 @@ class MainWindowController implements MainWindowControllerApi {
       identity: window,
       isCurrent,
     });
-    const host = scope.host;
+    const { logger, preferences } = this.#dependencies;
+    const language = () => this.keyGuideLanguage();
+    const status = (message: string, ms?: number) => this.#navigation.status(session, message, ms);
+    const themeRoot = (root: HTMLElement) => session.theme.add(root);
     session.cleanup.add(() => scope.dispose());
     const choose = (kind: PickerScope, options: PickerOpenOptions): Cleanup | null => {
       const picker = session.picker;
@@ -157,32 +160,32 @@ class MainWindowController implements MainWindowControllerApi {
         this.#navigationExecutor.librarySelection(itemID, pane, { afterSelection }),
       );
     };
-    const tags = scope.activate('tags', () =>
-      createTagModule(host, {
-        logger: this.#dependencies.logger,
-        preferences: this.#dependencies.preferences,
-        status: (message) => this.#navigation.status(session, message),
+    const tags = scope.activate('tags', (owner) =>
+      createTagModule(owner, {
+        logger,
+        preferences,
+        status,
         readFilter: () => [...mainViewFilterState(window).tags],
         captureScopeTags: () => mainTagScope(window).getTags,
         applyFilter: (tags) => applyMainTagFilter(window, tags),
         choose: (options) => choose('tags', options),
       }),
     );
-    const extensions = scope.activate('extensions', () =>
-      createExtensionsModule(host, {
+    const extensions = scope.activate('extensions', (owner) =>
+      createExtensionsModule(owner, {
         window,
-        logger: this.#dependencies.logger,
+        logger,
         bindings: () => this.bindings(),
-        themeRoot: (root) => session.theme.add(root),
-        language: () => this.keyGuideLanguage(),
+        themeRoot,
+        language,
       }),
     );
-    const collections = scope.activate('collections', () =>
-      createCollectionsModule(host, {
+    const collections = scope.activate('collections', (owner) =>
+      createCollectionsModule(owner, {
         window,
-        logger: this.#dependencies.logger,
-        language: () => this.keyGuideLanguage(),
-        status: (message) => this.#navigation.status(session, message),
+        logger,
+        language,
+        status,
         captureCurrent: () => {
           const { picker } = session;
           const { open } = picker;
@@ -219,13 +222,13 @@ class MainWindowController implements MainWindowControllerApi {
         },
       }),
     );
-    const worksets = scope.activate('worksets', () =>
-      createWorksetsModule(host, {
+    const worksets = scope.activate('worksets', (owner) =>
+      createWorksetsModule(owner, {
         window,
-        logger: this.#dependencies.logger,
-        language: () => this.keyGuideLanguage(),
+        logger,
+        language,
         appearance: session.interactionAppearance,
-        themeRoot: (root) => session.theme.add(root),
+        themeRoot,
         refreshItemDecorations: () => this.#itemDecorations.refresh(window),
         prepareSelectionPanel: () => {
           this.#navigation.panel(window, session);
@@ -239,15 +242,15 @@ class MainWindowController implements MainWindowControllerApi {
           }),
       }),
     );
-    const library = scope.activate('library', () =>
-      createLibraryModule(host, {
+    const library = scope.activate('library', (owner) =>
+      createLibraryModule(owner, {
         window,
-        logger: this.#dependencies.logger,
-        status: (message, milliseconds) => this.#navigation.status(session, message, milliseconds),
-        language: () => this.keyGuideLanguage(),
+        logger,
+        status,
+        language,
         panel: () => this.#navigation.panel(window, session),
         focusPanel: (panel) => this.#navigation.focusPanel(window, session, panel),
-        themeRoot: (root) => session.theme.add(root),
+        themeRoot,
         leaveVisual: () => {
           if (worksets?.isVisual) worksets?.cancel();
         },
@@ -268,13 +271,12 @@ class MainWindowController implements MainWindowControllerApi {
         scopeActivation: () => this.#navigationExecutor.scopeActivation(window, session),
       }),
     );
-    const chooseNotes = (options: PickerOpenOptions) => choose('notes', options);
-    const notes = scope.activate('notes', () =>
-      createNotesModule(host, {
+    const notes = scope.activate('notes', (owner) =>
+      createNotesModule(owner, {
         window,
-        logger: this.#dependencies.logger,
-        language: () => this.keyGuideLanguage(),
-        choose: chooseNotes,
+        logger,
+        language,
+        choose: (options) => choose('notes', options),
         selectNote: async (itemID, surface, isCurrent, afterSelection) => {
           const execution = select(
             itemID,
@@ -286,12 +288,12 @@ class MainWindowController implements MainWindowControllerApi {
         },
       }),
     );
-    const workspace = scope.activate('workspace', () =>
-      createWorkspaceModule(host, {
+    const workspace = scope.activate('workspace', (owner) =>
+      createWorkspaceModule(owner, {
         window,
-        logger: this.#dependencies.logger,
-        language: () => this.keyGuideLanguage(),
-        status: (message, milliseconds) => this.#navigation.status(session, message, milliseconds),
+        logger,
+        language,
+        status,
         choose: (options) => choose('tabs', options),
         selectTab: (id) => this.#navigation.selectTab(window, id),
         cycleTab: (direction) => this.#navigation.cycleTab(window, direction),

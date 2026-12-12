@@ -17,13 +17,10 @@ export interface ReaderCaptionTarget extends ReaderNativeOutlineEntry {
 
 type CaptionState = 'idle' | 'loading' | 'ready' | 'unavailable';
 type CaptionEntries = readonly ReaderCaptionTarget[];
-type CaptionLoad =
-  | { readonly state: 'loading'; readonly promise: Promise<CaptionEntries> }
-  | {
-      readonly state: 'ready';
-      readonly promise: Promise<CaptionEntries>;
-      readonly entries: CaptionEntries;
-    };
+interface CaptionLoad {
+  readonly promise: Promise<CaptionEntries>;
+  entries?: CaptionEntries;
+}
 const EMPTY: CaptionEntries = [];
 function headingText(title: string): string {
   return title
@@ -68,11 +65,12 @@ export class ReaderCaptionTargets {
 
   get state(): CaptionState {
     if (!this.sourceCurrent() || this.#load === 'unavailable') return 'unavailable';
-    return this.#load?.state ?? 'idle';
+    return !this.#load ? 'idle' : this.#load.entries ? 'ready' : 'loading';
   }
   get entries(): readonly ReaderCaptionTarget[] {
-    if (!this.sourceCurrent() || this.#load === 'unavailable') return EMPTY;
-    return this.#load?.state === 'ready' ? this.#load.entries : EMPTY;
+    return this.sourceCurrent() && this.#load !== 'unavailable'
+      ? (this.#load?.entries ?? EMPTY)
+      : EMPTY;
   }
 
   /**
@@ -111,7 +109,7 @@ export class ReaderCaptionTargets {
   load(): Promise<readonly ReaderCaptionTarget[]> {
     if (!this.sourceCurrent()) return Promise.resolve(EMPTY);
     if (this.#load && this.#load !== 'unavailable') return this.#load.promise;
-    const loading = Promise.resolve().then(async (): Promise<CaptionEntries> => {
+    const promise = Promise.resolve().then(async (): Promise<CaptionEntries> => {
       if (!this.sourceCurrent()) return EMPTY;
       let entries: CaptionEntries;
       try {
@@ -126,13 +124,14 @@ export class ReaderCaptionTargets {
         return EMPTY;
       }
       if (!this.sourceCurrent()) return EMPTY;
-      this.#load = { state: 'ready', promise: loading, entries };
+      loading.entries = entries;
       this.#onChange();
       return this.entries;
     });
-    this.#load = { state: 'loading', promise: loading };
+    const loading: CaptionLoad = { promise };
+    this.#load = loading;
     this.#onChange();
-    return loading;
+    return promise;
   }
 
   dispose(): void {
@@ -152,10 +151,7 @@ export class ReaderCaptionTargets {
       !this.#disposed &&
       this.#isCurrent() &&
       this.#layout.isCurrent() &&
-      (!target ||
-        (this.#load !== 'unavailable' &&
-          this.#load?.state === 'ready' &&
-          this.#load.entries.includes(target)))
+      (!target || (this.#load !== 'unavailable' && !!this.#load?.entries?.includes(target)))
     );
   }
 

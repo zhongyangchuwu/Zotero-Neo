@@ -32,36 +32,33 @@ export function bodyTextAdmission(
     if (!page?.excluded.length) return true;
     const centerX = (rect[0]! + rect[2]!) / 2;
     const centerY = (rect[1]! + rect[3]!) / 2;
-    const covers = (box: readonly number[]): boolean => {
-      const width = Math.max(
-        0,
-        Math.min(rect[2]!, box[2]! + 0.5) - Math.max(rect[0]!, box[0]! - 0.5),
-      );
-      // Native ink boxes are shorter than DOM font boxes. Compare vertical
-      // centers while keeping horizontal coverage strict to avoid other columns.
-      return (
-        centerX >= box[0]! - 0.5 &&
-        centerX <= box[2]! + 0.5 &&
-        centerY >= box[1]! - 0.5 &&
-        centerY <= box[3]! + 0.5 &&
-        width / (rect[2]! - rect[0]!) >= (source.vertical ? 0.7 : 0.9)
-      );
-    };
+    const width = rect[2]! - rect[0]!;
+    const horizontalCoverage = (box: readonly number[]): number =>
+      Math.max(0, Math.min(rect[2]!, box[2]! + 0.5) - Math.max(rect[0]!, box[0]! - 0.5)) / width;
     const covered = (boxes: readonly (readonly number[])[]): boolean => {
-      if (!source.vertical) return boxes.some(covers);
+      if (!source.vertical) {
+        // Native ink boxes are shorter than DOM font boxes. Compare vertical
+        // centers while keeping horizontal coverage strict to avoid other columns.
+        return boxes.some(
+          (box) =>
+            centerX >= box[0]! - 0.5 &&
+            centerX <= box[2]! + 0.5 &&
+            centerY >= box[1]! - 0.5 &&
+            centerY <= box[3]! + 0.5 &&
+            horizontalCoverage(box) >= 0.9,
+        );
+      }
       // A rotated PDF text span can contain many native character runs separated
       // by spaces. Require coverage of its length rather than a character at its midpoint.
-      const intervals = boxes
-        .flatMap((box) => {
-          const width = Math.max(
-            0,
-            Math.min(rect[2]!, box[2]! + 0.5) - Math.max(rect[0]!, box[0]! - 0.5),
-          );
-          const start = Math.max(rect[1]!, box[1]! - 0.5),
-            end = Math.min(rect[3]!, box[3]! + 0.5);
-          return width / (rect[2]! - rect[0]!) >= 0.7 && end > start ? [[start, end] as const] : [];
-        })
-        .sort(([a], [b]) => a - b);
+      const intervals: [number, number][] = [];
+      for (const box of boxes) {
+        if (horizontalCoverage(box) >= 0.7) {
+          const start = Math.max(rect[1]!, box[1]! - 0.5);
+          const end = Math.min(rect[3]!, box[3]! + 0.5);
+          if (end > start) intervals.push([start, end]);
+        }
+      }
+      intervals.sort(([a], [b]) => a - b);
       let end = -Infinity,
         length = 0;
       for (const [start, stop] of intervals) {

@@ -15,7 +15,7 @@ import {
 } from '../../toolkit';
 import type { ReaderNavigation } from './navigation';
 import type { ReaderMarks } from './marks';
-import type { ReaderNativeSidebar } from './native-sidebar';
+import { SIDEBAR_FOCUS_PANE, type ReaderNativeSidebar } from './native-sidebar';
 import { smoothScrollSpec } from './smooth-scroll';
 
 export type ReaderNavigationAction = (typeof READER_NAVIGATION_ACTIONS)[number];
@@ -63,10 +63,22 @@ export function bindReaderNavigationActions(
     (action, window: PdfWindow, count: number) => {
       const number = Math.max(1, count || 1);
       const run = (
-        intent: NavigationIntent,
+        action: Exclude<ReaderNavigationAction, 'prevAnnotation' | 'nextAnnotation'>,
         perform: (native?: ReaderNativeNavigation) => unknown,
         admission?: 'replace' | 'motion',
       ): void => {
+        let intent: NavigationIntent;
+        if (action === 'firstPage' || action === 'lastPage') {
+          const supported = host.pageNavigationSupported(window);
+          admission = supported ? 'replace' : 'motion';
+          intent = {
+            kind: 'action',
+            action,
+            surface: 'reader',
+            readerPath: supported ? 'explicit-page' : 'fallback-scroll',
+            isCurrent,
+          };
+        } else intent = { kind: 'action', action, surface: 'reader', isCurrent };
         ports.executeNavigation(window, intent, perform, {
           admission,
           onUnavailable: () => {
@@ -94,9 +106,8 @@ export function bindReaderNavigationActions(
         case 'fullPageUp': {
           const step = smoothScrollSpec(action);
           const delta = step ? step.direction * ports.scrollStep() * number : 0;
-          const pages = (action.endsWith('Up') ? -1 : 1) * (action.startsWith('half') ? 0.5 : 1);
           run(
-            { kind: 'action', action, surface: 'reader', isCurrent },
+            action,
             () => {
               ports.clearAnnotation();
               if (step) {
@@ -106,6 +117,8 @@ export function bindReaderNavigationActions(
                   step.axis === 'y' ? delta : 0,
                 );
               } else {
+                const pages =
+                  (action.endsWith('Up') ? -1 : 1) * (action.startsWith('half') ? 0.5 : 1);
                 ports.scrollBy(window, 0, pages * ports.viewport(window) * number, true);
               }
               return true;
@@ -118,7 +131,7 @@ export function bindReaderNavigationActions(
         case 'scrollCenter':
         case 'scrollBottom':
           run(
-            { kind: 'action', action, surface: 'reader', isCurrent },
+            action,
             () =>
               ports.scrollToPagePosition(
                 window,
@@ -128,32 +141,19 @@ export function bindReaderNavigationActions(
           );
           break;
         case 'prevPage':
-        case 'nextPage': {
-          const direction = action === 'prevPage' ? -number : number;
+        case 'nextPage':
           run(
-            { kind: 'action', action, surface: 'reader', isCurrent },
-            (native) => host.navigatePage(direction, window, native),
+            action,
+            (native) => host.navigatePage(action === 'prevPage' ? -number : number, window, native),
             'motion',
           );
           break;
-        }
         case 'firstPage':
-        case 'lastPage': {
-          const last = action === 'lastPage';
-          const supported = host.pageNavigationSupported(window);
-          run(
-            {
-              kind: 'action',
-              action,
-              surface: 'reader',
-              readerPath: supported ? 'explicit-page' : 'fallback-scroll',
-              isCurrent,
-            },
-            (native) => host.navigateBoundary(count, last, window, native),
-            supported ? 'replace' : 'motion',
+        case 'lastPage':
+          run(action, (native) =>
+            host.navigateBoundary(count, action === 'lastPage', window, native),
           );
           break;
-        }
         case 'zoomIn':
         case 'zoomOut':
         case 'zoomReset':
@@ -169,33 +169,18 @@ export function bindReaderNavigationActions(
           host.clearSearch();
           break;
         case 'findNext':
-        case 'findPrevious': {
-          const next = action === 'findNext';
-          run({ kind: 'action', action, surface: 'reader', isCurrent }, (native) =>
-            host.find(next, window, native),
-          );
+        case 'findPrevious':
+          run(action, (native) => host.find(action === 'findNext', window, native));
           break;
-        }
         case 'toggleReaderSidebarOutline':
-          sidebar.toggle('outline', window);
-          break;
         case 'toggleMarksExplorer':
-          sidebar.toggle('marks', window);
+          sidebar.toggle(action === 'toggleMarksExplorer' ? 'marks' : 'outline', window);
           break;
         case 'focusReaderOutline':
         case 'focusReaderMarks':
         case 'focusReaderAnnotations':
         case 'focusReaderThumbnails':
-          sidebar.focus(
-            action === 'focusReaderOutline'
-              ? 'outline'
-              : action === 'focusReaderMarks'
-                ? 'marks'
-                : action === 'focusReaderAnnotations'
-                  ? 'annotations'
-                  : 'thumbnails',
-            window,
-          );
+          sidebar.focus(SIDEBAR_FOCUS_PANE[action], window);
           break;
         case 'prevAnnotation':
         case 'nextAnnotation': {

@@ -201,17 +201,13 @@ export class ReaderNavigation {
         : direction > 0
           ? (targets.find((target) => relative(target) > 0) ?? targets[0])
           : (targets.findLast((target) => relative(target) < 0) ?? targets[targets.length - 1]);
-    if (
-      !(await outline.navigate(
-        target.location,
-        caption ? () => captions.sourceCurrent() : undefined,
-      )) ||
-      !outline.isCurrent()
-    )
-      return false;
-    if (caption && target.label)
-      this.#reportLanding(pdfWindow.document, outline.view, caption, target);
-    return true;
+    return this.navigateTarget(
+      pdfWindow,
+      outline,
+      target,
+      caption,
+      caption ? () => captions.sourceCurrent() : undefined,
+    );
   }
 
   /** A caption choice uses the exact active view's native position/history producer. */
@@ -221,25 +217,37 @@ export class ReaderNavigation {
     isCurrent: () => boolean,
   ): Promise<boolean> {
     const { host, captions } = this.#dependencies;
-    const origin = host.preparePositionNavigation(
+    return this.navigateTarget(
       pdfWindow,
-      () => isCurrent() && captions.sourceCurrent(target),
+      host.preparePositionNavigation(
+        pdfWindow,
+        () => isCurrent() && captions.sourceCurrent(target),
+      ),
+      target,
+      target.kind,
     );
-    if (!origin || !(await origin.navigate(target.location)) || !origin.isCurrent()) return false;
-    this.#reportLanding(pdfWindow.document, origin.view, target.kind, target);
-    return true;
   }
 
-  #reportLanding(
-    document: Document,
-    view: ReaderViewRuntime,
-    kind: CaptionKind,
-    { label, location }: Pick<Target, 'label' | 'location'>,
-  ): void {
+  private async navigateTarget(
+    pdfWindow: PdfWindow,
+    origin: ReturnType<ReaderNavigationHost['preparePositionNavigation']>,
+    target: Pick<Target, 'label' | 'location'>,
+    caption: CaptionKind | null,
+    targetCurrent?: () => boolean,
+  ): Promise<boolean> {
+    if (!origin || !(await origin.navigate(target.location, targetCurrent)) || !origin.isCurrent())
+      return false;
+    if (!caption || !target.label) return true;
+    const { label, location } = target;
     const pageIndex = location.position.pageIndex;
-    this.#landings.set(view, { document, kind, page: pageIndex, label });
+    this.#landings.set(origin.view, {
+      document: pdfWindow.document,
+      kind: caption,
+      page: pageIndex,
+      label,
+    });
     const language = this.#dependencies.language();
-    const object = t(`reader.sidebar.${kind}`, language);
+    const object = t(`reader.sidebar.${caption}`, language);
     const page = t('reader.navigation.page', language).replace('{page}', String(pageIndex + 1));
     const back = shortcutsForAction(
       this.#dependencies.bindings(),
@@ -254,5 +262,6 @@ export class ReaderNavigation {
       `→ ${object} ${label} · ${page}${key ? ` · ${key} ${t('action.navigateBack', language)}` : ''}`,
       3600,
     );
+    return true;
   }
 }

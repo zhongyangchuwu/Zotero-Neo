@@ -1,13 +1,16 @@
 import { readerReadingMode, readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
 import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';
+import type { DirectedTokenSelection } from './token-motion';
 
 type TextRect = ReaderTextSpan['rect'];
 type VisualLine = { textNode: Text; rect: TextRect }[];
+type TextStop = Pointer | DirectedTokenSelection;
 
 interface VerticalTextMotion {
   readonly pointer: Pointer;
   readonly preferredX: number;
+  readonly selection?: DirectedTokenSelection;
 }
 
 function validRect(rect: TextRect): boolean {
@@ -98,7 +101,7 @@ export function verticalTextPosition(
   pointer: Pointer,
   direction: -1 | 1,
   preferredX: number | null,
-  allowedStops?: readonly Pointer[],
+  allowedStops?: readonly TextStop[],
   spans = readerTextSpans(pdfWindow),
 ): VerticalTextMotion | null {
   const lines = textLines(pdfWindow, spans);
@@ -120,12 +123,13 @@ export function verticalTextPosition(
   if (lineIndex < 0 || !currentRect) return null;
   const sourceX = preferredX ?? currentRect.left;
   const source = lineBounds(lines[lineIndex]!);
-  const stops = allowedStops && new Map<Text, Pointer[]>();
+  const stops = allowedStops && new Map<Text, TextStop[]>();
   if (stops && allowedStops) {
     for (const stop of allowedStops) {
-      const list = stops.get(stop.textNode);
+      const { textNode } = 'focus' in stop ? stop.focus : stop;
+      const list = stops.get(textNode);
       if (list) list.push(stop);
-      else stops.set(stop.textNode, [stop]);
+      else stops.set(textNode, [stop]);
     }
   }
   for (let i = lineIndex + direction; i >= 0 && i < lines.length; i += direction) {
@@ -140,14 +144,14 @@ export function verticalTextPosition(
           Math.max(0, target.right - target.left),
         )
       : sourceX;
-    let best: Pointer | undefined;
+    let best: TextStop | undefined;
     let nearest = Infinity;
     for (const { textNode, rect } of line) {
       const choices = stops?.get(textNode);
       const count = stops ? (choices?.length ?? 0) : textNode.length + 1;
       for (let j = 0; j < count; j++) {
         const choice = choices?.[j];
-        const offset = choice?.offset ?? j;
+        const offset = choice ? ('focus' in choice ? choice.focus : choice).offset : j;
         const point = measure(textNode, offset);
         if (!point || !sameVisualLine(point, rect)) continue;
         const distance = Math.abs(point.left - x);
@@ -156,7 +160,10 @@ export function verticalTextPosition(
         best = choice ?? { textNode, offset };
       }
     }
-    if (best) return { pointer: best, preferredX: x };
+    if (best)
+      return 'focus' in best
+        ? { pointer: best.focus, preferredX: x, selection: best }
+        : { pointer: best, preferredX: x };
     if (!stops) return null;
   }
   return null;

@@ -196,7 +196,9 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
     confirm,
     status,
     clearAnnotation,
-    module: createReaderAnnotationsModule(host, ports),
+    module: host.activate('reader-annotations', (scope) =>
+      createReaderAnnotationsModule(scope, ports),
+    ),
     ports,
     selectNewer: () => {
       selected = 'second';

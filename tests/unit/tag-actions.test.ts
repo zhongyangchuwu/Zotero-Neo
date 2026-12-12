@@ -140,20 +140,22 @@ function harness(options: {
     get: (_key: string, fallback: boolean | number | string) => fallback,
   } as PreferenceReader;
   const modules = new ModuleHost(logger, () => true);
-  const actions = createTagModule(modules, {
-    logger,
-    preferences,
-    choose: (pickerOptions) => {
-      lastOpen = { scope: 'tags', options: pickerOptions };
-      return () => {
-        lastOpen = undefined;
-      };
-    },
-    status: (message) => navigation.status(session, message),
-    readFilter: () => [...mainViewFilterState(window).tags],
-    captureScopeTags: () => mainTagScope(window).getTags,
-    applyFilter: (tags) => applyMainTagFilter(window, tags),
-  });
+  const actions = modules.activate('tags', (scope) =>
+    createTagModule(scope, {
+      logger,
+      preferences,
+      choose: (pickerOptions) => {
+        lastOpen = { scope: 'tags', options: pickerOptions };
+        return () => {
+          if (lastOpen?.options === pickerOptions) lastOpen = undefined;
+        };
+      },
+      status: (message) => navigation.status(session, message),
+      readFilter: () => [...mainViewFilterState(window).tags],
+      captureScopeTags: () => mainTagScope(window).getTags,
+      applyFilter: (tags) => applyMainTagFilter(window, tags),
+    }),
+  );
 
   return {
     actions,
@@ -746,33 +748,46 @@ describe('semantic Tag actions', () => {
     expect(item.getTags()).toEqual([]);
   });
 
-  it('lets an admitted native save finish without reviving retired module feedback', async () => {
-    const item = tagItem(1);
-    const later = tagItem(2);
-    installZotero([item, later], [{ tag: 'robotics' }]);
-    const started = Promise.withResolvers<void>();
-    const barrier = Promise.withResolvers<void>();
-    let saved = false;
-    Reflect.set(item, 'save', async () => {
-      started.resolve();
-      await barrier.promise;
-      saved = true;
-      return true;
-    });
-    const h = harness({ items: [item, later] });
-    h.actions.add(MAIN_ITEM_TARGET.resolve(h.window, h.selection));
-    const chooser = h.open();
-    const [candidate] = await chooser.options.source!.load();
-    const pending = chooser.options.confirm!(candidate!, false);
-    await started.promise;
-    expect(item.hasTag('robotics')).toBe(true);
+  it.each(['module disposal', 'picker cancellation', 'picker replacement'])(
+    'lets an admitted native save finish but denies the next item after %s',
+    async (retire) => {
+      const item = tagItem(1);
+      const later = tagItem(2);
+      installZotero([item, later], [{ tag: 'robotics' }]);
+      const started = Promise.withResolvers<void>();
+      const barrier = Promise.withResolvers<void>();
+      let saved = false;
+      Reflect.set(item, 'save', async () => {
+        started.resolve();
+        await barrier.promise;
+        saved = true;
+        return true;
+      });
+      const h = harness({ items: [item, later] });
+      h.actions.add(MAIN_ITEM_TARGET.resolve(h.window, h.selection));
+      const chooser = h.open();
+      const [candidate] = await chooser.options.source!.load();
+      const pending = chooser.options.confirm!(candidate!, false);
+      await started.promise;
+      expect(item.hasTag('robotics')).toBe(true);
 
-    h.modules.dispose();
-    barrier.resolve();
-    await pending;
-    expect(saved).toBe(true);
-    expect(item.hasTag('robotics')).toBe(true);
-    expect(later.hasTag('robotics')).toBe(false);
-    expect(h.session.status.textContent).toBe('');
-  });
+      if (retire === 'module disposal') h.modules.dispose();
+      else if (retire === 'picker cancellation') chooser.options.onClose?.('cancel');
+      else h.actions.add(MAIN_ITEM_TARGET.resolve(h.window, h.selection));
+      barrier.resolve();
+      await pending;
+      expect(saved).toBe(true);
+      expect(item.hasTag('robotics')).toBe(true);
+      expect(later.hasTag('robotics')).toBe(false);
+      expect(h.session.status.textContent).toBe('');
+      if (retire === 'picker replacement') {
+        const replacement = h.open();
+        await chooser.options.confirm!(candidate!, false);
+        expect(later.hasTag('robotics')).toBe(false);
+        await replacement.options.confirm!(candidate!, false);
+        expect(later.hasTag('robotics')).toBe(true);
+      }
+      h.modules.dispose();
+    },
+  );
 });
