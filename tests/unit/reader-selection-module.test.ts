@@ -95,7 +95,10 @@ function selectionModule(source?: PdfWindow) {
     updateIndicator: vi.fn(),
     scrollContainer: () => ({ clientHeight: 600 }) as HTMLElement,
     scrollBy: vi.fn(),
-    copyText: (text) => copied.push(text),
+    copyText: (text) => {
+      copied.push(text);
+      return true;
+    },
     themeRoot: () => vi.fn(),
     language: () => 'en',
     contributedActions: () => [],
@@ -209,6 +212,57 @@ describe('Reader selection module isolation', () => {
     expect(fixture.mode()).toBe('normal');
     expect(fixture.selection.removeAllRanges).toHaveBeenCalledOnce();
     fixture.host.dispose();
+  });
+
+  it.each(['range', 'live range', 'selection', 'document', 'view', 'rejected'])(
+    'does not consume a successor selection when clipboard access causes %s',
+    (change) => {
+      const source = textAdmissionFixture();
+      const f = selectionModule(source.window);
+      const remove = vi.spyOn(source.selection, 'removeAllRanges');
+      const focus = vi.spyOn(f.window, 'focus');
+      let generation = 1;
+      Reflect.set(f.ports, 'capturePresentation', () => {
+        const token = generation;
+        return () => token === generation;
+      });
+      const copy = vi.fn(() => {
+        const range = source.selection.getRangeAt(0);
+        if (change === 'range') {
+          const next = { ...range };
+          Reflect.set(source.selection, 'getRangeAt', () => next);
+        }
+        if (change === 'live range') range.setEnd(source.nodes[2]!, 2);
+        if (change === 'selection')
+          Reflect.set(f.window, 'getSelection', () => ({ ...source.selection }));
+        if (change === 'document') Reflect.set(f.window, 'document', { ...source.window.document });
+        if (change === 'view') generation++;
+        return change !== 'rejected';
+      });
+      Reflect.set(f.ports, 'copyText', copy);
+      f.module.executeAction('copySelection', f.window);
+      expect(copy).toHaveBeenCalledOnce();
+      expect(remove).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(f.mode()).toBe('visual');
+      f.host.dispose();
+    },
+  );
+
+  it('keeps only the inner Find write when opening the popup re-enters Select', () => {
+    vi.useFakeTimers();
+    const f = selectionModule();
+    f.openSearch.mockImplementationOnce(() => {
+      f.selection.toString = () => 'newer selection';
+      f.module.executeAction('searchSelection', f.window);
+    });
+    f.module.executeAction('searchSelection', f.window);
+    vi.advanceTimersByTime(200);
+    expect(f.input.value).toBe('newer selection');
+    expect(f.input.dispatchEvent).toHaveBeenCalledOnce();
+    expect(f.selection.removeAllRanges).toHaveBeenCalledOnce();
+    expect(f.listeners.size + f.pdfListeners.size).toBe(0);
+    f.host.dispose();
   });
 
   it.each(['view', 'module'] as const)(

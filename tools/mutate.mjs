@@ -9,6 +9,11 @@ const worksets = ['unit/selection-store', 'contract/state-machines'];
 const comments = ['unit/reader-annotations'];
 const probes = [
   [
+    'modules/reader-navigation/marks',
+    ['unit/reader-marks'],
+    [['replay-stale-extra', 'readExtra(item) === next &&', '']],
+  ],
+  [
     'ui/reader-overlay',
     ['unit/flash', 'unit/reader-hints-module'],
     [['late-overlay', 'if (!attached) removeOverlayNode(node);', '']],
@@ -122,17 +127,100 @@ const probes = [
       ['wrong-record', 'edit?.id !== key', '!edit'],
       ['readonly-queue', 'edit.readOnly ||', ''],
       ['readonly-reader', '|| internal._state?.readOnly', ''],
-      ['deleted-parent', 'parent.deleted ||\n      Zotero.Items', 'Zotero.Items'],
-      ['moved-comment', 'item.parentID !== id ||', ''],
-      ['external-comment', 'item.annotationIsExternal ||', ''],
-      ['dirty-comment', 'item.hasChanged() ||', ''],
-      ['competing-comment', "(item.annotationComment ?? '') !== previous", 'false'],
+      ['deleted-parent', '!parent.deleted &&', ''],
+      ['moved-comment', 'item.parentID === id &&', ''],
+      ['external-comment', '!item.annotationIsExternal &&', ''],
+      ['dirty-comment', '!item.hasChanged()', 'true'],
+      ['competing-comment', "(item[field] ?? '') !== previous", 'false'],
+      ['replacement-annotation', 'get(key) === item &&', ''],
+      ['same-catalog-privilege', 'return entry?.id === key && !entry.readOnly;', 'return true;'],
+      ['unauthorized-erase', "!store.writable(key, item, 'erase')", 'false'],
+      ['refused-erase', '(await item.eraseTx()) !== undefined', '(await item.eraseTx(), false)'],
+      [
+        'lost-color-rollback',
+        'staged && item[field] === value',
+        "staged && field === 'annotationComment' && item[field] === value",
+      ],
+      ['undo-newer-color', 'staged && item[field] === value', 'staged'],
+      ['retargeted-selection-part', '!store.live() ||', ''],
+    ],
+  ],
+  [
+    'toolkit/reader/annotations',
+    ['unit/reader-controller'],
+    [
+      ['foreign-creation-receipt', 'saved !== item.id ||', ''],
+      [
+        'clear-newer-native-selection',
+        'internal._state?.selectedAnnotationIDs !== selected ||',
+        '',
+      ],
+      ['clear-replacement-record', 'if (replacement && replacement !== item) return;', ''],
+    ],
+  ],
+  [
+    'modules/reader-annotations/index',
+    comments,
+    [
+      ['transferred-deletion', 'readerOwnerWindow(ports.reader) === owner &&', ''],
+      ['retargeted-deletion', 'ports.selectedAnnotationKey() === key;', 'true;'],
+    ],
+  ],
+  [
+    'modules/reader-annotations/index',
+    ['unit/reader-controller'],
+    [['leave-deleted-id', 'if (!attached()) return;', 'if (!current()) return;']],
+  ],
+  [
+    'toolkit/reader/text-admission',
+    ['unit/reader-selection-module'],
+    [
+      ['clipboard-range-replaced', 'selection.getRangeAt(index) === range &&', ''],
+      ['clipboard-range-moved', 'range.endOffset === endOffset', 'true'],
+      ['clipboard-selection-replaced', 'window.getSelection() === selection &&', ''],
+    ],
+  ],
+  [
+    'modules/reader-selection/index',
+    ['unit/reader-selection-module'],
+    [
+      [
+        'consume-failed-copy',
+        '!ports.copyText(text, current)',
+        '(ports.copyText(text, current), false)',
+      ],
+      ['reentrant-find-leak', 'if (pendingFind !== request) return search?.dispose();', ''],
+    ],
+  ],
+  [
+    'modules/reader-selection/selection-range',
+    ['unit/reader-selection-range'],
+    [
+      [
+        'overwritten-motion',
+        'captureReaderSelection(view.window, selection)',
+        '() => view.window.getSelection() === selection',
+      ],
+    ],
+  ],
+  [
+    'toolkit/reader/sidebar',
+    ['unit/reader-native-sidebar'],
+    [
+      [
+        'outline-editor-enter',
+        '!sameNativeNode(target, asElement(window.document.activeElement))',
+        'false',
+      ],
     ],
   ],
   [
     'toolkit/reader/history-bridge',
     ['unit/reader-jump-history-bridge'],
     [
+      ['pre-reflow-position', 'viewer.update?.();', 'return;'],
+      ['unpainted-page', 'viewer._getVisiblePages?.()?.views?.[0]?.id === page &&', ''],
+      ['replaced-page-viewer', 'patch.window?.PDFViewerApplication?.pdfViewer === viewer &&', ''],
       [
         'shared-producer',
         '(terminal && promise && this.#producers.get(promise) !== producer.order) ||',
@@ -288,9 +376,9 @@ const probes = [
     'modules/reader-navigation/native-sidebar',
     ['unit/reader-native-sidebar'],
     [
-      ['stale-sidebar-blur', 'attachment.interrupted === loss', 'false'],
-      ['replaced-pdf-focus', 'window.document !== loss.pdf', 'false'],
-      ['editor-focus-theft', 'readerTextLayerFocused(loss.pdf)', 'true'],
+      ['stale-sidebar-blur', 'attachment.request === loss', 'false'],
+      ['replaced-pdf-focus', 'window.document === pdf', 'true'],
+      ['editor-focus-theft', 'readerTextLayerFocused(loss.origin.pdf)', 'true'],
     ],
   ],
   [

@@ -6,7 +6,10 @@ import {
   leaseReaderTextAdmission,
 } from '../../src/toolkit/reader/text-admission';
 import { bodyTextAdmission } from '../../src/modules/reader-selection/body-text';
-import { flushReaderAnnotations } from '../../src/toolkit/reader/annotations';
+import {
+  flushReaderAnnotations,
+  readerAnnotationSource,
+} from '../../src/toolkit/reader/annotations';
 
 afterEach(() => vi.unstubAllGlobals());
 import { ModuleHost } from '../../src/core/module-host';
@@ -14,13 +17,7 @@ import {
   createReaderAnnotationsModule,
   type ReaderAnnotationsModulePorts,
 } from '../../src/modules/reader-annotations';
-import {
-  COLORS,
-  type AnnotationRuntime,
-  type ItemRuntime,
-  type PdfWindow,
-  type ReaderRuntime,
-} from '../../src/reader/types';
+import { COLORS, type PdfWindow, type ReaderRuntime } from '../../src/reader/types';
 import type { KeyGuideLanguage } from '../../src/core/key-guide';
 
 it('finishes a busy comment after iframe death only on the unchanged writable original', async () => {
@@ -120,6 +117,21 @@ it('finishes a busy comment after iframe death only on the unchanged writable or
   }
 });
 
+interface TestRecord {
+  key: string;
+  parentID?: number;
+  libraryID?: number;
+  annotationColor?: string;
+  annotationText?: string;
+  annotationComment?: string;
+  annotationIsExternal?: boolean;
+  deleted?: boolean;
+  isEditable?(operation?: string): boolean;
+  hasChanged?(): boolean;
+  save(): Promise<unknown>;
+  eraseTx?(): Promise<unknown>;
+}
+
 function annotationFixture(language: KeyGuideLanguage = 'en') {
   let revision = 0;
   let selected = 'first';
@@ -127,14 +139,14 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
   let finishErase!: () => void;
   let savedColor: string | undefined;
   let erased = false;
-  const first: AnnotationRuntime = {
+  const first: TestRecord = {
     key: 'first',
     annotationColor: COLORS.yellow,
-    saveTx: () =>
-      new Promise<void>((resolve) => {
+    save: () =>
+      new Promise<boolean>((resolve) => {
         finishSave = () => {
           savedColor = first.annotationColor;
-          resolve();
+          resolve(true);
         };
       }),
     eraseTx: () =>
@@ -145,13 +157,33 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
         };
       }),
   };
-  const second: AnnotationRuntime = { key: 'second', saveTx: vi.fn(async () => undefined) };
-  const annotations = [first, second];
-  const item: ItemRuntime = {
-    key: 'attachment',
-    saveTx: async () => undefined,
-    getAnnotations: () => annotations,
+  const second: TestRecord = { key: 'second', save: vi.fn(async () => true) };
+  const parent = {
+    id: 7,
+    libraryID: 1,
+    deleted: false,
+    isAttachment: () => true,
+    isEditable: () => true,
   };
+  const annotations: TestRecord[] = [first, second];
+  const records = {
+    get: (id: number) => id === parent.id && parent,
+    getByLibraryAndKey: (_libraryID: number, key: string) => {
+      const record = annotations.find((item) => item.key === key);
+      if (!record) return false;
+      return Object.assign(record, {
+        libraryID: record.libraryID ?? 1,
+        parentID: record.parentID ?? 7,
+        isEditable: record.isEditable ?? (() => true),
+        hasChanged: record.hasChanged ?? (() => false),
+        isAnnotation: () => true,
+      });
+    },
+  };
+  vi.stubGlobal('Zotero', {
+    Items: records,
+    DB: { executeTransaction: (run: () => Promise<unknown>) => run() },
+  });
   const window = {} as PdfWindow;
   const confirm = vi.fn(() => true);
   const state = {
@@ -160,6 +192,7 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
     readOnly: false,
   };
   const reader = {
+    itemID: 7,
     _window: { confirm },
     _internalReader: { _state: state },
   } as unknown as ReaderRuntime;
@@ -173,7 +206,7 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
       return () => captured === revision;
     },
     captureView: () => () => true,
-    target: { selectionParams: () => null, itemForReader: () => item },
+    target: { selectionParams: () => null },
     selectedAnnotationKey: () => state.selectedAnnotationIDs[0] ?? selected,
     rememberAnnotation: vi.fn(),
     clearAnnotation,
@@ -192,6 +225,8 @@ function annotationFixture(language: KeyGuideLanguage = 'en') {
     first,
     second,
     annotations,
+    records,
+    parent,
     state,
     confirm,
     status,
@@ -365,7 +400,7 @@ describe('Reader annotation batches', () => {
       f.second.annotationText = 'Ｓecond\nexcerpt';
       f.second.annotationComment = 'Ｓecond\ncomment';
       f.annotations.push(
-        { key: 'empty', annotationText: ' ', annotationComment: '\n', saveTx: async () => {} },
+        { key: 'empty', annotationText: ' ', annotationComment: '\n', save: async () => {} },
         {
           key: 'unreadable',
           get annotationText(): string {
@@ -374,7 +409,7 @@ describe('Reader annotation batches', () => {
           get annotationComment(): string {
             throw new Error('native field access failed');
           },
-          saveTx: async () => {},
+          save: async () => {},
         },
       );
       const keys = ['second', 'missing', 'empty', 'unreadable', 'first', 'second'];
@@ -450,26 +485,26 @@ describe('Reader annotation batches', () => {
       throw new Error('native save rejected');
     });
     const skipped = vi.fn(async () => undefined);
-    const locked = { key: 'locked', annotationColor: COLORS.yellow, saveTx: skipped };
+    const locked = { key: 'locked', annotationColor: COLORS.yellow, save: skipped };
     const unwritable = {
       key: 'unwritable',
       isEditable: () => false,
       annotationColor: COLORS.yellow,
-      saveTx: skipped,
+      save: skipped,
     };
     const external = {
       key: 'external',
       annotationIsExternal: true,
       annotationColor: COLORS.yellow,
-      saveTx: skipped,
+      save: skipped,
     };
     f.annotations.push(
-      { key: 'failed', saveTx: failed },
+      { key: 'failed', save: failed },
       locked,
       unwritable,
       external,
-      { key: 'same', annotationColor: COLORS.red, saveTx: skipped },
-      { key: 'deleted', deleted: true, saveTx: skipped },
+      { key: 'same', annotationColor: COLORS.red, save: skipped },
+      { key: 'deleted', deleted: true, save: skipped },
     );
     f.state.annotations = [{ id: locked.key, readOnly: true }];
     const keys = [
@@ -490,7 +525,7 @@ describe('Reader annotation batches', () => {
 
     expect(failed).toHaveBeenCalledOnce();
     expect(f.second.annotationColor).toBe(COLORS.red);
-    expect(f.second.saveTx).toHaveBeenCalledExactlyOnceWith({ skipSelect: true });
+    expect(f.second.save).toHaveBeenCalledExactlyOnceWith({ skipSelect: true });
     expect(skipped).not.toHaveBeenCalled();
     expect(locked.annotationColor).toBe(COLORS.yellow);
     expect(unwritable.annotationColor).toBe(COLORS.yellow);
@@ -512,9 +547,179 @@ describe('Reader annotation batches', () => {
 
     await f.module.recolor(f.window, COLORS.red);
 
-    expect(f.second.saveTx).not.toHaveBeenCalled();
+    expect(f.second.save).not.toHaveBeenCalled();
     expect(f.second.annotationColor).toBeUndefined();
     expect(f.status.mock.lastCall?.[0]).toContain('1 unavailable or read-only');
+    f.host.dispose();
+  });
+
+  it.each(['denied', 'missing receipt', 'foreign receipt', 'rejected', 'later edit'])(
+    'restores only its own rejected color on %s and lets a subsequent command commit',
+    async (reason) => {
+      const f = annotationFixture();
+      f.state.selectedAnnotationIDs = ['second'];
+      f.second.annotationColor = COLORS.yellow;
+      const save = vi
+        .fn(async (): Promise<unknown> => true)
+        .mockImplementationOnce(async () => {
+          if (reason === 'denied') return false;
+          if (reason === 'missing receipt') return;
+          if (reason === 'foreign receipt') return 22;
+          if (reason === 'later edit') f.second.annotationColor = COLORS.green;
+          throw new Error('failed');
+        });
+      f.second.save = save;
+      await f.module.recolor(f.window, COLORS.red);
+      expect(f.second.annotationColor).toBe(reason === 'later edit' ? COLORS.green : COLORS.yellow);
+      expect(f.status.mock.lastCall?.[0]).toContain('1 failed');
+      await f.module.recolor(f.window, COLORS.red);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(f.second.annotationColor).toBe(COLORS.red);
+      expect(f.status.mock.lastCall?.[0]).toContain('Annotations recolored: 1');
+      f.host.dispose();
+    },
+  );
+
+  it('does not leave a staged color in the shared item after transaction commit fails', async () => {
+    const f = annotationFixture();
+    f.state.selectedAnnotationIDs = ['second'];
+    f.second.annotationColor = COLORS.yellow;
+    Reflect.set(Zotero.DB, 'executeTransaction', async (run: () => Promise<unknown>) => {
+      await run();
+      throw new Error('commit rejected');
+    });
+    await f.module.recolor(f.window, COLORS.red);
+    expect(f.second.save).toHaveBeenCalledOnce();
+    expect(f.second.annotationColor).toBe(COLORS.yellow);
+    expect(f.status.mock.lastCall?.[0]).toContain('1 failed');
+    f.host.dispose();
+  });
+
+  it.each(['commit', 'refuse second', 'parent replaced', 'late presentation'])(
+    'commits an admitted multi-part PDF selection as a unit: %s',
+    async (change) => {
+      const f = annotationFixture();
+      const saved: string[] = [];
+      const staged: string[] = [];
+      Reflect.set(Zotero.DB, 'executeTransaction', async (run: () => Promise<unknown>) => {
+        const result = await run();
+        saved.push(...staged.splice(0));
+        return result;
+      });
+      Reflect.set(
+        Zotero,
+        'Item',
+        class {
+          id = staged.length + 1;
+          key = 'K' + this.id;
+          annotationText = '';
+          async save() {
+            if (this.id === 2 && change === 'refuse second') return false;
+            staged.push(this.annotationText);
+            if (change === 'parent replaced') f.records.get = () => ({ ...f.parent });
+            if (change === 'late presentation') f.host.dispose();
+            return this.id;
+          }
+        },
+      );
+      const source = readerAnnotationSource(f.ports.reader)!;
+      const receipt = source.create(
+        ['one', 'three'].map((text, index) => ({
+          text,
+          color: COLORS.yellow,
+          type: 'highlight',
+          position: { pageIndex: index * 2, rects: [[1, 2, 3, 4]] },
+        })),
+      );
+      if (change === 'commit' || change === 'late presentation') {
+        await expect(receipt).resolves.toBe('K1');
+        expect(saved).toEqual(['one', 'three']);
+      } else {
+        await expect(receipt).rejects.toThrow(/Attachment|annotation/);
+        expect(staged).toEqual(['one']);
+        expect(saved).toEqual([]);
+      }
+      f.host.dispose();
+    },
+  );
+
+  it.each([
+    'reader',
+    'catalog',
+    'locked entry',
+    'slot replacement',
+    'replacement',
+    'moved',
+    'newer color',
+    'dirty',
+    'wrong library',
+    'parent replacement',
+    'API failure',
+  ])('checks the original target again before a second color write: %s', async (change) => {
+    const f = annotationFixture();
+    f.state.selectedAnnotationIDs = ['first', 'second'];
+    f.second.annotationColor = COLORS.yellow;
+    const entry = { id: 'second', readOnly: false };
+    f.state.annotations = [entry];
+    const pending = f.module.recolor(f.window, COLORS.red);
+    if (change === 'reader') f.state.readOnly = true;
+    if (change === 'catalog') f.state.annotations = [{ ...entry, readOnly: true }];
+    if (change === 'locked entry') entry.readOnly = true;
+    if (change === 'slot replacement') f.state.annotations[0] = { ...entry, readOnly: true };
+    if (change === 'replacement') f.annotations[1] = { ...f.second };
+    if (change === 'moved') f.second.parentID = 99;
+    if (change === 'newer color') f.second.annotationColor = COLORS.green;
+    if (change === 'dirty') f.second.hasChanged = () => true;
+    if (change === 'wrong library') f.second.libraryID = 99;
+    if (change === 'parent replacement') f.records.get = () => ({ ...f.parent });
+    if (change === 'API failure')
+      f.records.getByLibraryAndKey = () => {
+        throw new Error('offline');
+      };
+    f.finishSave();
+    await pending;
+    expect(f.savedColor()).toBe(COLORS.red);
+    expect(f.second.annotationColor).toBe(change === 'newer color' ? COLORS.green : COLORS.yellow);
+    expect(f.second.save).not.toHaveBeenCalled();
+    expect(f.status.mock.lastCall?.[0]).toContain('Annotations recolored: 1');
+    expect(f.status.mock.lastCall?.[0]).toContain('Skipped 1');
+    f.host.dispose();
+  });
+
+  it.each([
+    'replacement',
+    'selection',
+    'owner',
+    'library',
+    'readonly',
+    'deleted',
+    'privileges',
+    'native lock',
+    'unloaded',
+    'refused erase',
+  ])('does not treat confirmation as a transferable deletion receipt: %s', async (change) => {
+    const f = annotationFixture();
+    const erase = vi.fn(async () => false);
+    f.first.eraseTx = erase;
+    f.confirm.mockImplementation(() => {
+      if (change === 'replacement') f.annotations[0] = { ...f.first };
+      if (change === 'selection') f.state.selectedAnnotationIDs = ['second'];
+      if (change === 'owner') Reflect.set(f.ports.reader, '_window', { confirm: f.confirm });
+      if (change === 'library') f.parent.libraryID++;
+      if (change === 'readonly') f.state.readOnly = true;
+      if (change === 'deleted') f.parent.deleted = true;
+      if (change === 'privileges') f.first.isEditable = (op) => op !== 'erase';
+      if (change === 'native lock') f.state.annotations = [{ id: 'first', readOnly: true }];
+      if (change === 'unloaded') f.annotations.shift();
+      return true;
+    });
+    f.module.executeAction('deleteAnnotation', f.window);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.confirm).toHaveBeenCalledOnce();
+    expect(erase).toHaveBeenCalledTimes(change === 'refused erase' ? 1 : 0);
+    expect(f.clearAnnotation).not.toHaveBeenCalled();
+    expect(f.status.mock.lastCall?.[0]).toContain('Unable to delete Reader annotation');
     f.host.dispose();
   });
 });
@@ -528,16 +733,19 @@ describe('Reader annotation operation retirement', () => {
       const f = annotationFixture();
       Object.assign(f.window, t.window);
       Reflect.set(t.selection, 'removeAllRanges', vi.fn());
-      Reflect.set(f.ports.target, 'itemForReader', () => ({ id: 7, libraryID: 1 }));
       const saves: { annotationText: string; annotationPosition: string }[] = [];
-      vi.stubGlobal('Zotero', {
-        Item: class {
+      Reflect.set(
+        Zotero,
+        'Item',
+        class {
           key = 'saved';
-          async saveTx() {
+          id = 111;
+          async save() {
             saves.push(this as unknown as (typeof saves)[number]);
+            return this.id;
           }
         },
-      });
+      );
       const pending = Promise.withResolvers<boolean>();
       let savingStarted = false;
       const release = leaseReaderTextAdmission(
@@ -601,7 +809,7 @@ describe('Reader annotation operation retirement', () => {
     await saving;
 
     expect(f.savedColor()).toBe(COLORS.red);
-    expect(f.second.saveTx).not.toHaveBeenCalled();
+    expect(f.second.save).not.toHaveBeenCalled();
     expect(f.status).not.toHaveBeenCalled();
     expect(f.state.selectedAnnotationIDs).toEqual(['second']);
     f.host.dispose();

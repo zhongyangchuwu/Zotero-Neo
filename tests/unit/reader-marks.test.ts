@@ -26,6 +26,11 @@ function harness() {
   } as unknown as PdfWindow;
   const reader = { itemID: 10 } as ReaderRuntime;
   const annotations: ItemRuntime[] = [];
+  const attachment = {
+    key: 'attachment',
+    getAnnotations: () => annotations,
+    saveTx: async () => true,
+  };
   const sourceLocations: Array<{ pageNumber: number; scrollTop: number }> = [];
   const successfulJumps: string[] = [];
   let current = true;
@@ -80,12 +85,7 @@ function harness() {
         return () => listeners.delete(listener);
       },
     },
-    itemForReader: () =>
-      ({
-        key: 'attachment',
-        getAnnotations: () => annotations,
-        saveTx: vi.fn(async () => undefined),
-      }) as ItemRuntime,
+    itemForReader: () => attachment,
     schedule: () => {},
     showStatus: () => {},
     log: () => {},
@@ -142,6 +142,13 @@ function harness() {
   };
 }
 
+function markExtra(key: string, ...chars: string[]): string {
+  const marks = Object.fromEntries(
+    chars.map((char) => [char, { pageIndex: 4, ratio: 0.4, key: null }]),
+  );
+  return `zv-marks-${key}: ${JSON.stringify({ v: 1, marks })}`;
+}
+
 describe('shared persistent reader marks', () => {
   it('serializes interleaved changes across sessions and sibling attachments, including after close', async () => {
     const a = harness();
@@ -157,6 +164,7 @@ describe('shared persistent reader marks', () => {
         const snapshot = parent.extra;
         if (++saves === 1) await pending.promise;
         saved = snapshot;
+        return true;
       },
     };
     vi.stubGlobal('Zotero', { Items: { get: () => parent } });
@@ -200,7 +208,7 @@ describe('shared persistent reader marks', () => {
   it('retains accepted writes when the last subscriber closes before saving', async () => {
     const a = harness();
     const b = harness();
-    const pending = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<boolean>();
     const attachment = {
       key: 'attachment',
       extra: '',
@@ -217,7 +225,7 @@ describe('shared persistent reader marks', () => {
     expect(b.marks.values()).toHaveProperty('a');
     const clearing = b.marks.clear(b.reader);
     const adding = b.marks.set(b.reader, b.pdfWindow, 'b', null);
-    pending.resolve();
+    pending.resolve(true);
     await Promise.all([saving, clearing, adding]);
     const payload = JSON.parse(attachment.extra.split('zv-marks-attachment: ')[1]);
     expect(Object.keys(payload.marks)).toEqual(['b']);
@@ -225,8 +233,9 @@ describe('shared persistent reader marks', () => {
 
   it('keeps each admitted snapshot on its attachment when a change callback retargets the Reader', async () => {
     const test = harness();
-    const first = { id: 10, key: 'first', extra: '', saveTx: async () => {} };
-    const second = { id: 11, key: 'second', extra: '', saveTx: async () => {} };
+    const first = { id: 10, key: 'first', extra: '', saveTx: async () => true };
+    const second = { id: 11, key: 'second', extra: '', saveTx: async () => true };
+    vi.stubGlobal('Zotero', { Items: { get: (id: number) => (id === 10 ? first : second) } });
     let attachment = first;
     vi.spyOn(test.host, 'itemForReader').mockImplementation(() => attachment);
     test.host.preferences.set('marks.persist', true);
@@ -249,7 +258,7 @@ describe('shared persistent reader marks', () => {
   it('propagates clear to another live subscriber before a later add', async () => {
     const a = harness();
     const b = harness();
-    const attachment = { key: 'attachment', extra: '', saveTx: async () => undefined };
+    const attachment = { key: 'attachment', extra: '', saveTx: async () => true };
     vi.spyOn(a.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     vi.spyOn(b.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     a.host.preferences.set('marks.persist', true);
@@ -269,7 +278,7 @@ describe('shared persistent reader marks', () => {
   it('joins already open readers when persistence is enabled', async () => {
     const a = harness();
     const b = harness();
-    const attachment = { key: 'attachment', extra: '', saveTx: async () => undefined };
+    const attachment = { key: 'attachment', extra: '', saveTx: async () => true };
     vi.spyOn(a.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     vi.spyOn(b.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     a.marks.load(a.reader);
@@ -288,7 +297,7 @@ describe('shared persistent reader marks', () => {
   it('rejoins detached readers after persistence is switched back on', async () => {
     const a = harness();
     const b = harness();
-    const attachment = { key: 'attachment', extra: '', saveTx: async () => undefined };
+    const attachment = { key: 'attachment', extra: '', saveTx: async () => true };
     vi.spyOn(a.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     vi.spyOn(b.host, 'itemForReader').mockReturnValue(attachment as ItemRuntime);
     a.host.preferences.set('marks.persist', true);
@@ -318,6 +327,170 @@ describe('shared persistent reader marks', () => {
     await a.marks.clear(a.reader);
     expect(Object.keys(b.marks.values())).toEqual(['b']);
   });
+
+  it('replays queued mark edits over newer Extra without resurrecting an external deletion', async () => {
+    const test = harness();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const attachment = {
+      key: 'attachment',
+      extra: `unrelated\n${markExtra('attachment', 'z')}`,
+      saveTx: vi
+        .fn(async () => true)
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return true;
+        }),
+    };
+    vi.spyOn(test.host, 'itemForReader').mockReturnValue(attachment);
+    test.host.preferences.set('marks.persist', true);
+    test.marks.load(test.reader);
+
+    const addingFirst = test.marks.set(test.reader, test.pdfWindow, 'a', null);
+    await started.promise;
+    const addingSecond = test.marks.set(test.reader, test.pdfWindow, 'b', null);
+    attachment.extra = `edited externally\n\n${markExtra('attachment', 'a', 'x')}`;
+    release.resolve();
+    await Promise.all([addingFirst, addingSecond]);
+
+    expect(attachment.extra).toContain('edited externally\n\n');
+    expect(Object.keys(test.marks.values()).sort()).toEqual(['a', 'b', 'x']);
+    test.marks.dispose();
+    const reopened = new ReaderMarks(test.host);
+    instances.push(reopened);
+    reopened.load(test.reader);
+    await expect(reopened.jump(test.reader, test.pdfWindow, 'x', () => {})).resolves.toBe(true);
+    expect(test.pageNumber()).toBe(5);
+    expect(Object.keys(reopened.values()).sort()).toEqual(['a', 'b', 'x']);
+  });
+
+  it.each(['false', 'throws', 'rejects', 'read-only'] as const)(
+    'retains fallback across reopen and rebases a later save when Extra %s',
+    async (failure) => {
+      const test = harness();
+      let editable = failure !== 'read-only';
+      const original = markExtra('attachment', 'z');
+      const attachment = {
+        key: 'attachment',
+        extra: original,
+        isEditable: () => editable,
+        saveTx: vi.fn(() => Promise.resolve(true)),
+      };
+      if (failure === 'false') attachment.saveTx.mockResolvedValueOnce(false);
+      if (failure === 'rejects') attachment.saveTx.mockRejectedValueOnce(new Error('rollback'));
+      if (failure === 'throws')
+        attachment.saveTx.mockImplementationOnce(() => {
+          throw new Error('save failed');
+        });
+      vi.spyOn(test.host, 'itemForReader').mockReturnValue(attachment);
+      test.host.preferences.set('marks.persist', true);
+      test.marks.load(test.reader);
+      const status = vi.spyOn(test.host, 'showStatus');
+
+      await test.marks.set(test.reader, test.pdfWindow, 'a', null);
+
+      expect(attachment.extra).toBe(original);
+      if (failure === 'read-only') expect(attachment.saveTx).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(expect.stringContaining('saved (local)'), 1200);
+      test.marks.dispose();
+      attachment.extra = markExtra('attachment', 'x');
+      editable = true;
+      const reopened = new ReaderMarks(test.host);
+      instances.push(reopened);
+      reopened.load(test.reader);
+      expect(Object.keys(reopened.values()).sort()).toEqual(['a', 'x']);
+
+      await reopened.set(test.reader, test.pdfWindow, 'b', null);
+      const saved = JSON.parse(attachment.extra.split('zv-marks-attachment: ')[1]);
+      expect(Object.keys(saved.marks).sort()).toEqual(['a', 'b', 'x']);
+      expect(test.host.preferences.get('marks.data.10', '')).toBe('');
+    },
+  );
+
+  it.each(['owner disappeared', 'owner replaced', 'owner trashed', 'attachment replaced'] as const)(
+    'does not persist an admitted edit if its %s before the write',
+    async (change) => {
+      const test = harness();
+      const parent = {
+        id: 900,
+        key: 'owner',
+        extra: '',
+        deleted: false,
+        saveTx: vi.fn(async () => true),
+      };
+      const replacement = {
+        ...parent,
+        extra: markExtra('attachment', 'x'),
+        saveTx: vi.fn(async () => true),
+      };
+      const original = {
+        id: 10,
+        key: 'attachment',
+        parentItemID: 900,
+        saveTx: vi.fn(async () => true),
+      };
+      let owner: typeof parent | undefined = parent;
+      let attachment = original;
+      vi.stubGlobal('Zotero', {
+        Items: { get: (id: number) => (id === 900 ? owner : attachment) },
+      });
+      vi.spyOn(test.host, 'itemForReader').mockImplementation(() => attachment);
+      test.host.preferences.set('marks.persist', true);
+      test.marks.load(test.reader);
+      const saving = test.marks.set(test.reader, test.pdfWindow, 'a', null);
+
+      if (change === 'owner disappeared') owner = undefined;
+      if (change === 'owner replaced') owner = replacement;
+      if (change === 'owner trashed') parent.deleted = true;
+      if (change === 'attachment replaced') attachment = { ...original };
+      await saving;
+
+      expect(parent.extra).toBe('');
+      expect(replacement.extra).toBe(markExtra('attachment', 'x'));
+      expect(parent.saveTx).not.toHaveBeenCalled();
+      expect(replacement.saveTx).not.toHaveBeenCalled();
+      expect(test.host.preferences.get('marks.data.10', '')).toBe('');
+      if (change === 'owner replaced') expect(Object.keys(test.marks.values())).toEqual(['x']);
+    },
+  );
+
+  it('keeps a newer Extra edit and the accepted deletion when a pending clear rejects', async () => {
+    const test = harness();
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<boolean>();
+    const attachment = {
+      key: 'attachment',
+      extra: markExtra('attachment', 'z'),
+      saveTx: vi
+        .fn(async () => true)
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return pending.promise;
+        }),
+    };
+    vi.spyOn(test.host, 'itemForReader').mockReturnValue(attachment);
+    test.host.preferences.set('marks.persist', true);
+    test.marks.load(test.reader);
+
+    const clearing = test.marks.clear(test.reader);
+    await started.promise;
+    const newer = `external note\n${markExtra('attachment', 'z', 'x')}`;
+    attachment.extra = newer;
+    pending.reject(new Error('transaction aborted'));
+    await clearing;
+    expect(attachment.extra).toBe(newer);
+
+    test.marks.dispose();
+    const reopened = new ReaderMarks(test.host);
+    instances.push(reopened);
+    reopened.load(test.reader);
+    expect(Object.keys(reopened.values())).toEqual(['x']);
+    await reopened.set(test.reader, test.pdfWindow, 'b', null);
+    expect(attachment.extra).toContain('external note\n');
+    const saved = JSON.parse(attachment.extra.split('zv-marks-attachment: ')[1]);
+    expect(Object.keys(saved.marks).sort()).toEqual(['b', 'x']);
+  });
 });
 
 describe('ReaderMarks persistence presentation', () => {
@@ -325,8 +498,6 @@ describe('ReaderMarks persistence presentation', () => {
     'persists %s after a successor interaction without replacing its status',
     async (operation) => {
       const test = harness();
-      await test.marks.set(test.reader, test.pdfWindow, 'a', null);
-      test.host.preferences.set('marks.persist', true);
       const pending = Promise.withResolvers<void>();
       let storedExtra = '';
       const attachment: ItemRuntime & { extra: string } = {
@@ -335,9 +506,12 @@ describe('ReaderMarks persistence presentation', () => {
         saveTx: async () => {
           await pending.promise;
           storedExtra = attachment.extra;
+          return true;
         },
       } as ItemRuntime & { extra: string };
       vi.spyOn(test.host, 'itemForReader').mockReturnValue(attachment);
+      await test.marks.set(test.reader, test.pdfWindow, 'a', null);
+      test.host.preferences.set('marks.persist', true);
       const status = vi.spyOn(test.host, 'showStatus');
       test.setRefreshPresentation(true);
       const mutation =
@@ -362,7 +536,7 @@ describe('ReaderMarks persistence presentation', () => {
   it('keeps the refreshed presentation current until another interaction supersedes it', async () => {
     const test = harness();
     test.host.preferences.set('marks.persist', true);
-    const pending = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<boolean>();
     vi.spyOn(test.host, 'itemForReader').mockReturnValue({
       key: 'attachment',
       saveTx: () => pending.promise,
@@ -370,7 +544,7 @@ describe('ReaderMarks persistence presentation', () => {
     test.setRefreshPresentation(true);
     const status = vi.spyOn(test.host, 'showStatus');
     const mutation = test.marks.set(test.reader, test.pdfWindow, 'a', null);
-    pending.resolve();
+    pending.resolve(true);
     await mutation;
     expect(status).toHaveBeenCalledWith(expect.stringContaining('mark a set'), 1200);
   });
@@ -416,12 +590,12 @@ describe('ReaderMarks persistence presentation', () => {
 
   it('does not present terminal persistence failure after a standalone save is superseded', async () => {
     const test = harness();
-    await test.marks.set(test.reader, test.pdfWindow, 'a', null);
     const pending = Promise.withResolvers<void>();
     vi.spyOn(test.host, 'itemForReader').mockReturnValue({
       key: 'attachment',
       saveTx: () => pending.promise,
     } as ItemRuntime);
+    await test.marks.set(test.reader, test.pdfWindow, 'a', null);
     vi.spyOn(test.host.preferences, 'set').mockImplementation(() => {
       throw new Error('preference unavailable');
     });
@@ -455,10 +629,10 @@ describe('ReaderMarks jump behavior', () => {
 
   it('finishes an admitted save and fallback after disposal without restoring in-memory marks', async () => {
     const test = harness();
-    await test.marks.set(test.reader, test.pdfWindow, 'a', null);
     const pending = Promise.withResolvers<void>();
     const attachment = { key: 'attachment', saveTx: () => pending.promise } as ItemRuntime;
     vi.spyOn(test.host, 'itemForReader').mockReturnValue(attachment);
+    await test.marks.set(test.reader, test.pdfWindow, 'a', null);
     const saving = test.marks.save(test.reader);
     test.marks.dispose();
     pending.reject(new Error('extra unavailable'));
@@ -504,7 +678,7 @@ describe('ReaderMarks jump behavior', () => {
     await test.marks.set(test.reader, test.pdfWindow, 'a', annotation.key);
     Reflect.set(test.pdfWindow, 'PDFViewerApplication', { pdfViewer: test.viewer });
     test.setViewport(1, 350);
-    const resolvePage = vi.fn(async (_window: PdfWindow, _annotation: ItemRuntime) => {
+    const resolvePage = vi.fn<MarksHost['annotationPageRatio']>(async () => {
       await Promise.resolve();
       return { pageIndex: 4, ratio: 0.7 };
     });

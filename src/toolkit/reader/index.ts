@@ -35,6 +35,8 @@ export * from './marks';
 export * from './text-source';
 export {
   beginReaderTextSelection,
+  captureReaderSelection,
+  normalizeAnnotationText,
   leaseReaderTextAdmission,
   readerTextNodeAllowed,
   readerSelectionIsFiltered,

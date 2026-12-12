@@ -856,6 +856,7 @@ export class ReaderJumpHistoryBridge {
             ? this.#capture(view)
             : null,
       };
+    const commit = this.#pageCommit(patch, location);
     const result = withFrame(execution, 'owner', invocation, () => {
       const restore = this.#tagLabels(patch, invocation, location);
       try {
@@ -864,8 +865,37 @@ export class ReaderJumpHistoryBridge {
         restore?.();
       }
     });
-    this.#observe(result, ownedScope(invocation), undefined, execution);
+    this.#observe(result, ownedScope(invocation), commit, execution);
     return result;
+  }
+
+  // PDF.js changes the page synchronously but publishes its scroll position on a frame.
+  // A resize in between (e.g. opening the sidebar) would restore the previous position.
+  #pageCommit(patch: ViewPatch, location: unknown): Settlement | undefined {
+    try {
+      const index =
+        isObject(location) && Reflect.getOwnPropertyDescriptor(location, 'pageIndex')?.value;
+      if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return;
+      const viewer = patch.window?.PDFViewerApplication?.pdfViewer;
+      if (!viewer) return;
+      const page = index + 1;
+      return (fulfilled, result) => {
+        if (
+          fulfilled &&
+          result !== false &&
+          this.#ownsPatch(patch) &&
+          patch.window?.PDFViewerApplication?.pdfViewer === viewer &&
+          viewer.currentPageNumber === page &&
+          viewer._location?.pageNumber !== page &&
+          viewer._getVisiblePages?.()?.views?.[0]?.id === page &&
+          this.#patches.get(patch.view) === patch
+        )
+          viewer.update?.();
+      };
+    } catch {
+      // An opaque native payload must still reach the original method.
+      return;
+    }
   }
 
   #patchSearch(patch: ViewPatch, find: ReaderFindControllerRuntime | undefined): void {

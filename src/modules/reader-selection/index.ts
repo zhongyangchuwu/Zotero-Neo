@@ -4,6 +4,8 @@ import { CleanupFailure } from '../../core/cleanup';
 import type { KeyGuideLanguage } from '../../core/key-guide';
 import type { PdfWindow, ReaderMode, ReaderRuntime } from '../../reader/types';
 import {
+  captureReaderSelection,
+  normalizeAnnotationText,
   computeSelectionPosition,
   prepareReaderSelectionSearch,
   readerSelectionText,
@@ -16,8 +18,7 @@ import { readerStructuredParagraphs } from './structured-text';
 import { ReaderFlash } from './flash';
 import { ReaderSelectionRange } from './selection-range';
 import { ReaderSelectionActions } from './selection-actions';
-import { selectionClipboardText } from './selection-text';
-import { isContextAction, type ReaderAction, unhandledAction } from '../../core/actions';
+import { isContextAction, type ReaderAction } from '../../core/actions';
 type ReaderSelectionAction = ReaderAction<'reader-selection'>;
 
 export interface ReaderSelectionModulePorts {
@@ -36,7 +37,7 @@ export interface ReaderSelectionModulePorts {
   readonly updateIndicator: () => void;
   readonly scrollContainer: (window: PdfWindow) => HTMLElement;
   readonly scrollBy: (window: PdfWindow, x: number, y: number) => void;
-  readonly copyText: (text: string) => void;
+  readonly copyText: (text: string, current?: () => boolean) => boolean;
   readonly themeRoot: (root: HTMLElement) => () => void;
   readonly language: () => KeyGuideLanguage;
   readonly contributedActions: (
@@ -62,10 +63,6 @@ export interface ReaderSelectionModule {
   releaseView(window: PdfWindow): void;
 }
 
-function selectionText(value: string): string {
-  return value.normalize('NFKC').replace(/\n/g, ' ').replace(/ {2,}/g, ' ').trim();
-}
-
 /** Owns selection-domain state; the Surface still owns modes, exact views and input admission. */
 export function createReaderSelectionModule(
   scope: ModuleScope,
@@ -80,7 +77,7 @@ export function createReaderSelectionModule(
   type FindRequest = {
     window: PdfWindow;
     timer?: ReturnType<typeof setTimeout>;
-    dispose(): void;
+    dispose?(): void;
   };
   let pendingFind: FindRequest | null = null;
   const cancelFind = (): void => {
@@ -88,7 +85,7 @@ export function createReaderSelectionModule(
     if (!search) return;
     pendingFind = null;
     clearTimeout(search.timer);
-    search.dispose();
+    search.dispose?.();
   };
   scope.add(cancelFind);
   scope.add(ports.clearOwner);
@@ -149,9 +146,12 @@ export function createReaderSelectionModule(
     if (!window || !isCurrent(window)) return null;
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed) return null;
-    const text = selectionText(readerSelectionText(window, selection));
+    const current = ports.capturePresentation(window);
+    const unchanged = captureReaderSelection(window, selection);
+    const text = normalizeAnnotationText(readerSelectionText(window, selection));
     if (!text) return null;
     const computed = computeSelectionPosition(window, selection);
+    if (!scope.isCurrent() || !current() || !unchanged()) return null;
     return Object.freeze({
       text,
       itemID: ports.reader.itemID ?? null,
@@ -179,138 +179,105 @@ export function createReaderSelectionModule(
     debug: ports.debug,
   });
   scope.add(() => actions.dispose());
-  const run = (action: ReaderSelectionAction, window: PdfWindow): void => {
-    if (!isCurrent(window)) return;
-    switch (action) {
-      case 'enterVisual':
-        if (ports.enabled()) range.enter(window);
-        return;
-      case 'flashText':
-        flash.open(window, 'visual-end');
-        return;
-      case 'openSelectionActions': {
-        const snapshot = context();
-        if (!snapshot) {
-          showStatus(t('reader.selection.none', ports.language()), 1500);
-          return;
-        }
-        ports.noteOwner();
-        actions.open(window, snapshot);
-        return;
+  const consume = (window: PdfWindow, action: 'exit' | 'copy' | 'search') => {
+    const presentation = ports.capturePresentation(window);
+    const view = ports.captureView(window);
+    const selection = window.getSelection();
+    const unchanged = selection && captureReaderSelection(window, selection);
+    const live = () => scope.isCurrent() && view() && (!unchanged || unchanged());
+    const current = () => presentation() && live();
+    const leave = () => {
+      ports.setMode('normal');
+      if (live()) selection?.removeAllRanges();
+    };
+    if (action !== 'search') {
+      if (action === 'copy' && selection && !selection.isCollapsed) {
+        // PDF layout whitespace is not semantic; unlike annotation/search, preserve compatibility forms.
+        const text = readerSelectionText(window, selection)
+          .normalize('NFC')
+          .replace(/\s+/gu, ' ')
+          .trim();
+        if (!current() || !ports.copyText(text, current)) return;
       }
-      case 'exitMode':
-        ports.setMode('normal');
-        window.getSelection()?.removeAllRanges();
-        return;
-      case 'extendDown':
-        range.extendByLine(window, 1);
-        return;
-      case 'extendTokenDown':
-        range.extendByTokenLine(window, 1);
-        return;
-      case 'extendTokenUp':
-        range.extendByTokenLine(window, -1);
-        return;
-      case 'extendTokenBackward':
-        range.extendByToken(window, -1);
-        return;
-      case 'extendTokenForward':
-        range.extendByToken(window, 1);
-        return;
-      case 'extendUp':
-        range.extendByLine(window, -1);
-        return;
-      case 'extendLeft':
-        range.modify(window, 'backward', 'character');
-        return;
-      case 'extendRight':
-        range.modify(window, 'forward', 'character');
-        return;
-      case 'extendWordForward':
-        range.modify(window, 'forward', 'word');
-        return;
-      case 'extendWordBackward':
-        range.modify(window, 'backward', 'word');
-        return;
-      case 'extendSentenceForward':
-        extendStructure(window, 'forward', 'sentence');
-        return;
-      case 'extendSentenceBackward':
-        extendStructure(window, 'backward', 'sentence');
-        return;
-      case 'extendParagraphForward':
-        extendStructure(window, 'forward', 'paragraph');
-        return;
-      case 'extendParagraphBackward':
-        extendStructure(window, 'backward', 'paragraph');
-        return;
-      case 'extendLineStart':
-        range.extendLineBoundary(window, false);
-        return;
-      case 'extendLineEnd':
-        range.extendLineBoundary(window, true);
-        return;
-      case 'swapVisualEnds':
-        range.swapEnds(window);
-        return;
-      case 'copySelection': {
-        const selection = window.getSelection();
-        if (selection && !selection.isCollapsed)
-          ports.copyText(selectionClipboardText(readerSelectionText(window, selection)));
-        if (!isCurrent(window)) return;
-        ports.setMode('normal');
-        selection?.removeAllRanges();
-        if (isCurrent(window)) window.focus();
-        return;
-      }
-      case 'searchSelection': {
-        const selection = window.getSelection();
-        if (!selection || selection.isCollapsed) return;
-        const text = selectionText(readerSelectionText(window, selection));
-        if (!text) return;
-        cancelFind();
-        const viewCurrent = ports.captureView(window);
-        const search = prepareReaderSelectionSearch(ports.reader, window);
-        if (!search) return;
-        const request: FindRequest = { window, dispose: search.dispose };
-        pendingFind = request;
-        try {
-          ports.setMode('normal');
-          selection.removeAllRanges();
-          if (pendingFind !== request) return;
-          if (!isCurrent(window) || !viewCurrent()) return cancelFind();
-          request.timer = setTimeout(() => {
-            if (pendingFind !== request) return;
-            pendingFind = null;
-            try {
-              if (isCurrent(window) && viewCurrent()) search.write(text);
-            } finally {
-              search.dispose();
-            }
-          }, 200);
-        } catch (error) {
-          if (pendingFind === request) cancelFind();
-          throw error;
-        }
-        return;
-      }
-      default:
-        return unhandledAction(action);
+      if (!current()) return;
+      leave();
+      if (action === 'copy' && view() && isCurrent(window)) window.focus();
+      return;
     }
+    if (!selection || selection.isCollapsed) return;
+    const text = normalizeAnnotationText(readerSelectionText(window, selection));
+    if (!text || !current()) return;
+    cancelFind();
+    const request: FindRequest = { window };
+    pendingFind = request;
+    try {
+      const search = prepareReaderSelectionSearch(ports.reader, window);
+      if (pendingFind !== request) return search?.dispose();
+      if (!search) return cancelFind();
+      request.dispose = search.dispose;
+      if (!current()) return cancelFind();
+      leave();
+      if (pendingFind !== request) return;
+      if (!isCurrent(window) || !view()) return cancelFind();
+      request.timer = setTimeout(() => {
+        if (pendingFind !== request) return;
+        pendingFind = null;
+        try {
+          if (isCurrent(window) && view()) search.write(text);
+        } finally {
+          search.dispose();
+        }
+      }, 200);
+    } catch (error) {
+      if (pendingFind === request) cancelFind();
+      throw error;
+    }
+  };
+  const commands: Record<ReaderSelectionAction, (window: PdfWindow) => void> = {
+    enterVisual: (window) => {
+      if (ports.enabled()) range.enter(window);
+    },
+    flashText: (window) => flash.open(window, 'visual-end'),
+    openSelectionActions: (window) => {
+      const snapshot = context();
+      if (!snapshot) return showStatus(t('reader.selection.none', ports.language()), 1500);
+      ports.noteOwner();
+      actions.open(window, snapshot);
+    },
+    exitMode: (window) => consume(window, 'exit'),
+    copySelection: (window) => consume(window, 'copy'),
+    searchSelection: (window) => consume(window, 'search'),
+    extendDown: (window) => range.extendByLine(window, 1),
+    extendUp: (window) => range.extendByLine(window, -1),
+    extendTokenDown: (window) => range.extendByTokenLine(window, 1),
+    extendTokenUp: (window) => range.extendByTokenLine(window, -1),
+    extendTokenBackward: (window) => range.extendByToken(window, -1),
+    extendTokenForward: (window) => range.extendByToken(window, 1),
+    extendLeft: (window) => range.modify(window, 'backward', 'character'),
+    extendRight: (window) => range.modify(window, 'forward', 'character'),
+    extendWordForward: (window) => range.modify(window, 'forward', 'word'),
+    extendWordBackward: (window) => range.modify(window, 'backward', 'word'),
+    extendSentenceForward: (window) => extendStructure(window, 'forward', 'sentence'),
+    extendSentenceBackward: (window) => extendStructure(window, 'backward', 'sentence'),
+    extendParagraphForward: (window) => extendStructure(window, 'forward', 'paragraph'),
+    extendParagraphBackward: (window) => extendStructure(window, 'backward', 'paragraph'),
+    extendLineStart: (window) => range.extendLineBoundary(window, false),
+    extendLineEnd: (window) => range.extendLineBoundary(window, true),
+    swapVisualEnds: (window) => range.swapEnds(window),
   };
   const execute = scope.guard((action: ReaderSelectionAction, window: PdfWindow) => {
     if (
       !readerSelectionIsFiltered(window) ||
       !['copySelection', 'searchSelection', 'openSelectionActions'].includes(action)
     ) {
-      run(action, window);
+      commands[action](window);
       return;
     }
     const current = ports.capturePresentation(window);
     void validateReaderSelection(window)
       .then((valid) => {
         if (!scope.isCurrent() || !current()) return;
-        if (valid) run(action, window);
+        if (valid && isCurrent(window)) commands[action](window);
         else showStatus(t('bodySelection.changed', ports.language()));
       })
       .catch((error: unknown) =>

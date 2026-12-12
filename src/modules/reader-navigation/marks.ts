@@ -3,13 +3,19 @@ import {
   readerMarkTolerance,
   readerPageCount,
   setReaderMarkPage,
-  readerMarkExtra,
   setReaderMarkExtra,
 } from '../../toolkit/reader';
 import type { PreferenceStore } from '../../core/preference-store';
 import { readerMarksPersist } from '../../core/preferences';
 import { zoteroItem } from '../../platform/zotero-items';
-import type { ItemRuntime, Mark, MarksPayload, PdfWindow, ReaderRuntime } from '../../reader/types';
+import type {
+  AnnotationRuntime,
+  ItemRuntime,
+  Mark,
+  MarksPayload,
+  PdfWindow,
+  ReaderRuntime,
+} from '../../reader/types';
 
 export interface MarksHost {
   readonly isCurrent: () => boolean;
@@ -34,7 +40,7 @@ export interface MarksHost {
   readonly pageNavigationSupported: (reader: ReaderRuntime, pdfWindow: PdfWindow) => boolean;
   readonly annotationPageRatio: (
     pdfWindow: PdfWindow,
-    annotation: ItemRuntime,
+    annotation: AnnotationRuntime,
   ) => Promise<{ pageIndex: number; ratio: number }>;
   readonly onJump: (
     pdfWindow: PdfWindow,
@@ -59,7 +65,7 @@ function isMark(value: unknown): value is Omit<Mark, 'ts'> {
   );
 }
 
-function parseMarks(raw: string): Record<string, Mark> | null {
+function parseMarks(raw: string): { marks: MarkValues; base?: string } | null {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -88,56 +94,98 @@ function parseMarks(raw: string): Record<string, Mark> | null {
       ts: 0,
     };
   }
-  return marks;
+  return {
+    marks,
+    base: 'base' in value && typeof value.base === 'string' ? value.base : undefined,
+  };
 }
 const EMPTY_MARKS: Readonly<Record<string, Mark>> = Object.freeze({});
 
 type MarkTarget = { readonly char: string; readonly mark: Mark };
 
-interface SharedMarks {
-  readonly attachment: string;
-  readonly marks: Record<string, Mark>;
-  readonly subscribers: Set<ReaderMarks>;
-  pending: number;
+type MarkValues = Record<string, Mark>;
+type MarkEdit = (marks: MarkValues) => void;
+type SaveResult = 'extra' | 'local' | '';
+type StorageItem = Pick<ItemRuntime, 'deleted' | 'getField' | 'setField' | 'saveTx'> & {
+  readonly extra?: string;
+  isEditable?(): boolean;
+};
+
+interface MarkQueue {
+  readonly stores: WeakMap<ItemRuntime, MarkStore>;
+  tail?: Promise<SaveResult>;
 }
 
-interface MarkStorage {
-  readonly key: string;
-  readonly item: ItemRuntime | null;
+interface MarkStore {
+  readonly attachment: ItemRuntime;
+  readonly parentID: number | undefined;
+  readonly item: StorageItem | null;
   readonly prefix: string;
   readonly preference: string;
+  readonly queue: MarkQueue;
+  readonly subscribers: Set<ReaderMarks>;
+  readonly edits: Set<MarkEdit>;
+  pending?: Promise<SaveResult>;
+  marks: MarkValues;
 }
 
-const sharedMarks = new Map<string, SharedMarks>();
-const storageWrites = new Map<string, Promise<unknown>>();
-
-function releaseShared(shared: SharedMarks): void {
-  if (!shared.subscribers.size && !shared.pending) sharedMarks.delete(shared.attachment);
+interface MarkSource {
+  readonly extra: string | undefined;
+  readonly base: string;
+  readonly valid: boolean;
+  readonly marks: MarkValues;
 }
 
-function serializeStorage<T>(key: string, write: () => Promise<T>): Promise<T> {
-  // Publish the tail before entering native code, which can call back synchronously.
-  const result = (storageWrites.get(key) ?? Promise.resolve()).then(write, write);
-  storageWrites.set(key, result);
-  const release = (): void => {
-    if (storageWrites.get(key) === result) storageWrites.delete(key);
-  };
-  void result.then(release, release);
-  return result;
+const queues = new WeakMap<StorageItem, MarkQueue>();
+
+function releaseStore(store: MarkStore): void {
+  const { attachment, queue } = store;
+  if (!store.pending && !store.subscribers.size && queue.stores.get(attachment) === store)
+    queue.stores.delete(attachment);
 }
 
-function attachmentIdentity(reader: ReaderRuntime, attachment: ItemRuntime): string {
-  return `attachment:${attachment.id ?? reader.itemID ?? ''}:${attachment.libraryID ?? ''}:${attachment.key}`;
+function emptyMarks(): MarkValues {
+  return Object.create(null);
+}
+
+function encodeMarks(values: MarkValues, base?: string): string {
+  const marks: Record<string, Omit<Mark, 'ts'>> = Object.create(null);
+  for (const char of Object.keys(values)) {
+    const { pageIndex, ratio, key } = values[char];
+    marks[char] = { pageIndex, ratio, key };
+  }
+  return JSON.stringify({ v: 1, marks, base } satisfies MarksPayload & { base?: string });
+}
+
+function readExtra(item: StorageItem): string {
+  return item.getField?.('extra') ?? item.extra ?? '';
+}
+
+/** Reapply only the local fallback's differences to the latest Extra. */
+function mergeFallback(base: MarkValues, local: MarkValues, latest: MarkValues): void {
+  for (const char of Object.keys(base)) if (!local[char]) delete latest[char];
+  for (const char of Object.keys(local)) {
+    const mark = local[char];
+    const before = base[char];
+    if (
+      !before ||
+      mark.pageIndex !== before.pageIndex ||
+      mark.ratio !== before.ratio ||
+      mark.key !== before.key
+    )
+      latest[char] = mark;
+  }
 }
 
 export class ReaderMarks {
   readonly #host: MarksHost;
-  #localMarks?: Record<string, Mark>;
-  #shared: SharedMarks | null = null;
-  #attachment: string | undefined;
+  #localMarks?: MarkValues;
+  #store?: MarkStore;
+  #attachment?: ItemRuntime;
   #reader: ReaderRuntime | null = null;
   #loadGeneration = 0;
   #stopObserving: (() => void) | undefined;
+  #interaction = 0;
   #disposed = false;
 
   constructor(host: MarksHost) {
@@ -148,8 +196,8 @@ export class ReaderMarks {
     return !this.#disposed && this.#host.isCurrent();
   }
 
-  private get marks(): Record<string, Mark> {
-    return this.#shared?.marks ?? (this.#localMarks ??= {});
+  private get marks(): MarkValues {
+    return this.#store?.marks ?? (this.#localMarks ??= emptyMarks());
   }
 
   dispose(): void {
@@ -158,60 +206,104 @@ export class ReaderMarks {
     const stop = this.#stopObserving;
     this.#stopObserving = undefined;
     this.#reader = null;
+    this.#attachment = undefined;
     this.detach();
     this.#localMarks = undefined;
     stop?.();
   }
 
   private detach(keepMarks = false): void {
-    const shared = this.#shared;
-    this.#shared = null;
-    if (!shared) return;
-    this.#localMarks = keepMarks ? { ...shared.marks } : undefined;
-    shared.subscribers.delete(this);
-    releaseShared(shared);
+    const store = this.#store;
+    if (!store) return;
+    this.#store = undefined;
+    this.#interaction += 1;
+    store.subscribers.delete(this);
+    this.#localMarks = keepMarks ? Object.assign(emptyMarks(), store.marks) : undefined;
+    releaseStore(store);
   }
 
-  private bind(reader: ReaderRuntime, attachment: ItemRuntime): boolean {
-    const key = attachmentIdentity(reader, attachment);
-    if (this.#attachment && this.#attachment !== key) {
+  private storageItem(attachment: ItemRuntime): StorageItem | null {
+    try {
+      const parent = attachment.parentItemID;
+      return parent ? (zoteroItem(parent, attachment.libraryID) ?? null) : attachment;
+    } catch {
+      return null;
+    }
+  }
+
+  private storeFor(reader: ReaderRuntime, attachment: ItemRuntime): MarkStore {
+    const item = this.storageItem(attachment);
+    const owner = item ?? attachment;
+    let queue = queues.get(owner);
+    if (!queue) {
+      queue = { stores: new WeakMap() };
+      queues.set(owner, queue);
+    }
+    const existing = queue.stores.get(attachment);
+    const parentID = attachment.parentItemID;
+    if (existing && existing.item === item && existing.parentID === parentID) return existing;
+    const store: MarkStore = {
+      attachment,
+      parentID,
+      item,
+      prefix: `zv-marks-${attachment.key}: `,
+      preference: `marks.data.${attachment.id ?? reader.itemID ?? `${attachment.libraryID ?? ''}:${attachment.key}`}`,
+      queue,
+      subscribers: new Set(),
+      edits: new Set(),
+      marks: emptyMarks(),
+    };
+    queue.stores.set(attachment, store);
+    return store;
+  }
+
+  private prepare(reader: ReaderRuntime, attachment = this.#host.itemForReader(reader)): void {
+    if (!this.isCurrent()) return;
+    const persistent = readerMarksPersist(this.#host.preferences);
+    if (!persistent) this.detach(true);
+    if (this.#attachment && this.#attachment !== attachment) {
       this.detach();
       this.#localMarks = undefined;
     }
-    this.#attachment = key;
-    if (!readerMarksPersist(this.#host.preferences) || this.#shared) return false;
-    const existing = sharedMarks.get(key);
-    const shared = existing ?? {
-      attachment: key,
-      marks: Object.assign(this.readMarks(reader, attachment), this.#localMarks),
-      subscribers: new Set<ReaderMarks>(),
-      pending: 0,
-    };
-    if (!existing) sharedMarks.set(key, shared);
-    this.#shared = shared;
-    this.#localMarks = undefined;
-    shared.subscribers.add(this);
-    return !existing;
-  }
-
-  private prepare(reader: ReaderRuntime, mutation = false): ItemRuntime | null {
-    if (!readerMarksPersist(this.#host.preferences)) this.detach(true);
-    const attachment = this.#host.itemForReader(reader);
-    if (attachment) this.bind(reader, attachment);
-    // Detach disabled subscribers before writing, even if their observers have not run.
-    if (mutation && this.#shared)
-      for (const subscriber of this.#shared.subscribers)
-        if (!readerMarksPersist(subscriber.#host.preferences)) subscriber.detach(true);
-    return attachment;
-  }
-
-  private changed(): void {
-    if (!this.#shared) {
-      this.#host.onChange?.();
+    this.#attachment = attachment ?? undefined;
+    if (!attachment || attachment.deleted || !persistent) {
+      if (attachment?.deleted) this.detach();
       return;
     }
-    for (const subscriber of this.#shared.subscribers) {
-      if (subscriber.isCurrent()) subscriber.#host.onChange?.();
+    const store = this.storeFor(reader, attachment);
+    if (!this.isCurrent() || this.#attachment !== attachment || this.#store === store) return;
+    this.detach();
+    const first = !store.subscribers.size;
+    const hydrate = first && !store.edits.size;
+    const local = first ? this.#localMarks : undefined;
+    this.#localMarks = undefined;
+    this.#store = store;
+    store.subscribers.add(this);
+    if (local && Object.keys(local).length) {
+      store.edits.add((marks) => Object.assign(marks, local));
+      Object.assign(store.marks, local);
+    }
+    if (hydrate) {
+      const loaded = this.readMarks(store).marks;
+      for (const edit of store.edits) edit(loaded);
+      store.marks = loaded;
+    }
+  }
+
+  private changed(store = this.#store): void {
+    if (!store) this.refresh();
+    else
+      for (const subscriber of [...store.subscribers]) {
+        if (subscriber.#store === store) subscriber.refresh();
+      }
+  }
+
+  private refresh(): void {
+    if (!this.isCurrent()) return;
+    try {
+      this.#host.onChange?.();
+    } catch (error) {
+      this.#host.log(`mark refresh failed: ${String(error)}`);
     }
   }
 
@@ -219,7 +311,7 @@ export class ReaderMarks {
     if (!this.isCurrent()) return EMPTY_MARKS;
     if (this.#reader) this.prepare(this.#reader);
     else if (!readerMarksPersist(this.#host.preferences)) this.detach(true);
-    return this.marks;
+    return this.isCurrent() ? this.marks : EMPTY_MARKS;
   }
 
   position(pdfWindow: PdfWindow): { pageIndex: number | null; ratio: number } {
@@ -233,15 +325,21 @@ export class ReaderMarks {
     annotationKey: string | null,
   ): Promise<void> {
     if (!this.isCurrent()) return;
-    const attachment = this.prepare(reader, true);
-    const marks = this.marks;
+    const current = this.#host.capturePresentation();
     const position = this.position(pdfWindow);
-    if (!this.isCurrent() || this.marks !== marks) return;
-    marks[char] = { ...position, key: annotationKey, ts: Date.now() };
-    await this.finishMutation(reader, attachment, (persisted) => {
-      const page = position.pageIndex === null ? '' : `  p.${position.pageIndex + 1}`;
-      return `✓ mark ${char} set${page}${persisted ? ` · saved (${persisted})` : ''}`;
-    });
+    if (!current()) return;
+    this.prepare(reader);
+    if (!this.isCurrent() || !current()) return;
+    const mark = { ...position, key: annotationKey, ts: Date.now() };
+    await this.mutate(
+      (marks) => {
+        marks[char] = mark;
+      },
+      (persisted) => {
+        const page = position.pageIndex === null ? '' : `  p.${position.pageIndex + 1}`;
+        return `✓ mark ${char} set${page}${persisted ? ` · saved (${persisted})` : ''}`;
+      },
+    );
   }
 
   async jump(
@@ -374,106 +472,224 @@ export class ReaderMarks {
 
   async delete(reader: ReaderRuntime, char: string): Promise<void> {
     if (!this.isCurrent()) return;
-    const attachment = this.prepare(reader, true);
-    const marks = this.marks;
+    this.prepare(reader);
+    const store = this.#store;
+    const marks = this.mutationValues();
+    if (!this.isCurrent() || this.#store !== store) return;
     if (!marks[char]) {
       this.#host.showStatus(`✗ mark ${char} not set`, 2000);
       return;
     }
-    delete marks[char];
-    await this.finishMutation(reader, attachment, () => `✓ mark ${char} deleted`);
+    await this.mutate(
+      (marks) => {
+        delete marks[char];
+      },
+      () => `✓ mark ${char} deleted`,
+    );
   }
 
   async clear(reader: ReaderRuntime): Promise<void> {
     if (!this.isCurrent()) return;
-    const attachment = this.prepare(reader, true);
-    const marks = this.marks;
-    for (const char of Object.keys(marks)) delete marks[char];
-    await this.finishMutation(reader, attachment, () => '✓ all marks deleted');
+    this.prepare(reader);
+    const store = this.#store;
+    const chars = Object.keys(this.mutationValues());
+    if (!this.isCurrent() || this.#store !== store) return;
+    await this.mutate(
+      (marks) => {
+        for (const char of chars) delete marks[char];
+      },
+      () => '✓ all marks deleted',
+    );
   }
 
-  private async finishMutation(
-    reader: ReaderRuntime,
-    attachment: ItemRuntime | null,
-    message: (persisted: string) => string,
-  ): Promise<void> {
+  private mutationValues(): MarkValues {
+    const store = this.#store;
+    if (!store) return this.marks;
+    const marks = this.readMarks(store).marks;
+    for (const edit of store.edits) edit(marks);
+    return marks;
+  }
+
+  private async mutate(edit: MarkEdit, message: (persisted: SaveResult) => string): Promise<void> {
+    const store = this.#store;
+    if (store) {
+      // Users who disabled persistence retain their own pre-mutation snapshot.
+      for (const subscriber of store.subscribers)
+        if (!readerMarksPersist(subscriber.#host.preferences)) subscriber.detach(true);
+    }
+    if (!this.isCurrent() || this.#store !== store) return;
     const marks = this.marks;
+    const interaction = ++this.#interaction;
+    edit(marks);
     let presentationCurrent = (): boolean => false;
-    const write =
-      attachment && readerMarksPersist(this.#host.preferences)
-        ? this.persist(this.storage(reader, attachment), () => presentationCurrent())
-        : null;
-    this.changed();
+    const current = () =>
+      this.isCurrent() &&
+      this.#interaction === interaction &&
+      this.#store === store &&
+      this.marks === marks &&
+      presentationCurrent();
+    const write = store && this.persist(store, edit, current);
+    this.changed(store);
     // Refocusing the changed sidebar is part of this interaction, not a successor.
-    if (this.isCurrent() && this.marks === marks)
+    if (this.isCurrent() && this.#interaction === interaction) {
       presentationCurrent = this.#host.capturePresentation();
+    }
     const persisted = write ? await write : '';
-    if (this.isCurrent() && presentationCurrent()) this.#host.showStatus(message(persisted), 1200);
+    if (current() && (!write || persisted)) this.#host.showStatus(message(persisted), 1200);
   }
 
   async save(
     reader: ReaderRuntime,
     presentationCurrent = this.#host.capturePresentation(),
-  ): Promise<'extra' | 'local' | ''> {
+  ): Promise<SaveResult> {
     if (!this.isCurrent()) return '';
     const attachment = this.#host.itemForReader(reader);
-    if (
-      !attachment ||
-      (this.#attachment && this.#attachment !== attachmentIdentity(reader, attachment))
-    )
+    if (!attachment || !this.isCurrent() || (this.#attachment && this.#attachment !== attachment))
       return '';
-    return this.persist(this.storage(reader, attachment), presentationCurrent);
+    const store = this.storeFor(reader, attachment);
+    const local = this.#store === store ? undefined : Object.assign(emptyMarks(), this.marks);
+    return this.persist(
+      store,
+      (marks) => {
+        if (local) Object.assign(marks, local);
+      },
+      presentationCurrent,
+    );
   }
 
-  private async persist(
-    { key: storageKey, item, prefix, preference }: MarkStorage,
+  private persist(
+    store: MarkStore,
+    edit: MarkEdit,
     presentationCurrent: () => boolean,
-  ): Promise<'extra' | 'local' | ''> {
-    const values = this.marks;
-    const chars = Object.keys(values);
-    const marks: Record<string, Omit<Mark, 'ts'>> = Object.create(null);
-    for (const char of chars) {
-      const { pageIndex, ratio, key } = values[char];
-      marks[char] = { pageIndex, ratio, key };
-    }
-    const payload = chars.length ? JSON.stringify({ v: 1, marks } satisfies MarksPayload) : '';
-    const shared = this.#shared;
-    if (shared) shared.pending += 1;
+  ): Promise<SaveResult> {
+    const { queue } = store;
+    store.edits.add(edit);
+    // Publish the tail before entering native code, which can call back synchronously.
+    const commit = () => this.commit(store, edit, presentationCurrent);
+    const result = (queue.tail ?? Promise.resolve()).then(commit, commit);
+    queue.tail = result;
+    store.pending = result;
+    const release = (): void => {
+      if (queue.tail === result) queue.tail = undefined;
+      if (store.pending === result) store.pending = undefined;
+      releaseStore(store);
+    };
+    void result.then(release, release);
+    return result;
+  }
+
+  private storageCurrent({ attachment, parentID, item }: MarkStore): boolean {
     try {
-      return await serializeStorage(storageKey, async () => {
-        try {
-          if (!item) throw new Error('no storage item');
-          const current = readerMarkExtra(item);
-          const lines = current
-            .split('\n')
-            .filter((line) => line.trim() && !line.startsWith(prefix));
-          if (payload) lines.push(prefix + payload);
-          const next = lines.join('\n');
-          if (payload || next !== current) {
-            setReaderMarkExtra(item, next);
-            await item.saveTx();
-          }
-          this.#host.preferences.set(preference, '');
-          return 'extra';
-        } catch (error) {
-          if (this.isCurrent()) this.#host.log(`mark extra persistence failed: ${String(error)}`);
-        }
-        try {
-          this.#host.preferences.set(preference, payload);
-          return 'local';
-        } catch (error) {
-          if (this.isCurrent()) {
-            this.#host.log(`mark preference persistence failed: ${String(error)}`);
-            if (presentationCurrent()) this.#host.showStatus('✗ persist failed', 4000);
-          }
-          return '';
-        }
-      });
-    } finally {
-      if (shared) {
-        shared.pending -= 1;
-        releaseShared(shared);
+      const id = attachment.id;
+      const current: StorageItem | undefined =
+        id === undefined ? attachment : zoteroItem(id, attachment.libraryID);
+      return (
+        current === attachment &&
+        this.storageItem(attachment) === item &&
+        !attachment.deleted &&
+        !item?.deleted &&
+        attachment.parentItemID === parentID
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async commit(
+    store: MarkStore,
+    last: MarkEdit,
+    presentationCurrent: () => boolean,
+  ): Promise<SaveResult> {
+    const { preference, edits } = store;
+    const consume = (): void => {
+      for (const edit of edits) {
+        edits.delete(edit);
+        if (edit === last) break;
       }
+    };
+    try {
+      if (!this.storageCurrent(store)) {
+        consume();
+        return '';
+      }
+      const source = this.readMarks(store);
+      const { marks } = source;
+      for (const edit of edits) {
+        edit(marks);
+        if (edit === last) break;
+      }
+      let written = false;
+      try {
+        written = await this.writeExtra(store, source);
+      } catch (error) {
+        if (this.isCurrent()) this.#host.log(`mark extra persistence failed: ${String(error)}`);
+      }
+      if (!this.storageCurrent(store)) {
+        consume();
+        return '';
+      }
+      // A fallback carries its Extra baseline, even when the operation removed every mark.
+      this.#host.preferences.set(preference, written ? '' : encodeMarks(marks, source.base));
+      consume();
+      for (const edit of edits) edit(marks);
+      let changed = false;
+      for (const char of Object.keys(store.marks)) {
+        if (marks[char]) continue;
+        delete store.marks[char];
+        changed = true;
+      }
+      for (const char of Object.keys(marks)) {
+        const mark = marks[char];
+        const prior = store.marks[char];
+        if (
+          prior &&
+          prior.pageIndex === mark.pageIndex &&
+          prior.ratio === mark.ratio &&
+          prior.key === mark.key
+        )
+          continue;
+        store.marks[char] = mark;
+        changed = true;
+      }
+      if (changed) this.changed(store);
+      return written ? 'extra' : 'local';
+    } catch (error) {
+      if (this.isCurrent()) {
+        this.#host.log(`mark preference persistence failed: ${String(error)}`);
+        if (presentationCurrent()) this.#host.showStatus('✗ persist failed', 4000);
+      }
+      return '';
+    }
+  }
+
+  private async writeExtra(
+    store: MarkStore,
+    { extra, marks, valid }: MarkSource,
+  ): Promise<boolean> {
+    const { item, prefix } = store;
+    if (!item || extra === undefined || !valid || item.isEditable?.() === false) return false;
+    const lines = extra ? extra.split('\n') : [];
+    let index = lines.length;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].startsWith(prefix)) continue;
+      index = i;
+      lines.splice(i, 1);
+    }
+    if (Object.keys(marks).length) lines.splice(index, 0, prefix + encodeMarks(marks));
+    const next = lines.join('\n');
+    if (readExtra(item) !== extra || !this.storageCurrent(store)) return false;
+    if (next === extra) return true;
+    let written = false;
+    try {
+      setReaderMarkExtra(item, next);
+      if (item.isEditable?.() === false || readExtra(item) !== next || !this.storageCurrent(store))
+        return false;
+      written = (await item.saveTx()) === true;
+      return written;
+    } finally {
+      // Restore only a failed stage still owned by this operation.
+      if (!written && readExtra(item) === next && this.storageCurrent(store))
+        setReaderMarkExtra(item, extra);
     }
   }
 
@@ -512,57 +728,66 @@ export class ReaderMarks {
         this.#host.schedule(500, () => this.loadWhenReady(reader, generation, retry + 1));
       return;
     }
-    if (!this.bind(reader, attachment)) {
-      this.#host.onChange?.();
+    const prior = this.#store;
+    this.prepare(reader, attachment);
+    const store = this.#store;
+    if (!store || store === prior || store.subscribers.size > 1) {
+      this.refresh();
       return;
     }
-    let migrated = false;
+    const legacy = emptyMarks();
     for (const annotation of attachment.getAnnotations?.() ?? []) {
       for (const tag of annotation.tags ?? []) {
         const match = /^zv-mark:([a-z0-9])$/.exec(tag.tag);
-        if (match?.[1] && !this.marks[match[1]]) {
-          this.marks[match[1]] = { pageIndex: null, ratio: 0, key: annotation.key, ts: 0 };
-          migrated = true;
+        if (match?.[1] && !store.marks[match[1]] && !legacy[match[1]]) {
+          legacy[match[1]] = { pageIndex: null, ratio: 0, key: annotation.key, ts: 0 };
         }
       }
     }
-    if (migrated)
-      void this.persist(this.storage(reader, attachment), this.#host.capturePresentation());
+    if (
+      Object.keys(legacy).length &&
+      this.isCurrent() &&
+      this.#store === store &&
+      this.#loadGeneration === generation
+    ) {
+      const migrate = (marks: MarkValues): void => {
+        for (const char of Object.keys(legacy)) marks[char] ??= legacy[char];
+      };
+      migrate(store.marks);
+      void this.persist(store, migrate, this.#host.capturePresentation());
+    }
     this.changed();
   }
 
-  /** Capture the actual parent (or standalone attachment) before notifying subscribers. */
-  private storage(reader: ReaderRuntime, attachment: ItemRuntime): MarkStorage {
-    const parent = attachment.parentItemID;
-    let item: ItemRuntime | null = null;
+  private readMarks(store: MarkStore): MarkSource {
+    let extra: string | undefined;
     try {
-      item = parent
-        ? ((zoteroItem(parent, attachment.libraryID) as ItemRuntime | undefined) ?? null)
-        : attachment;
+      if (store.item) extra = readExtra(store.item);
     } catch {
-      // The parent may not be readable; use the per-attachment preference fallback.
+      // An unreadable Extra must not be replaced by a partial record.
     }
-    return {
-      key: parent ? `item:${parent}` : attachmentIdentity(reader, attachment),
-      item,
-      prefix: `zv-marks-${attachment.key}: `,
-      preference: `marks.data.${attachment.id ?? reader.itemID ?? `${attachment.libraryID ?? ''}:${attachment.key}`}`,
-    };
-  }
-
-  private readMarks(reader: ReaderRuntime, attachment: ItemRuntime): Record<string, Mark> {
-    const { item, prefix, preference } = this.storage(reader, attachment);
-    const line = readerMarkExtra(item)
-      .split('\n')
-      .find((candidate) => candidate.startsWith(prefix));
-    const stored = line ? parseMarks(line.slice(prefix.length)) : null;
-    if (stored) return stored;
+    const raw = extra
+      ?.split('\n')
+      .find((line) => line.startsWith(store.prefix))
+      ?.slice(store.prefix.length);
+    const stored = raw === undefined ? null : parseMarks(raw);
+    let local;
     try {
-      const raw = this.#host.preferences.get(preference, '');
-      if (raw) return parseMarks(raw) ?? Object.create(null);
+      local = parseMarks(this.#host.preferences.get(store.preference, ''));
     } catch {
       // No readable local copy.
     }
-    return Object.create(null);
+    const valid = raw === undefined || stored !== null;
+    if (local?.base !== undefined && extra !== undefined && valid) {
+      const latest = stored?.marks ?? emptyMarks();
+      mergeFallback(parseMarks(local.base)?.marks ?? emptyMarks(), local.marks, latest);
+      return { extra, base: raw ?? '', valid, marks: latest };
+    }
+    return {
+      extra,
+      base: (stored ? raw : local?.base) ?? '',
+      valid,
+      marks: stored?.marks ?? local?.marks ?? emptyMarks(),
+    };
   }
 }

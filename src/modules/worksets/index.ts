@@ -84,6 +84,12 @@ export function createWorksetsModule(scope: ModuleScope, ports: WorksetsModuleHo
     },
     captureVisualCancel: visual.captureCancel,
     currentTarget: () => (scope.isCurrent() ? visual.currentTarget() : null),
+    // Resolve transient rows only when they can actually be the batch target.
+    get effectiveVisualTarget() {
+      return scope.isCurrent() && visual.isVisual && !store.size
+        ? visual.currentTarget()
+        : undefined;
+    },
     refresh: () => {
       if (scope.isCurrent()) visual.refresh();
     },

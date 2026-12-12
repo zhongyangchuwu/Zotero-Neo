@@ -1058,12 +1058,16 @@ class MainWindowController implements MainWindowControllerApi {
     }
     const { library, worksets, collections, tags } = modules;
     if (isWindowCommand(action)) return this.runWindowCommand(session, 'main', action, count);
+    if (action !== 'mainTrashItems' && isContextAction('main-select', action)) {
+      worksets?.executeVisual(action, count, shouldDebounce);
+      return;
+    }
     switch (action) {
       case 'openCommandPalette': {
         const targets = resolveMainEffectiveTargets(
           window,
           worksets?.selection ?? null,
-          worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
+          worksets?.effectiveVisualTarget,
         );
         this.openCommandPalette(window, {
           mode: 'main',
@@ -1119,8 +1123,7 @@ class MainWindowController implements MainWindowControllerApi {
       case 'mainTrashItems': {
         library?.trash({
           selection: worksets?.selection ?? null,
-          currentTarget:
-            worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
+          currentTarget: worksets?.effectiveVisualTarget,
           afterTrash: worksets?.captureVisualCancel(),
         });
         break;
@@ -1145,7 +1148,7 @@ class MainWindowController implements MainWindowControllerApi {
         const targets = MAIN_ITEM_TARGET.resolve(
           window,
           worksets?.selection ?? null,
-          worksets?.isVisual && !worksets.selection.size ? worksets.currentTarget() : undefined,
+          worksets?.effectiveVisualTarget,
         );
         if (worksets?.isVisual) worksets.cancel();
         if (action === 'addTag') tags?.add(targets);
@@ -1193,15 +1196,6 @@ class MainWindowController implements MainWindowControllerApi {
         break;
       case 'mainEnterSelect':
         worksets?.enter();
-        break;
-      case 'mainSelectDown':
-      case 'mainSelectUp':
-      case 'mainSelectFirst':
-      case 'mainSelectLast':
-      case 'mainSelectSwapEnds':
-      case 'mainSelectFinish':
-      case 'mainSelectCancel':
-        worksets?.executeVisual(action, count, shouldDebounce);
         break;
       default:
         library?.dispatch(action, count, shouldDebounce);

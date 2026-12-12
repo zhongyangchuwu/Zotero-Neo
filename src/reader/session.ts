@@ -65,7 +65,6 @@ import {
 } from '../modules/reader-selection';
 import {
   createReaderAnnotationsModule,
-  normalizeAnnotationText,
   type ReaderAnnotationsModule,
 } from '../modules/reader-annotations';
 import { mountReaderOutline } from '../modules/reader-outline';
@@ -76,6 +75,7 @@ import {
 import { ReaderNativeInput } from './native-input';
 import {
   leaseNativeBodySelection,
+  normalizeAnnotationText,
   readerHasNativeBodyGesture,
   readerReadingMode,
   readerSelectionIsFiltered,
@@ -208,7 +208,7 @@ export class ReaderSession {
     const language = () => this.keyGuideLanguage();
     const showStatus = (message: string, duration?: number) => this.showStatus(message, duration);
     const themeRoot = (root: HTMLElement) => this.themeRoot(root);
-    const copyText = (text: string) => this.copyText(text);
+    const copyText = (text: string, current?: () => boolean) => this.copyText(text, current);
     const isViewCurrent = (window: PdfWindow) => this.readerViewCurrent(window);
     const capturePresentation = (window: PdfWindow) => this.invocationCurrent(window);
     const captureView = (window: PdfWindow) => this.invocationCurrent(window, null);
@@ -264,7 +264,6 @@ export class ReaderSession {
         createReaderAnnotationsModule(owner, {
           reader,
           target: tutor ?? {
-            itemForReader,
             selectionParams: (window) => {
               const selection = this.state.nativeSelection;
               return selection?.window === window && selection.current() ? selection.params : null;
@@ -1536,17 +1535,20 @@ export class ReaderSession {
     return this.#dependencies.tutor ? null : (this.#selection?.context() ?? null);
   }
 
-  private copyText(text: string): void {
+  private copyText(text: string, current?: () => boolean): boolean {
     const language = this.keyGuideLanguage();
     try {
       copyToClipboard(text);
-      this.showStatus(
-        t('reader.clipboard.copied', language).replace('{count}', String(text.length)),
-        1200,
-      );
+      if (!current || current())
+        this.showStatus(
+          t('reader.clipboard.copied', language).replace('{count}', String(text.length)),
+          1200,
+        );
+      return true;
     } catch (error) {
       this.#dependencies.host.logger.debug(`copy failed: ${String(error)}`);
-      this.showStatus(t('reader.clipboard.failed', language));
+      if (!current || current()) this.showStatus(t('reader.clipboard.failed', language));
+      return false;
     }
   }
 

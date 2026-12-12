@@ -308,7 +308,7 @@ function harness(
       disconnect() {}
     },
   };
-  const pdf = { focus: vi.fn() } as unknown as PdfWindow;
+  const pdf = { document: {}, focus: vi.fn() } as unknown as PdfWindow;
   let currentPdfWindow: PdfWindow | null = pdf;
   let current = true;
   let pendingView: typeof state.sidebarView | undefined;
@@ -318,19 +318,20 @@ function harness(
     wrapper.className = view === 'outline' ? 'viewWrapper' : 'viewWrapper hidden';
     annotations.className = view === 'annotations' ? 'viewWrapper' : 'viewWrapper hidden';
   };
-  const reader = {
-    _iframeWindow: window,
-    _internalReader: {
-      _state: state,
-      setSidebarView: (view: typeof state.sidebarView) => {
-        if (deferView) pendingView = view;
-        else showPane(view);
-      },
-      toggleSidebar: (open: boolean) => {
-        state.sidebarOpen = open;
-      },
-    },
-  } as unknown as ReaderRuntime;
+  const setSidebarView = vi.fn((view: typeof state.sidebarView) => {
+    if (deferView) pendingView = view;
+    else showPane(view);
+  });
+  const toggleSidebar = vi.fn((open: boolean) => {
+    state.sidebarOpen = open;
+  });
+  const internal = {
+    _state: state,
+    _primaryView: { _iframeWindow: pdf },
+    setSidebarView,
+    toggleSidebar,
+  };
+  const reader = { _iframeWindow: window, _internalReader: internal } as unknown as ReaderRuntime;
   Reflect.set(globalThis, 'Components', {
     utils: {
       cloneInto: <T>(value: T) => value,
@@ -416,6 +417,12 @@ function harness(
     figures,
     key,
     mutate: () => mutation(),
+    showPane,
+    setSidebarView,
+    toggleSidebar,
+    replacePresentation: () => {
+      internal._primaryView = { _iframeWindow: pdf };
+    },
     deferPaneChange: () => {
       deferView = true;
     },
@@ -531,6 +538,91 @@ describe('native Reader sidebar consumers', () => {
     }
   });
 
+  it('does not reclaim focus after the host rejects an open and later opens the same pane', () => {
+    const test = harness();
+    try {
+      test.toggleSidebar.mockImplementationOnce(() => {});
+      test.sidebar.focus('annotations', test.pdf);
+      expect(test.state.sidebarOpen).toBe(false);
+      test.state.sidebarOpen = true;
+      test.mutate();
+      expect(test.document.activeElement).toBeNull();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('abandons delayed focus when the host reports a conflicting pane', () => {
+    const test = harness();
+    try {
+      test.deferPaneChange();
+      test.sidebar.focus('annotations', test.pdf);
+      test.showPane('thumbnails');
+      test.mutate();
+      test.completePaneChange();
+      expect(test.document.activeElement).toBeNull();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it.each([false, true])('does not open a conflicting native choice (was open: %s)', (wasOpen) => {
+    const test = harness();
+    try {
+      test.state.sidebarOpen = wasOpen;
+      test.setSidebarView.mockImplementationOnce(() => {
+        test.showPane('thumbnails');
+        test.state.sidebarOpen = false;
+      });
+      test.sidebar.focus('annotations', test.pdf);
+      expect(test.state.sidebarOpen).toBe(false);
+      expect(test.state.sidebarView).toBe('thumbnails');
+      expect(test.document.activeElement).toBeNull();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('does not return focus to the PDF after a rejected or superseded dismissal', () => {
+    const test = harness();
+    try {
+      test.sidebar.focus('outline', test.pdf);
+      test.toggleSidebar.mockImplementationOnce(() => {});
+      test.key('Escape');
+      expect(test.state.sidebarOpen).toBe(true);
+      expect(test.document.activeElement).toBe(test.outline);
+      expect(test.pdf.focus).not.toHaveBeenCalled();
+
+      test.toggleSidebar.mockImplementationOnce(() => {
+        test.state.sidebarOpen = false;
+        test.sidebar.focus('annotations', test.pdf);
+      });
+      test.key('Escape');
+      expect(test.state.sidebarOpen).toBe(true);
+      expect(test.document.activeElement).toBe(test.annotation);
+      expect(test.pdf.focus).not.toHaveBeenCalled();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('keeps the newer focus request when the superseded native setter throws', async () => {
+    nativeMount.deferred = true;
+    const test = harness();
+    try {
+      test.setSidebarView.mockImplementationOnce(() => {
+        test.sidebar.focus('marks', test.pdf);
+        throw new Error('obsolete sidebar setter');
+      });
+      expect(() => test.sidebar.focus('annotations', test.pdf)).toThrow('obsolete sidebar setter');
+      for (const finish of nativeMount.pending.splice(0)) finish();
+      await Promise.resolve();
+      expect(test.document.activeElement?.closest('#zv-reader-marks')).toBeTruthy();
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
   it('focuses exact native panes, repeats without closing and switches directly from focused sidebar contexts', () => {
     const test = harness();
     try {
@@ -587,6 +679,7 @@ describe('native Reader sidebar consumers', () => {
     'editor',
     'pointer',
     'replacement',
+    'replacement presentation',
     'detached',
     'retired',
     'tab',
@@ -611,6 +704,7 @@ describe('native Reader sidebar consumers', () => {
         for (const listener of test.listeners.pointerdown)
           listener({ target: test.outline } as unknown as Event);
       if (reason === 'replacement') Reflect.set(test.pdf, 'document', { ...pdf });
+      if (reason === 'replacement presentation') test.replacePresentation();
       if (reason === 'detached') test.thumbnailList.remove();
       if (reason === 'retired') test.setCurrent(false);
       const previous = test.document.activeElement;
@@ -680,6 +774,29 @@ describe('native Reader sidebar consumers', () => {
 
       test.key('q');
       expect(test.document.activeElement).toBe(test.annotation);
+      expect(test.outline.dispatchEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ key: 'ArrowDown' }),
+      );
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('does not confirm an Outline row after activation focuses an editor in that pane', () => {
+    const test = harness(resolveBindings(JSON.stringify({ 'reader-outline:q': 'uiConfirm' })));
+    try {
+      test.sidebar.focus('outline', test.pdf);
+      const row = test.outline.querySelector('.active')!;
+      row.className = 'item';
+      const editor = test.createNode('textarea');
+      test.outline.appendChild(editor);
+      test.nativeNavigate.mockImplementationOnce(() => {
+        row.className = 'item active';
+        editor.focus();
+      });
+
+      test.key('q');
+      expect(test.document.activeElement).toBe(editor);
       expect(test.outline.dispatchEvent).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ key: 'ArrowDown' }),
       );
@@ -833,6 +950,22 @@ describe('native Reader sidebar consumers', () => {
       expect(test.document.activeElement).toBeNull();
       test.sidebar.focus('outline', test.pdf);
       expect(test.document.activeElement).toBe(test.outline);
+    } finally {
+      test.sidebar.dispose();
+    }
+  });
+
+  it('does not hand a pending Marks focus to a replacement view in the same window', async () => {
+    nativeMount.deferred = true;
+    const test = harness();
+    try {
+      test.sidebar.focus('marks', test.pdf);
+      test.replacePresentation();
+      for (const finish of nativeMount.pending.splice(0)) finish();
+      await Promise.resolve();
+      expect(test.document.activeElement).toBeNull();
+      test.sidebar.focus('marks', test.pdf);
+      expect(test.document.activeElement?.closest('#zv-reader-marks')).toBeTruthy();
     } finally {
       test.sidebar.dispose();
     }
