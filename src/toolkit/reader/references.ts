@@ -1,14 +1,10 @@
-import {
-  documentRect,
-  record,
-  type DocumentLocation,
-  type DocumentRegion,
-} from '../../document-analysis/contracts';
-import { nativeDocumentRegions } from '../../document-analysis/native';
+import { documentRect, record, type DocumentRect } from '../../document-analysis/contracts';
+import { nativeBlocks } from '../../document-analysis/native';
 import { recognizeIdentifiers } from '../../identifiers';
 import { analysisPDF } from '../../platform/document-analysis';
-import { nativeObjectIdentity } from '../../platform/cross-compartment';
+import { isDeadObject, nativeObjectIdentity } from '../../platform/cross-compartment';
 import type { PdfWindow, ReaderRuntime } from './contracts';
+import { readerIsClosed } from './host';
 import type { NativePdfWindow, NativeReaderRuntime } from './private-types';
 import { readerPresentationView } from './presentation';
 import { structuredDocumentData } from './structured-document';
@@ -19,46 +15,43 @@ import type {
   ReaderReferenceLocation,
 } from './reference-contracts';
 
-export function referenceLocation(value: unknown): ReaderReferenceLocation | null {
-  const position = record(value);
-  const pageIndex = position?.pageIndex;
-  if (
-    typeof pageIndex !== 'number' ||
-    !Number.isInteger(pageIndex) ||
-    pageIndex < 0 ||
-    !Array.isArray(position?.rects)
-  )
-    return null;
-  const rects: [number, number, number, number][] = [];
-  for (const value of position.rects) {
-    const rect = documentRect(value);
+type PageAnchor = { readonly pageIndex: number; readonly rect: DocumentRect };
+
+function copyRects(value: unknown): DocumentRect[] | null {
+  if (!Array.isArray(value)) return null;
+  const rects: DocumentRect[] = [];
+  for (const fragment of value) {
+    const rect = documentRect(fragment);
     if (!rect) return null;
-    rects.push([rect[0], rect[1], rect[2], rect[3]]);
+    rects.push([...rect]);
   }
-  if (!rects.length) return null;
-  if (position.nextPageRects === undefined) return { pageIndex, rects };
-  if (!Array.isArray(position.nextPageRects)) return null;
-  const nextPageRects: [number, number, number, number][] = [];
-  for (const value of position.nextPageRects) {
-    const rect = documentRect(value);
-    if (!rect) return null;
-    nextPageRects.push([rect[0], rect[1], rect[2], rect[3]]);
-  }
-  return { pageIndex, rects, nextPageRects };
+  return rects;
 }
 
-function charsText(value: unknown): string {
+function referenceLocation(value: unknown): ReaderReferenceLocation | null {
+  const position = record(value);
+  const pageIndex = position?.pageIndex;
+  if (typeof pageIndex !== 'number' || !Number.isInteger(pageIndex) || pageIndex < 0) return null;
+  const rects = copyRects(position?.rects);
+  if (!rects?.length) return null;
+  if (position?.nextPageRects === undefined) return { pageIndex, rects };
+  const nextPageRects = copyRects(position.nextPageRects);
+  return nextPageRects && { pageIndex, rects, nextPageRects };
+}
+
+function locationID({ pageIndex, rects, nextPageRects }: ReaderReferenceLocation): string {
+  return JSON.stringify([pageIndex, rects, nextPageRects]);
+}
+
+function charsText(value: unknown, first = 0, end?: number): string {
   if (!Array.isArray(value)) return '';
-  return value
-    .map((value) => {
-      const char = record(value);
-      return (
-        (typeof char?.u === 'string' ? char.u : typeof char?.c === 'string' ? char.c : '') +
-        (char?.spaceAfter ? ' ' : '')
-      );
-    })
-    .join('')
-    .trim();
+  let text = '';
+  for (let index = first; index < (end ?? value.length); index++) {
+    const char = record(value[index]);
+    text += typeof char?.u === 'string' ? char.u : typeof char?.c === 'string' ? char.c : '';
+    if (char?.spaceAfter) text += ' ';
+  }
+  return text.trim();
 }
 
 function referenceText(reference: Readonly<Record<string, unknown>>): string {
@@ -71,24 +64,20 @@ function referenceText(reference: Readonly<Record<string, unknown>>): string {
   return typeof reference.text === 'string' ? reference.text.trim() : charsText(reference.chars);
 }
 
-/** Project one native reference without exposing its content-realm identity. */
-export function projectNativeReference(value: unknown): ReaderReferenceEntry | null {
-  const reference = record(value);
-  const position = referenceLocation(reference?.position);
-  if (!reference || !position) return null;
-  const text = referenceText(reference);
-  if (!text) return null;
+function referenceEntry(
+  id: string,
+  label: string,
+  text: string,
+  location: ReaderReferenceLocation,
+): ReaderReferenceEntry {
   const identifiers = recognizeIdentifiers(text);
   return {
-    id: JSON.stringify([position.pageIndex, position.rects, position.nextPageRects]),
-    label:
-      typeof reference.index === 'number' || typeof reference.index === 'string'
-        ? String(reference.index)
-        : '',
+    id,
+    label,
     text,
-    location: position,
-    doi: identifiers.find((id) => id.kind === 'doi')?.value ?? null,
-    arxivID: identifiers.find((id) => id.kind === 'arxiv')?.value ?? null,
+    location,
+    doi: identifiers.find((identifier) => identifier.kind === 'doi')?.value ?? null,
+    arxivID: identifiers.find((identifier) => identifier.kind === 'arxiv')?.value ?? null,
   };
 }
 
@@ -106,7 +95,7 @@ function context(chars: unknown, word: unknown): string {
     last >= chars.length
   )
     return charsText(word);
-  return charsText(chars.slice(Math.max(0, first - 100), Math.min(chars.length, last + 101)));
+  return charsText(chars, Math.max(0, first - 100), Math.min(chars.length, last + 101));
 }
 function blockText(value: unknown): string {
   const node = record(value);
@@ -117,29 +106,69 @@ function blockText(value: unknown): string {
 /** Recover observed numbered entries; a contiguous list cannot prove that no entries were omitted. */
 function supplementBibliography(
   blocks: readonly unknown[],
-  nativeRegions: readonly DocumentRegion[],
+  anchorsByBlock: ReadonlyMap<number, readonly PageAnchor[]>,
   entries: Map<string, ReaderReferenceEntry>,
 ): boolean {
-  const headings = blocks
-    .map((value, index) => ({ node: record(value), index }))
-    .filter(
-      ({ node }) =>
-        node?.type === 'heading' &&
-        /^(references|bibliography|参考文献)\s*:?$/i.test(blockText(node).trim()),
-    );
-  if (headings.length !== 1) return false;
-  const regions = new Map<number, DocumentRegion[]>();
-  for (const region of nativeRegions) {
-    const index = region.sourceBlock?.order;
-    if (index === undefined) continue;
-    const list = regions.get(index) ?? [];
-    list.push(region);
-    regions.set(index, list);
+  let heading = -1;
+  for (const [index, value] of blocks.entries()) {
+    const block = record(value);
+    if (
+      block?.type !== 'heading' ||
+      !/^(references|bibliography|参考文献)\s*:?$/i.test(blockText(block).trim())
+    )
+      continue;
+    if (heading !== -1) return false;
+    heading = index;
   }
+  if (heading === -1) return false;
   const unmatched = new Set(entries.keys());
-  const groups: { label: string; text: string[]; locations: DocumentLocation[] }[] = [];
+  let group: { label: string; text: string; anchors: PageAnchor[] } | undefined;
+  let count = 0;
   let valid = true;
-  for (let index = headings[0].index + 1; index < blocks.length; index++) {
+  const finish = (): void => {
+    const first = group?.anchors[0];
+    if (!group || !first) return;
+    const { pageIndex, rect: anchor } = first;
+    let match: ReaderReferenceEntry | undefined;
+    for (const entry of entries.values()) {
+      if (
+        entry.label !== group.label ||
+        entry.location.pageIndex !== pageIndex ||
+        !entry.location.rects.some(
+          (rect) =>
+            rect[0] < anchor[2] &&
+            anchor[0] < rect[2] &&
+            rect[1] < anchor[3] &&
+            anchor[1] < rect[3],
+        )
+      )
+        continue;
+      if (match) {
+        valid = false;
+        return;
+      }
+      match = entry;
+    }
+    if (match) {
+      unmatched.delete(match.id);
+      return;
+    }
+    const rects: DocumentRect[] = [];
+    const nextPageRects: DocumentRect[] = [];
+    for (const fragment of group.anchors) {
+      if (fragment.pageIndex === pageIndex) rects.push(fragment.rect);
+      else if (fragment.pageIndex === pageIndex + 1) nextPageRects.push(fragment.rect);
+      else valid = false;
+    }
+    const location = nextPageRects.length
+      ? { pageIndex, rects, nextPageRects }
+      : { pageIndex, rects };
+    const id = locationID(location);
+    // Conflicting native evidence remains authoritative, even when both claims share an anchor.
+    if (entries.has(id)) valid = false;
+    else entries.set(id, referenceEntry(id, group.label, group.text, location));
+  };
+  for (let index = heading + 1; index < blocks.length; index++) {
     const block = record(blocks[index]);
     if (block?.type === 'heading') break;
     if (block?.flowClass === 'excluded') continue;
@@ -150,113 +179,29 @@ function supplementBibliography(
     const text = blockText(block).trim();
     if (!text) continue;
     const label = /^(?:\[(\d+)\]|(\d+)\.)\s*/.exec(text);
-    if (label) groups.push({ label: label[1] ?? label[2], text: [], locations: [] });
-    const group = groups[groups.length - 1];
+    if (label) {
+      finish();
+      const number = label[1] ?? label[2];
+      if (Number(number) !== ++count) valid = false;
+      group = { label: number, text: '', anchors: [] };
+    }
     if (!group) {
       valid = false;
       break;
     }
-    group.text.push(text);
-    const anchors = regions.get(index) ?? [];
-    if (!anchors.length) {
+    group.text = group.text ? `${group.text} ${text}` : text;
+    const anchors = anchorsByBlock.get(index);
+    if (!anchors) {
       valid = false;
       break;
     }
-    for (const anchor of anchors)
-      group.locations.push({ pageIndex: anchor.pageIndex, rects: [[...anchor.rect]] });
+    for (const anchor of anchors) group.anchors.push(anchor);
   }
-  if (!groups.length) return false;
-  for (const [index, group] of groups.entries()) {
-    if (Number(group.label) !== index + 1) valid = false;
-    if (!group.locations.length) {
-      valid = false;
-      continue;
-    }
-    const first = group.locations[0];
-    const candidates = [...entries.values()].filter(
-      (entry) =>
-        entry.label === group.label &&
-        entry.location.pageIndex === first.pageIndex &&
-        entry.location.rects.some((a) =>
-          first.rects.some((b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]),
-        ),
-    );
-    if (candidates.length > 1) {
-      valid = false;
-      continue;
-    }
-    if (candidates.length === 1) {
-      unmatched.delete(candidates[0].id);
-      continue;
-    }
-    const rects = group.locations
-      .filter((part) => part.pageIndex === first.pageIndex)
-      .flatMap((part) => part.rects);
-    const nextPageRects = group.locations
-      .filter((part) => part.pageIndex === first.pageIndex + 1)
-      .flatMap((part) => part.rects);
-    if (
-      group.locations.some(
-        (part) => part.pageIndex !== first.pageIndex && part.pageIndex !== first.pageIndex + 1,
-      )
-    )
-      valid = false;
-    const position: ReaderReferenceLocation = nextPageRects.length
-      ? { pageIndex: first.pageIndex, rects, nextPageRects }
-      : { pageIndex: first.pageIndex, rects };
-    const id = JSON.stringify([position.pageIndex, position.rects, position.nextPageRects]);
-    const text = group.text.join(' ');
-    const identifiers = recognizeIdentifiers(text);
-    entries.set(id, {
-      id,
-      label: group.label,
-      text,
-      location: position,
-      doi: identifiers.find((value) => value.kind === 'doi')?.value ?? null,
-      arxivID: identifiers.find((value) => value.kind === 'arxiv')?.value ?? null,
-    });
-  }
-  return valid && unmatched.size === 0;
+  finish();
+  return count > 0 && valid && unmatched.size === 0;
 }
 
-/** Read native whole-document overlays; no content-realm objects leave this boundary. */
-export async function readReaderReferenceDocument(
-  reader: ReaderRuntime,
-  isCurrent: () => boolean,
-  window: PdfWindow,
-): Promise<ReaderReferenceSnapshot> {
-  const itemID = reader.itemID;
-  const internal = (reader as NativeReaderRuntime)._internalReader;
-  const primary = readerPresentationView(reader, true)?._iframeWindow === window;
-  const presentation = readerPresentationView(reader, primary);
-  const document = window.document;
-  const view = primary ? internal?._primaryView : internal?._secondaryView;
-  const pdfWindow = view?._iframeWindow as NativePdfWindow | undefined;
-  const pdfDocument = pdfWindow?.document;
-  const pdf = pdfWindow?.PDFViewerApplication?.pdfDocument;
-  let retired = false;
-  const current = (): boolean => {
-    if (retired) return false;
-    retired = !(
-      isCurrent() &&
-      reader.itemID === itemID &&
-      (reader as NativeReaderRuntime)._internalReader === internal &&
-      readerPresentationView(reader, primary) === presentation &&
-      presentation?._iframeWindow === window &&
-      window.document === document &&
-      (primary ? internal?._primaryView : internal?._secondaryView) === view &&
-      view?._iframeWindow === pdfWindow &&
-      pdfWindow?.document === pdfDocument &&
-      pdfWindow?.PDFViewerApplication?.pdfDocument === pdf
-    );
-    return !retired;
-  };
-  if (!itemID || !pdf?.getProcessedData || !pdf.getData || !current())
-    throw new Error('PDF reference source unavailable');
-  const source = await analysisPDF(itemID);
-  if (!current()) throw new Error('Reference analysis cancelled');
-  const bytes = nativeObjectIdentity(await pdf.getData());
-  if (!current()) throw new Error('Reference analysis cancelled');
+function loadedPdfFingerprint(bytes: Uint8Array): string {
   const classes = Components.classes as unknown as Record<
     string,
     {
@@ -271,24 +216,71 @@ export async function readReaderReferenceDocument(
   const interfaces = Components.interfaces as unknown as { nsICryptoHash: unknown };
   const hash = classes['@mozilla.org/security/hash;1'].createInstance(interfaces.nsICryptoHash);
   hash.init(hash.MD5);
-  hash.update(bytes, bytes.length);
-  const binary = hash.finish(false);
-  let loadedFingerprint = '';
-  for (let index = 0; index < binary.length; index++)
-    loadedFingerprint += binary.charCodeAt(index).toString(16).padStart(2, '0');
-  if (loadedFingerprint !== source.fingerprint) throw new Error('PDF reference source changed');
+  const nativeBytes = nativeObjectIdentity(bytes);
+  hash.update(nativeBytes, nativeBytes.length);
+  let hex = '';
+  for (const char of hash.finish(false)) hex += char.charCodeAt(0).toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Read native whole-document overlays; no content-realm objects leave this boundary. */
+export async function readReaderReferenceDocument(
+  reader: ReaderRuntime,
+  isCurrent: () => boolean,
+  window: PdfWindow,
+): Promise<ReaderReferenceSnapshot> {
+  const itemID = reader.itemID;
+  const internal = (reader as NativeReaderRuntime)._internalReader;
+  const primaryView = readerPresentationView(reader, true);
+  const primary = primaryView?._iframeWindow === window;
+  const presentation = primary ? primaryView : readerPresentationView(reader, false);
+  const document = window.document;
+  const view = primary ? internal?._primaryView : internal?._secondaryView;
+  const pdfWindow = view?._iframeWindow as NativePdfWindow | undefined;
+  if (!pdfWindow || isDeadObject(pdfWindow) || pdfWindow.closed)
+    throw new Error('PDF reference source unavailable');
+  const pdfDocument = pdfWindow.document;
+  const pdf = pdfWindow.PDFViewerApplication?.pdfDocument;
+  let retired = false;
+  const current = (): boolean => {
+    if (retired) return false;
+    retired = !(
+      isCurrent() &&
+      !isDeadObject(reader) &&
+      !readerIsClosed(reader) &&
+      !isDeadObject(window) &&
+      !window.closed &&
+      reader.itemID === itemID &&
+      (reader as NativeReaderRuntime)._internalReader === internal &&
+      readerPresentationView(reader, primary) === presentation &&
+      presentation?._iframeWindow === window &&
+      window.document === document &&
+      (primary ? internal?._primaryView : internal?._secondaryView) === view &&
+      view?._iframeWindow === pdfWindow &&
+      !isDeadObject(pdfWindow) &&
+      !pdfWindow.closed &&
+      pdfWindow.document === pdfDocument &&
+      pdfWindow.PDFViewerApplication?.pdfDocument === pdf
+    );
+    return !retired;
+  };
+  if (!itemID || !pdf?.getProcessedData || !pdf.getData || !current())
+    throw new Error('PDF reference source unavailable');
+  const source = await analysisPDF(itemID);
+  if (!current()) throw new Error('Reference analysis cancelled');
+  {
+    const bytes = await pdf.getData();
+    if (!current()) throw new Error('Reference analysis cancelled');
+    if (loadedPdfFingerprint(bytes) !== source.fingerprint)
+      throw new Error('PDF reference source changed');
+  }
   const data = record(await pdf.getProcessedData());
   if (!current()) throw new Error('Reference analysis cancelled');
   const pages = record(data?.pages);
   if (!pages) throw new Error('PDF reference data unavailable');
   const entries = new Map<string, ReaderReferenceEntry>();
   const occurrences = new Map<string, ReaderCitationOccurrence>();
-  const addReference = (value: unknown): string | null => {
-    const entry = projectNativeReference(value);
-    if (!entry) return null;
-    if (!entries.has(entry.id)) entries.set(entry.id, entry);
-    return entry.id;
-  };
+  const referenceIDsByObject = new Map<object, string>();
   for (const page of Object.values(pages)) {
     const pageData = record(page);
     if (!Array.isArray(pageData?.overlays)) continue;
@@ -300,17 +292,42 @@ export async function readReaderReferenceDocument(
         !Array.isArray(overlay.references)
       )
         continue;
-      const referenceIDs = [
-        ...new Set(overlay.references.map(addReference).filter((id): id is string => id !== null)),
-      ];
-      if (overlay.type !== 'citation' || !referenceIDs.length) continue;
+      const referenceIDs = new Set<string>();
+      for (const value of overlay.references) {
+        const reference = record(value);
+        if (!reference) continue;
+        let id = referenceIDsByObject.get(reference);
+        if (id === undefined) {
+          const position = referenceLocation(reference.position);
+          const text = position && referenceText(reference);
+          if (!position || !text) continue;
+          id = locationID(position);
+          if (!entries.has(id)) {
+            const label = reference.index;
+            entries.set(
+              id,
+              referenceEntry(
+                id,
+                typeof label === 'number' || typeof label === 'string' ? String(label) : '',
+                text,
+                position,
+              ),
+            );
+          }
+          referenceIDsByObject.set(reference, id);
+        }
+        referenceIDs.add(id);
+      }
+      if (overlay.type !== 'citation' || !referenceIDs.size) continue;
       const position = referenceLocation(overlay.position);
       if (!position) continue;
-      const id = JSON.stringify([position.pageIndex, position.rects, position.nextPageRects]);
+      const id = locationID(position);
       const previous = occurrences.get(id);
       occurrences.set(id, {
         id,
-        referenceIDs: [...new Set([...(previous?.referenceIDs ?? []), ...referenceIDs])],
+        referenceIDs: previous
+          ? [...new Set([...previous.referenceIDs, ...referenceIDs])]
+          : [...referenceIDs],
         text: charsText(overlay.word),
         context: context(pageData.chars, overlay.word),
         location: position,
@@ -326,36 +343,38 @@ export async function readReaderReferenceDocument(
     // Native references remain usable when structured analysis is unavailable.
   }
   if (!current()) throw new Error('Reference analysis cancelled');
-  const nativeRegions = blocks ? nativeDocumentRegions(blocks) : [];
-  const bibliographyCoverage =
-    blocks && supplementBibliography(blocks, nativeRegions, entries) ? 'numbered' : 'partial';
+  let bibliographyCoverage: ReaderReferenceSnapshot['document']['bibliographyCoverage'] = 'partial';
   if (blocks) {
-    const pages = new Map<number, DocumentRegion[]>();
-    for (const region of nativeRegions) {
-      const list = pages.get(region.pageIndex) ?? [];
-      list.push(region);
-      pages.set(region.pageIndex, list);
+    const anchorsByBlock = new Map<number, readonly PageAnchor[]>();
+    const textByPage = new Map<number, { order: number; rect: DocumentRect }[]>();
+    for (const { order, kind, parts } of nativeBlocks(blocks)) {
+      anchorsByBlock.set(order, parts);
+      if (kind !== 'text') continue;
+      for (const { pageIndex, rect } of parts) {
+        const list = textByPage.get(pageIndex);
+        if (list) list.push({ order, rect });
+        else textByPage.set(pageIndex, [{ order, rect }]);
+      }
     }
+    if (supplementBibliography(blocks, anchorsByBlock, entries)) bibliographyCoverage = 'numbered';
     for (const [id, occurrence] of occurrences) {
       const rect = occurrence.location.rects[0];
       const x = (rect[0] + rect[2]) / 2;
       const y = (rect[1] + rect[3]) / 2;
-      const matches = new Set(
-        (pages.get(occurrence.location.pageIndex) ?? [])
-          .filter(
-            (region) =>
-              region.kind === 'text' &&
-              region.rect[0] <= x &&
-              x <= region.rect[2] &&
-              region.rect[1] <= y &&
-              y <= region.rect[3],
-          )
-          .map((region) => region.sourceBlock?.order)
-          .filter((order): order is number => order !== undefined),
-      );
-      if (matches.size === 1) {
-        const index = matches.values().next().value;
-        const text = index === undefined ? '' : blockText(blocks[index]).trim();
+      let order: number | undefined;
+      for (const {
+        order: candidate,
+        rect: [left, bottom, right, top],
+      } of textByPage.get(occurrence.location.pageIndex) ?? []) {
+        if (x < left || x > right || y < bottom || y > top) continue;
+        if (order !== undefined && order !== candidate) {
+          order = undefined;
+          break;
+        }
+        order = candidate;
+      }
+      if (order !== undefined) {
+        const text = blockText(blocks[order]).trim();
         if (text) occurrences.set(id, { ...occurrence, context: text });
       }
     }

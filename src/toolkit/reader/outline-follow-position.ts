@@ -7,12 +7,6 @@ interface OutlineFollowLocation {
   readonly href?: string;
 }
 
-interface VisiblePdfPage {
-  readonly id: number;
-  readonly y: number;
-  readonly view: PdfPageViewRuntime;
-}
-
 interface EpubOutlineView extends NativeReaderViewRuntime {
   readonly flow?: {
     readonly startRange: Range | null;
@@ -52,19 +46,46 @@ function pageIndex(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+/** Resolve PDF destinations to offsets in the displayed viewport, including rotated pages. */
+function pdfTargetOffset(
+  rects: readonly unknown[],
+  page: PdfPageViewRuntime | undefined,
+): number | null {
+  const viewport = page?.viewport as
+    | {
+        convertToViewportPoint?(x: number, y: number): readonly [number, number];
+      }
+    | undefined;
+  let offset = Infinity;
+  let pageOnly = false;
+  for (const rect of rects) {
+    if (!Array.isArray(rect) || !rect.length) continue;
+    const [x1, y1, x2, y2] = rect;
+    if ((x1 != null && !Number.isFinite(x1)) || (x2 != null && !Number.isFinite(x2))) continue;
+    if (y1 == null && y2 == null) {
+      pageOnly = true;
+      continue;
+    }
+    if ((y1 != null && !Number.isFinite(y1)) || (y2 != null && !Number.isFinite(y2))) continue;
+    if (!viewport?.convertToViewportPoint) continue;
+    const x = x1 ?? x2 ?? 0;
+    const y = y1 ?? y2;
+    offset = Math.min(offset, viewport.convertToViewportPoint(x, y)?.[1] ?? NaN);
+    if ((x2 ?? x) !== x || (y2 ?? y) !== y)
+      offset = Math.min(offset, viewport.convertToViewportPoint(x2 ?? x, y2 ?? y)?.[1] ?? NaN);
+  }
+  return Number.isFinite(offset) ? offset : pageOnly ? 0 : null;
+}
+
 function pdfOutlinePosition(window: NativePdfWindow): CompareOutlineLocations | null {
   const app = window.PDFViewerApplication;
-  const viewer = app?.pdfViewer as
-    | (NonNullable<typeof app>['pdfViewer'] & {
-        _getVisiblePages?(): { readonly views: readonly VisiblePdfPage[] };
-      })
-    | undefined;
+  const viewer = app?.pdfViewer;
   const container = viewer?.container;
   const count = viewer?.pagesCount ?? app?.pdfDocument?.numPages;
   if (!viewer || !container?.clientHeight || !count) return null;
   const line = container.scrollTop + container.clientHeight * READING_LINE;
-  const visible = viewer._getVisiblePages?.().views;
-  let current: VisiblePdfPage | undefined;
+  const visible = viewer._getVisiblePages?.()?.views;
+  let current: NonNullable<typeof visible>[number] | undefined;
   if (visible?.length) {
     // PDF.js reports visible pages in percentage order, not reading-line order. In a
     // spread, use its active page if both pages meet the line; in a gutter prefer above.
@@ -110,41 +131,18 @@ function pdfOutlinePosition(window: NativePdfWindow): CompareOutlineLocations | 
       const rects = native?.rects;
       if (rects == null || (Array.isArray(rects) && rects.length === 0)) return { page, offset: 0 };
       if (!Array.isArray(rects)) return null;
-      const viewport = getPage(page)?.viewport as
-        | { convertToViewportPoint?(x: number, y: number): readonly [number, number] }
-        | undefined;
-      let offset = Infinity;
-      let pageOnly = false;
-      for (const rect of rects) {
-        if (!Array.isArray(rect) || !rect.length) continue;
-        const [x1, y1, x2, y2] = rect;
-        if ((x1 != null && !Number.isFinite(x1)) || (x2 != null && !Number.isFinite(x2))) continue;
-        if (y1 == null && y2 == null) {
-          pageOnly = true;
-          continue;
-        }
-        if ((y1 != null && !Number.isFinite(y1)) || (y2 != null && !Number.isFinite(y2))) continue;
-        const point = viewport?.convertToViewportPoint;
-        if (point) {
-          const x = x1 ?? x2 ?? 0;
-          const y = y1 ?? y2;
-          offset = Math.min(offset, point.call(viewport, x, y)[1]);
-          if ((x2 ?? x) !== x || (y2 ?? y) !== y)
-            offset = Math.min(offset, point.call(viewport, x2 ?? x, y2 ?? y)[1]);
-        }
-      }
-      if (Number.isFinite(offset)) return { page, offset };
-      return pageOnly ? { page, offset: 0 } : null;
+      const offset = pdfTargetOffset(rects, getPage(page));
+      return offset !== null ? { page, offset } : null;
     },
     (left, right) => left.page - right.page || left.offset - right.offset,
     (target) =>
       target.page !== activePage
         ? target.page - activePage
-        : readingOffset === null
-          ? target.offset === 0
+        : readingOffset !== null
+          ? target.offset - readingOffset
+          : target.offset === 0
             ? 0
-            : null
-          : target.offset - readingOffset,
+            : null,
   );
 }
 

@@ -66,6 +66,49 @@ describe('Reading Mode source selection', () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
+  it('does not tear down a replacement Reading Mode view after waiting on the original DOM', async () => {
+    const waiting = Promise.withResolvers<void>();
+    const initializing = Promise.withResolvers<void>();
+    const source = { _iframeWindow: {} as Window };
+    const window = {} as Window;
+    const overlay = {
+      _iframeWindow: window,
+      get initializedPromise() {
+        waiting.resolve();
+        return initializing.promise;
+      },
+    };
+    const nativeToggle = vi.fn();
+    const internal = {
+      _primaryView: source,
+      _primarySDTView: overlay,
+      _setReadingMode: nativeToggle,
+    };
+    const syncViews = vi.fn();
+    const host = new ReaderNavigationHost({
+      reader: { _internalReader: internal } as unknown as ReaderRuntime,
+      activePdfWindow: () => window,
+      setActivePdfWindow: vi.fn(),
+      syncViews,
+      scrollBoundary: vi.fn(),
+      unavailable: vi.fn(),
+      debug: vi.fn(),
+    });
+    const toggle = host.toggleReadingMode(window);
+    await waiting.promise;
+    internal._primaryView = { _iframeWindow: source._iframeWindow };
+    const replacementFocus = vi.fn();
+    Object.assign(internal, {
+      _primarySDTView: { _iframeWindow: window, focus: replacementFocus },
+    });
+    initializing.resolve();
+
+    await toggle;
+    expect(nativeToggle).not.toHaveBeenCalled();
+    expect(syncViews).not.toHaveBeenCalled();
+    expect(replacementFocus).not.toHaveBeenCalled();
+  });
+
   it('does not fall back to a hidden PDF during an incomplete Reading Mode transition', () => {
     const primary = {};
     const secondary = {};

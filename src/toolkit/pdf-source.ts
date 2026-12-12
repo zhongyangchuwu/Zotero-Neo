@@ -53,19 +53,21 @@ function* pdfTextChunks(content: unknown): Iterable<string> {
 export async function openPdfSource(
   read: () => Promise<Uint8Array>,
   signal: AbortSignal,
-  window: Window | undefined = zoteroMainWindow(),
+  window?: Window,
 ): Promise<PdfExtractionSource> {
   checkParseCurrent(signal);
-  if (!window || window.closed) throw new Error('PDF extraction host unavailable');
+  const host = window ?? zoteroMainWindow();
+  if (!host || host.closed) throw new Error('PDF extraction host unavailable');
+  const bytes = await read();
+  checkParseCurrent(signal);
+  if (host.closed) throw new Error('PDF extraction host unavailable');
   // Use a mutable chrome window realm for the PDF.js polyfills, not Bootstrap's module realm.
-  const realm = window as Window & { Function: FunctionConstructor };
+  const realm = host as Window & { Function: FunctionConstructor };
   const load = new realm.Function(
     "return ChromeUtils.importESModule('resource://zotero/reader/pdf/build/pdf.mjs', { global: 'current' });",
   );
   const module = load() as HostPDFModule;
   module.GlobalWorkerOptions.workerSrc = 'resource://zotero/reader/pdf/build/pdf.worker.mjs';
-  const bytes = await read();
-  checkParseCurrent(signal);
   const task = module.getDocument(
     // CCITT/JBIG2 decoding otherwise aborts embedded Forms and silently loses later paths.
     cloneInto(
@@ -75,41 +77,57 @@ export async function openPdfSource(
         isEvalSupported: false,
         wasmUrl: 'resource://zotero/reader/pdf/web/wasm/',
       },
-      window,
+      host,
     ),
   );
   let disposal: Promise<void> | undefined;
   const destroy = (): Promise<void> => {
-    signal.removeEventListener('abort', abort);
-    return (disposal ??= task.destroy());
+    if (!disposal) {
+      // Publish retirement before invoking the host; destroy may synchronously re-enter.
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      disposal = promise;
+      signal.removeEventListener('abort', abort);
+      try {
+        resolve(task.destroy());
+      } catch (error) {
+        reject(error);
+      }
+    }
+    return disposal;
   };
   const abort = (): void => {
     void destroy().catch(() => {});
   };
   signal.addEventListener('abort', abort, { once: true });
-  try {
-    const pdf = await task.promise;
+  const check = (): void => {
     checkParseCurrent(signal);
+    if (disposal || host.closed) throw new Error('PDF extraction source retired');
+  };
+  try {
+    check();
+    const pdf = await task.promise;
+    check();
     if (!Number.isSafeInteger(pdf.numPages) || pdf.numPages < 1)
       throw new Error('PDF page count unavailable');
     return {
       pageCount: pdf.numPages,
       destroy,
       async readPage(index, needGeometry, beforeGeometry) {
-        checkParseCurrent(signal);
+        check();
         const page = await pdf.getPage(index + 1);
-        checkParseCurrent(signal);
         try {
+          check();
           const textContent = await page.getTextContent();
-          checkParseCurrent(signal);
+          check();
           if (!needGeometry(() => mayContainDocumentCaption(pdfTextChunks(textContent))))
             return null;
+          check();
           const operators = await page.getOperatorList();
-          checkParseCurrent(signal);
+          check();
           if (beforeGeometry) {
             const ready = beforeGeometry();
             if (typeof ready === 'boolean' ? !ready : !(await ready)) return null;
-            checkParseCurrent(signal);
+            check();
           }
           const viewBox = documentRect(page.view);
           if (!viewBox) throw new Error('PDF page bounds unavailable');
@@ -120,7 +138,7 @@ export async function openPdfSource(
           };
         } finally {
           // PDF.js otherwise keeps the full operator list on every visited page proxy.
-          if (!signal.aborted) page.cleanup();
+          if (!disposal) page.cleanup();
         }
       },
     };
@@ -143,7 +161,11 @@ export async function pdfSourceFigurePages(
   };
   check();
   if (!Number.isSafeInteger(maxPages) || maxPages < 1) throw new Error('Invalid PDF page budget');
-  const pdf = await openPdfSource(read, signal);
+  const pdf = await openPdfSource(async () => {
+    const bytes = await read();
+    check();
+    return bytes;
+  }, signal);
   try {
     if (pdf.pageCount > maxPages) throw new Error(`PDF exceeds ${maxPages} pages`);
     const pages: LocalFigurePage[] = [];

@@ -33,6 +33,8 @@ export interface ExtensionCandidate {
   readonly expectedVersion?: string;
 }
 
+export type VersionedExtensionCandidate = ExtensionCandidate & { readonly version: string };
+
 interface CuratedExtension {
   readonly label: string;
   readonly description: readonly [english: string, chinese: string];
@@ -118,21 +120,18 @@ function isSHA256(value: unknown): value is string {
   return typeof value === 'string' && value.length === 71 && SHA256.test(value);
 }
 
-export function parseExtensionSource(value: unknown): ExtensionSource | undefined {
+function parseStoredSource(value: unknown): ExtensionSource {
   if (value && typeof value === 'object' && 'kind' in value) {
     if (value.kind === 'github' && 'owner' in value && 'repo' in value) {
       const { owner, repo } = value;
       const assetName = 'assetName' in value ? value.assetName : undefined;
-      const source =
-        typeof owner === 'string' && typeof repo === 'string'
-          ? githubExtensionSource(owner, repo)
-          : undefined;
-      if (source && assetName === undefined) return source;
-      if (source && typeof assetName === 'string' && isExtensionAssetName(assetName)) {
-        return { ...source, assetName };
+      if (typeof owner === 'string' && typeof repo === 'string') {
+        const source = githubExtensionSource(owner, repo);
+        if (source && assetName === undefined) return source;
+        if (source && typeof assetName === 'string' && isExtensionAssetName(assetName))
+          return { ...source, assetName };
       }
-    }
-    if (value.kind === 'xpi' && 'url' in value && typeof value.url === 'string') {
+    } else if (value.kind === 'xpi' && 'url' in value && typeof value.url === 'string') {
       const url = safeExtensionHTTPSURL(value.url);
       const hash = 'hash' in value ? value.hash : undefined;
       const expectedVersion = 'expectedVersion' in value ? value.expectedVersion : undefined;
@@ -146,17 +145,11 @@ export function parseExtensionSource(value: unknown): ExtensionSource | undefine
       }
     }
   }
+  throw new ExtensionSourceError('source-read');
 }
 
-function parseStoredSource(value: unknown): ExtensionSource {
-  const source = parseExtensionSource(value);
-  if (!source) throw new ExtensionSourceError('source-read');
-  return source;
-}
-
-export function readSources(): Map<string, ExtensionSource> {
+function parseSources(raw: string | null): Map<string, ExtensionSource> {
   try {
-    const raw = readProfileExtensionSources();
     if (raw === null) return new Map();
     if (raw.length > MAX_SOURCE_STORE_LENGTH) throw new ExtensionSourceError('source-read');
     const value: unknown = JSON.parse(raw);
@@ -182,26 +175,80 @@ export function readSources(): Map<string, ExtensionSource> {
   throw new ExtensionSourceError('source-read');
 }
 
+function readSourceStore(): string | null {
+  try {
+    return readProfileExtensionSources();
+  } catch {
+    throw new ExtensionSourceError('source-read');
+  }
+}
+
 export function readExtensionSource(id: string): ExtensionSource | undefined {
-  return readSources().get(id);
+  return parseSources(readSourceStore()).get(id);
 }
 
-export function writeExtensionSource(id: string, source: ExtensionSource): void {
-  const sources = readSources();
-  sources.set(id, parseStoredSource(source));
-  writeProfileExtensionSources(
-    JSON.stringify({ version: SOURCE_VERSION, sources: Object.fromEntries(sources) }),
-  );
-}
-
-export function removeExtensionSource(id: string): void {
-  const sources = readSources();
-  if (!sources.delete(id)) return;
+function saveSources(sources: Map<string, ExtensionSource>): void {
   writeProfileExtensionSources(
     sources.size
       ? JSON.stringify({ version: SOURCE_VERSION, sources: Object.fromEntries(sources) })
       : null,
   );
+}
+
+export function sameExtensionSource(
+  left: ExtensionSource | undefined,
+  right: ExtensionSource | undefined,
+): boolean {
+  if (!left || !right) return left === right;
+  return left.kind === 'github'
+    ? right.kind === 'github' &&
+        left.owner === right.owner &&
+        left.repo === right.repo &&
+        left.assetName === right.assetName
+    : right.kind === 'xpi' &&
+        left.url === right.url &&
+        left.hash === right.hash &&
+        left.expectedVersion === right.expectedVersion;
+}
+
+type SourceMutation = (id: string, source?: ExtensionSource) => boolean;
+
+function mutateSource(
+  id: string,
+  source: ExtensionSource | undefined,
+  expected?: string | ExtensionSource | null,
+): boolean {
+  const raw = readSourceStore();
+  const sources = parseSources(raw);
+  if (expected !== undefined && expected !== raw) {
+    const prior =
+      typeof expected === 'object' && expected !== null ? expected : parseSources(expected).get(id);
+    const current = sources.get(id);
+    const requiresMatch = !source || (typeof expected === 'object' && expected !== null);
+    if ((requiresMatch || current) && !sameExtensionSource(prior, current)) return false;
+  }
+  if (source) sources.set(id, parseStoredSource(source));
+  else if (!sources.delete(id)) return false;
+  saveSources(sources);
+  return true;
+}
+
+export function writeExtensionSource(id: string, source: ExtensionSource): void {
+  mutateSource(id, source);
+}
+
+// Install IDs may be unknown until the native manifest is read. Snapshot the
+// preference cheaply, then compare only the affected ID if anyone changed it.
+export function captureExtensionSourceChange(previous?: ExtensionSource): SourceMutation {
+  if (previous) return (id, source) => mutateSource(id, source, previous);
+  try {
+    const expected = readSourceStore();
+    return (id, source) => mutateSource(id, source, expected);
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
 }
 
 function decodedSegments(path: string): string[] | undefined {
@@ -217,24 +264,15 @@ function decodedSegments(path: string): string[] | undefined {
 
 function githubPageSource(segments: string[]): GitHubSource | undefined {
   const [owner, repo, area, page] = segments;
-  if (!owner || !repo) return;
+  const length = segments.length;
   if (
-    segments.length === 2 ||
-    (area === 'releases' &&
-      (segments.length === 3 ||
-        (page === 'latest' && segments.length === 4) ||
-        (page === 'tag' && segments.length >= 5)))
-  ) {
+    owner &&
+    repo &&
+    (length === 2 ||
+      (area === 'releases' &&
+        (length === 3 || (page === 'latest' && length === 4) || (page === 'tag' && length >= 5))))
+  )
     return githubExtensionSource(owner, repo);
-  }
-  return undefined;
-}
-
-function isGitHubReleaseDownload(segments: string[]): boolean {
-  return (
-    (segments[3] === 'download' && segments.length >= 6) ||
-    (segments[3] === 'latest' && segments[4] === 'download' && segments.length === 6)
-  );
 }
 
 function parseExtensionInput(input: string): GitHubSource | ExtensionCandidate {
@@ -251,9 +289,14 @@ function parseExtensionInput(input: string): GitHubSource | ExtensionCandidate {
       if (!segments) throw new ExtensionSourceError('invalid-source');
       const source = githubPageSource(segments);
       if (source) return source;
+      const [, , area, page, action] = segments;
       if (
-        (segments[2] === 'releases' && !isGitHubReleaseDownload(segments)) ||
-        segments[2] === 'blob'
+        area === 'blob' ||
+        (area === 'releases' &&
+          !(
+            (page === 'download' && segments.length >= 6) ||
+            (page === 'latest' && action === 'download' && segments.length === 6)
+          ))
       ) {
         throw new ExtensionSourceError('invalid-source');
       }
@@ -341,6 +384,7 @@ async function latestGitHubRelease(
   source: GitHubSource,
   signal: AbortSignal,
 ): Promise<readonly ExtensionCandidate[]> {
+  signal.throwIfAborted();
   const controller = createExtensionAbortController();
   const abort = (): void => controller.abort(signal.reason);
   signal.addEventListener('abort', abort, { once: true });
@@ -357,6 +401,7 @@ async function latestGitHubRelease(
       headers: { Accept: 'application/vnd.github+json' },
       signal: controller.signal,
     });
+    controller.signal.throwIfAborted();
     if (
       response.status === 429 ||
       (response.status === 403 &&
@@ -395,16 +440,39 @@ export async function resolveExtensionCandidates(
   return 'kind' in parsed ? latestGitHubRelease(parsed, signal) : [parsed];
 }
 
+function requireComparableVersion(
+  candidate: ExtensionCandidate,
+): asserts candidate is VersionedExtensionCandidate {
+  if (!candidate.version) throw new ExtensionSourceError('release-version');
+}
+
+/** Curated entries require their named asset; an update may follow a sole renamed asset. */
+export async function resolveGitHubExtension(
+  source: GitHubSource,
+  signal: AbortSignal,
+  selection: 'curated' | 'update',
+): Promise<VersionedExtensionCandidate> {
+  const candidates = await latestGitHubRelease(source, signal);
+  let candidate: ExtensionCandidate | undefined;
+  if (selection === 'update' && candidates.length === 1) {
+    candidate = candidates[0];
+  } else {
+    for (const asset of candidates) {
+      if (asset.name !== source.assetName) continue;
+      if (candidate) throw new ExtensionSourceError('ambiguous-asset');
+      candidate = asset;
+    }
+  }
+  if (!candidate)
+    throw new ExtensionSourceError(selection === 'curated' ? 'release-assets' : 'ambiguous-asset');
+  requireComparableVersion(candidate);
+  return candidate;
+}
+
 export async function resolveCuratedExtension(
   entry: CuratedExtension,
   signal: AbortSignal,
 ): Promise<ExtensionCandidate> {
-  signal.throwIfAborted();
-  const candidates = await latestGitHubRelease(entry.source, signal);
-  const matches = candidates.filter(({ name }) => name === entry.source.assetName);
-  if (!matches.length) throw new ExtensionSourceError('release-assets');
-  if (matches.length > 1) throw new ExtensionSourceError('ambiguous-asset');
-  const [candidate] = matches;
-  if (!candidate.version) throw new ExtensionSourceError('release-version');
+  const candidate = await resolveGitHubExtension(entry.source, signal, 'curated');
   return { ...candidate, expectedID: entry.expectedID, expectedVersion: candidate.version };
 }

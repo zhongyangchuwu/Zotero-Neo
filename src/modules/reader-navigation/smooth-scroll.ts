@@ -44,7 +44,7 @@ export function smoothScrollSpec(action: ActionId): SmoothScrollActionSpec | nul
 interface HoldState extends SmoothScrollSpec {
   readonly pdfWindow: PdfWindow;
   readonly isCurrent?: () => boolean;
-  readonly onFinished?: () => void;
+  readonly onFinished?: (...error: [] | [unknown]) => void;
   readonly tick: (timestamp: number) => void;
   /** Only a decelerating hold has no physical key. No hold means idle. */
   key: string | null;
@@ -79,7 +79,7 @@ export class ReaderSmoothScroller {
     pdfWindow: PdfWindow,
     key: string,
     spec: SmoothScrollSpec,
-    onFinished?: () => void,
+    onFinished?: HoldState['onFinished'],
     isCurrent?: () => boolean,
   ): boolean {
     const mode = this.mode;
@@ -125,13 +125,18 @@ export class ReaderSmoothScroller {
       hold.key = null;
       return;
     }
+    this.#finish(hold);
+  }
+
+  #finish(hold: HoldState, ...error: [] | [unknown]): void {
     this.#hold = null;
     const { pdfWindow, rafId, onFinished } = hold;
     const failure = new CleanupFailure();
+    if (error.length) failure.record(error[0]);
     failure.run(() => {
       if (rafId !== null && !isDeadObject(pdfWindow)) pdfWindow.cancelAnimationFrame(rafId);
     });
-    failure.run(() => onFinished?.());
+    failure.run(() => onFinished?.(...error));
     failure.rethrow();
   }
 
@@ -146,10 +151,9 @@ export class ReaderSmoothScroller {
   #tick(hold: HoldState, timestamp: number): void {
     if (this.#hold !== hold) return;
     hold.rafId = null;
-    if (hold.isCurrent && !hold.isCurrent()) {
-      this.stop(true);
-      return;
-    }
+    const current = hold.isCurrent?.() ?? true;
+    if (this.#hold !== hold) return;
+    if (!current) return this.#finish(hold);
     const seconds = hold.lastTimestamp
       ? Math.min(0.05, Math.max(0.001, (timestamp - hold.lastTimestamp) / 1000))
       : 0.016;
@@ -175,9 +179,12 @@ export class ReaderSmoothScroller {
     const { pdfWindow, axis } = hold;
     try {
       this.#host.scrollBy(pdfWindow, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0);
-      if (this.#hold === hold) hold.rafId = pdfWindow.requestAnimationFrame(hold.tick);
+      if (this.#hold !== hold) return;
+      const rafId = pdfWindow.requestAnimationFrame(hold.tick);
+      if (this.#hold === hold) hold.rafId = rafId;
+      else if (!isDeadObject(pdfWindow)) pdfWindow.cancelAnimationFrame(rafId);
     } catch (error) {
-      if (this.#hold === hold) this.stop(true);
+      if (this.#hold === hold) this.#finish(hold, error);
       throw error;
     }
   }

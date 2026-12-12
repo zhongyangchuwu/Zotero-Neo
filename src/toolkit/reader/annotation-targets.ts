@@ -1,3 +1,4 @@
+import { documentRect, type DocumentRect } from '../../document-analysis/contracts';
 import { cloneInto } from '../../platform/cross-compartment';
 import { readerWindow } from './host';
 import { visibleElement, visibleWindow } from './visibility';
@@ -19,114 +20,114 @@ interface ReaderVisibleAnnotation {
   readonly currentRect: () => readonly number[] | null;
 }
 
-function validRect(rect: readonly number[]): boolean {
-  return (
-    rect.length === 4 && rect.every(Number.isFinite) && rect[2]! > rect[0]! && rect[3]! > rect[1]!
-  );
+type AnnotationPosition = NonNullable<NativeReaderAnnotationRuntime['position']>;
+type AnchoredAnnotation = NativeReaderAnnotationRuntime & {
+  readonly position: AnnotationPosition & {
+    readonly pageIndex: number;
+    readonly rects: readonly (readonly number[])[];
+  };
+};
+
+function intersect(
+  [l, t, r, b]: DocumentRect,
+  [left, top, right, bottom]: DocumentRect,
+): DocumentRect | null {
+  const x = Math.max(l, left);
+  const y = Math.max(t, top);
+  const endX = Math.min(r, right);
+  const endY = Math.min(b, bottom);
+  return endX > x && endY > y ? [x, y, endX, endY] : null;
 }
 
-function intersect(left: readonly number[], right: readonly number[]): readonly number[] | null {
-  const rect = [
-    Math.max(left[0]!, right[0]!),
-    Math.max(left[1]!, right[1]!),
-    Math.min(left[2]!, right[2]!),
-    Math.min(left[3]!, right[3]!),
-  ];
-  return validRect(rect) ? rect : null;
+function elementRect(element: Element): DocumentRect | null {
+  const { left, top, right, bottom } = element.getBoundingClientRect();
+  return documentRect([left, top, right, bottom]);
 }
 
-function elementRect(element: Element): readonly number[] | null {
-  const bounds = element.getBoundingClientRect();
-  const rect = [bounds.left, bounds.top, bounds.right, bounds.bottom];
-  return validRect(rect) ? rect : null;
-}
-
-function supportedPosition(annotation: NativeReaderAnnotationRuntime): boolean {
+function supportedPosition(
+  annotation: NativeReaderAnnotationRuntime,
+): annotation is AnchoredAnnotation {
   if (!['highlight', 'underline', 'note', 'image', 'text'].includes(annotation.type ?? ''))
     return false;
   const position = annotation.position;
+  const pageIndex = position?.pageIndex;
   if (
     !position ||
-    !Number.isInteger(position.pageIndex) ||
-    position.pageIndex! < 0 ||
+    typeof pageIndex !== 'number' ||
+    !Number.isInteger(pageIndex) ||
+    pageIndex < 0 ||
     !Array.isArray(position.rects) ||
     !position.rects.length ||
-    !position.rects.every(validRect) ||
+    !position.rects.every(documentRect) ||
     (position.nextPageRects !== undefined &&
       (!Array.isArray(position.nextPageRects) ||
         !position.nextPageRects.length ||
-        !position.nextPageRects.every(validRect)))
+        !position.nextPageRects.every(documentRect)))
   )
     return false;
   // Native free-text rotation requires a rotated polygon, not its unrotated rect.
   return annotation.type !== 'text' || !position.rotation;
 }
 
-function firstVisibleRect(
-  view: NativeReaderViewRuntime,
-  window: Window,
-  ownerWindow: Window,
-  annotation: NativeReaderAnnotationRuntime,
-): readonly number[] | null {
+/** Share only discovery's layout reads; each confirmation obtains fresh viewport and page clips. */
+function annotationGeometry(view: NativeReaderViewRuntime, window: Window, owner: Window) {
+  if (!visibleWindow(window)) return null;
+  const viewport: DocumentRect = [0, 0, window.innerWidth, window.innerHeight];
   if (readerReadingMode(window)) {
-    if (
-      !visibleWindow(window) ||
-      !supportedPosition(annotation) ||
-      !['highlight', 'underline', 'note'].includes(annotation.type ?? '')
-    )
+    return ({ position, type }: AnchoredAnnotation): DocumentRect | null => {
+      if (type !== 'highlight' && type !== 'underline' && type !== 'note') return null;
+      const rects = view.toDisplayedRange?.(cloneInto(position, owner))?.getClientRects();
+      if (!rects) return null;
+      for (let index = 0; index < rects.length; index++) {
+        const { left, top, right, bottom } = rects[index]!;
+        const rect = documentRect([left, top, right, bottom]);
+        const visible = rect && intersect(rect, viewport);
+        if (visible) return visible;
+      }
       return null;
-    const range = view.toDisplayedRange?.(cloneInto(annotation.position!, ownerWindow));
-    if (!range) return null;
-    const viewport = [0, 0, window.innerWidth, window.innerHeight];
-    for (const rect of Array.from(range.getClientRects() ?? [])) {
-      const visible = intersect([rect.left, rect.top, rect.right, rect.bottom], viewport);
-      if (visible) return visible;
-    }
-    return null;
+    };
   }
-  if (
-    !supportedPosition(annotation) ||
-    !visibleWindow(window) ||
-    typeof view.getClientRectForPopup !== 'function'
-  )
-    return null;
+  if (typeof view.getClientRectForPopup !== 'function') return null;
   const viewer = (window as NativePdfWindow).PDFViewerApplication?.pdfViewer;
   const container = viewer?.container;
   if (!container || !visibleElement(window, container)) return null;
-  const containerRect = elementRect(container);
-  const viewport = [
-    0,
-    0,
-    window.innerWidth || window.document.documentElement.clientWidth,
-    window.innerHeight || window.document.documentElement.clientHeight,
-  ];
-  const visible = containerRect && intersect(containerRect, viewport);
+  const bounds = elementRect(container);
+  const visible =
+    bounds &&
+    intersect(bounds, [
+      0,
+      0,
+      viewport[2] || window.document.documentElement.clientWidth,
+      viewport[3] || window.document.documentElement.clientHeight,
+    ]);
   if (!visible) return null;
-  const position = annotation.position!;
-  for (let offset = 0; offset < 2; offset += 1) {
-    const rects = offset ? position.nextPageRects : position.rects;
-    if (!rects) continue;
-    const pageIndex = position.pageIndex! + offset;
-    const page = viewer?._pages?.[pageIndex] ?? viewer?.getPageView?.(pageIndex);
+  const clips = new Map<number, DocumentRect | null>();
+  function pageClip(index: number): DocumentRect | null {
     // Zotero 10's rendered-page wrappers expose private indexes, not PDF.js identity.
-    if (!page || !view._pages?.some((rendered) => rendered._pageIndex === pageIndex)) continue;
-    const div = page.div;
-    if (!div || !visibleElement(window, div)) continue;
-    const bounds = elementRect(div);
-    const clip = bounds && intersect(visible, bounds);
-    if (!clip) continue;
-    for (const rect of rects) {
-      // Keep conversion inside the native realm: viewport methods may be opaque to Chrome.
-      // Convert one fragment at a time; a union can cross the viewport with nothing visible.
-      const client = view.getClientRectForPopup(
-        cloneInto({ pageIndex, rects: [[...rect]] }, ownerWindow),
-      );
-      if (!Array.isArray(client) || !validRect(client)) continue;
-      const fragment = intersect(client, clip);
-      if (fragment) return fragment;
-    }
+    if (!view._pages?.some((rendered) => rendered._pageIndex === index)) return null;
+    const div = (viewer?._pages?.[index] ?? viewer?.getPageView?.(index))?.div;
+    const rect = div && visibleElement(window, div) && elementRect(div);
+    return rect ? intersect(visible!, rect) : null;
   }
-  return null;
+  return ({ position }: AnchoredAnnotation): DocumentRect | null => {
+    for (let offset = 0; offset < 2; offset++) {
+      const rects = offset ? position.nextPageRects : position.rects;
+      if (!rects) continue;
+      const pageIndex = position.pageIndex + offset;
+      if (!clips.has(pageIndex)) clips.set(pageIndex, pageClip(pageIndex));
+      const clip = clips.get(pageIndex);
+      if (!clip) continue;
+      for (const rect of rects) {
+        // Only individual fragments count; a union can cross an entirely empty viewport.
+        const client = documentRect(
+          view.getClientRectForPopup!(cloneInto({ pageIndex, rects: [[...rect]] }, owner)),
+        );
+        const fragment = client && intersect(client, clip);
+        if (fragment) return fragment;
+      }
+    }
+    return null;
+  };
 }
 
 /**
@@ -147,29 +148,39 @@ export function readerVisibleAnnotations(
     if (!internal || !ownerWindow) return [];
     const primary = readerPresentationView(reader, true) === view;
     if (!primary && readerPresentationView(reader, false) !== view) return [];
+    const document = window.document;
     const state = internal._state;
-    if (!state || !Array.isArray(state.annotations) || !Array.isArray(view._annotations)) return [];
+    const annotations = view._annotations;
+    if (!Array.isArray(state?.annotations) || !Array.isArray(annotations) || !annotations.length)
+      return [];
     const filter = state.filter;
     const filterSnapshot = JSON.stringify(filter);
+    let retired = false;
     const ownsView = () => {
+      if (retired) return false;
       const current = internal._state;
-      return (
+      retired = !(
+        current &&
         reader._isTabClosed !== true &&
         reader._internalReader === internal &&
         readerWindow(readerHandle) === ownerWindow &&
         readerPresentationView(reader, primary) === view &&
         view._iframeWindow === window &&
-        current?.showAnnotations !== false &&
-        current?.filter === filter &&
-        JSON.stringify(current?.filter) === filterSnapshot
+        window.document === document &&
+        current.showAnnotations !== false &&
+        current.filter === filter &&
+        JSON.stringify(current.filter) === filterSnapshot
       );
+      return !retired;
     };
     if (!ownsView()) return [];
+    const geometry = annotationGeometry(view, window, ownerWindow);
+    if (!geometry) return [];
     // Native Reader filters the array, not its objects, before PDFView.setAnnotations.
     // Identity membership fences replacements/deletions without reading item inventory.
     const targets: ReaderVisibleAnnotation[] = [];
     const members = new Set(state.annotations);
-    for (const annotation of view._annotations) {
+    for (const annotation of annotations) {
       try {
         if (
           typeof annotation.id !== 'string' ||
@@ -180,7 +191,8 @@ export function readerVisibleAnnotations(
           (annotation.comment !== undefined && typeof annotation.comment !== 'string')
         )
           continue;
-        const rect = firstVisibleRect(view, window, ownerWindow, annotation);
+        if (!supportedPosition(annotation)) continue;
+        const rect = geometry(annotation);
         if (!rect) continue;
         const key = annotation.id;
         const text = annotation.text;
@@ -201,7 +213,9 @@ export function readerVisibleAnnotations(
               JSON.stringify(annotation.position) !== position
             )
               return null;
-            return firstVisibleRect(view, window, ownerWindow, annotation);
+            if (!supportedPosition(annotation)) return null;
+            const rect = annotationGeometry(view, window, ownerWindow)?.(annotation);
+            return rect && ownsView() ? rect : null;
           } catch {
             // A detached/dead host wrapper or unsupported native geometry is not a target.
             return null;
@@ -212,7 +226,7 @@ export function readerVisibleAnnotations(
         // One malformed annotation must not hide other native visible anchors.
       }
     }
-    return targets;
+    return ownsView() ? targets : [];
   } catch {
     return [];
   }

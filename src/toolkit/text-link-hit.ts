@@ -24,18 +24,20 @@ export function nearPress(press: ClientPoint, point: ClientPoint): boolean {
 /** Projects offsets into unchanged DOM, keeping links within one logical line of source text. */
 export function textLinkRanges(root: Element, surface: 'comment' | 'paragraph'): TextLinkRange[] {
   const result: TextLinkRange[] = [];
-  const parts: { node: Text; start: number; end: number }[] = [];
+  const parts: { node: Text; start: number }[] = [];
   let text = '';
 
   function flush(): void {
+    let first = 0;
     for (const { start, end, uri } of extractLinks(text)) {
-      for (const part of parts) {
-        if (part.end <= start) continue;
+      while (parts[first]!.start + parts[first]!.node.length <= start) first++;
+      for (let index = first; index < parts.length; index++) {
+        const part = parts[index]!;
         if (part.start >= end) break;
-        // Use identical text fragments for painting and hit testing, not inline box padding.
+        // One range per text fragment excludes inline padding from paint and hit testing.
         const range = root.ownerDocument.createRange();
-        range.setStart(part.node, Math.max(start, part.start) - part.start);
-        range.setEnd(part.node, Math.min(end, part.end) - part.start);
+        range.setStart(part.node, Math.max(0, start - part.start));
+        range.setEnd(part.node, Math.min(part.node.length, end - part.start));
         result.push({ range, uri });
       }
     }
@@ -50,7 +52,7 @@ export function textLinkRanges(root: Element, surface: 'comment' | 'paragraph'):
         if (node.length) {
           const start = text.length;
           text += node.data;
-          parts.push({ node, start, end: text.length });
+          parts.push({ node, start });
         }
       } else if (child.nodeType === 1) {
         const inline = child as Element;
@@ -83,7 +85,12 @@ export function textLinkHit(
   const caret = root.ownerDocument.caretPositionFromPoint?.(x, y);
   if (caret?.offsetNode.nodeType !== 3 || !root.contains(caret.offsetNode)) return null;
   for (const { range, uri } of ranges) {
-    if (!range.isPointInRange(caret.offsetNode, caret.offset)) continue;
+    if (
+      range.startContainer !== caret.offsetNode ||
+      caret.offset < range.startOffset ||
+      caret.offset > range.endOffset
+    )
+      continue;
     const rects = range.getClientRects();
     if (!rects) continue;
     for (let index = 0; index < rects.length; index++) {

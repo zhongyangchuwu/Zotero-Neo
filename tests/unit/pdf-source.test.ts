@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pdfSourceFigurePages } from '../../src/toolkit/pdf-source';
+import { openPdfSource, pdfSourceFigurePages } from '../../src/toolkit/pdf-source';
 
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
@@ -43,15 +43,19 @@ describe('headless host PDF geometry', () => {
       }>(),
       destroy = vi.fn(async () => {}),
       abort = new AbortController();
+    const started = Promise.withResolvers<void>();
     vi.stubGlobal('ChromeUtils', {
       importESModule: () => ({
         GlobalWorkerOptions: {},
-        getDocument: () => ({ promise: pending.promise, destroy }),
+        getDocument: () => {
+          started.resolve();
+          return { promise: pending.promise, destroy };
+        },
       }),
     });
     const task = pdfSourceFigurePages(async () => new Uint8Array([1]), abort.signal, 200);
     const rejected = expect(task).rejects.toThrow('cancelled');
-    await Promise.resolve();
+    await started.promise;
     abort.abort();
     pending.resolve({ numPages: 1, getPage: vi.fn() });
     await rejected;
@@ -70,6 +74,53 @@ describe('headless host PDF geometry', () => {
       pdfSourceFigurePages(async () => new Uint8Array([1]), new AbortController().signal, 200),
     ).rejects.toThrow('200');
     expect(getPage).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+  it('does not open a PDF after its source is retired during the byte read', async () => {
+    const bytes = Promise.withResolvers<Uint8Array>();
+    const started = Promise.withResolvers<void>();
+    const getDocument = vi.fn();
+    vi.stubGlobal('ChromeUtils', {
+      importESModule: () => ({ GlobalWorkerOptions: {}, getDocument }),
+    });
+    let current = true;
+    const extraction = pdfSourceFigurePages(
+      () => {
+        started.resolve();
+        return bytes.promise;
+      },
+      new AbortController().signal,
+      10,
+      () => current,
+    );
+    const rejected = expect(extraction).rejects.toThrow('cancelled');
+    await started.promise;
+    current = false;
+    bytes.resolve(new Uint8Array([1]));
+    await rejected;
+    expect(getDocument).not.toHaveBeenCalled();
+  });
+
+  it('retires waiting and future reads when the extraction owner destroys the source', async () => {
+    const page = Promise.withResolvers<{ getTextContent(): Promise<unknown> }>();
+    const destroy = vi.fn(async () => {});
+    const getPage = vi.fn(() => page.promise);
+    const getTextContent = vi.fn();
+    vi.stubGlobal('ChromeUtils', {
+      importESModule: () => ({
+        GlobalWorkerOptions: {},
+        getDocument: () => ({ promise: Promise.resolve({ numPages: 1, getPage }), destroy }),
+      }),
+    });
+    const pdf = await openPdfSource(async () => new Uint8Array([1]), new AbortController().signal);
+    const reading = pdf.readPage(0, () => true);
+    const rejected = expect(reading).rejects.toThrow('retired');
+    await pdf.destroy();
+    page.resolve({ getTextContent });
+    await rejected;
+    await expect(pdf.readPage(0, () => true)).rejects.toThrow('retired');
+    expect(getTextContent).not.toHaveBeenCalled();
+    expect(getPage).toHaveBeenCalledOnce();
     expect(destroy).toHaveBeenCalledOnce();
   });
 });

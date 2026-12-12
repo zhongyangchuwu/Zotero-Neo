@@ -416,7 +416,7 @@ describe('PDF figure source coordinates', () => {
         items: ['ocr', 'clipped'].map((fontName) => ({
           str: fontName,
           fontName,
-          transform: [10, 0, 0, 10, 300, 400],
+          transform: [10, 0, 0, 10, -10, 0],
           width: 20,
         })),
       },

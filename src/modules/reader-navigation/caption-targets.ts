@@ -16,7 +16,15 @@ export interface ReaderCaptionTarget extends ReaderNativeOutlineEntry {
 }
 
 type CaptionState = 'idle' | 'loading' | 'ready' | 'unavailable';
-const EMPTY: readonly ReaderCaptionTarget[] = [];
+type CaptionEntries = readonly ReaderCaptionTarget[];
+type CaptionLoad =
+  | { readonly state: 'loading'; readonly promise: Promise<CaptionEntries> }
+  | {
+      readonly state: 'ready';
+      readonly promise: Promise<CaptionEntries>;
+      readonly entries: CaptionEntries;
+    };
+const EMPTY: CaptionEntries = [];
 function headingText(title: string): string {
   return title
     .normalize('NFKC')
@@ -39,10 +47,8 @@ export class ReaderCaptionTargets {
   readonly #debug: (message: string) => void;
   readonly #isCurrent: () => boolean;
   readonly #layout: Pick<ReaderLocalLayout, 'figures' | 'isCurrent'>;
-  #state: CaptionState = 'idle';
-  #entries = EMPTY;
+  #load: CaptionLoad | 'unavailable' | null = null;
   #headings?: Map<number, Heading[]>;
-  #promise: Promise<readonly ReaderCaptionTarget[]> | null = null;
   #headingPromise: Promise<void> | null = null;
   #disposed = false;
 
@@ -61,10 +67,12 @@ export class ReaderCaptionTargets {
   }
 
   get state(): CaptionState {
-    return this.sourceCurrent() ? this.#state : 'unavailable';
+    if (!this.sourceCurrent() || this.#load === 'unavailable') return 'unavailable';
+    return this.#load?.state ?? 'idle';
   }
   get entries(): readonly ReaderCaptionTarget[] {
-    return this.sourceCurrent() ? this.#entries : EMPTY;
+    if (!this.sourceCurrent() || this.#load === 'unavailable') return EMPTY;
+    return this.#load?.state === 'ready' ? this.#load.entries : EMPTY;
   }
 
   /**
@@ -84,8 +92,8 @@ export class ReaderCaptionTargets {
     const title = headingText(entry.title);
     if (!title) return null;
     let found: ReaderLinkPosition | null = null;
-    for (const page of [authored.pageIndex, authored.pageIndex + 1]) {
-      const candidates = this.#headings?.get(page);
+    for (let offset = 0; offset < 2; offset++) {
+      const candidates = this.#headings?.get(authored.pageIndex + offset);
       if (!candidates) continue;
       for (const heading of candidates) {
         if (heading.title !== title) {
@@ -102,34 +110,36 @@ export class ReaderCaptionTargets {
 
   load(): Promise<readonly ReaderCaptionTarget[]> {
     if (!this.sourceCurrent()) return Promise.resolve(EMPTY);
-    if (this.#promise) return this.#promise;
-    this.#state = 'loading';
-    const loading = Promise.resolve().then(async () => {
+    if (this.#load && this.#load !== 'unavailable') return this.#load.promise;
+    const loading = Promise.resolve().then(async (): Promise<CaptionEntries> => {
       if (!this.sourceCurrent()) return EMPTY;
+      let entries: CaptionEntries;
       try {
         const regions = await this.#layout.figures();
         if (!this.sourceCurrent()) return EMPTY;
-        this.#entries = this.targets(regions);
-        this.#state = 'ready';
+        entries = this.targets(regions);
       } catch (error) {
         if (!this.sourceCurrent()) return EMPTY;
+        this.#load = 'unavailable';
         this.#debug(`Reader local captions unavailable: ${String(error)}`);
-        this.#state = 'unavailable';
-        this.#promise = null;
+        if (this.#load === 'unavailable' && this.sourceCurrent()) this.#onChange();
+        return EMPTY;
       }
+      if (!this.sourceCurrent()) return EMPTY;
+      this.#load = { state: 'ready', promise: loading, entries };
       this.#onChange();
-      return this.#entries;
+      return this.entries;
     });
-    this.#promise = loading;
+    this.#load = { state: 'loading', promise: loading };
     this.#onChange();
     return loading;
   }
 
   dispose(): void {
     this.#disposed = true;
-    this.#entries = EMPTY;
-    this.#promise = null;
+    this.#load = null;
     this.#headings = undefined;
+    this.#headingPromise = null;
   }
 
   async loadHeadings(): Promise<void> {
@@ -142,7 +152,10 @@ export class ReaderCaptionTargets {
       !this.#disposed &&
       this.#isCurrent() &&
       this.#layout.isCurrent() &&
-      (!target || this.#entries.includes(target))
+      (!target ||
+        (this.#load !== 'unavailable' &&
+          this.#load?.state === 'ready' &&
+          this.#load.entries.includes(target)))
     );
   }
 
@@ -179,9 +192,15 @@ export class ReaderCaptionTargets {
       if (!blocks || !this.sourceCurrent()) return;
       const headings = new Map<number, Heading[]>();
       for (const { text, parts } of nativeBlocks(blocks, 'heading')) {
-        let pageIndex = parts[0]!.pageIndex;
-        for (const part of parts) pageIndex = Math.min(pageIndex, part.pageIndex);
-        const rects = parts.filter((part) => part.pageIndex === pageIndex).map((part) => part.rect);
+        let pageIndex = Infinity;
+        const rects: ReaderLinkPosition['rects'][number][] = [];
+        for (const part of parts) {
+          if (part.pageIndex < pageIndex) {
+            pageIndex = part.pageIndex;
+            rects.length = 0;
+          }
+          if (part.pageIndex === pageIndex) rects.push(part.rect);
+        }
         const heading = { title: headingText(text), position: { pageIndex, rects } };
         const page = headings.get(pageIndex);
         if (page) page.push(heading);

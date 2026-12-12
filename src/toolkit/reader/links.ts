@@ -1,3 +1,4 @@
+import { record } from '../../document-analysis/contracts';
 import { cloneInto } from '../../platform/cross-compartment';
 import type {
   ReaderLinkOverlay,
@@ -10,34 +11,38 @@ import { readerWindow } from './host';
 import { visibleWindow } from './visibility';
 
 function isPosition(value: unknown): value is ReaderLinkPosition {
-  if (!value || typeof value !== 'object') return false;
-  const position = value as { readonly pageIndex?: unknown; readonly rects?: unknown };
+  const position = record(value);
+  const pageIndex = position?.pageIndex;
+  if (
+    !position ||
+    typeof pageIndex !== 'number' ||
+    pageIndex < 0 ||
+    !Number.isSafeInteger(pageIndex)
+  )
+    return false;
+  const { rects, nextPageRects } = position;
   return (
-    Number.isInteger(position.pageIndex) &&
-    Array.isArray(position.rects) &&
-    position.rects.length > 0 &&
-    position.rects.every(
-      (rect) => Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite),
-    )
+    finiteRects(rects) &&
+    rects.length > 0 &&
+    (nextPageRects === undefined || finiteRects(nextPageRects))
   );
 }
-function isLink(value: unknown): value is ReaderLinkOverlay {
-  if (!value || typeof value !== 'object') return false;
-  const overlay = value as {
-    readonly type?: unknown;
-    readonly position?: unknown;
-    readonly destinationPosition?: unknown;
-    readonly references?: unknown;
-    readonly url?: unknown;
-  };
-  if (!isPosition(overlay.position)) return false;
-  if (overlay.type === 'internal-link') return isPosition(overlay.destinationPosition);
-  if (overlay.type === 'citation') {
-    const references = overlay.references;
-    if (!Array.isArray(references) || !references.length) return false;
-    const first = references[0];
-    return !!first && typeof first === 'object' && isPosition(first.position);
+
+function finiteRects(value: unknown): value is readonly (readonly number[])[] {
+  if (!Array.isArray(value)) return false;
+  for (const rect of value) {
+    if (!Array.isArray(rect) || rect.length !== 4) return false;
+    for (const coordinate of rect) if (!Number.isFinite(coordinate)) return false;
   }
+  return true;
+}
+
+function isLink(value: unknown): value is ReaderLinkOverlay {
+  const overlay = record(value);
+  if (!overlay || !isPosition(overlay.position)) return false;
+  if (overlay.type === 'internal-link') return isPosition(overlay.destinationPosition);
+  if (overlay.type === 'citation')
+    return Array.isArray(overlay.references) && isPosition(record(overlay.references[0])?.position);
   return overlay.type === 'external-link' && typeof overlay.url === 'string' && !!overlay.url;
 }
 
@@ -65,7 +70,23 @@ export function readerLinkClientRect(
   overlay: ReaderLinkOverlay,
   window: Window,
 ): readonly number[] | null {
-  return visibleWindow(window) ? linkClientRect(view, overlay) : null;
+  const native = view as NativeReaderViewRuntime;
+  if (
+    (native._iframeWindow && native._iframeWindow !== window) ||
+    !visibleWindow(window) ||
+    !isLink(overlay)
+  )
+    return null;
+  const pages = native._pdfPages;
+  const contains = (overlays: unknown): boolean =>
+    Array.isArray(overlays) && overlays.includes(overlay);
+  if (
+    !pages ||
+    (!contains(pages[overlay.position.pageIndex]?.overlays) &&
+      !Object.values(pages).some((page) => contains(page?.overlays)))
+  )
+    return null;
+  return linkClientRect(view, overlay);
 }
 
 /** Native overlays retain exact source/destination identity; discovery performs no navigation. */
@@ -76,8 +97,9 @@ export function readerVisibleLinks(
   readonly overlay: ReaderLinkOverlay;
   readonly rect: readonly number[];
 }[] {
-  if (!visibleWindow(window)) return [];
   const native = view as NativeReaderViewRuntime;
+  if ((native._iframeWindow && native._iframeWindow !== window) || !visibleWindow(window))
+    return [];
   const pages = native._pdfPages;
   if (!pages || typeof pages !== 'object')
     throw new Error(`PDF page map unavailable (${typeof pages})`);
@@ -91,13 +113,15 @@ export function readerVisibleLinks(
     if (!Array.isArray(page?.overlays)) continue;
     for (const overlay of page.overlays) {
       if (!isLink(overlay)) continue;
+      let key = `${overlay.position.pageIndex}:`;
+      for (const rect of overlay.position.rects) {
+        for (const coordinate of rect) key += `${Math.round(coordinate * 10)},`;
+        key += ';';
+      }
+      if (seen.has(key)) continue;
       const rect = linkClientRect(view, overlay);
       if (!rect || rect[2]! <= 0 || rect[3]! <= 0 || rect[0]! >= width || rect[1]! >= height)
         continue;
-      const key = `${overlay.position.pageIndex}:${overlay.position.rects
-        .map((source) => source.map((value) => Math.round(value * 10)).join(','))
-        .join(';')}`;
-      if (seen.has(key)) continue;
       seen.add(key);
       result.push({ overlay, rect });
     }

@@ -4,19 +4,18 @@ import {
   installMainPlugin,
   updateMainPlugin,
   type MainPluginErrorCode,
-  type MainPluginInstallOptions,
-  type MainPluginInstallResult,
 } from '../../toolkit/main';
 import { uninstallPlugin } from './host';
 import {
   ExtensionSourceError,
+  captureExtensionSourceChange,
   readExtensionSource,
-  removeExtensionSource,
-  resolveExtensionCandidates,
+  resolveGitHubExtension,
   safeExtensionHTTPSURL,
-  writeExtensionSource,
+  sameExtensionSource,
   type ExtensionCandidate,
   type ExtensionSource,
+  type VersionedExtensionCandidate,
 } from './sources';
 
 export type ExtensionTransport = {
@@ -50,84 +49,41 @@ function isCurrent(transport: ExtensionTransport): boolean {
   return !transport.signal.aborted && transport.isCurrent();
 }
 
-function nativeOptions(
-  transport: ExtensionTransport,
-  expectedURL?: string,
-  expectedVersion?: string,
-  approve?: () => boolean,
-): MainPluginInstallOptions {
+function nativeOptions(transport: ExtensionTransport) {
   return {
-    requireHTTPS: true,
-    confirm: ({ source, version }) => {
-      if (!isCurrent(transport)) return false;
-      const url = safeExtensionHTTPSURL(source);
-      if (!url || (expectedURL !== undefined && url.href !== expectedURL)) {
-        throw new MainPluginError(
-          'insecure-source',
-          'Package source differs from the approved HTTPS URL',
-        );
-      }
-      if (expectedVersion !== undefined && version !== expectedVersion) {
-        throw new MainPluginError(
-          'identity',
-          'Package version differs from the selected pinned version',
-        );
-      }
-      return (!approve || approve()) && isCurrent(transport);
-    },
-    progress: (current, total) => {
-      if (isCurrent(transport)) transport.progress(current, total);
-    },
+    requireHTTPS: true as const,
+    parseHTTPSURL: safeExtensionHTTPSURL,
+    isCurrent: () => isCurrent(transport),
+    progress: transport.progress,
     registerCancel: transport.registerCancel,
   };
 }
 
-function checkInstallResult(
-  result: MainPluginInstallResult,
-  expectedID?: string,
-  expectedVersion?: string,
-): MainPluginInstallResult {
-  if (
-    !result ||
-    typeof result.id !== 'string' ||
-    !result.id.trim() ||
-    typeof result.version !== 'string' ||
-    !result.version.trim() ||
-    typeof result.pendingRestart !== 'boolean' ||
-    (expectedID !== undefined && result.id !== expectedID) ||
-    (expectedVersion !== undefined && result.version !== expectedVersion)
-  )
-    throw new MainPluginError('identity', 'Native install returned an invalid package identity');
-  return result;
-}
-
-interface ApprovedUpgrade {
-  readonly id: string;
-  readonly sourceIsCurrent: () => boolean;
-}
+type SavedUpgrade = { readonly id: string; readonly previous: ExtensionSource };
 
 async function installCandidate(
   candidate: ExtensionCandidate,
   transport: ExtensionTransport,
-  upgrade?: ApprovedUpgrade,
+  upgrade?: SavedUpgrade,
 ): Promise<ExtensionMutation | null> {
   if (!isCurrent(transport)) return null;
-  const url = safeExtensionHTTPSURL(candidate.url);
-  if (!url) throw new MainPluginError('insecure-source', 'Package source is not a safe HTTPS URL');
-  const expectedID = upgrade?.id ?? candidate.expectedID;
-  const result = await installMainPlugin(url.href, {
-    ...nativeOptions(transport, url.href, candidate.expectedVersion, upgrade?.sourceIsCurrent),
-    id: expectedID,
+  const previous = upgrade?.previous;
+  const persist = captureExtensionSourceChange(previous);
+  const result = await installMainPlugin(candidate.url, {
+    ...nativeOptions(transport),
+    expectedVersion: candidate.expectedVersion,
+    confirm: upgrade && (() => sameExtensionSource(previous, readExtensionSource(upgrade.id))),
+    id: upgrade?.id ?? candidate.expectedID,
     hash: candidate.hash,
     upgrade: upgrade ? true : undefined,
   });
   if (result === null) return null;
-  const { id, pendingRestart } = checkInstallResult(result, expectedID, candidate.expectedVersion);
+  const { id, pendingRestart } = result;
   // A native success can arrive after the UI closes. That does not undo the mutation.
-  sourceRemovals.delete(id);
   try {
-    if (!upgrade || upgrade.sourceIsCurrent()) writeExtensionSource(id, candidate.source);
+    if (persist(id, candidate.source)) sourceRemovals.delete(id);
   } catch {
+    sourceRemovals.delete(id);
     throw new ExtensionSourceWriteError(pendingRestart);
   }
   return { pendingRestart };
@@ -152,41 +108,21 @@ export async function updateExtension(
   });
   if (native === null) return null;
   if (native === 'no-update') return 'current';
-  if (native !== 'no-source')
-    return { pendingRestart: checkInstallResult(native, plugin.id).pendingRestart };
+  if (native !== 'no-source') return { pendingRestart: native.pendingRestart };
   if (!isCurrent(transport)) return null;
   const source = readExtensionSource(plugin.id);
   if (source?.kind !== 'github') return 'skipped';
-  const sourceIsCurrent = (): boolean => {
-    const latest = readExtensionSource(plugin.id);
-    return (
-      latest?.kind === 'github' &&
-      latest.owner === source.owner &&
-      latest.repo === source.repo &&
-      latest.assetName === source.assetName
-    );
-  };
-
-  let candidates: readonly ExtensionCandidate[];
+  const sourceIsCurrent = () => sameExtensionSource(source, readExtensionSource(plugin.id));
+  let candidate: VersionedExtensionCandidate;
   try {
-    candidates = await resolveExtensionCandidates(
-      `${source.owner}/${source.repo}`,
-      transport.signal,
-    );
+    candidate = await resolveGitHubExtension(source, transport.signal, 'update');
   } catch (error) {
     if (!isCurrent(transport) || !sourceIsCurrent()) return null;
     throw error;
   }
   if (!isCurrent(transport) || !sourceIsCurrent()) return null;
-  const matches =
-    candidates.length === 1
-      ? candidates
-      : candidates.filter(({ name }) => name === source.assetName);
-  if (matches.length !== 1) throw new ExtensionSourceError('ambiguous-asset');
-  const candidate = matches[0];
-  if (!candidate.version) throw new ExtensionSourceError('release-version');
   if (compareMainPluginVersions(candidate.version, plugin.version) <= 0) return 'current';
-  return installCandidate(candidate, transport, { id: plugin.id, sourceIsCurrent });
+  return installCandidate(candidate, transport, { id: plugin.id, previous: source });
 }
 
 export async function uninstallExtension(id: string): Promise<ExtensionMutation> {
@@ -194,10 +130,11 @@ export async function uninstallExtension(id: string): Promise<ExtensionMutation>
   removal.count += 1;
   sourceRemovals.set(id, removal);
   try {
+    const clearSource = captureExtensionSourceChange();
     const result = await uninstallPlugin(id);
     if (sourceRemovals.get(id) === removal) {
       try {
-        removeExtensionSource(id);
+        clearSource(id);
       } catch {
         throw new ExtensionSourceWriteError(result.pendingRestart, 'uninstall');
       }

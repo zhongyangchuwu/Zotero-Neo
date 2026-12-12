@@ -40,7 +40,7 @@ describe('Reader navigation module lifetime', () => {
   it('does not navigate when the module retires during the explicit caption scan', async () => {
     const pending = Promise.withResolvers<readonly DocumentRegion[]>();
     const started = Promise.withResolvers<void>();
-    const navigatePosition = vi.fn();
+    const navigate = vi.fn();
     const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
     const ports = minimalPorts();
     const module = createReaderNavigationModule(host, {
@@ -57,11 +57,10 @@ describe('Reader navigation module lifetime', () => {
       navigationHost: {
         canNavigate: () => true,
         prepareOutline: async (_window: PdfWindow, current: () => boolean) => ({
-          view: {},
+          navigate,
           outline: [],
           isCurrent: current,
         }),
-        navigatePosition,
       } as unknown as ReaderNavigationHost,
       actions: {
         ...ports.actions,
@@ -85,7 +84,7 @@ describe('Reader navigation module lifetime', () => {
     ]);
     await pending.promise;
     await Promise.resolve();
-    expect(navigatePosition).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('releases the sidebar contributions when native navigation host acquisition fails', () => {

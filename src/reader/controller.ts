@@ -6,7 +6,7 @@ import type {
   ReaderSelectionContext,
 } from '../core/contracts';
 import type { ReaderJumpLocation } from '../core/navigation';
-import { CleanupFailure } from '../core/cleanup';
+import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import { reportDiagnosticError } from '../core/logging';
 import { DEFAULT_BINDING_SNAPSHOT, resolveBindings } from '../input/bindings';
 import { ReaderSelectionActionRegistry } from '../modules/reader-selection/registry';
@@ -45,10 +45,12 @@ export class ReaderController implements ReaderControllerApi {
   readonly #readers = new Map<string, PendingInjection | ReaderSession>();
   readonly #tutorReaders = new WeakSet<ReaderRuntime>();
   readonly #tutors = new Map<ReaderRuntime, { session?: ReaderSession }>();
-  readonly #failedReaders = new WeakSet<ReaderRuntime>();
-  #toolbarListener: ReaderEventListener | null = null;
-  #selectionPopupListener: ReaderEventListener | null = null;
-  #pluginID: string | null = null;
+  #registration: {
+    readonly id: string;
+    readonly scope: CleanupScope;
+    readonly failed: WeakSet<ReaderRuntime>;
+    ready: boolean;
+  } | null = null;
   readonly #selectionActions = new ReaderSelectionActionRegistry();
   #selectionOwner: ReaderSession | null = null;
 
@@ -57,27 +59,43 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   start(pluginId: string): void {
-    if (this.#pluginID === pluginId) return;
+    if (this.#registration?.id === pluginId) return;
     this.shutdown();
-    const toolbarListener: ReaderEventListener = (event) => {
-      if (this.#toolbarListener !== toolbarListener) return;
-      const reader = event.reader;
-      if (reader) this.#ensure(reader);
+    if (this.#registration) return; // An unregister hook already started a successor.
+    const scope = new CleanupScope();
+    const registration = {
+      id: pluginId,
+      scope,
+      ready: false,
+      failed: new WeakSet<ReaderRuntime>(),
     };
-    const selectionPopupListener: ReaderEventListener = (event) => {
-      if (this.#selectionPopupListener === selectionPopupListener) this.#onSelectionPopup(event);
+    this.#registration = registration;
+    const listen = (
+      name: Parameters<typeof registerReaderEvent>[0],
+      handle: ReaderEventListener,
+    ): void => {
+      if (scope.disposed) return;
+      const listener: ReaderEventListener = (event) => {
+        if (registration.ready && !scope.disposed) handle(event);
+      };
+      try {
+        registerReaderEvent(name, listener, pluginId);
+      } finally {
+        // Register may publish before throwing or finish after shutdown. Retire this exact pair.
+        scope.add(() => unregisterReaderEvent(name, listener));
+      }
     };
-    this.#toolbarListener = toolbarListener;
-    this.#selectionPopupListener = selectionPopupListener;
     try {
-      // Zotero returns no listener ID: teardown requires the exact event/handler pair.
-      registerReaderEvent('renderToolbar', toolbarListener, pluginId);
-      registerReaderEvent('renderTextSelectionPopup', selectionPopupListener, pluginId);
-      this.#pluginID = pluginId;
+      listen('renderToolbar', ({ reader }) => {
+        if (reader) this.#ensure(reader);
+      });
+      listen('renderTextSelectionPopup', (event) => this.#onSelectionPopup(event));
+      if (scope.disposed) return;
+      registration.ready = true;
       this.#dependencies.logger.debug('reader listeners registered');
       this.#dependencies.logger.diagnostic('reader listeners registered');
     } catch (error) {
-      this.shutdown();
+      if (this.#registration === registration) this.shutdown();
       const message = `reader listener registration failed: ${String(error)}`;
       this.#dependencies.logger.debug(message);
       this.#dependencies.logger.diagnostic(message);
@@ -131,51 +149,39 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   shutdown(): void {
-    const toolbarListener = this.#toolbarListener;
-    const selectionPopupListener = this.#selectionPopupListener;
-    // Retire before touching the host registry so queued callbacks cannot reclaim input.
-    this.#toolbarListener = null;
-    this.#selectionPopupListener = null;
-    this.#pluginID = null;
+    const registration = this.#registration;
+    this.#registration = null;
+    this.#selectionOwner = null;
+    this.#selectionActions.clear();
     const readers = [...this.#readers.values()];
     this.#readers.clear();
     const tutors = [...this.#tutors.values()];
     this.#tutors.clear();
     const failure = new CleanupFailure();
-    if (toolbarListener) {
-      try {
-        unregisterReaderEvent('renderToolbar', toolbarListener);
-      } catch {
-        // Host shutdown may already have discarded the reader registry.
-      }
-    }
-    if (selectionPopupListener) {
-      try {
-        unregisterReaderEvent('renderTextSelectionPopup', selectionPopupListener);
-      } catch {
-        // Host shutdown may already have discarded the reader registry.
-      }
-    }
+    registration?.scope.dispose();
     for (const entry of readers) {
       if (entry instanceof ReaderSession) failure.run(() => entry.dispose());
       else clearTimeout(entry.timer);
     }
     for (const { session } of tutors) failure.run(() => session?.dispose());
-    this.#selectionOwner = null;
-    this.#selectionActions.clear();
     failure.rethrow();
   }
 
   rescan(window: MainWindow): void {
+    const owner = this.#registration;
     let stage = 'inventory';
     try {
       const { readers, authoritative } = readerInventory(window, (next) => {
         stage = next;
       });
+      if (this.#registration !== owner) return;
       stage = 'reconcile';
       if (authoritative) this.#reconcileReaders(readers);
       stage = 'ensure';
-      for (const reader of readers) this.#ensure(reader);
+      for (const reader of readers) {
+        if (this.#registration !== owner) return;
+        this.#ensure(reader);
+      }
     } catch (error) {
       throw new Error(
         `Reader rescan stage=${stage} readers=[${[...this.#readers.keys()].join(',')}]`,
@@ -234,7 +240,6 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   #onSelectionPopup(event: ReaderEventRuntime): void {
-    if (!this.#pluginID) return;
     const params = event.params;
     const reader = event.reader;
     const instanceID = reader ? readerInstanceID(reader) : undefined;
@@ -245,9 +250,10 @@ export class ReaderController implements ReaderControllerApi {
   }
 
   #ensure(reader: ReaderRuntime): ReaderSession | undefined {
-    if (!this.#pluginID || this.#tutorReaders.has(reader)) return;
+    const owner = this.#registration;
+    if (!owner?.ready || this.#tutorReaders.has(reader)) return;
     const instanceID = readerInstanceID(reader);
-    if (!instanceID || this.#failedReaders.has(reader)) return;
+    if (!instanceID || owner !== this.#registration || owner.failed.has(reader)) return;
     let entry = this.#readers.get(instanceID);
     if (!entry) {
       const pending = { reader, timer: undefined };
@@ -260,6 +266,7 @@ export class ReaderController implements ReaderControllerApi {
 
   #waitAndInject(instanceID: string, pending: PendingInjection, attempt: number): void {
     if (this.#readers.get(instanceID) !== pending) return;
+    const owner = this.#registration;
     const { reader } = pending;
     pending.timer = undefined;
     let provisional: ReaderSession | null = null;
@@ -319,7 +326,7 @@ export class ReaderController implements ReaderControllerApi {
       }
       pending.timer = setTimeout(() => this.#waitAndInject(instanceID, pending, attempt + 1), 100);
     } catch (error) {
-      this.#failedReaders.add(reader);
+      owner?.failed.add(reader);
       if (this.#readers.get(instanceID) === pending) this.#readers.delete(instanceID);
       if (provisional) {
         try {

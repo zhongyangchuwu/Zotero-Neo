@@ -61,17 +61,24 @@ describe('content links', () => {
   it('uses the owning Zotero pane for authorized internal actions, never the OS launcher', () => {
     const launchURL = vi.fn();
     const pane = { loadURI: vi.fn() };
-    vi.stubGlobal('Zotero', { launchURL });
+    const getMainWindow = vi.fn(() => ({ ZoteroPane: pane }));
+    vi.stubGlobal('Zotero', { launchURL, getMainWindow });
     const owner = { ZoteroPane: pane } as unknown as MainWindow;
     const internal = parseSafeURI('ZOTERO://OPEN-PDF/library/items/ABCDEF12?page=4')!;
     expect(openSafeURI(internal, owner)).toBe(true);
     expect(pane.loadURI).toHaveBeenCalledWith('zotero://open-pdf/library/items/ABCDEF12?page=4');
     expect(openSafeURI(internal, {} as MainWindow)).toBe(false);
+    expect(openSafeURI(internal, null)).toBe(false);
+    expect(getMainWindow).not.toHaveBeenCalled();
     expect(launchURL).not.toHaveBeenCalled();
 
     expect(openSafeURI(parseSafeURI('http://example.org/resource')!, owner)).toBe(true);
     expect(launchURL).toHaveBeenCalledExactlyOnceWith('http://example.org/resource');
     expect(openSafeURI({ kind: 'external', href: 'file:///tmp/doc' }, owner)).toBe(false);
+    Reflect.set(owner, 'closed', true);
+    expect(openSafeURI(internal, owner)).toBe(false);
+    expect(openSafeURI(parseSafeURI('https://example.org/')!, owner)).toBe(false);
+    expect(pane.loadURI).toHaveBeenCalledOnce();
     expect(launchURL).toHaveBeenCalledTimes(1);
   });
 });
