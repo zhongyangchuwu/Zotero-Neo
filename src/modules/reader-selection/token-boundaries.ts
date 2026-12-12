@@ -5,6 +5,11 @@ export interface SourceTextSegment {
   readonly text: string;
 }
 
+export interface SourceTextRange {
+  readonly start: Pointer;
+  readonly end: Pointer;
+}
+
 interface TokenTextRect {
   readonly left: number;
   readonly right: number;
@@ -24,10 +29,14 @@ export interface MappedTextIndex {
   readonly ends: readonly Pointer[];
 }
 
+/** Source half-open boundaries can start and end in different nodes of one grapheme. */
 export function mappedTextContains(index: MappedTextIndex, pointer: Pointer): boolean {
-  const first = index.pointers.find((p) => p.textNode === pointer.textNode);
-  const last = index.ends.findLast((p) => p.textNode === pointer.textNode);
-  return !!first && !!last && pointer.offset >= first.offset && pointer.offset <= last.offset;
+  const { textNode, offset } = pointer;
+  const start = index.pointers.find((p) => p.textNode === textNode);
+  const end = index.ends.findLast((p) => p.textNode === textNode);
+  return (
+    !!(start || end) && offset >= (start?.offset ?? 0) && offset <= (end?.offset ?? textNode.length)
+  );
 }
 
 export interface TokenTextIndex extends MappedTextIndex {
@@ -45,13 +54,18 @@ interface Grapheme {
   readonly index: number;
 }
 
-function* graphemes(value: string): Iterable<Grapheme> {
-  if (typeof Intl.Segmenter === 'function') {
-    for (const part of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value))
-      yield { segment: part.segment, index: part.index };
+export function textSegmenter(
+  granularity: 'grapheme' | 'word' | 'sentence',
+): Intl.Segmenter | undefined {
+  if (typeof Intl.Segmenter === 'function') return new Intl.Segmenter(undefined, { granularity });
+}
+
+function* graphemes(value: string, segmenter?: Intl.Segmenter): Iterable<Grapheme> {
+  if (segmenter) {
+    yield* segmenter.segment(value);
     return;
   }
-  // Only a conservative fallback. Zotero 10's Gecko should supply Intl.Segmenter.
+  // Zotero supplies Intl.Segmenter; the fallback keeps at least each code point intact.
   let index = 0;
   for (const segment of value) {
     yield { segment, index };
@@ -80,15 +94,15 @@ export function buildMappedTextIndex(segments: readonly SourceTextSegment[]): Ma
   const pointers: Pointer[] = [];
   const ends: Pointer[] = [];
   const emit = (value: string, start: Pointer, end: Pointer): void => {
-    for (let offset = 0; offset < value.length; offset += 1) {
-      output.push(value[offset]!);
+    output.push(value);
+    for (let offset = 0; offset < value.length; offset++) {
       pointers.push(start);
       ends.push(end);
     }
   };
   let pendingWhitespace: { start: Pointer; end: Pointer } | null = null;
 
-  for (const grapheme of graphemes(source)) {
+  for (const grapheme of graphemes(source, textSegmenter('grapheme'))) {
     const start = sourcePointer(grapheme.index, 0);
     const end = sourcePointer(grapheme.index + grapheme.segment.length - 1, 1);
     for (const character of grapheme.segment.normalize('NFKC')) {
@@ -114,7 +128,7 @@ export function mappedTextRange(
   index: MappedTextIndex,
   start: number,
   end: number,
-): { readonly start: Pointer; readonly end: Pointer } | null {
+): SourceTextRange | null {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
   const first = index.pointers[start];
   const last = index.ends[end - 1];
@@ -123,33 +137,33 @@ export function mappedTextRange(
 
 /** Local word boundaries; punctuation and symbols remain independently selectable. */
 export function tokenBoundaries(text: string): TokenBoundary[] {
-  const boundaries: TokenBoundary[] = [];
-  if (typeof Intl.Segmenter !== 'function') {
-    // Without the host segmenter, preserve every grapheme without guessing word boundaries.
-    for (const part of graphemes(text)) {
-      if (!/^\s+$/u.test(part.segment))
-        boundaries.push({
-          start: part.index,
-          end: part.index + part.segment.length,
-          kind: 'symbol',
-        });
-    }
-    return boundaries;
-  }
+  return splitTokens(text);
+}
 
-  const words = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text);
-  let characters: Intl.Segmenter | undefined;
-  for (const part of words) {
-    if (part.isWordLike) {
-      boundaries.push({ start: part.index, end: part.index + part.segment.length, kind: 'word' });
-      continue;
+function splitTokens(text: string, breaks?: readonly number[]): TokenBoundary[] {
+  const boundaries: TokenBoundary[] = [];
+  let nextBreak = 0;
+  const append = (start: number, end: number, kind: TokenBoundary['kind']): void => {
+    while (breaks && nextBreak < breaks.length && breaks[nextBreak]! < end) {
+      const boundary = breaks[nextBreak++]!;
+      if (boundary <= start) continue;
+      boundaries.push({ start, end: boundary, kind });
+      start = boundary;
     }
-    if (/^\s+$/u.test(part.segment)) continue;
-    characters ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    for (const piece of characters.segment(part.segment)) {
-      if (/^\s+$/u.test(piece.segment)) continue;
-      const start = part.index + piece.index;
-      boundaries.push({ start, end: start + piece.segment.length, kind: 'symbol' });
+    boundaries.push({ start, end, kind });
+  };
+  const words = textSegmenter('word')?.segment(text);
+  let characters: Intl.Segmenter | undefined;
+  for (const part of words ?? [{ segment: text, index: 0 }]) {
+    if ('isWordLike' in part && part.isWordLike) {
+      append(part.index, part.index + part.segment.length, 'word');
+    } else if (!/^\s+$/u.test(part.segment)) {
+      characters ??= textSegmenter('grapheme');
+      for (const piece of graphemes(part.segment, characters)) {
+        if (/^\s+$/u.test(piece.segment)) continue;
+        const start = part.index + piece.index;
+        append(start, start + piece.segment.length, 'symbol');
+      }
     }
   }
   return boundaries;
@@ -187,23 +201,7 @@ export function buildTokenTextIndex(segments: readonly TokenTextSegment[]): Toke
 
 /** Splits linguistic tokens at genuine visual PDF span boundaries. */
 export function indexedTokenBoundaries(index: TokenTextIndex): TokenBoundary[] {
-  const tokens = tokenBoundaries(index.text);
-  const breaks = index.tokenBreaks;
-  if (!breaks?.length) return tokens;
-
-  const parts: TokenBoundary[] = [];
-  let nextBreak = 0;
-  for (const token of tokens) {
-    let start = token.start;
-    while (nextBreak < breaks.length && breaks[nextBreak]! < token.end) {
-      const boundary = breaks[nextBreak++]!;
-      if (boundary <= start) continue;
-      parts.push({ start, end: boundary, kind: token.kind });
-      start = boundary;
-    }
-    parts.push(start === token.start ? token : { start, end: token.end, kind: token.kind });
-  }
-  return parts;
+  return splitTokens(index.text, index.tokenBreaks);
 }
 
 /** Expands a partial literal match or phrase to every intersecting complete token. */

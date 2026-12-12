@@ -327,6 +327,19 @@ describe('ReaderSelectionRange', () => {
     expect(test.markers).toHaveLength(0);
   });
 
+  it('does not start a Flash selection when invalidation releases the captured split view', () => {
+    const test = harness('normal');
+    test.invalidateNativeSelection.mockImplementationOnce(() =>
+      test.owner.releaseView(test.pdfWindow),
+    );
+    test.owner.activateFlashTarget('visual-start', test.pdfWindow, {
+      start: { textNode: test.node, offset: 1 },
+      end: { textNode: test.node, offset: 3 },
+    });
+    expect(test.mode()).toBe('normal');
+    expect(test.setBaseAndExtent).not.toHaveBeenCalled();
+  });
+
   it('revalidates source nodes after a native boundary detaches them in the same document', () => {
     const test = tokenHarness();
     test.invalidateNativeSelection.mockImplementationOnce(() =>

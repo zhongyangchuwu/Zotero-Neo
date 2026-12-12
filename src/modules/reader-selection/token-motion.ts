@@ -1,21 +1,44 @@
 import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';
 import { readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
+import { isDeadObject } from '../../platform/cross-compartment';
 import {
   buildTokenTextIndex,
   indexedTokenBoundaries,
   mappedTextRange,
+  type SourceTextRange,
   type TokenTextSegment,
 } from './token-boundaries';
 
-export interface SourceToken {
-  readonly start: Pointer;
-  readonly end: Pointer;
-}
+export type SourceToken = SourceTextRange;
 
 export interface DirectedTokenSelection {
   readonly anchor: Pointer;
   readonly focus: Pointer;
+}
+
+export function isTextNode(node: Node | null): node is Text {
+  return !!node && !isDeadObject(node) && node.nodeType === 3;
+}
+
+export function textPointer(node: Node | null, offset: number): Pointer | null {
+  return isTextNode(node) ? { textNode: node, offset } : null;
+}
+
+export function liveTextPointer(pointer: Pointer | null, document: Document): pointer is Pointer {
+  if (!pointer) return false;
+  const { textNode, offset } = pointer;
+  return (
+    !isDeadObject(textNode) &&
+    textNode.isConnected &&
+    textNode.ownerDocument === document &&
+    offset >= 0 &&
+    offset <= textNode.length
+  );
+}
+
+export function setTextSelection(selection: Selection, anchor: Pointer, focus: Pointer): void {
+  selection.setBaseAndExtent(anchor.textNode, anchor.offset, focus.textNode, focus.offset);
 }
 
 export function sameTextPointer(left: Pointer, right: Pointer): boolean {
@@ -30,6 +53,17 @@ export function compareTextPointers(left: Pointer, right: Pointer): number {
   if (position & 4) return -1;
   if (position & 2) return 1;
   return Number.NaN;
+}
+
+/** A target straddling a partial native anchor keeps the current direction. */
+export function tokenFocusUsesStart(
+  { start, end }: SourceToken,
+  anchor: Pointer,
+  forward: boolean,
+): boolean {
+  return (
+    compareTextPointers(end, anchor) <= 0 || (!forward && compareTextPointers(start, anchor) < 0)
+  );
 }
 
 /** Maps complete tokens back to source glyphs, merging units sharing one NFKC source glyph. */
@@ -77,8 +111,12 @@ export function tokenTextNeighborhood(
 }
 
 /** Snapshot existing source nodes only; Reading Mode never tokenizes the whole document for a local motion. */
-export function readerTokens(window: PdfWindow, relevant: readonly Pointer[] = []): SourceToken[] {
-  const spans = tokenTextNeighborhood(readerTextSpans(window), relevant);
+export function readerTokens(
+  window: PdfWindow,
+  relevant: readonly Pointer[] = [],
+  source = readerTextSpans(window),
+): SourceToken[] {
+  const spans = tokenTextNeighborhood(source, relevant);
   if (!spans.length || spans.some((span) => !span.paragraph)) return sourceTokens(spans);
   const tokens: SourceToken[] = [];
   let paragraph: object | undefined;
@@ -142,11 +180,9 @@ function tokenSelectionResolver(
         focus: backward ? target.start : target.end,
       };
     }
-    const before = compareTextPointers(target.end, anchor) <= 0;
-    const after = compareTextPointers(target.start, anchor) >= 0;
     return {
       anchor,
-      focus: before || (!after && !forward) ? target.start : target.end,
+      focus: tokenFocusUsesStart(target, anchor, forward) ? target.start : target.end,
     };
   };
 }
@@ -168,10 +204,12 @@ export function tokenSelectionChoices(
 ): DirectedTokenSelection[] {
   const resolve = tokenSelectionResolver(tokens, anchor, focus);
   if (!resolve) return [];
-  return tokens.flatMap((_, index) => {
+  const choices: DirectedTokenSelection[] = [];
+  for (let index = 0; index < tokens.length; index++) {
     const choice = resolve(index);
-    return choice ? [choice] : [];
-  });
+    if (choice) choices.push(choice);
+  }
+  return choices;
 }
 
 /** Resolves one horizontal token step without stopping at inter-token whitespace. */
