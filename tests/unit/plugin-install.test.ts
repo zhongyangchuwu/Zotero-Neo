@@ -8,6 +8,7 @@ import {
   uninstallMainPlugin,
   updateMainPlugin,
 } from '../../src/toolkit/main/plugins';
+import { safeExtensionHTTPSURL } from '../../src/modules/extensions/sources';
 
 const id = 'zoteropdftranslate@euclpts.com';
 const neoId = 'zotero-neo@zotero-neo';
@@ -56,6 +57,7 @@ function nativeInstall(addonID = id, compatible = true, cached = false) {
     },
     startExecution() {
       if (native.postponed) {
+        native.beforeStart?.();
         listener.onInstallPostponed?.();
         return;
       }
@@ -136,6 +138,47 @@ describe('native plugin installation', () => {
       source: url,
     });
     expect(native.cancel).toHaveBeenCalled();
+  });
+
+  it.each([
+    { source: `${url}?other`, version: '2.4.8', code: 'insecure-source' },
+    { source: url, version: '2.4.9', code: 'identity' },
+  ])(
+    'vetoes a changed download source or pinned version before execution ($code)',
+    async ({ source, version, code }) => {
+      const native = nativeInstall();
+      native.sourceURI.spec = source;
+      native.addon.version = version;
+      host(native);
+      await expect(
+        installMainPlugin(url, {
+          ...options(),
+          requireHTTPS: true,
+          parseHTTPSURL: safeExtensionHTTPSURL,
+          expectedVersion: '2.4.8',
+        }),
+      ).rejects.toMatchObject({ code });
+      expect(native.executed).toBe(false);
+    },
+  );
+
+  it('releases an owned XPI acquisition that completes after its initiating operation retires', async () => {
+    const native = nativeInstall();
+    const manager = host(native);
+    const acquiring = Promise.withResolvers<void>();
+    const acquired = Promise.withResolvers<typeof native>();
+    manager.getInstallForURL.mockImplementationOnce(() => {
+      acquiring.resolve();
+      return acquired.promise;
+    });
+    let current = true;
+    const installing = installMainPlugin(url, { ...options(), isCurrent: () => current });
+    await acquiring.promise;
+    current = false;
+    acquired.resolve(native);
+    await expect(installing).resolves.toBeNull();
+    expect(native.executed).toBe(false);
+    expect(native.cancel).toHaveBeenCalledOnce();
   });
 
   it('cancels a pending native download without asking to install', async () => {
@@ -259,6 +302,18 @@ describe('native plugin installation', () => {
     expect(native.install).not.toHaveBeenCalled();
     expect(request.confirm).not.toHaveBeenCalled();
     expect(native.executed).toBe(false);
+  });
+
+  it('retires a cached acquisition if cancellation during registration never emits an event', async () => {
+    const native = nativeInstall(id, true, true);
+    native.cancel.mockImplementation(() => undefined);
+    const release = vi.spyOn(native, 'removeListener');
+    host(native);
+    const request = { ...options(), registerCancel: (cancel: (() => void) | null) => cancel?.() };
+    await expect(installMainPlugin(url, request)).resolves.toBeNull();
+    expect(release).toHaveBeenCalledOnce();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(request.confirm).not.toHaveBeenCalled();
   });
 
   it('blocks execution if parsed metadata changes after download confirmation', async () => {
@@ -499,6 +554,41 @@ describe('extension lifecycle guards', () => {
     expect(native.executed).toBe(true);
   });
 
+  it.each([{ id: '' }, { version: 'other' }, { type: 'theme' }])(
+    'rejects a malformed published add-on instead of accepting its receipt (%j)',
+    async (patch) => {
+      const native = nativeInstall();
+      native.beforeEnd = () => {
+        Object.assign(native.addon, patch);
+      };
+      host(native);
+      await expect(installMainPlugin(url, options())).rejects.toMatchObject({ code: 'identity' });
+    },
+  );
+
+  it('does not report a restart for postponed packages whose identity changed after admission', async () => {
+    const native = nativeInstall(id, true, true);
+    native.postponed = true;
+    native.beforeStart = () => {
+      native.addon.version = 'other';
+    };
+    host(native);
+    await expect(installMainPlugin(url, options())).rejects.toMatchObject({ code: 'identity' });
+  });
+
+  it('keeps the terminal result and retires callbacks when native listener removal fails', async () => {
+    const native = nativeInstall();
+    native.removeListener = () => {
+      throw new Error('Native listener removal failed');
+    };
+    host(native);
+    const request = options();
+    await expect(installMainPlugin(url, request)).resolves.toMatchObject({ id });
+    native.executed = false;
+    native.startExecution();
+    expect(native.executed).toBe(false);
+  });
+
   it('preserves a typed rejection from the synchronous trust guard', async () => {
     const native = nativeInstall();
     host(native);
@@ -545,6 +635,23 @@ describe('native-first update source discovery', () => {
     status = 0;
     await expect(updateMainPlugin(request)).resolves.toBe('no-update');
     expect(manager.getInstallForURL).not.toHaveBeenCalled();
+  });
+
+  it('does not start an update discovered for an add-on replaced during the native check', async () => {
+    const native = nativeInstall();
+    const registered = Promise.withResolvers<{
+      onUpdateAvailable(addon: unknown, install: unknown): void;
+      onUpdateFinished(addon: unknown, status: number): void;
+    }>();
+    const addon = { id, type: 'extension', findUpdates: registered.resolve };
+    const manager = host(native, addon);
+    const updating = updateMainPlugin(options());
+    const listener = await registered.promise;
+    manager.getAddonByID.mockResolvedValueOnce({ ...addon });
+    listener.onUpdateAvailable(addon, native);
+    listener.onUpdateFinished(addon, 0);
+    await expect(updating).rejects.toMatchObject({ code: 'identity' });
+    expect(native.executed).toBe(false);
   });
 
   it('does not fetch a non-HTTPS source in the panel paths', async () => {

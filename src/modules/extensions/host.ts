@@ -1,3 +1,4 @@
+import { parseExtensionURL } from '../../platform/extension-sources';
 import { zoteroLocale } from '../../platform/zotero-app';
 import {
   mainInstalledPlugins,
@@ -5,79 +6,54 @@ import {
   uninstallMainPlugin,
   openMainPluginPreferences,
   launchMainURL,
+  type MainPluginSnapshot,
 } from '../../toolkit/main';
 
 export const ZOTERO_NEO_PLUGIN_ID = 'zotero-neo@zotero-neo';
 
-export interface InstalledPlugin {
-  readonly id: string;
-  readonly name: string;
-  readonly version: string;
-  readonly enabled: boolean;
+export interface InstalledPlugin extends Omit<MainPluginSnapshot, 'pendingRestart'> {
   readonly pendingRestart?: boolean;
-  readonly canEnable: boolean;
-  readonly canDisable: boolean;
-  readonly canUninstall: boolean;
-  readonly description: string;
-  readonly homepageURL?: string;
   readonly repositoryURL?: string;
   readonly readmeURL?: string;
   readonly gitLogURL?: string;
-  readonly preferencePaneID?: string;
 }
 
-function safeHTTPURL(value?: string): string | undefined {
+function httpURL(value?: string): URL | undefined {
   const input = value?.trim();
-  if (!input) return undefined;
+  if (!input) return;
   try {
-    const url = new URL(input);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
-    return url.href;
+    const url = parseExtensionURL(input);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url;
   } catch {
-    return undefined;
+    // Malformed homepages do not produce information links.
   }
+}
+
+function repositoryURL(url: URL | undefined): string | undefined {
+  if (url?.hostname !== 'github.com') return;
+  const [owner, rawRepo] = url.pathname.split('/').filter(Boolean);
+  if (!owner || !rawRepo) return;
+  const repo = rawRepo.endsWith('.git') ? rawRepo.slice(0, -4) : rawRepo;
+  if (repo) return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 }
 
 export function githubRepositoryURL(homepageURL?: string): string | undefined {
-  const safe = safeHTTPURL(homepageURL);
-  if (!safe) return undefined;
-  try {
-    const url = new URL(safe);
-    if (url.hostname.toLowerCase() !== 'github.com') return undefined;
-    const [owner, rawRepo] = url.pathname.split('/').filter(Boolean);
-    if (!owner || !rawRepo) return undefined;
-    const repo = rawRepo.endsWith('.git') ? rawRepo.slice(0, -4) : rawRepo;
-    if (!repo) return undefined;
-    return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  } catch {
-    return undefined;
-  }
-}
-
-function pluginInfoLinks(homepageURL?: string): {
-  homepageURL?: string;
-  repositoryURL?: string;
-  readmeURL?: string;
-  gitLogURL?: string;
-} {
-  const homepage = safeHTTPURL(homepageURL);
-  const repositoryURL = githubRepositoryURL(homepage);
-  return {
-    homepageURL: homepage,
-    repositoryURL,
-    readmeURL: repositoryURL ? `${repositoryURL}#readme` : undefined,
-    gitLogURL: repositoryURL ? `${repositoryURL}/commits` : undefined,
-  };
+  return repositoryURL(httpURL(homepageURL));
 }
 
 export async function installedPlugins(): Promise<InstalledPlugin[]> {
   const plugins = await mainInstalledPlugins();
-  const entries: InstalledPlugin[] = plugins.map((plugin) => ({
-    ...plugin,
-    canDisable: plugin.id !== ZOTERO_NEO_PLUGIN_ID && plugin.canDisable,
-    canUninstall: plugin.id !== ZOTERO_NEO_PLUGIN_ID && plugin.canUninstall,
-    ...pluginInfoLinks(plugin.homepageURL),
-  }));
+  const entries: InstalledPlugin[] = plugins.map((plugin) => {
+    const homepage = httpURL(plugin.homepageURL);
+    const repository = repositoryURL(homepage);
+    return {
+      ...plugin,
+      homepageURL: homepage?.href,
+      repositoryURL: repository,
+      readmeURL: repository && `${repository}#readme`,
+      gitLogURL: repository && `${repository}/commits`,
+    };
+  });
   const locale = zoteroLocale() || undefined;
   return entries.sort((left, right) => left.name.localeCompare(right.name, locale));
 }
@@ -102,7 +78,6 @@ export function openPluginPreferences(pluginID: string): boolean {
 }
 
 export function openPluginInfoURL(url: string | undefined): boolean {
-  const safe = safeHTTPURL(url);
-  if (!safe) return false;
-  return launchMainURL(safe);
+  const safe = httpURL(url);
+  return !!safe && launchMainURL(safe.href);
 }
