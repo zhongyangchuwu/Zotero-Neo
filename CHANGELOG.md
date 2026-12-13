@@ -6,6 +6,8 @@
 
 ## [未发布]
 
+## [0.9.0] - 2026-12-14
+
 ### 新增
 
 - 首次安装可选用七页离线论文练习找图和批注。随时从「帮助 → Zotero Neo 教程」或命令面板重新打开。练习批注不写入文库。
@@ -159,7 +161,8 @@
 - 首批 Zotero Neo 键盘工作流，包括 PDF 阅读历史、链接跳转、Flash 文本选择，以及主窗口条目选择和标签工作区。
 - 提供主题感知界面和快捷键自定义，并支持 Unicode 与输入法文本输入。
 
-[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.8.0...main
+[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.9.0...main
+[0.9.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.9.0
 [0.8.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.8.0
 [0.7.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.7.0
 [0.6.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.6.0
