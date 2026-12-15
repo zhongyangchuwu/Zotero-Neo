@@ -46,7 +46,7 @@ vi.mock('../../src/platform/native-ui', () => ({
 function createPalette(
   host: Omit<
     ReaderSelectionActionHost,
-    'isCurrent' | 'captureView' | 'capturePresentation' | 'language'
+    'isCurrent' | 'captureView' | 'capturePresentation' | 'language' | 'updateIndicator'
   > &
     Partial<
       Pick<
@@ -60,6 +60,7 @@ function createPalette(
     captureView: () => () => true,
     capturePresentation: () => () => true,
     language: () => 'en',
+    updateIndicator: () => {},
     ...host,
   });
 }

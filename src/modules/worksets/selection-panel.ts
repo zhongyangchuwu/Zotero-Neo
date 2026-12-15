@@ -3,7 +3,6 @@ import type { ItemRef } from '../../core/item-ref';
 import { keyString } from '../../input/keys';
 import { t } from '../../i18n';
 import { zoteroItem } from '../../platform/zotero-items';
-import { itemTargetTitle } from '../../main/picker/item-target';
 import { MainPanelSlot, mountPanel, type PanelOpening } from '../../ui/react/shells/main';
 import { mainItemRowForRef } from '../../toolkit/main';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
@@ -16,7 +15,13 @@ export function selectionPanelEntries(window: MainWindow, refs: readonly ItemRef
     const item = zoteroItem(ref.itemID, ref.libraryID);
     const state =
       mainItemRowForRef(window, ref) !== undefined ? 'visible' : item ? 'hidden' : 'unavailable';
-    return { ref, title: itemTargetTitle(item, ref.itemID), state } as const;
+    let title = '';
+    try {
+      title = item?.getDisplayTitle?.()?.trim() || item?.getField?.('title')?.trim() || '';
+    } catch {
+      // Missing metadata must not prevent managing the membership.
+    }
+    return { ref, title, state } as const;
   });
 }
 
@@ -50,7 +55,7 @@ export function createSelectionPanel(
     return {
       language: locale,
       entries: selectionPanelEntries(window, refs).map(({ title, state, ref }) => ({
-        title,
+        title: title || t('picker.untitled', locale),
         state,
         ...ref,
       })),
@@ -68,17 +73,32 @@ export function createSelectionPanel(
   }
 
   function refresh(panel: Opening) {
+    if (!panel.current()) return;
+    const active = panel.overlay.ownerDocument.activeElement;
+    const ownedFocus = active && panel.overlay.contains(active);
     panel.refs = store.values();
     update(panel, model(panel.refs, panel.model.selected), true);
+    if (ownedFocus && panel.current() && (!active.isConnected || active.matches(':disabled'))) {
+      (
+        panel.view?.getElement('selected') ??
+        panel.view?.getElement('refresh') ??
+        panel.overlay
+      ).focus();
+    }
   }
 
   function footer(panel: Opening, key: 'footer' | 'missing' | 'noReveal' | 'revealFailed' | 'top') {
     update(panel, { ...panel.model, footer: t(`workset.${key}`, panel.model.language) });
   }
 
-  function dispatch(panel: Opening, command: SelectionPanelReactCommand | 'remove') {
+  function dispatch(panel: Opening, command: SelectionPanelReactCommand) {
     if (!panel.current()) return;
     if (command === 'close') return close();
+    if (command === 'refresh') return refresh(panel);
+    if (command === 'reveal') {
+      void reveal(panel);
+      return;
+    }
     if (command === 'clear' || command === 'remove') {
       const ref = panel.refs[panel.model.selected];
       store.removeCaptured(command === 'clear' ? panel.refs : ref ? [ref] : []);
@@ -149,6 +169,31 @@ export function createSelectionPanel(
   function handleKey(event: KeyboardEvent) {
     const panel = slot.active;
     if (!panel) return;
+    const target = event.target as Element | null;
+    if (event.key === 'Tab') {
+      let first: HTMLButtonElement | undefined;
+      let last: HTMLButtonElement | undefined;
+      let active = false;
+      const buttons = panel.overlay.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+      for (let i = 0; i < buttons.length; i++) {
+        const button = buttons[i]!;
+        if (button.tabIndex < 0) continue;
+        first ??= button;
+        last = button;
+        active ||= button === target;
+      }
+      if (!active || target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        ((event.shiftKey ? last : first) ?? panel.overlay).focus();
+      }
+      event.stopPropagation();
+      return;
+    }
+    if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      target?.closest?.('[data-neo-selection-action]')
+    )
+      return;
     const key = keyString(event);
     const { selected } = panel.model;
     event.stopPropagation();
@@ -159,7 +204,7 @@ export function createSelectionPanel(
       panel.pendingG = undefined;
       footer(panel, 'footer');
     }
-    let command: SelectionPanelReactCommand | 'remove' | undefined;
+    let command: SelectionPanelReactCommand | undefined;
     switch (key) {
       case 'escape':
       case 'q':
@@ -198,8 +243,12 @@ export function createSelectionPanel(
     event.preventDefault();
     event.stopImmediatePropagation?.();
     if (!panel.current()) return;
-    if (command) dispatch(panel, command);
-    else if (key === 'r') refresh(panel);
+    if (command) {
+      dispatch(panel, command);
+      if (typeof command === 'object' && target?.closest?.('.selection-row')) {
+        panel.view?.getElement('selected')?.focus();
+      }
+    } else if (key === 'r') refresh(panel);
     else if (key === 'enter') void reveal(panel);
     else {
       const timer = window.setTimeout(() => {

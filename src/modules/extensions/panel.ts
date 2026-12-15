@@ -399,7 +399,7 @@ export class PluginManagerPanel {
       case 'action':
         return void this.dispatchAction(state, command.action);
       case 'link':
-        return this.openPluginResource(state, command.kind, false);
+        return this.openPluginResource(state, command.kind, command.kind === 'settings');
       case 'stop':
         return this.stopOperation(state);
       case 'inline-submit':
@@ -932,11 +932,7 @@ export class PluginManagerPanel {
     void this.run(state, { kind, plugin });
   }
 
-  private openPluginResource(
-    state: PanelState,
-    kind: InfoLink | 'settings',
-    feedback = true,
-  ): void {
+  private openPluginResource(state: PanelState, kind: InfoLink, feedback = true): void {
     const plugin = state.plugin;
     if (!plugin || !state.ready) return;
     const label = kind === 'git-log' ? 'git log' : kind;

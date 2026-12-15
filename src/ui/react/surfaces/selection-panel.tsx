@@ -8,19 +8,20 @@ import type {
 } from '../../../modules/worksets/react-model';
 
 export const SELECTION_PANEL_REACT_CSS = `
-.neo-selection-panel { width:min(900px,calc(100vw - 40px)); height:min(600px,calc(100vh - 60px)); display:flex; flex-direction:column; overflow:hidden; background:var(--zotero-neo-surface); border:1px solid var(--zotero-neo-border); border-radius:8px; box-shadow:0 24px 70px var(--zotero-neo-shadow); }
+.neo-selection-panel { box-sizing:border-box; width:min(720px,calc(100vw - 32px)); height:min(440px,calc(100vh - 48px)); display:flex; flex-direction:column; overflow:hidden; background:var(--zotero-neo-surface); border:1px solid var(--zotero-neo-border); border-radius:var(--neo-radius); box-shadow:var(--neo-shadow); }
 .neo-selection-panel header { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:12px 14px; background:var(--zotero-neo-elevated); border-bottom:1px solid var(--zotero-neo-border); }
 .neo-selection-panel header button { border:1px solid var(--zotero-neo-border); border-radius:5px; padding:4px 8px; font:inherit; background:var(--zotero-neo-surface); color:inherit; cursor:pointer; }
 .neo-selection-panel header button:hover { background:var(--zotero-neo-selected); color:var(--zotero-neo-selected-text); }
+.neo-selection-panel header button:disabled { opacity:.5; cursor:default; }
 .neo-selection-panel header strong { font-size:14px; white-space:nowrap; }
 .neo-selection-panel header span { flex:1; color:var(--zotero-neo-muted); }
-.neo-selection-panel .selection-content { display:grid; grid-template-columns:minmax(0,52%) minmax(0,48%); flex:1; min-height:0; }
-.neo-selection-panel .selection-list { overflow:auto; min-height:0; padding:7px 0; border-right:1px solid var(--zotero-neo-border); outline:none; }
+.neo-selection-panel .selection-list { overflow:auto; flex:1; min-height:0; padding:7px 0; outline:none; }
 .neo-selection-panel .selection-row { display:block; width:100%; border:0; padding:7px 12px; text-align:start; font:inherit; color:inherit; background:transparent; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .neo-selection-panel .selection-row:hover { background:var(--zotero-neo-elevated); }
 .neo-selection-panel .selection-row.selected { background:var(--zotero-neo-selected); color:var(--zotero-neo-selected-text); }
-.neo-selection-panel .selection-empty { padding:12px 14px; color:var(--zotero-neo-muted); }
-.neo-selection-panel .selection-details { overflow:auto; min-height:0; padding:20px 22px; background:var(--zotero-neo-elevated); white-space:pre-wrap; overflow-wrap:anywhere; outline:none; }
+.neo-selection-panel .selection-empty, .neo-selection-panel .selection-hint { padding:8px 14px; color:var(--zotero-neo-muted); }
+.neo-selection-panel .selection-state { margin-inline-start:8px; opacity:.8; }
+.neo-selection-panel button:focus-visible { outline:2px solid var(--zotero-neo-focus-ring); outline-offset:-2px; }
 .neo-selection-panel footer { padding:7px 12px; color:var(--zotero-neo-muted); border-top:1px solid var(--zotero-neo-border); }
 `;
 
@@ -52,66 +53,87 @@ export function mountSelectionPanelReactView(
           <header>
             <strong>{t('workflow.itemTarget.main.selection', model.language)}</strong>
             <span aria-live="polite">{count}</span>
-            {entry && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => dispatch('clear')}
-              >
-                {t('picker.clearWorkset', model.language)}
-              </button>
-            )}
             <button
               type="button"
-              tabIndex={-1}
-              onMouseDown={(event) => event.preventDefault()}
+              data-neo-selection-action
+              aria-keyshortcuts="Enter"
+              onClick={() => dispatch('reveal')}
+              disabled={!entry || entry.state === 'unavailable'}
+            >
+              {text('reveal')}
+            </button>
+            <button
+              type="button"
+              data-neo-selection-action
+              aria-keyshortcuts="x"
+              onClick={() => dispatch('remove')}
+              disabled={!entry}
+              title={text('removeHint')}
+            >
+              {text('remove')}
+            </button>
+            <button
+              type="button"
+              data-neo-selection-action
+              data-neo-ui-part="refresh"
+              aria-keyshortcuts="r"
+              onClick={() => dispatch('refresh')}
+            >
+              {text('refresh')}
+            </button>
+            <button
+              type="button"
+              data-neo-selection-action
+              aria-keyshortcuts="c"
+              onClick={() => dispatch('clear')}
+              disabled={!entry}
+              title={text('removeHint')}
+            >
+              {t('picker.clearWorkset', model.language)}
+            </button>
+            <button
+              type="button"
+              data-neo-selection-action
+              aria-keyshortcuts="Escape"
               onClick={() => dispatch('close')}
             >
               {t('picker.shortcutClose', model.language)}
             </button>
           </header>
-          <div className="selection-content">
-            <div className="selection-list" data-neo-ui-part="list" tabIndex={-1}>
-              {model.entries.length === 0 ? (
-                <div className="selection-empty">{text('empty')}</div>
-              ) : (
-                model.entries.map((row, index) => (
+          <div className="selection-list" data-neo-ui-part="list" tabIndex={-1}>
+            {model.entries.length === 0 ? (
+              <div className="selection-empty">
+                <strong>{text('empty')}</strong>
+                <p>{text('afterClear')}</p>
+              </div>
+            ) : (
+              model.entries.map((row, index) => (
+                <div key={`${row.libraryID}:${row.itemID}`}>
                   <button
                     type="button"
-                    tabIndex={-1}
+                    tabIndex={index === model.selected ? 0 : -1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => dispatch({ select: index })}
                     aria-pressed={index === model.selected}
-                    key={`${row.libraryID}:${row.itemID}`}
                     data-index={index}
                     data-neo-ui-part={index === model.selected ? 'selected' : undefined}
                     className={`selection-row${index === model.selected ? ' selected' : ''}`}
                   >
-                    [{text(row.state)}] {row.title}
+                    {row.title}
+                    {row.state !== 'visible' && (
+                      <span className="selection-state"> · {text(row.state)}</span>
+                    )}
                   </button>
-                ))
-              )}
-            </div>
-            <div className="selection-details" tabIndex={-1}>
-              {entry ? (
-                <>
-                  <strong>{entry.title}</strong>
-                  <p>
-                    {text(entry.state)} ·{' '}
-                    {text('identity')
-                      .replace('{library}', String(entry.libraryID))
-                      .replace('{item}', String(entry.itemID))}
-                  </p>
-                  {entry.state === 'hidden' && <p>{text('revealHidden')}</p>}
-                  <p>{text('explain')}</p>
-                </>
-              ) : (
-                text('afterClear')
-              )}
-            </div>
+                  {index === model.selected && row.state !== 'visible' && (
+                    <div className="selection-hint">
+                      {text(row.state === 'hidden' ? 'revealHidden' : 'missing')}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
-          <footer>{model.footer}</footer>
+          <footer aria-live="polite">{model.footer}</footer>
         </section>
       );
     },

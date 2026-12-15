@@ -15,6 +15,7 @@ const model: ExtensionsReactModel = {
       canDisable: true,
       canUninstall: true,
       description: 'Alpha description',
+      preferencePaneID: 'alpha-settings',
       homepageURL: 'https://example.org/',
     },
     {
@@ -60,11 +61,14 @@ describe('Plugin Manager React presentation', () => {
     const view = mountExtensionsReactView(root, model, dispatch);
     const details = view.getElement('details')!;
     expect(details.textContent).toContain('Alpha description');
+    (view.getElement('plugin-settings') as HTMLButtonElement).click();
+    expect(dispatch).toHaveBeenCalledWith({ type: 'link', kind: 'settings' });
     (root.querySelector('[data-zv-plugin-index="1"]') as HTMLElement).click();
     expect(dispatch).toHaveBeenCalledWith({ type: 'select', index: 1 });
     view.update({ ...model, selected: 1 });
     expect(details.textContent).toContain('Beta description');
     expect(details.textContent).toContain('Disabled');
+    expect(view.getElement('plugin-settings')).toBeNull();
     (
       Array.from(details.querySelectorAll('button'), (button) => button as HTMLButtonElement).find(
         (button) => button.textContent === 'README',

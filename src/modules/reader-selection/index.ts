@@ -163,6 +163,7 @@ export function createReaderSelectionModule(
     },
     themeRoot: ports.themeRoot,
     copyText: ports.copyText,
+    updateIndicator: ports.updateIndicator,
     showStatus,
     debug: ports.debug,
   });

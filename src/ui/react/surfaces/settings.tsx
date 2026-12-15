@@ -1,6 +1,6 @@
 import { React } from '../runtime';
 import { createReactView } from '../view';
-import { Button, Field, Kbd, Status } from '../components';
+import { Button, Field, Status } from '../components';
 import { compositionOwnsKey } from '../../../input/composition';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import type {
@@ -181,12 +181,12 @@ export const SETTINGS_REACT_CSS = `
 .neo-settings-navigation button { display:block; width:100%; text-align:start; border:1px solid transparent; background:transparent; padding:8px 10px; min-height:34px; }
 .neo-settings-navigation button[aria-current=page] { color:var(--zotero-neo-selected-text); background:var(--zotero-neo-selected); border-color:var(--zotero-neo-border); font-weight:600; }
 .neo-settings-main { display:flex; flex-direction:column; min-height:0; min-width:0; }
-.neo-settings-header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 20px; border-bottom:1px solid var(--zotero-neo-border); }
-.neo-settings-header h1 { margin:0; outline:none; }
+.neo-settings-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; padding:12px 20px; border-bottom:1px solid var(--zotero-neo-border); }
+.neo-settings-header h1 { margin:0; }
+.neo-settings-header h1[tabindex]:focus-visible { outline:none; }
 .neo-settings-header-title { min-width:0; }
-.neo-settings-header-title small { display:block; color:var(--zotero-neo-muted); }
 .neo-settings-header-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
-.neo-settings-header button { display:flex; gap:9px; align-items:center; }
+.neo-settings-header .neo-settings-close { min-width:30px; padding:0; font-size:18px; line-height:1; }
 .neo-settings-header button[aria-disabled=true] { opacity:.55; cursor:default; }
 .neo-settings-page { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; padding:20px; }
 .neo-settings-group { margin-bottom:20px; }
@@ -227,7 +227,7 @@ export function mountSettingsReactView(
       return (
         <div className="neo-ui neo-settings">
           <nav className="neo-settings-navigation" aria-label={model.navigationLabel}>
-            <div className="neo-settings-brand">Neo</div>
+            <div className="neo-settings-brand">{model.title}</div>
             {model.sections.map((section) => (
               <button
                 key={section.id}
@@ -242,7 +242,6 @@ export function mountSettingsReactView(
           <div className="neo-settings-main">
             <header className="neo-settings-header">
               <div className="neo-settings-header-title">
-                <small>{model.title}</small>
                 <h1 data-neo-ui-part="heading" tabIndex={-1}>
                   {heading}
                 </h1>
@@ -269,11 +268,12 @@ export function mountSettingsReactView(
                 </Button>
                 <Button
                   data-neo-ui-part="close"
+                  className="neo-settings-close"
                   aria-label={model.closeLabel}
+                  title={model.closeLabel}
                   onClick={() => dispatch({ type: 'close', generation })}
                 >
-                  {model.closeLabel}
-                  <Kbd>Esc</Kbd>
+                  <span aria-hidden="true">×</span>
                 </Button>
               </div>
             </header>

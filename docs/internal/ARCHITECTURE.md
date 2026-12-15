@@ -46,7 +46,7 @@ Toolkit 仅从实际 Main document 中已连接、可见且有布局的 Note ifr
 
 `src/modules/worksets/` 按窗口拥有 Persistent Selection、临时 Visual 范围及 Selection Panel，状态独立于原生行选择，不再预建在 Main session 中。`src/main/picker/` 负责共享候选交互，Library 显式提供条目来源；纯条目行展示由 Library 和 Collections 共用。确认及宿主写入由动作负责。共享写操作位于 `src/operations/`，Main 宿主能力位于 `src/toolkit/main/`。
 
-设置中心、Picker 和引用详情使用 `src/ui/react/` 的静态 React 视图；`src/platform/native-ui.ts` 按确切 Window／Document 加载共享运行时、克隆展示模型并退休挂载。领域状态、键盘与组合输入、设置提交、Picker 确认以及引用来源／缓存仍由各自控制器负责。设置中心管理模态 Tab 边界，原生 disclosure 和普通控件均可进入键盘顺序；已保存的凭据不进入共享展示模型。
+设置中心、Picker 和选区操作使用 `src/ui/react/` 的静态 React 视图；`src/platform/native-ui.ts` 按确切 Window／Document 加载共享运行时、克隆展示模型并退休挂载。领域状态、键盘与组合输入、设置提交和 Picker 确认仍由各自控制器负责。设置中心管理模态 Tab 边界，原生 disclosure 和普通控件均可进入键盘顺序；已保存的凭据不进入共享展示模型。
 
 Neo 自有 React 界面的素材集中在 `src/ui/react/`：`components.tsx` 提供通用控件，`styles.ts` 定义共享基础样式，`surfaces/` 按面板分别保存布局、专属样式及展示组件，`shells/` 保存需同步创建的宿主外壳和 PDF 标记样式；主题变量由 `src/ui/theme.ts` 提供。按键指南以及 Main／Reader 状态提示使用 React 视图，计时和模式仍归各控制器。PDF 目标提示需要同步测量，Flash 输入需要立即取得焦点并维持 IME，二者仍由精确 PDF 文档中的宿主管理 DOM，坐标由交互代码计算。领域数据和命令模型仍归各业务模块，原生 Zotero 控件与宿主生命周期不并入素材库。
 
@@ -133,17 +133,9 @@ Reader Surface 保留输入/IME/count/前缀、模式、CurrentTarget、精确�
 
 `src/modules/reader-hints/` 按 ReaderSession 拥有可见复制/跟随目标、临时标签、原生链接激活和目的地 cue。模块只接收精确视图、复制、反馈与导航端口；Surface 保留输入优先级、模式、共享滚动机制和历史策略。父作用域退休后，旧确认、异步导航完成和 RAF 不能写入或重画；清理仍释放各自的标签、cue 与计时器，并保留原始失败。`src/reader/hint-labels.ts` 继续作为 Flash 与 hints 共用的纯标签辅助。
 
-#### 引用增强
+#### 引文与链接
 
-`src/modules/references/` 按 ReaderSession 拥有引用增强与 `openReferences`；`src/references/controller.ts` 拥有原生预览中的逐文献操作、右键动作、搜索清单及单项任务浮层。Toolkit 提供原生预览挂载、同步菜单追加与工具栏入口，并返回参考文献、识别到的提及及来源守卫。悬停不激活窗格或查询服务；明确操作先捕获锚点，再激活并固定精确 PDF presentation/Window/Document，在异步操作前后验证 PDF 字节来源。引用跳转复用已有 NavigationPort 与共享历史，不建立第二套栈。用户交互见[Reader 指南](../READER_GUIDE.md)，宿主细节见[开发指南](../DEVELOPMENT.md#宿主能力-toolkit)。
-
-原生引文预览内的 Neo 操作按钮使用 `src/ui/react/surfaces/references.tsx`，不替换原生预览、链接或右键菜单；关闭预览时先退休渲染器及其回调。
-
-本地分析和文库查找不访问网络。共享学术查询由 `src/scholarly/` 拥有：`query.ts` 规范化条目和 BibTeX 线索，`service.ts` 协调来源、结果与缓存，`adapters/` 分别实现 Semantic Scholar、arXiv、Crossref 和 INSPIRE，`cache.ts` 管理本机缓存，`rate.ts` 跨消费者限制请求。组合根注入应用级服务，Reader 界面和 Main 审阅复用它；适配器不写文库。来源能力、查询与缓存行为见[阅读器指南](../READER_GUIDE.md#查看元数据和外部来源)。
-
-`src/metadata-review/` 固定 Main 条目范围、展示来源和字段差异。原生条目右键使用 Zotero 选中的条目，命令面板按 Main 目标规则取条目；两者打开同一工具。`src/operations/metadata.ts` 在事务内重查目标及检查时的原值，只写批量补全或用户明确选择的字段。留档是单独操作，字段更新不读取或创建成果附件。`src/operations/references.ts` 继续负责明确添加参考文献。`src/artifacts/` 负责版本化修订，`src/platform/artifacts.ts` 导入正式附件；展示笔记由 `src/operations/artifact-note.ts` 投影。详见[成果附件格式](ARTIFACT_FORMAT.md)。
-
-本模块不依赖或调用 AI 问答，不生成摘要或对论文质量分类。查询按来源能力发送所需书目线索，不上传笔记或 PDF；只有用户明确查询或刷新才访问来源。
+引文详情使用 Zotero 自己的悬停预览。Neo 的 `f` 读取当前 PDF 视图提供的原生链接和引文目标，并让 Zotero 执行跳转；不替换预览或菜单，也不从正文猜测宿主未提供的位置。`src/toolkit/reader/references.ts` 的全篇引用快照用于离线文档质量采集，不是可安装插件中的详情面板。
 
 #### 文档准备
 
