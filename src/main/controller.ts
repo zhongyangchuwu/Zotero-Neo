@@ -777,6 +777,7 @@ class MainWindowController implements MainWindowControllerApi {
     };
     void this.#picker.open(window, session, 'commands', {
       source: createCommandsProvider(ownerContext),
+      layout: { panes: 1, compact: false },
       closeBeforeConfirm: true,
       confirm: (item) => {
         if (item.kind === 'actions-tags' && typeof item.id === 'string') {

@@ -27,7 +27,7 @@ type HandledKey = KeyboardEvent & { _zvPickerHandled?: boolean };
 const H = 'http://www.w3.org/1999/xhtml';
 const PANE_PARTS = { search: 'input', list: 'results', preview: 'preview' } as const;
 const PANES = Object.keys(PANE_PARTS) as PickerPane[];
-const SOURCE_NATIVE_KEYS = ['Enter', 'Return', ' ', 'Tab'];
+const SOURCE_NATIVE_KEYS = ['Enter', 'Return', ' '];
 const RESULT_LIMIT = 100;
 
 function pickerContext(pane: PickerPane | 'source') {
@@ -165,6 +165,7 @@ export class FuzzyPicker {
       const modal = create('div');
       modal.className = 'picker-root neo-appearance';
       modal.dataset.pickerPanes = String(panes);
+      modal.dataset.pickerScope = scope;
       if (options.layout?.compact ?? panes === 1) modal.dataset.pickerCompact = 'true';
       overlay.append(modal);
       try {
@@ -395,12 +396,20 @@ export class FuzzyPicker {
     }
     const context = pickerContext(control);
     const key = keyString(event);
-    if (key && nativeTokenReservation(context, key)) return bindings?.deactivate();
-    if (control !== 'source') this.markFocus(picker, control);
-    if (picker.isCurrent() && bindings?.handle(event, context, key)) {
+    const reserved = !!key && !!nativeTokenReservation(context, key);
+    if (reserved) bindings?.deactivate();
+    else if (control !== 'source') this.markFocus(picker, control);
+    if (!picker.isCurrent()) return;
+    const handled = !reserved && bindings?.handle(event, context, key);
+    if (!handled) {
+      if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey) return;
       event.preventDefault();
       event.stopImmediatePropagation?.();
+      this.#cycleTabFocus(picker, control, event.shiftKey);
+      return;
     }
+    event.preventDefault();
+    event.stopImmediatePropagation?.();
   }
 
   private execute(
@@ -440,6 +449,10 @@ export class FuzzyPicker {
       }
       case 'uiNextPane':
       case 'uiPreviousPane': {
+        if (!picker.activeItem) {
+          this.focusPane(picker, 'search');
+          break;
+        }
         const count = picker.panes + 1;
         const offset = action === 'uiNextPane' ? 1 : count - 1;
         this.focusPane(picker, PANES[(PANES.indexOf(picker.focusPane) + offset) % count]!);
@@ -598,6 +611,8 @@ export class FuzzyPicker {
       picker.panes,
       picker.marked !== null,
       provider?.confirmLabel,
+      !!item,
+      !!item || !!picker.marked?.size,
     );
     const marked: number[] = [];
     if (picker.marked?.size) {
@@ -609,7 +624,7 @@ export class FuzzyPicker {
     const loading = picker.load.phase === 'loading';
     const failed = picker.load.phase === 'failed';
     const count = loading
-      ? provider?.loadingText || this.text('loading')
+      ? ''
       : failed
         ? '—'
         : (provider?.countText?.(picker.filtered.length, picker.items.length) ??
@@ -628,19 +643,19 @@ export class FuzzyPicker {
       placeholder: provider?.placeholder ?? '',
       sourceLabel: provider?.alternateSource?.label ?? null,
       sourceDisabled: picker.activationBlocked,
-      count: picker.marked?.size ? `${this.markedCount(picker.marked.size)} · ${count}` : count,
+      count: picker.marked?.size
+        ? [this.markedCount(picker.marked.size), count].filter(Boolean).join(' · ')
+        : count,
       rows: failed ? [] : this.projectRows(picker),
       selected: picker.selected,
       empty: loading
-        ? count
+        ? provider?.loadingText || this.text('loading')
         : failed
           ? this.text('unavailable')
           : provider?.emptyText?.(picker.committedQuery.trim()) || this.text('empty'),
       loading,
-      previewTitle: item
-        ? (preview?.title ?? item.title) || this.text('untitled')
-        : this.text('preview'),
-      previewBody: item ? (preview?.body ?? item.title) : this.text('noSelection'),
+      previewTitle: item ? (preview?.title ?? item.title) || this.text('untitled') : '',
+      previewBody: item ? (preview?.body ?? item.title) : '',
       previewMeta: preview?.meta,
       previewCitekey: item?.bibliography ? item.citekey : undefined,
       previewSections: preview?.sections,
@@ -828,6 +843,22 @@ export class FuzzyPicker {
     if (this.focusPane(picker, 'search')) picker.input?.select();
   }
 
+  #cycleTabFocus(picker: PickerRuntime, from: PickerPane | 'source', backward: boolean): void {
+    const order: Array<PickerPane | 'source'> = [];
+    const source = picker.sourceButton;
+    if (source && picker.provider?.alternateSource && !picker.activationBlocked) order.push('source');
+    order.push('search');
+    if (picker.activeItem) {
+      order.push('list');
+      if (picker.panes === 2) order.push('preview');
+    }
+    const index = order.indexOf(from);
+    const offset = (backward ? -1 : 1) + order.length;
+    const next = index < 0 ? 'search' : order[(index + offset) % order.length]!;
+    if (next === 'source') source?.focus();
+    else this.focusPane(picker, next);
+  }
+
   private focusPane(picker: PickerRuntime, pane: PickerPane): boolean {
     const target = picker[PANE_PARTS[pane]];
     if (!target || !picker.isCurrent()) return false;
@@ -886,7 +917,9 @@ export class FuzzyPicker {
     context: BindingContext,
     panes: 1 | 2,
     multiSelect: boolean,
-    confirmLabel?: string,
+    confirmLabel: string | undefined,
+    hasRows: boolean,
+    canConfirm: boolean,
   ): string {
     const bindings = this.#bindings();
     const key = (action: ActionId, preferred: string): string => {
@@ -907,10 +940,10 @@ export class FuzzyPicker {
     const confirm = key('uiConfirm', '<Enter>');
     const close = key('uiCancel', '<Esc>');
     return [
-      move && `${move} ${this.text('shortcutMove')}`,
-      multiSelect && `Tab ${this.text('shortcutMultiSelect')}`,
-      confirm && `${confirm} ${confirmLabel ?? this.text('shortcutConfirm')}`,
-      !multiSelect && panes === 2 && `Tab ${this.text('shortcutFocus')}`,
+      hasRows && move && `${move} ${this.text('shortcutMove')}`,
+      hasRows && multiSelect && `Tab ${this.text('shortcutMultiSelect')}`,
+      canConfirm && confirm && `${confirm} ${confirmLabel ?? this.text('shortcutConfirm')}`,
+      hasRows && !multiSelect && panes === 2 && `Tab ${this.text('shortcutFocus')}`,
       close && `${close} ${this.text('shortcutClose')}`,
     ]
       .filter(Boolean)

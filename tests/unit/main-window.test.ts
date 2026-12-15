@@ -2096,7 +2096,8 @@ describe('Open Zotero Bases', () => {
         await vi.waitFor(() => {
           const model = picker.model as PickerReactModel;
           expect(model.previewTitle).toBe(title);
-          expect(model.rows[model.selected]?.text).toContain(unbound);
+          expect(model.rows[model.selected]?.columns?.[2]?.text).toBe(unbound);
+          expect(model.panes).toBe(1);
         });
 
         host.press('Enter', picker.parts.get('results'));
@@ -2403,10 +2404,10 @@ describe('Reader to Main integration', () => {
       await vi.waitFor(() => {
         const model = pickerParts(owner).model;
         expect(model.loading).toBe(false);
-        expect(model.rows.some((row) => row.text.startsWith(`${title} ·`))).toBe(true);
+        expect(model.rows.some((row) => row.columns?.[0]?.text === title)).toBe(true);
       });
       const model = pickerParts(owner).model;
-      const target = model.rows.findIndex((row) => row.text.startsWith(`${title} ·`));
+      const target = model.rows.findIndex((row) => row.columns?.[0]?.text === title);
       const direction = model.selected < target ? 'ArrowDown' : 'ArrowUp';
       // A query can retain another matching command; select the intended visible result explicitly.
       for (let step = 0; step < Math.abs(target - model.selected); step++)

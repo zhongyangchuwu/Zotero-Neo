@@ -17,8 +17,6 @@
   "picker.loading": "Loading…",
   "picker.openFailed": "Unable to open picker.",
   "picker.empty": "No results",
-  "picker.preview": "Preview",
-  "picker.noSelection": "No result selected.",
   "picker.untitled": "(untitled)",
   "picker.confirming": "Confirming “{title}”…",
   "picker.resultUnavailable": "Result is no longer available. Select another result.",

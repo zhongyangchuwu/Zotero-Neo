@@ -273,7 +273,7 @@ function PickerSurface({
           )}
         </div>
       )}
-      <div className="picker-content">
+      <div className="picker-content" data-picker-empty={!hasRows ? '' : undefined}>
         <div
           id={resultsID}
           className="picker-list-container"
@@ -344,6 +344,7 @@ function PickerPreview({
       data-neo-ui-part="preview"
       data-picker-focused={model.focusPane === 'preview' ? '' : undefined}
       tabIndex={-1}
+      hidden={model.loading || !model.previewTitle}
       aria-labelledby={titleID}
     >
       <h2 className="picker-preview-title" data-neo-ui-part="preview-title" id={titleID}>

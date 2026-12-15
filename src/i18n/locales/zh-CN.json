@@ -17,8 +17,6 @@
   "picker.loading": "正在加载…",
   "picker.openFailed": "无法打开选择器。",
   "picker.empty": "没有匹配结果",
-  "picker.preview": "预览",
-  "picker.noSelection": "尚未选择结果。",
   "picker.untitled": "（无标题）",
   "picker.confirming": "正在确认“{title}”…",
   "picker.resultUnavailable": "该结果已不可用，请选择其他结果。",
