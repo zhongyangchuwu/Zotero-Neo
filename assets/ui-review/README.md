@@ -1,6 +1,6 @@
 # Zotero 原生界面截图
 
-设置中心、Picker 和引用详情使用静态打包的 React，在 Zotero 原生窗口中运行；不再提供独立浏览器设计工作台。
+最早一批截图来自 Zotero 10.0.8；其中独立的引用详情已退役，当前使用 Zotero 原生预览。下面各节记录最新的对应实机，不再使用独立浏览器原型验收。
 
 | 界面 | Zotero 实机截图 |
 | --- | --- |
@@ -9,11 +9,11 @@
 | Picker 搜索与预览 | [Picker](screenshots/native/picker.png) |
 | 引用详情的本地匹配 | [引用详情](screenshots/native/references.png) |
 
-截图使用 Zotero 10.0.8 和隔离测试配置，数据为公开文献及测试条目。采集后正常退出并删除测试配置。文件尺寸、摘要及构建来源见 [capture-manifest.json](capture-manifest.json)。
+这批历史截图使用 Zotero 10.0.8 和隔离测试配置，数据为公开文献及测试条目。文件尺寸、摘要及构建来源见 [capture-manifest.json](capture-manifest.json)。
 
 `screenshots/native/` 保存上表的实机评审截图；`screenshots/baseline/` 和 `screenshots/design/` 分别保存历史 Zotero 基线与浏览器设计图，不代表当前生产界面。运行时边界见[架构说明](ARCHITECTURE_REVIEW.md)，开发和验证步骤见[开发指南](../../docs/DEVELOPMENT.md)。
 
-本次在实际 Zotero 中检查了设置焦点循环、快捷键录制、Picker 搜索与确认、引用本地匹配、缓存空状态、重启和视图释放。键盘检查使用 Gecko 测试输入事务，不等同物理键盘或系统输入法认证；没有发起 AI 请求，也未进行实机联网元数据刷新。
+键盘检查使用 Gecko 测试输入事务，不等同物理键盘或系统输入法认证。隔离配置不使用个人资料，验收不进行联网元数据刷新或安装第三方扩展。
 
 ## Reader 链接提示（`f`）
 
@@ -31,6 +31,14 @@
 实机读取每枚标签、遮挡框、高亮区域和连线端点。在 36 个目标的相同视口里，标签与 PDF 文本框重叠由 8,218 降为 87 CSS px²；输入 `S` 后，10 枚剩余标签无位移，`Backspace` 恢复全量，`Esc` 清除标记并保留 PDF 焦点。逐个展开 8 个分区，193 个链接均可用两字符代码定位；用原生链接跳转验证目标页，不只检查 DOM。中文空页显示“没有可见的链接”，无残留。
 
 文本框相交面积是遮挡的近似值，不能替代图像审查。跨行来源只有在 Zotero 提供多个投影矩形时才能逐段高亮；测试 PDF 中由宿主合并为单矩形的 QuadPoints 不被猜测成多个区域。[实机几何检查](../../tools/ui-quality.mjs)与[布局回归](../../tests/unit/link-hint-layout.test.ts)分别记录宿主 DOM 和算法边界。
+
+普通密集页可复跑：在隔离 Zotero 启用本机 RDP，打开上表第 8 页，按页宽缩放并把焦点放进 PDF。最后两个参数是该视口应有的提示数和可缩小候选的一位前缀（不是完整标签）：
+
+```sh
+node tools/verify-link-hints.mjs PORT NATIVE_PROFILE_PATH NATIVE_DATA_PATH 37 s
+```
+
+命令执行 `f`、前缀、`Backspace` 和 `Esc`，检查重叠、目标归属、视口溢出、前缀位移、未激活窗格、残留与焦点。927 × 470 CSS px 的中文视口验证了 37 → 11 → 37 → 0 个标签；标签与文本框相交约 164 CSS px²，最长连线 20 CSS px。分区、实际链接确认和截图对照是单独的实机用例。
 
 ## 评审规则
 
@@ -62,3 +70,20 @@
 Flash 从打开时的可见文本选择较少遮挡的角落，打开后不再移动输入框。其高亮显示确认后会选择的词，而不是只标首字母。实机 `s` 返回 22 个目标，无标签重叠；按 Enter 选中 `Comprehension`，焦点保留在 PDF 中。Copy 逐一核对 37 个网址的高亮和线端点，前缀 `S` 的 11 个标签位置不变。不同复制角色仍保留“摘录”“评论”等标识。
 
 [Flash 的后续精简](screenshots/reader-transient/quiet-flash-match.png)把旧说明换成行尾的匹配数或已输入的前缀。同一页仍有 22 个结果，面板由 360 × 76 缩到 280 × 37 CSS px。只有[无匹配](screenshots/reader-transient/quiet-flash-no-match.png)或需要缩小范围时，搜索框下才显示下一步提示；键盘帮助保留给辅助技术。
+
+## 选择集、批注、设置和扩展
+
+以下为同一隔离配置中的 Windows Zotero 10.0.10，改后包的 SHA-256 为 `52cabe4110bfcc6d67340e3c62abb5f82ec8c2ce91c8a32ca26b140217062105`。
+
+| 界面 | 改前 | 改后 |
+| --- | --- | --- |
+| 选区操作 | [大菜单与冲突的常驻键位](screenshots/native-state/before-selection-actions.png) | [保留原文、为每个动作标键](screenshots/native-state/after-selection-actions.png) · [明色英文评论](screenshots/native-state/after-comment-light-en.png) |
+| 选择集 | [重复预览和内部 ID](screenshots/native-state/before-workset.png) | [单列表](screenshots/native-state/after-workset.png) · [所选不在当前列表](screenshots/native-state/after-workset-hidden.png) · [空状态](screenshots/native-state/after-workset-empty.png) |
+| 设置中心 | [标题重复和整卡高亮](screenshots/native-state/before-settings.png) | [中文暗色](screenshots/native-state/after-settings.png) · [英文亮色](screenshots/native-state/after-settings-light-en.png) |
+| 扩展管理器 | [深色主题的浅底按钮](screenshots/native-state/before-plugins.png) | [可读按钮与原生设置入口](screenshots/native-state/after-plugins.png) · [570 px 视口](screenshots/native-state/after-plugins-narrow.png) |
+
+- 选区操作从 451 × 186 缩至 300 × 116 CSS px。菜单接管按键时，底层选区说明不再并排显示；`Esc` 返回选区，点击可写入原生下划线，数字键可写入高亮。英文评论关页后在原生库中读回一次。
+- 选择集的 `Tab` 与 `Shift+Tab` 不离开面板。移出最后一项后，“刷新”接替焦点，文库条目不受影响。被搜索滤掉的条目仍可用 `Enter` 定位到原生列表。
+- 设置打开时焦点落在标题，Tab 焦点环只出现在可操作控件上。扩展安装按钮在暗色下为 `rgb(238,238,238)` / `rgb(40,40,40)`；筛选为空后可退回列表，设置按钮由 Zotero 打开对应的原生设置。
+
+[BERT 的双引文详情](screenshots/native-state/native-citation.png)仍是 Zotero 自带预览：Neo 不添加第二个浮层，也不纠正原生引文识别的误报。[535 px Tutor](screenshots/native-state/before-tutor-narrow.png)的重来和退出可用，实机 `]f` 从第 1 页到第 3 页、重来回第 1 页、退出还焦点给文库。这个宽度下宿主 PDF 工具栏会截断，Neo 没有隐藏原生功能来避开它。
