@@ -287,6 +287,7 @@
   "action.copyTarget": "复制可见目标",
   "reader.hints.copyPrompt": "复制目标 · Esc 取消",
   "reader.hints.followPrompt": "跟随链接 · Esc 取消",
+  "reader.hints.followRegionPrompt": "输入分区键 · Esc 取消",
   "reader.hints.copyEmpty": "没有可见的可复制目标",
   "reader.hints.copyUnavailable": "复制提示不可用",
   "reader.hints.copyFailed": "复制目标已不可用",
