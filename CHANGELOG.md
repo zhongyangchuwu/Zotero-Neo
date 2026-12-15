@@ -6,6 +6,19 @@
 
 ## [未发布]
 
+## [0.10.0] - 2026-12-16
+
+### 变更
+
+- 阅读器按 `f` 时高亮原文中的链接，就近显示彩色按键标签。输入首字符后，不匹配的目标退场，剩余标签留在原位；特别密集时先按标签的首字符展开分区，不增加按键次数。
+- Flash 选词默认只占一行，右侧显示匹配数或已输入的前缀；没有匹配或范围过宽才在下方给出提示。选区菜单打开时不再并排显示底层选区快捷键；复制同一类型的目标时，类型只提示一次。
+- 命令面板用一张列表分列显示命令、分类和快捷键。Picker 无匹配时收起预览，Which-key 用更紧凑的布局减少对正文的遮挡。
+- 选择集只标记隐藏或不可用的条目，并提供定位、移出与刷新。移出选择集不会删除文库中的文献。
+
+### 修复
+
+- 设置中心去掉重复标题，改善配色卡片对比；扩展管理器的按钮在深色主题下可读，有已注册设置页的扩展可以直接打开 Zotero 原生设置。
+
 ## [0.9.0] - 2026-12-14
 
 ### 新增
@@ -161,7 +174,8 @@
 - 首批 Zotero Neo 键盘工作流，包括 PDF 阅读历史、链接跳转、Flash 文本选择，以及主窗口条目选择和标签工作区。
 - 提供主题感知界面和快捷键自定义，并支持 Unicode 与输入法文本输入。
 
-[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.9.0...main
+[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.10.0...main
+[0.10.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.10.0
 [0.9.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.9.0
 [0.8.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.8.0
 [0.7.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.7.0
