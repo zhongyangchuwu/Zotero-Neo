@@ -60,3 +60,5 @@
 | 合成 PDF 中的 37 个可复制网址 | [每个标签重复“网址”](screenshots/reader-transient/before-copy.png) | [只提示一次目标类型](screenshots/reader-transient/after-copy.png) · [输入 `S`](screenshots/reader-transient/after-copy-prefix.png) |
 
 Flash 从打开时的可见文本选择较少遮挡的角落，打开后不再移动输入框。其高亮显示确认后会选择的词，而不是只标首字母。实机 `s` 返回 22 个目标，无标签重叠；按 Enter 选中 `Comprehension`，焦点保留在 PDF 中。Copy 逐一核对 37 个网址的高亮和线端点，前缀 `S` 的 11 个标签位置不变。不同复制角色仍保留“摘录”“评论”等标识。
+
+[Flash 的后续精简](screenshots/reader-transient/quiet-flash-match.png)把旧说明换成行尾的匹配数或已输入的前缀。同一页仍有 22 个结果，面板由 360 × 76 缩到 280 × 37 CSS px。只有[无匹配](screenshots/reader-transient/quiet-flash-no-match.png)或需要缩小范围时，搜索框下才显示下一步提示；键盘帮助保留给辅助技术。

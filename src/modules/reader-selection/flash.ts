@@ -13,6 +13,7 @@ import {
   PDF_ANCHOR_KEY_STYLE,
   PDF_ANCHOR_LINE_STYLE,
   PDF_ANCHOR_MARK_STYLE,
+  PDF_FLASH_DOCK_WIDTH,
   PDF_FLASH_INPUT_STYLE,
   PDF_FLASH_PROMPT_STYLE,
   PDF_FLASH_ROOT_STYLE,
@@ -297,8 +298,8 @@ export class ReaderFlash {
       root.className = 'neo-appearance neo-hints';
       root.style.cssText = PDF_FLASH_ROOT_STYLE;
       const viewport = overlayViewport(pdfWindow, document);
-      const dockHeight = 68;
-      const dockWidth = Math.min(360, viewport.width - 24);
+      const dockHeight = 56;
+      const dockWidth = Math.min(PDF_FLASH_DOCK_WIDTH, viewport.width - 24);
       const coverage = (left: number, top: number) => {
         let ink = 0;
         for (const { rect } of segments) {
@@ -334,14 +335,20 @@ export class ReaderFlash {
       }
       const prompt = document.createElement('div');
       prompt.dataset.zoteroNeoFlashPrompt = '1';
+      prompt.role = 'status';
       prompt.style.cssText = PDF_FLASH_PROMPT_STYLE;
       const input = document.createElement('input');
       input.dataset.zoteroNeoFlashInput = '1';
       input.type = 'text';
       input.autocomplete = 'off';
       input.spellcheck = false;
-      input.placeholder = t('reader.flash.placeholder', this.#host.language());
+      const language = this.#host.language();
+      input.placeholder = t(
+        intent === 'visual-end' ? 'reader.flash.endPlaceholder' : 'reader.flash.placeholder',
+        language,
+      );
       input.ariaLabel = input.placeholder;
+      input.ariaDescription = t('reader.flash.keyboardHelp', language);
       input.style.cssText = PDF_FLASH_INPUT_STYLE;
       root.appendChild(input);
       root.appendChild(prompt);
@@ -663,16 +670,21 @@ export class ReaderFlash {
     const targets = flash.targets;
     const language = this.#host.language();
     if (!this.#isCurrent(flash) || flash.targets !== targets) return;
-    const title = t(
-      flash.intent === 'visual-end' ? 'reader.flash.end' : 'reader.flash.start',
-      language,
-    );
-    const instructions = flash.labelBuffer
-      ? t('reader.flash.label', language).replace('{label}', flash.labelBuffer)
-      : count > 1
-        ? t('reader.flash.multiple', language).replace('{count}', String(count))
-        : t(hint ?? (count === 1 ? 'reader.flash.single' : 'reader.flash.type'), language);
-    flash.prompt.textContent = `${title} · ${instructions} · ${t('reader.flash.cancel', language)}`;
+    const { labelBuffer, prompt } = flash;
+    prompt.hidden = !hint && !count && !labelBuffer;
+    prompt.style.gridColumn = hint ? '1 / -1' : '';
+    prompt.style.textAlign = hint ? 'start' : 'end';
+    prompt.textContent = hint
+      ? t(hint, language)
+      : labelBuffer
+        ? `${labelBuffer}…`
+        : count
+          ? String(count)
+          : '';
+    prompt.ariaLabel =
+      !hint && !labelBuffer && count
+        ? t('reader.flash.matches', language).replace('{count}', String(count))
+        : null;
   }
 
   #clearTargets(targets: readonly FlashTarget[], failure: CleanupFailure): void {
