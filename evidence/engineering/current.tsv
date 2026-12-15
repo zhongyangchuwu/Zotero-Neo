@@ -87,7 +87,7 @@ C86	#336,36dda5305d	文献 Picker 输入后会丢失范围提示，分类回退�
 C87	#336,36dda5305d	长 Citekey 显示在标题或被截断；同一文献的预览元数据还可能重复。	结果标题与 Citekey 分开，预览完整显示一个来源的预载字段，不增加读取或改变排序。	partial	tests/unit/fuzzy-picker.test.ts::keeps a long citation key out of the highlighted title cell,tests/unit/picker-react-view.test.ts::preserves direct plain and bibliographic rows
 C88	#336,36dda5305d	命令面板新版预览的动作标签未一起本地化。	内置动作标题、预览和搜索按当前 Neo 语言可发现。	partial	tests/unit/fuzzy-picker.test.ts::supports localized searches for unbound commands
 C89	#338,308a2b6092	旧批注评论编辑器跟随宿主而不跟随 Neo 已明确选择的语言。	插件自有界面用实际 Neo 语言，不把宿主语言当显式配置的替代品。	retired	-
-C90	#338,#375,308a2b6092,a2f47c44b4	PDF 选词、选区动作及结果以英语提示或被旧成功提示遮挡，和选定的 Neo 语言不一致。	查词、确认、取消及可执行动作使用 Neo 语言；译文不改第三方贡献文本，新提示不得遮挡后续操作。	partial	tests/unit/flash.test.ts::explains the word-selection flow,tests/unit/reader-controller.test.ts::advertises the effective menu chord
+C90	#338,#375,308a2b6092,a2f47c44b4	PDF 选词、选区动作及结果以英语提示或被旧成功提示遮挡，和选定的 Neo 语言不一致。	查词、确认、取消及可执行动作使用 Neo 语言；译文不改第三方贡献文本，新提示不得遮挡后续操作。	partial	tests/unit/flash.test.ts::keeps ordinary search in one line and only explains blockers,tests/unit/reader-controller.test.ts::advertises the effective menu chord
 C91	#338,308a2b6092	扩展管理器底栏列出过多键，导致狭窄界面截断；在列表和搜索间切换时快捷键提示未及时反映焦点。	底栏只展示当前可用的常用键；操作发现仍可在详情查看，并随上下文更新。	partial	tests/unit/plugin-manager.test.ts::derives both footer and details discovery,tests/unit/plugin-manager.test.ts::rebinds list/search/cancel independently
 C92	#338,308a2b6092	旧标签侧栏当前项缺少规定宽度的强调线，切主题后难以辨认。	自绘标签栏必须用主题强调线明确指出实际活动项。	retired	-
 C93	#342,b20b40b2eb	Picker 行有无徽标时列边界不齐。	结构化列按表格共同边界布局，不随个别候选是否有徽标偏移。	host	-
