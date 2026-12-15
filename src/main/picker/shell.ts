@@ -846,7 +846,8 @@ export class FuzzyPicker {
   #cycleTabFocus(picker: PickerRuntime, from: PickerPane | 'source', backward: boolean): void {
     const order: Array<PickerPane | 'source'> = [];
     const source = picker.sourceButton;
-    if (source && picker.provider?.alternateSource && !picker.activationBlocked) order.push('source');
+    if (source && picker.provider?.alternateSource && !picker.activationBlocked)
+      order.push('source');
     order.push('search');
     if (picker.activeItem) {
       order.push('list');
