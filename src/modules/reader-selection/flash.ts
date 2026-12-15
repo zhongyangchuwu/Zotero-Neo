@@ -8,14 +8,17 @@ import {
   type OverlayRoot,
   type OverlayViewport,
 } from '../../ui/reader-overlay';
+import { clipHintRect, hintLeader, layoutLinkHints } from '../../ui/reader-hint-layout';
 import {
-  PDF_FLASH_HINT_STYLE,
+  PDF_ANCHOR_KEY_STYLE,
+  PDF_ANCHOR_LINE_STYLE,
+  PDF_ANCHOR_MARK_STYLE,
   PDF_FLASH_INPUT_STYLE,
   PDF_FLASH_PROMPT_STYLE,
   PDF_FLASH_ROOT_STYLE,
 } from '../../ui/react/shells/reader';
 import { t, type AppLanguage, type TranslationKey } from '../../i18n';
-import { readerTextSpans, type ReaderTextSpan } from '../../toolkit/reader';
+import { readerTextSpans, visiblePdfInk, type ReaderTextSpan } from '../../toolkit/reader';
 import { compositionOwnsKey, isCommittedInput } from '../../input/composition';
 import {
   acceptsDocumentKey,
@@ -33,7 +36,6 @@ import {
   type TokenBoundary,
   type TokenTextIndex,
 } from './token-boundaries';
-import { textGeometry } from './text-motion';
 import {
   liveTextPointer,
   setTextSelection,
@@ -70,7 +72,7 @@ type FlashRect = ReaderTextSpan['rect'];
 
 interface FlashCandidate {
   readonly match: FlashMatch;
-  readonly rect: FlashRect;
+  readonly fragments: readonly (readonly number[])[];
   readonly distance: number;
   label: string;
 }
@@ -281,7 +283,8 @@ export class ReaderFlash {
       this.#liveWindow(pdfWindow) && captured() && pdfWindow.document === document;
     try {
       if (!this.#at(generation, current)) return;
-      const index = buildFlashTextIndex(this.#visibleSegments(pdfWindow, document));
+      const segments = this.#visibleSegments(pdfWindow, document);
+      const index = buildFlashTextIndex(segments);
       if (!this.#at(generation, current)) return;
       if (!index.text) {
         this.#host.showStatus(t('reader.flash.noText', this.#host.language()), 1200);
@@ -293,6 +296,42 @@ export class ReaderFlash {
       const root = document.createElement('div');
       root.className = 'neo-appearance neo-hints';
       root.style.cssText = PDF_FLASH_ROOT_STYLE;
+      const viewport = overlayViewport(pdfWindow, document);
+      const dockHeight = 68;
+      const dockWidth = Math.min(360, viewport.width - 24);
+      const coverage = (left: number, top: number) => {
+        let ink = 0;
+        for (const { rect } of segments) {
+          if (!rect) continue;
+          ink +=
+            Math.max(0, Math.min(left + dockWidth, rect.right) - Math.max(left, rect.left)) *
+            Math.max(0, Math.min(top + dockHeight, rect.bottom) - Math.max(top, rect.top));
+        }
+        return ink;
+      };
+      const bottom = viewport.height - 12 - dockHeight;
+      const right = viewport.width - 12 - dockWidth;
+      let corner = [12, bottom];
+      let loss = coverage(12, bottom);
+      for (const [x, y] of [
+        [right, bottom],
+        [12, 12],
+        [right, 12],
+      ]) {
+        const ink = coverage(x!, y!);
+        if (ink < loss) {
+          corner = [x!, y!];
+          loss = ink;
+        }
+      }
+      if (corner[0] !== 12) {
+        root.style.left = 'auto';
+        root.style.right = '12px';
+      }
+      if (corner[1] === 12) {
+        root.style.bottom = 'auto';
+        root.style.top = '12px';
+      }
       const prompt = document.createElement('div');
       prompt.dataset.zoteroNeoFlashPrompt = '1';
       prompt.style.cssText = PDF_FLASH_PROMPT_STYLE;
@@ -495,7 +534,7 @@ export class ReaderFlash {
     try {
       if (current()) {
         const hint = this.#renderTargets(flash, targets, current);
-        if (current()) this.#refreshPrompt(flash, hint);
+        if (current() && (hint || !targets.length)) this.#refreshPrompt(flash, hint);
       }
     } catch (error) {
       if (flash.targets === targets) this.#fail(flash.generation, flash.current, 'refresh', error);
@@ -520,14 +559,51 @@ export class ReaderFlash {
     if (!candidates.length) return 'reader.flash.noVisibleMatch';
     if (!current()) return;
     this.#assignLabels(flash.labels, candidates, firstAlphabet);
-    for (const { match, rect, label } of candidates) {
+    this.#refreshPrompt(flash, undefined, candidates.length);
+    if (!current()) return;
+    const { width, height } = overlayViewport(flash.window, flash.document);
+    const prompt = flash.root.getBoundingClientRect();
+    const badgeWidth = candidates[0]!.label.length * 8 + 6;
+    const anchorRects = candidates.map(({ fragments }) => fragments[0]!);
+    const slots = layoutLinkHints(
+      anchorRects,
+      visiblePdfInk(flash.window),
+      width,
+      height,
+      badgeWidth,
+      15,
+      [prompt.left, prompt.top, prompt.right, prompt.bottom],
+      candidates.flatMap(({ fragments }) => fragments.slice(1)),
+    );
+    if (!slots) return 'reader.flash.narrow';
+    for (const [index, { match, fragments, label }] of candidates.entries()) {
       if (!current()) break;
       const element = flash.document.createElement('span');
       element.dataset.zoteroNeoFlashHint = '1';
       element.textContent = label;
-      element.style.cssText = PDF_FLASH_HINT_STYLE;
-      element.style.left = `${rect.left}px`;
-      element.style.top = `${rect.top}px`;
+      const slot = slots[index]!;
+      const [left, top] = slot;
+      element.style.cssText = PDF_ANCHOR_KEY_STYLE;
+      element.style.width = `${badgeWidth}px`;
+      element.style.left = `${left}px`;
+      element.style.top = `${top}px`;
+      element.style.textAlign = 'center';
+      element.dataset.neoLabel = label;
+      element.dataset.neoTarget = JSON.stringify(fragments[0]);
+      for (const [x, y, right, bottom] of fragments) {
+        const mark = flash.document.createElement('span');
+        mark.dataset.neoLinkFragment = '1';
+        mark.style.cssText = `${PDF_ANCHOR_MARK_STYLE}left:${x}px;top:${y}px;width:${right! - x!}px;height:${bottom! - y!}px;`;
+        element.appendChild(mark);
+      }
+      const [x, y, tx, ty] = hintLeader(slot, fragments[0]!);
+      const distance = Math.hypot(tx - x, ty - y);
+      if (distance >= 1) {
+        const line = flash.document.createElement('span');
+        line.dataset.neoLeader = '1';
+        line.style.cssText = `${PDF_ANCHOR_LINE_STYLE}left:${x - left!}px;top:${y - top! - 0.5}px;width:${distance}px;transform:rotate(${Math.atan2(ty - y, tx - x)}rad);`;
+        element.appendChild(line);
+      }
       targets.push({ start: match.pointer, end: match.end, label, element });
       if (!appendOverlayNode(flash.root, element, current)) break;
     }
@@ -579,7 +655,11 @@ export class ReaderFlash {
       this.#host.activate(flash.intent, flash.window, { start, end });
   }
 
-  #refreshPrompt(flash: FlashInvocation, hint?: TranslationKey): void {
+  #refreshPrompt(
+    flash: FlashInvocation,
+    hint?: TranslationKey,
+    count = flash.targets.length,
+  ): void {
     const targets = flash.targets;
     const language = this.#host.language();
     if (!this.#isCurrent(flash) || flash.targets !== targets) return;
@@ -587,7 +667,6 @@ export class ReaderFlash {
       flash.intent === 'visual-end' ? 'reader.flash.end' : 'reader.flash.start',
       language,
     );
-    const count = targets.length;
     const instructions = flash.labelBuffer
       ? t('reader.flash.label', language).replace('{label}', flash.labelBuffer)
       : count > 1
@@ -637,18 +716,43 @@ export class ReaderFlash {
     { window, document }: FlashInvocation,
     matches: readonly FlashMatch[],
   ): FlashCandidate[] {
-    const measure = textGeometry(document, 'glyph');
+    const range = document.createRange();
     const viewport = overlayViewport(window, document);
     const selection = window.getSelection();
     const focus = selection && textPointer(selection.focusNode, selection.focusOffset);
-    const origin = focus && measure(focus.textNode, focus.offset);
+    if (focus) {
+      range.setStart(focus.textNode, focus.offset);
+      range.collapse(true);
+    }
+    const origin = focus && range.getBoundingClientRect();
     const x = origin?.left ?? viewport.width / 2;
     const y = origin ? (origin.top + origin.bottom) / 2 : viewport.height / 2;
     const candidates: FlashCandidate[] = [];
     for (const match of matches) {
-      const rect = measure(match.pointer.textNode, match.pointer.offset);
-      if (rect && this.#rectVisible(viewport, rect))
-        candidates.push({ match, rect, distance: this.#distanceSquared(rect, x, y), label: '' });
+      range.setStart(match.pointer.textNode, match.pointer.offset);
+      range.setEnd(match.end.textNode, match.end.offset);
+      const fragments = [];
+      let first: FlashRect | undefined;
+      const boxes = range.getClientRects();
+      if (!boxes) continue;
+      for (let index = 0; index < boxes.length; index++) {
+        const box = boxes[index]!;
+        const fragment = clipHintRect(
+          [box.left, box.top, box.right, box.bottom],
+          viewport.width,
+          viewport.height,
+        );
+        if (!fragment) continue;
+        first ??= box;
+        fragments.push(fragment);
+      }
+      if (first)
+        candidates.push({
+          match,
+          fragments,
+          distance: this.#distanceSquared(first, x, y),
+          label: '',
+        });
     }
     return candidates.sort(
       (left, right) => left.distance - right.distance || left.match.index - right.match.index,

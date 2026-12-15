@@ -29,7 +29,7 @@ import {
   updateHintFragments,
   type FollowBadge,
 } from './follow-labels';
-import { clusterLinkHints, hintBounds } from './link-hint-layout';
+import { clusterLinkHints, hintBounds } from '../../ui/reader-hint-layout';
 
 export interface ReaderHintTarget<Value> {
   readonly value: Value;
@@ -49,6 +49,7 @@ interface HintBadge<Value> {
   readonly label: string;
   readonly target: ReaderHintTarget<Value>;
   readonly follow?: FollowBadge;
+  available: boolean;
 }
 type HintKind = 'copy' | 'follow';
 type Layer = HintKind | 'cue';
@@ -64,6 +65,7 @@ interface HintLabels<Value> {
   readonly root: HTMLElement;
   readonly badges: HintBadge<Value>[];
   readonly prompt: HTMLElement | undefined;
+  readonly anchored: boolean;
   readonly regions?: Map<string, FollowBadge>;
   renderedPrefix?: string;
   buffer: string;
@@ -149,6 +151,15 @@ export class ReaderTargetHints<Value> {
       // Keep fixed-position badges in the PDF viewport's containing block.
       root.style.display = 'contents';
       const labels = hintLabels(targets.length);
+      const caption = targets[0]!.caption;
+      const sharedCaption =
+        kind === 'copy' &&
+        targets.length > HINT_ALPHABET.length &&
+        caption &&
+        targets.every((target) => target.caption === caption && !target.group)
+          ? caption
+          : undefined;
+      const anchored = kind === 'follow' || !!sharedCaption;
       const clusters =
         kind === 'follow'
           ? clusterLinkHints(targets, HINT_ALPHABET.length ** (labels[0]!.length - 1))
@@ -159,11 +170,12 @@ export class ReaderTargetHints<Value> {
         element.dataset[kind === 'copy' ? 'zoteroNeoCopyHint' : 'zoteroNeoLinkHint'] = '1';
         element.dataset.neoLabel = label;
         if (target.group) element.dataset.zoteroNeoHintGroup = target.group;
-        element.textContent = target.caption ? `${label} ${target.caption}` : label;
-        const follow = kind === 'follow' ? setupFollowBadge(document, element) : undefined;
+        element.textContent =
+          sharedCaption || !target.caption ? label : `${label} ${target.caption}`;
+        const follow = anchored ? setupFollowBadge(document, element) : undefined;
         if (!follow) element.style.cssText = PDF_HINT_BADGE_STYLE;
         root.appendChild(element);
-        return { element, label, target, follow };
+        return { element, label, target, follow, available: false };
       };
       const badges = clusters
         ? clusters.flatMap((cluster, index) => {
@@ -172,7 +184,9 @@ export class ReaderTargetHints<Value> {
             return cluster.map((target, i) => badgeFor(target, key + labels[i]!.slice(1)));
           })
         : targets.map((target, index) => badgeFor(target, labels[index]!));
-      const promptText = this.#host.text(`reader.hints.${kind}Prompt`);
+      const promptText = sharedCaption
+        ? this.#host.text('reader.hints.copyKindPrompt').replace('{kind}', sharedCaption)
+        : this.#host.text(`reader.hints.${kind}Prompt`);
       const prompt = promptText ? document.createElement('span') : undefined;
       if (prompt) {
         prompt.dataset.zoteroNeoHintPrompt = '1';
@@ -180,7 +194,7 @@ export class ReaderTargetHints<Value> {
         prompt.style.cssText = PDF_HINT_PROMPT_STYLE;
         root.appendChild(prompt);
       }
-      const group: HintLabels<Value> = { root, badges, regions, prompt, buffer: '' };
+      const group: HintLabels<Value> = { root, badges, anchored, regions, prompt, buffer: '' };
       const refresh = () => this.#layout(kind, entry, source, group);
       const overlay = this.#mount(kind, entry, root, refresh);
       if (!overlay) return;
@@ -486,18 +500,24 @@ export class ReaderTargetHints<Value> {
   }
 
   #filter(kind: HintKind, entry: HintEntry<Value>, labels: HintLabels<Value>): void {
-    if (kind === 'copy') {
-      this.#refresh(kind, entry);
+    if (!labels.anchored) {
+      for (const { element, label, available } of labels.badges)
+        element.hidden = !available || !label.startsWith(labels.buffer);
       return;
     }
     try {
-      this.#paintFollow(entry, labels, false);
+      this.#paintAnchors(kind, entry, labels, false);
     } catch (error) {
       this.#recover(kind, entry, error, 'refresh');
     }
   }
 
-  #paintFollow(entry: HintEntry<Value>, labels: HintLabels<Value>, changed: boolean): void {
+  #paintAnchors(
+    kind: HintKind,
+    entry: HintEntry<Value>,
+    labels: HintLabels<Value>,
+    changed: boolean,
+  ): void {
     const { regions, root, prompt, buffer, viewport } = labels;
     if (!viewport) return;
     const prefix = regions ? buffer.slice(0, 1) : '';
@@ -532,9 +552,9 @@ export class ReaderTargetHints<Value> {
       }
     }
     labels.renderedPrefix = prefix;
-    if (!active?.length || !this.#current('follow', entry)) return;
+    if (!active?.length || !this.#current(kind, entry)) return;
     repaintFollowLabels(root, prompt, entry.source.window, viewport, active, () =>
-      this.#current('follow', entry),
+      this.#current(kind, entry),
     );
     // Measurement temporarily unhides each candidate; restore the final filter before paint.
     if (buffer.length > prefix.length) {
@@ -543,7 +563,8 @@ export class ReaderTargetHints<Value> {
     }
   }
 
-  #layoutFollow(
+  #layoutAnchors(
+    kind: HintKind,
     entry: HintEntry<Value>,
     source: HintSource,
     labels: HintLabels<Value>,
@@ -556,11 +577,11 @@ export class ReaderTargetHints<Value> {
       const raw = initial
         ? (geometry?.fragments ?? [target.rect])
         : (geometry?.current() ?? [target.currentRect()].filter((rect) => rect !== null));
-      if (!this.#current('follow', entry)) return;
+      if (!this.#current(kind, entry)) return;
       if (updateHintFragments(follow!, raw, size)) changed = true;
     }
     labels.viewport = size;
-    this.#paintFollow(entry, labels, changed);
+    this.#paintAnchors(kind, entry, labels, changed);
   }
 
   /** Resolve each source at most once, then measure only badges currently visible. */
@@ -573,12 +594,12 @@ export class ReaderTargetHints<Value> {
   ): void {
     const size = overlayViewport(source.window, source.document);
     if (!this.#current(kind, entry)) return;
-    if (kind === 'follow') {
-      this.#layoutFollow(entry, source, labels, size, initial);
+    if (labels.anchored) {
+      this.#layoutAnchors(kind, entry, source, labels, size, initial);
       return;
     }
     const { width, height } = size;
-    const { badges, prompt, buffer } = labels;
+    const { badges, prompt } = labels;
     const groups = new Map<
       string | HintBadge<Value>,
       { rect: HintRect; badges: HintBadge<Value>[] }
@@ -595,13 +616,9 @@ export class ReaderTargetHints<Value> {
         resolved?.set(currentRect, rect);
       }
       const visible =
-        !!rect &&
-        rect[2]! > 0 &&
-        rect[3]! > 0 &&
-        rect[0]! < width &&
-        rect[1]! < height &&
-        badge.label.startsWith(buffer);
+        !!rect && rect[2]! > 0 && rect[3]! > 0 && rect[0]! < width && rect[1]! < height;
       badge.element.hidden = !visible;
+      badge.available = visible;
       if (!rect || !visible) continue;
       const key = group ?? badge;
       const row = groups.get(key);
@@ -638,6 +655,7 @@ export class ReaderTargetHints<Value> {
       }
       placed.push(box);
     }
+    this.#filter('copy', entry, labels);
   }
 }
 

@@ -1,6 +1,11 @@
 import { visiblePdfInk } from '../../toolkit/reader';
 import type { OverlayViewport } from '../../ui/reader-overlay';
-import { clipHintRect, hintLeader, layoutLinkHints } from './link-hint-layout';
+import { clipHintRect, hintLeader, layoutLinkHints } from '../../ui/reader-hint-layout';
+import {
+  PDF_ANCHOR_KEY_STYLE,
+  PDF_ANCHOR_LINE_STYLE,
+  PDF_ANCHOR_MARK_STYLE,
+} from '../../ui/react/shells/reader';
 
 type Rect = readonly number[];
 
@@ -11,12 +16,6 @@ export interface FollowBadge {
   marks: HTMLElement[];
 }
 
-const BADGE =
-  'z-index:99999;box-sizing:border-box;white-space:nowrap;pointer-events:none;user-select:none;background:var(--neo-accent,Highlight);color:var(--neo-on-accent,HighlightText);border-radius:var(--neo-radius-small,3px);padding:1px 3px;font:700 11px/13px var(--neo-font-mono,monospace);';
-const LEADER =
-  'position:absolute;height:1px;background:var(--neo-accent);transform-origin:0 50%;pointer-events:none;';
-const MARK =
-  'position:fixed;border-radius:2px;background:color-mix(in srgb,var(--neo-accent,Highlight) 20%,transparent);pointer-events:none;';
 const REGION =
   'position:fixed;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--neo-accent,Highlight) 65%,transparent);border-radius:3px;pointer-events:none;';
 
@@ -31,8 +30,8 @@ export function createFollowRegion(root: HTMLElement, key: string): FollowBadge 
 export function setupFollowBadge(document: Document, badge: HTMLElement): FollowBadge {
   const leader = document.createElement('span');
   leader.dataset.neoLeader = '1';
-  leader.style.cssText = LEADER;
-  badge.style.cssText = `position:fixed;${BADGE}`;
+  leader.style.cssText = PDF_ANCHOR_LINE_STYLE;
+  badge.style.cssText = PDF_ANCHOR_KEY_STYLE;
   badge.appendChild(leader);
   return { element: badge, leader, fragments: [], marks: [] };
 }
@@ -46,7 +45,7 @@ function paintFragments(document: Document, badge: FollowBadge): void {
     if (!mark) {
       mark = document.createElement('span');
       mark.dataset.neoLinkFragment = '1';
-      mark.style.cssText = region ? REGION : MARK;
+      mark.style.cssText = region ? REGION : PDF_ANCHOR_MARK_STYLE;
       element.appendChild(mark);
       marks.push(mark);
     }

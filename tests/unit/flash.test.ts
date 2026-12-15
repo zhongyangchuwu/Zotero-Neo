@@ -136,6 +136,7 @@ function createFlashWindow(specs: readonly TextSpec[], focusIndex = 0) {
   });
   let rangeNode: Text | null = null;
   let rangeOffset = 0;
+  let rangeEnd = 0;
   const document = {
     documentElement: { clientWidth: 800, clientHeight: 600 },
     body: {
@@ -175,6 +176,7 @@ function createFlashWindow(specs: readonly TextSpec[], focusIndex = 0) {
           for (const listener of listeners.get(type) ?? []) listener(synthetic);
         },
         focus: vi.fn(),
+        getBoundingClientRect: () => rect(12, 546, 372, 588),
         remove: vi.fn(() => {
           const node = element as unknown as HTMLElement;
           const siblings = parents.get(node);
@@ -192,7 +194,19 @@ function createFlashWindow(specs: readonly TextSpec[], focusIndex = 0) {
         rangeNode = node;
         rangeOffset = offset;
       },
-      setEnd: () => {},
+      setEnd: (_node: Text, offset: number) => {
+        rangeEnd = offset;
+      },
+      collapse: () => {
+        rangeEnd = rangeOffset;
+      },
+      getClientRects: () => {
+        const spec = rangeNode ? geometry.get(rangeNode) : null;
+        if (!spec || rangeEnd <= rangeOffset) return [];
+        return [
+          rect(spec.left + rangeOffset * 8, spec.top, spec.left + rangeEnd * 8, spec.top + 16),
+        ];
+      },
       getBoundingClientRect: () => {
         const spec = rangeNode ? geometry.get(rangeNode) : null;
         if (!spec) return rect(0, 0, 0, 0);
@@ -602,18 +616,16 @@ describe('Reader Flash lifecycle', () => {
     const createRange = vi.spyOn(created.pdfWindow.document, 'createRange');
 
     setFlashQuery(created.bodyChildren, 'tar');
-    expect(flashHints(created.bodyChildren).map((hint) => hint.style.top)).toEqual([
-      '20px',
-      '50px',
-    ]);
+    expect(
+      flashHints(created.bodyChildren).map((hint) => JSON.parse(hint.dataset.neoTarget!)[1]),
+    ).toEqual([20, 50]);
     expect(createRange).toHaveBeenCalledTimes(1);
 
     second.top = 80;
     setFlashQuery(created.bodyChildren, 'target');
-    expect(flashHints(created.bodyChildren).map((hint) => hint.style.top)).toEqual([
-      '20px',
-      '80px',
-    ]);
+    expect(
+      flashHints(created.bodyChildren).map((hint) => JSON.parse(hint.dataset.neoTarget!)[1]),
+    ).toEqual([20, 80]);
     expect(createRange).toHaveBeenCalledTimes(2);
   });
 
