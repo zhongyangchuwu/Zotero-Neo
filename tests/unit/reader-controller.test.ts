@@ -1406,7 +1406,7 @@ function configureAnnotationSelection(
       },
       getBoundingClientRect: () => rectangle(10 + first * 8, 10 + Math.max(first + 1, last) * 8),
       getClientRects: () => [
-        rectangle(10 + Math.min(start, end) * 8, 10 + Math.max(start, end) * 8),
+        rectangle(10 + Math.min(first, last) * 8, 10 + Math.max(first, last) * 8),
       ],
     };
   };

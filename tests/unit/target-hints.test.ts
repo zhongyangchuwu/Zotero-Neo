@@ -17,6 +17,7 @@ function host() {
   const document = {
     documentElement: { clientWidth: 800, clientHeight: 600 },
     body: { appendChild: (node: HTMLElement) => roots.push(node) },
+    querySelectorAll: () => [],
     createElement: () => {
       const children: HTMLElement[] = [];
       const node = {
@@ -176,6 +177,31 @@ describe('grouped Reader target hints', () => {
       }
     }
     created.close();
+  });
+
+  it('keeps remaining copy roles in their original positions during narrowing and Backspace', () => {
+    const created = host();
+    const rect = [100, 200, 140, 212];
+    created.open(
+      Array.from({ length: 28 }, (_, value) => ({
+        value: String(value),
+        caption: 'Comment',
+        rect,
+        currentRect: () => rect,
+      })),
+    );
+    const centers = new Map(created.nodes.map((node) => [node, [node.style.left, node.style.top]]));
+    created.press('s');
+    const matching = created.nodes.filter((node) => !node.hidden);
+    expect(matching.map((node) => node.textContent?.split(' ')[0])).toEqual(['SA', 'SS']);
+    for (const node of matching)
+      expect([node.style.left, node.style.top]).toEqual(centers.get(node));
+    created.press('Backspace');
+    expect(created.nodes.filter((node) => !node.hidden)).toHaveLength(28);
+    created.press('s');
+    created.press('a');
+    expect(created.choose).toHaveBeenCalledExactlyOnceWith(created.window, '26');
+    expect(created.nodes).toEqual([]);
   });
 });
 

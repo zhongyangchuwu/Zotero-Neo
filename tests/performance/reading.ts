@@ -53,6 +53,16 @@ function makeTextWindow(): Window & typeof globalThis {
       return this.startContainer.parentElement?.getBoundingClientRect();
     },
   });
+  Object.defineProperty(rangePrototype, 'getClientRects', {
+    configurable: true,
+    value(this: Range) {
+      const span = this.startContainer.parentElement?.getBoundingClientRect();
+      if (!span) return [];
+      const left = span.left + this.startOffset * 7;
+      const right = span.left + this.endOffset * 7;
+      return [{ left, top: span.top, right, bottom: span.bottom }];
+    },
+  });
   return dom.window;
 }
 

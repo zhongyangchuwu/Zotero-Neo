@@ -284,6 +284,7 @@
   "action.followLink": "Follow visible link or identifier",
   "action.copyTarget": "Copy visible target",
   "reader.hints.copyPrompt": "Copy target · Esc cancels",
+  "reader.hints.copyKindPrompt": "Copy · {kind} · Esc cancels",
   "reader.hints.followPrompt": "Follow link · Esc cancels",
   "reader.hints.followRegionPrompt": "Type a group key · Esc cancels",
   "reader.hints.copyEmpty": "No visible copy targets",

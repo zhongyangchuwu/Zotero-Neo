@@ -51,3 +51,12 @@
 | Which-key | [单列](screenshots/keyboard-surfaces/before-guide.png) | [双列，减少遮挡高度](screenshots/keyboard-surfaces/after-guide.png) |
 
 在有结果的 Picker 中，`Tab` 在搜索、结果和预览间循环。筛选为零后，整个弹窗的边界不动，搜索继续持有焦点；`Esc` 回到原生文库条目树。实机搜索 `findnotes` 后确认命令，验证命令面板关闭、笔记选择器获得焦点，随后取消回到条目树。
+
+## Flash 与复制提示
+
+| 场景 | 改前 | 改后 |
+| --- | --- | --- |
+| 同一篇论文、同一页，Flash 搜索 `s` | [标签压住文字，两个浮层](screenshots/reader-transient/before-flash.png) | [高亮可选词，共用提示框](screenshots/reader-transient/after-flash.png) |
+| 合成 PDF 中的 37 个可复制网址 | [每个标签重复“网址”](screenshots/reader-transient/before-copy.png) | [只提示一次目标类型](screenshots/reader-transient/after-copy.png) · [输入 `S`](screenshots/reader-transient/after-copy-prefix.png) |
+
+Flash 从打开时的可见文本选择较少遮挡的角落，打开后不再移动输入框。其高亮显示确认后会选择的词，而不是只标首字母。实机 `s` 返回 22 个目标，无标签重叠；按 Enter 选中 `Comprehension`，焦点保留在 PDF 中。Copy 逐一核对 37 个网址的高亮和线端点，前缀 `S` 的 11 个标签位置不变。不同复制角色仍保留“摘录”“评论”等标识。
