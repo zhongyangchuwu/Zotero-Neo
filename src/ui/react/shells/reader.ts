@@ -10,7 +10,8 @@ export const PDF_ANCHOR_LINE_STYLE =
   'position:absolute;height:1px;background:var(--neo-accent);transform-origin:0 50%;pointer-events:none;';
 export const PDF_ANCHOR_MARK_STYLE =
   'position:fixed;border-radius:2px;background:color-mix(in srgb,var(--neo-accent,Highlight) 20%,transparent);pointer-events:none;';
-export const PDF_FLASH_ROOT_STYLE = `position:fixed;left:12px;bottom:12px;z-index:100001;display:grid;gap:4px;box-sizing:border-box;width:min(360px,calc(100vw - 24px));padding:7px 9px;border:1px solid ${THEME_VARS.border};border-radius:var(--neo-radius-small);background:${THEME_VARS.surface};box-shadow:var(--neo-shadow);pointer-events:none;`;
+export const PDF_FLASH_DOCK_WIDTH = 280;
+export const PDF_FLASH_ROOT_STYLE = `position:fixed;left:12px;bottom:12px;z-index:100001;display:grid;grid-template-columns:minmax(0,1fr) 3ch;align-items:center;gap:4px;box-sizing:border-box;width:min(${PDF_FLASH_DOCK_WIDTH}px,calc(100vw - 24px));padding:6px 8px;border:1px solid ${THEME_VARS.border};border-radius:var(--neo-radius-small);background:${THEME_VARS.surface};box-shadow:var(--neo-shadow);pointer-events:none;`;
 export const PDF_FLASH_INPUT_STYLE = `min-width:0;box-sizing:border-box;padding:3px 5px;border:0;border-radius:var(--neo-radius-small);background:${THEME_VARS.input};color:${THEME_VARS.text};outline:1px solid ${THEME_VARS.focusRing};outline-offset:-1px;font:13px/1.2 var(--neo-font-ui);pointer-events:auto;`;
 export const PDF_FLASH_PROMPT_STYLE = `color:${THEME_VARS.muted};font:12px/1.4 var(--neo-font-ui);`;
 export const PDF_SELECTION_CURSOR_STYLE =

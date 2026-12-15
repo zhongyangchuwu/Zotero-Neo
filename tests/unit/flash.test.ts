@@ -364,28 +364,30 @@ function createSelectedFlashWindow() {
 
 describe('Reader Flash lifecycle', () => {
   it.each([
-    ['en', 'Type a word you can see', 'No matches', 'letters beside', 'Esc to cancel'],
-    ['zh-CN', '输入页面上看得到的词', '没有匹配', '位置旁的字母', '按 Esc 取消'],
+    ['en', 'Find visible text', 'No matches', '2 matches'],
+    ['zh-CN', '查找可见文字', '没有匹配', '2 处匹配'],
   ] as const)(
-    'explains the word-selection flow in %s and does not confirm without a match',
-    (language, type, noMatch, letters, cancel) => {
+    'keeps ordinary search in one line and only explains blockers in %s',
+    (language, placeholder, noMatch, matches) => {
       const created = createFlashWindow([{ value: 'target target', left: 20, top: 20 }]);
       const { flash, activations } = createFlash(undefined, undefined, language);
-      const prompt = () => flashPrompt(created.bodyChildren)?.textContent;
+      const status = () => flashPrompt(created.bodyChildren);
       flash.open(created.pdfWindow, 'visual-start');
-      expect(prompt()).toContain(type);
-      expect(prompt()).toContain('Enter');
-      expect(prompt()).toContain(cancel);
+      const input = flashInput(created.bodyChildren);
+      expect(input?.placeholder).toContain(placeholder);
+      expect(input?.ariaDescription).toContain('Enter');
+      expect(status()?.hidden).toBe(true);
       setFlashQuery(created.bodyChildren, 'absent');
-      expect(prompt()).toContain(noMatch);
-      expect(prompt()).not.toContain('Enter');
+      expect(status()?.textContent).toContain(noMatch);
+      expect(status()?.style.gridColumn).toBe('1 / -1');
       flash.handleKey(flashKey('Enter'), created.pdfWindow);
       expect(activations).toEqual([]);
       setFlashQuery(created.bodyChildren, 'target');
-      expect(prompt()).toContain(letters);
-      expect(prompt()).toContain('Enter');
+      expect(status()?.textContent).toBe('2');
+      expect(status()?.ariaLabel).toBe(matches);
+      expect(status()?.style.gridColumn).toBe('');
       flash.handleKey(flashKey('Escape'), created.pdfWindow);
-      expect(prompt()).toBeUndefined();
+      expect(status()).toBeUndefined();
       expect(activations).toEqual([]);
     },
   );
@@ -541,7 +543,7 @@ describe('Reader Flash lifecycle', () => {
     setFlashQuery(created.bodyChildren, 'ana');
 
     expect(flashHints(created.bodyChildren)).toHaveLength(2);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('2 matches');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('2');
     flash.handleKey(flashKey('Enter'), created.pdfWindow);
     expect(activations).toHaveLength(1);
     expect(activations[0]?.target).toEqual({
@@ -563,7 +565,7 @@ describe('Reader Flash lifecycle', () => {
     setFlashQuery(created.bodyChildren, 'ana');
 
     expect(flashHints(created.bodyChildren)).toHaveLength(30);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('30 matches');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('30');
   });
 
   it('keeps continuation letters for the query and reserves other letters for labels', () => {
@@ -671,7 +673,7 @@ describe('Reader Flash lifecycle', () => {
 
     flash.handleKey(flashKey('Backspace'), created.pdfWindow);
     expect(flashHints(created.bodyChildren).filter((hint) => !hint.hidden)).toHaveLength(30);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('30 matches');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('30');
   });
 
   it('assigns unique three-letter labels when only one first letter cannot extend the query', () => {
@@ -753,7 +755,7 @@ describe('Reader Flash lifecycle', () => {
     expect(backspace.preventDefault).not.toHaveBeenCalled();
     input.value = '';
     input.emit('input', { isComposing: false } as unknown as Partial<Event>);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Type a word you can see');
+    expect(flashPrompt(created.bodyChildren)?.hidden).toBe(true);
   });
 
   it('cancels instead of reindexing when the viewport changes', () => {
@@ -850,10 +852,10 @@ describe('Reader Flash lifecycle', () => {
 
     oldInput.value = 'old';
     queuedInput({ target: oldInput } as unknown as Event);
-    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('Enter to select the match');
+    expect(flashPrompt(current.bodyChildren)?.textContent).toBe('1');
     queuedComposition({ target: oldInput } as unknown as Event);
     setFlashQuery(current.bodyChildren, 'tar');
-    expect(flashPrompt(current.bodyChildren)?.textContent).toContain('2 matches');
+    expect(flashPrompt(current.bodyChildren)?.textContent).toBe('2');
     flash.handleKey(flashKey('Enter'), current.pdfWindow);
     expect(activations[0]?.target.start.textNode).toBe(current.spans[0]?.node);
     expect(activations[0]?.target.end.offset).toBe(6);
@@ -1000,7 +1002,7 @@ describe('Reader Flash lifecycle', () => {
 
     setFlashQuery(created.bodyChildren, 'missing');
     expect(flashHints(created.bodyChildren)).toHaveLength(1);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain('Enter to select the match');
+    expect(flashPrompt(created.bodyChildren)?.textContent).toBe('1');
     flash.handleKey(flashKey('Enter'), created.pdfWindow);
     expect(activations[0]?.target.start.offset).toBe(6);
   });
@@ -1052,9 +1054,7 @@ describe('Reader Flash lifecycle', () => {
     flash.handleKey(flashKey('Escape'), created.pdfWindow);
     expect(created.pdfWindow.focus).not.toHaveBeenCalled();
     expect(flash.isOpen).toBe(true);
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(
-      'Choose where the selection ends',
-    );
+    expect(flashInput(created.bodyChildren)?.placeholder).toBe('Find the selection end…');
   });
 
   it('does not publish a failed refresh status after cleanup opens a successor', () => {
@@ -1075,8 +1075,6 @@ describe('Reader Flash lifecycle', () => {
     });
     setFlashQuery(created.bodyChildren, 'target');
     expect(statuses).not.toContain('Word selection is unavailable');
-    expect(flashPrompt(created.bodyChildren)?.textContent).toContain(
-      'Choose where the selection ends',
-    );
+    expect(flashInput(created.bodyChildren)?.placeholder).toBe('Find the selection end…');
   });
 });
