@@ -2,6 +2,8 @@ import type { CommandPaletteContext } from '../../../core/contracts';
 import { ACTION_LABELS } from '../../../input/action-labels';
 import { isActionId, isContextAction } from '../../../core/actions';
 import { listActionsTagsActions } from '../../../platform/actions-tags';
+import { formatGuidePrefix } from '../../../input/key-guide';
+import { parseBindingSequence } from '../../../input/key-sequence';
 import { t } from '../../../i18n';
 import {
   actionGroup,
@@ -35,14 +37,25 @@ function commandItems(context: CommandPaletteContext): PickerItem[] {
     .map(({ action, title, group }) => {
       const keys = shortcutsForAction(context.bindings, context.bindingMode, action);
       const keyHint = keys.length ? keys.join(', ') : t('common.unbound', context.language);
+      const displayKeys = keys
+        .map((key) => {
+          const parsed = parseBindingSequence(key);
+          return parsed ? formatGuidePrefix(parsed.tokens) : key;
+        })
+        .join(' / ');
       return {
         id: action,
         title,
         search:
-          `${action} ${title} ${keyHint} ${owner} ${context.bindingMode} ${group}`.toLowerCase(),
+          `${action} ${title} ${keyHint} ${displayKeys} ${owner} ${context.bindingMode} ${group}`.toLowerCase(),
         searchAliases: searchAliasesForAction(action),
         kind: 'command',
         meta: keyHint,
+        columns: [
+          { text: title, role: 'primary' },
+          { text: group, role: 'muted' },
+          { text: displayKeys || keyHint, role: displayKeys ? 'mono' : 'muted', align: 'end' },
+        ],
       };
     });
 }
@@ -50,7 +63,7 @@ function commandItems(context: CommandPaletteContext): PickerItem[] {
 export function createCommandsProvider(context: CommandPaletteContext): PickerProvider {
   const unbound = t('common.unbound', context.language);
   return {
-    title: t('palette.title', context.language),
+    title: `${t('palette.title', context.language)} · ${contextLabel(context.bindingMode, context.language)}`,
     placeholder: t(
       context.mode === 'normal' ? 'palette.readerPrompt' : 'palette.mainPrompt',
       context.language,
@@ -65,6 +78,11 @@ export function createCommandsProvider(context: CommandPaletteContext): PickerPr
           search: `${action.label} ${action.id} Actions & Tags`.toLowerCase(),
           kind: 'actions-tags',
           meta: 'Actions & Tags',
+          columns: [
+            { text: action.label, role: 'primary' },
+            { text: 'Actions & Tags', role: 'muted' },
+            { text: '' },
+          ],
         })),
       );
     },
@@ -73,17 +91,14 @@ export function createCommandsProvider(context: CommandPaletteContext): PickerPr
       const group = isActionId(item.id) ? groupLabel(actionGroup(item.id), context.language) : '';
       return `${item.title} · ${group} · ${item.meta ?? unbound}`;
     },
-    preview: (item): PickerPreview =>
-      item.kind === 'actions-tags'
-        ? { title: item.title, body: 'Actions & Tags' }
-        : {
-            title: item.title,
-            body: [
-              contextLabel(context.bindingMode, context.language),
-              isActionId(item.id) ? groupLabel(actionGroup(item.id), context.language) : '',
-              `${t('settings.Action', context.language)}: ${item.id}`,
-              `${t('settings.Current shortcuts', context.language)}: ${item.meta ?? unbound}`,
-            ].join('\n'),
-          },
+    preview: (item): PickerPreview => ({
+      title: item.title,
+      body:
+        item.columns
+          ?.slice(1)
+          .map(({ text }) => text)
+          .filter(Boolean)
+          .join(' · ') ?? '',
+    }),
   };
 }

@@ -60,6 +60,26 @@ function mount(initialModel: PickerReactModel) {
   return view;
 }
 
+it('reserves the preview for a result and gives the empty state the only visible content pane', () => {
+  const picker = mount(model);
+  const preview = document.querySelector<HTMLElement>('.picker-preview-panel')!;
+  expect(preview.hidden).toBe(false);
+  picker.update({
+    ...model,
+    rows: [],
+    count: '0/2',
+    previewTitle: '',
+    previewBody: '',
+    shortcutHelp: 'Esc Close',
+  });
+  expect(preview.hidden).toBe(true);
+  expect(document.querySelector('.picker-empty')?.textContent).toBe('No matches');
+  expect(document.querySelector('.picker-shortcut-help')?.textContent).toBe('Esc Close');
+  picker.update(model);
+  expect(preview.hidden).toBe(false);
+  expect(preview.querySelector('h2')?.textContent).toBe('Reading notes');
+});
+
 function registerRenderer(
   publish: (script: string, target: Window) => void,
   cloneInto: (value: object) => object = (value) => value,

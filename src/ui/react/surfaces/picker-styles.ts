@@ -82,6 +82,18 @@ export const PICKER_REACT_CSS = `
   margin-block: auto;
 }
 
+.picker-root:where([data-picker-scope='commands']) {
+  --picker-width: 670px;
+  --picker-height: 480px;
+}
+.picker-root:where([data-picker-scope='commands']) .picker-structured-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(7ch, 16%) minmax(8ch, 24%);
+  gap: 10px;
+}
+.picker-root:where([data-picker-scope='commands']) .picker-scope { max-width: 32%; }
+.picker-root[data-picker-scope='commands'] .picker-row { border-block-end: 0; }
+
 .picker-container, :where(.picker-container) * { box-sizing: border-box; }
 .picker-container {
   display: grid;
@@ -207,6 +219,8 @@ export const PICKER_REACT_CSS = `
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
+.picker-content[data-picker-empty] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.picker-preview-panel[hidden] { display: none; }
 .picker-source:where(:focus-visible),
 .picker-list-container:where(:focus-visible, [data-picker-focused]:focus),
 .picker-preview-panel:where(:focus-visible, [data-picker-focused]:focus) {

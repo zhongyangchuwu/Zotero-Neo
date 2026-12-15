@@ -31,3 +31,23 @@
 实机读取每枚标签、遮挡框、高亮区域和连线端点。在 36 个目标的相同视口里，标签与 PDF 文本框重叠由 8,218 降为 87 CSS px²；输入 `S` 后，10 枚剩余标签无位移，`Backspace` 恢复全量，`Esc` 清除标记并保留 PDF 焦点。逐个展开 8 个分区，193 个链接均可用两字符代码定位；用原生链接跳转验证目标页，不只检查 DOM。中文空页显示“没有可见的链接”，无残留。
 
 文本框相交面积是遮挡的近似值，不能替代图像审查。跨行来源只有在 Zotero 提供多个投影矩形时才能逐段高亮；测试 PDF 中由宿主合并为单矩形的 QuadPoints 不被猜测成多个区域。[实机几何检查](../../tools/ui-quality.mjs)与[布局回归](../../tests/unit/link-hint-layout.test.ts)分别记录宿主 DOM 和算法边界。
+
+## 评审规则
+
+- **先让操作对象可辨认。** 阅读中的提示贴近原文；列表把名称、范围和快捷键分开；批处理保留目标范围。不要用颜色替代对象或状态的文字说明。
+- **强调可执行的状态。** 强调色用于当前输入、当前目标或明确的下一步。辅助说明放在次要层级，仍须清楚可读。
+- **固定不需要移动的部分。** 筛选时保留窗口框架和可继续操作的焦点；已不适用的预览、确认提示与键盘目标一起撤下。取消应返回打开界面前的原生焦点。
+- **按任务调整密度。** 阅读标记不改变论文排版；命令面板只保留可执行列表；文献选择需要预览，设置需要清楚的字段标签与分组。各界面共用明暗主题的前景、底色、强调色与焦点令牌。
+- **实机验收。** 前后截图保持数据、窗口、主题和动作相同。记录绑定路径、焦点、视口及可量化的状态；单独判断高亮归属、视觉层级和阅读干扰。
+
+## Picker、命令面板和 Which-key
+
+在 Windows Zotero 10.0.10 的中文窄窗中对比：
+
+| 场景 | 改前 | 改后 |
+| --- | --- | --- |
+| 命令面板 | [行内混排与重复预览](screenshots/keyboard-surfaces/before-commands.png) | [单面板、三列和真实范围](screenshots/keyboard-surfaces/after-commands.png) |
+| Picker 无匹配 | [空列表加空预览](screenshots/keyboard-surfaces/before-empty.png) | [唯一的空状态和退出提示](screenshots/keyboard-surfaces/after-empty.png) |
+| Which-key | [单列](screenshots/keyboard-surfaces/before-guide.png) | [双列，减少遮挡高度](screenshots/keyboard-surfaces/after-guide.png) |
+
+在有结果的 Picker 中，`Tab` 在搜索、结果和预览间循环。筛选为零后，整个弹窗的边界不动，搜索继续持有焦点；`Esc` 回到原生文库条目树。实机搜索 `findnotes` 后确认命令，验证命令面板关闭、笔记选择器获得焦点，随后取消回到条目树。

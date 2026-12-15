@@ -103,9 +103,7 @@ function activateSourceButton(
   session.picker.input!.focus();
   const tab = pickerKey('Tab', session.picker.input, { shift: true });
   picker.onKeyDown(tab, window, session);
-  expect(tab.preventDefault).not.toHaveBeenCalled();
-  // The source button precedes the input in native tab order; emulate that browser focus default.
-  button.focus();
+  expect(tab.preventDefault).toHaveBeenCalled();
   expect(window.document.activeElement).toBe(button);
   const enter = pickerKey('Enter', button);
   picker.onKeyDown(enter, window, session);
@@ -672,6 +670,26 @@ describe('configurable picker', () => {
     picker.close(session);
   });
 
+  it('cycles available focus targets, but keeps Tab on search when results are empty', async () => {
+    const { picker, window, session } = setup();
+    await picker.open(window, session, 'all', { source: candidateSource([alpha]) });
+    const input = session.picker.input as HTMLInputElement & EmittingElement;
+    const { results, preview } = session.picker;
+    input.focus();
+    picker.onKeyDown(pickerKey('Tab', input), window, session);
+    expect(window.document.activeElement).toBe(results);
+    picker.onKeyDown(pickerKey('Tab', results), window, session);
+    expect(window.document.activeElement).toBe(preview);
+    picker.onKeyDown(pickerKey('Tab', preview), window, session);
+    expect(window.document.activeElement).toBe(input);
+    input.value = 'no match';
+    input.emit('input');
+    const event = pickerKey('Tab', input);
+    picker.onKeyDown(event, window, session);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(window.document.activeElement).toBe(input);
+  });
+
   it('marks in both directions, skips action rows and submits marks hidden by filtering', async () => {
     const { picker, window, session } = setup();
     const confirm = vi.fn();
@@ -978,10 +996,9 @@ describe('command palette provider', () => {
     const find = mainItems.find((item) => item.id === 'findAllItems');
     if (!find) throw new Error('Expected bound Find Action');
     expect(find.meta).toBe('<Space>ff');
-    expect(main.preview(find).body).toContain('Action: findAllItems');
-    expect(createCommandsProvider({ ...context, language: 'zh-CN' }).preview(find).body).toContain(
-      '操作: findAllItems',
-    );
+    expect(find.columns?.[0]?.text).toBe(find.title);
+    expect(find.columns?.[2]).toMatchObject({ text: 'SPC › f › f', align: 'end' });
+    expect(main.title).toContain('Library');
     expect(mainItems.find((item) => item.id === 'openNeoSettings')?.meta).toBe('Unbound');
 
     const readerItems = await createCommandsProvider({
@@ -1185,38 +1202,37 @@ describe('command palette provider', () => {
       const intents =
         language === 'zh-CN'
           ? [
-              ['图表', 'nextFigure', 'zx'],
-              ['图表', 'focusReaderOutline', '<Space>ro'],
-              ['图表目录', 'focusReaderOutline', '<Space>ro'],
-              ['图片', 'nextFigure', 'zx'],
-              ['上一张图', 'prevFigure', '[f'],
-              ['表格', 'nextTable', ']t'],
-              ['下一张表', 'nextTable', ']t'],
-              ['上一张表', 'prevTable', '[t'],
+              ['图表', 'nextFigure', 'z › x'],
+              ['图表', 'focusReaderOutline', 'SPC › r › o'],
+              ['图表目录', 'focusReaderOutline', 'SPC › r › o'],
+              ['图片', 'nextFigure', 'z › x'],
+              ['上一张图', 'prevFigure', '[ › f'],
+              ['表格', 'nextTable', '] › t'],
+              ['下一张表', 'nextTable', '] › t'],
+              ['上一张表', 'prevTable', '[ › t'],
             ]
           : [
-              ['figure', 'nextFigure', 'zx'],
-              ['figure directory', 'focusReaderOutline', '<Space>ro'],
-              ['image', 'nextFigure', 'zx'],
-              ['previous picture', 'prevFigure', '[f'],
-              ['Tables', 'nextTable', ']t'],
-              ['next table', 'nextTable', ']t'],
-              ['previous table', 'prevTable', '[t'],
+              ['figure', 'nextFigure', 'z › x'],
+              ['figure directory', 'focusReaderOutline', 'SPC › r › o'],
+              ['image', 'nextFigure', 'z › x'],
+              ['previous picture', 'prevFigure', '[ › f'],
+              ['Tables', 'nextTable', '] › t'],
+              ['next table', 'nextTable', '] › t'],
+              ['previous table', 'prevTable', '[ › t'],
             ];
       for (const [query, action, key] of intents) {
         search(query);
         const index = session.picker.filtered.findIndex((item) => item.id === action);
-        expect(pickerModel(session).rows[index]?.text, query).toContain(key);
+        expect(pickerModel(session).rows[index]?.columns?.[2]?.text, query).toContain(key);
       }
 
       const directionalIntent = language === 'zh-CN' ? '下一张图' : 'next picture';
       search(directionalIntent);
       expect(session.picker.filtered[0]?.id).toBe('nextFigure');
-      const row = pickerModel(session).rows[0]?.text;
-      expect(row).toContain('zx');
-      expect(row).not.toContain(']f');
-      expect(row).not.toContain(directionalIntent);
-      expect(pickerModel(session).previewBody).toContain('zx');
+      const row = pickerModel(session).rows[0];
+      expect(row?.columns?.[2]?.text).toBe('z › x');
+      expect(row?.columns?.[0]?.text).not.toContain(directionalIntent);
+      expect(pickerModel(session).previewBody).toContain('z › x');
       picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
       await session.picker.queue;
       expect(execute).toHaveBeenCalledWith('nextFigure', 0);
@@ -2337,7 +2353,7 @@ describe('configurable picker contexts', () => {
     });
     picker.onKeyDown(altGraph, window, session);
     expect(altGraph.preventDefault).not.toHaveBeenCalled();
-    for (const key of ['j', 'Backspace', 'Tab']) {
+    for (const key of ['j', 'Backspace']) {
       const native = pickerKey(key, input);
       picker.onKeyDown(native, window, session);
       expect(native.preventDefault).not.toHaveBeenCalled();
@@ -3392,7 +3408,8 @@ describe('picker context continuity', () => {
     activateSourceButton(picker, window, session);
     const button = session.picker.sourceButton;
     expect(pickerModel(session).loading).toBe(true);
-    expect(pickerModel(session).count).toBe('Loading…');
+    expect(pickerModel(session).empty).toBe('Loading…');
+    expect(pickerModel(session).count).toBe('');
     loaded.resolve([candidates[2]!, candidates[0]!, candidates[1]!]);
     await loaded.promise;
     expect(session.picker.filtered[session.picker.selected]?.id).toBe('beta');
@@ -3587,7 +3604,7 @@ describe('picker localized async feedback', () => {
       await Promise.resolve();
       expect(pickerModel(session).loading).toBe(true);
       expect(pickerModel(session).empty).toBe(loading);
-      expect(pickerModel(session).count).toBe(loading);
+      expect(pickerModel(session).count).toBe('');
       pending.reject(new Error('library unavailable'));
       await opening;
       expect(pickerModel(session).loading).toBe(false);
