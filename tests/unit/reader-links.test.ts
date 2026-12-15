@@ -1,5 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { readerLinkClientRect, readerVisibleLinks } from '../../src/toolkit/reader/links';
+import {
+  readerLinkClientFragments,
+  readerLinkClientRect,
+  readerVisibleLinks,
+} from '../../src/toolkit/reader/links';
 
 it('does not confirm a detached native overlay and ignores malformed destination receipts', () => {
   const window = { innerHeight: 500, innerWidth: 500 } as Window;
@@ -19,4 +23,38 @@ it('does not confirm a detached native overlay and ignores malformed destination
   getClientRectForPopup.mockClear();
   expect(readerLinkClientRect(view, overlay, window)).toBeNull();
   expect(getClientRectForPopup).not.toHaveBeenCalled();
+});
+
+it('uses visible fragments from both pages without dropping distinct colocated destinations', () => {
+  const window = { innerHeight: 100, innerWidth: 180 } as Window;
+  const position = {
+    pageIndex: 0,
+    rects: [
+      [90, -20, 120, -11],
+      [10, 5, 50, 14],
+    ],
+    nextPageRects: [[4, 17, 31, 26]],
+  };
+  const overlay = { type: 'external-link' as const, url: 'https://example.test/one', position };
+  const sameBox = { ...overlay, url: 'https://example.test/two' };
+  const page = { overlays: [overlay, structuredClone(overlay), sameBox] };
+  const view = {
+    _iframeWindow: window,
+    _pdfPages: { 0: page },
+    getClientRectForPopup: ({ rects }: typeof position) => rects[0]!,
+  };
+  vi.stubGlobal('Components', { utils: { cloneInto: structuredClone } });
+  try {
+    const visible = readerVisibleLinks(view, window, true);
+    expect(visible.map(({ overlay }) => overlay)).toEqual([overlay, sameBox]);
+    expect(visible[0]?.rect).toEqual([10, 5, 50, 14]);
+    expect(visible[0]?.fragments).toEqual([
+      [10, 5, 50, 14],
+      [4, 17, 31, 26],
+    ]);
+    page.overlays = [sameBox];
+    expect(readerLinkClientFragments(view, overlay, window)).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

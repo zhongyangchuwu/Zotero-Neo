@@ -287,6 +287,7 @@
   "action.copyTarget": "Copy visible target",
   "reader.hints.copyPrompt": "Copy target · Esc cancels",
   "reader.hints.followPrompt": "Follow link · Esc cancels",
+  "reader.hints.followRegionPrompt": "Type a group key · Esc cancels",
   "reader.hints.copyEmpty": "No visible copy targets",
   "reader.hints.copyUnavailable": "Copy hints unavailable",
   "reader.hints.copyFailed": "Copy target unavailable",

@@ -174,6 +174,24 @@ function createChunk(
   };
 }
 
+/** Approximate the painted text with its visible span boxes; never use it to admit links. */
+export function visiblePdfInk(window: Window): readonly (readonly number[])[] {
+  const { innerWidth: width, innerHeight: height, document } = window;
+  const result: number[][] = [];
+  const elements: NodeListOf<Element> = document.querySelectorAll(PDF_TEXT_SELECTOR);
+  for (const node of elements) {
+    const element = node as Element | null;
+    if (!element?.textContent?.trim()) continue;
+    const r = element.getBoundingClientRect();
+    const left = Math.max(0, r.left);
+    const top = Math.max(0, r.top);
+    const right = Math.min(width, r.right);
+    const bottom = Math.min(height, r.bottom);
+    if (right > left && bottom > top) result.push([left, top, right, bottom]);
+  }
+  return result;
+}
+
 /** Reads visible PDF.js text as independent same-line runs with source-preserving offsets. */
 export function visiblePdfTextChunks(window: Window): readonly PdfIdentifierTextChunk[] {
   if (!visibleWindow(window)) return [];

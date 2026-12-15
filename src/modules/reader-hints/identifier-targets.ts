@@ -1,6 +1,7 @@
 import { recognizeIdentifiers, type IdentifierMatch } from '../../identifiers';
 import {
   readerLinkClientRect,
+  readerLinkClientFragments,
   readerVisibleLinks,
   readerVisibleAnnotations,
   visiblePdfTextChunks,
@@ -43,18 +44,24 @@ function collectIdentifiers<Value>(
   window: PdfWindow,
   project: (target: IdentifierTarget) => Value | null,
   caption?: (value: Value) => string,
+  exact = false,
 ): ReaderHintTarget<Value>[] {
   const result: ReaderHintTarget<Value>[] = [];
   const native: Rect[] = [];
-  for (const { overlay, rect } of readerVisibleLinks(view, window)) {
+  for (const { overlay, rect, fragments } of readerVisibleLinks(view, window, exact)) {
     const value = project({ kind: 'native', overlay });
     if (value === null) continue;
-    native.push(rect);
+    if (fragments) for (const fragment of fragments) native.push(fragment);
+    else native.push(rect);
     result.push({
       value,
       rect,
       caption: caption?.(value),
       currentRect: () => readerLinkClientRect(view, overlay, window),
+      geometry: fragments && {
+        fragments,
+        current: () => readerLinkClientFragments(view, overlay, window),
+      },
     });
   }
   const occurrences = new Map<string, Rect[]>();
@@ -80,7 +87,19 @@ function collectIdentifiers<Value>(
         const first = chunk.rects(match.start, match.end)[0];
         return first ? [first.left, first.top, first.right, first.bottom] : null;
       };
-      result.push({ value, rect, currentRect, caption: caption?.(value) });
+      result.push({
+        value,
+        rect,
+        currentRect,
+        caption: caption?.(value),
+        geometry: exact
+          ? {
+              fragments: rects,
+              current: () =>
+                chunk.rects(match.start, match.end).map((r) => [r.left, r.top, r.right, r.bottom]),
+            }
+          : undefined,
+      });
     }
   }
   return result;
@@ -91,7 +110,7 @@ export function identifierHintTargets(
   view: ReaderViewRuntime,
   window: PdfWindow,
 ): readonly ReaderHintTarget<IdentifierTarget>[] {
-  return collectIdentifiers(view, window, (target) => target).sort(readingOrder);
+  return collectIdentifiers(view, window, (target) => target, undefined, true).sort(readingOrder);
 }
 
 /** Keep the exact URL for following, but copy a canonical identifier when it spans the URL. */

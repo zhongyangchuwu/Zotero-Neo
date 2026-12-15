@@ -64,39 +64,83 @@ function linkClientRect(
   return rect && rect[2]! > rect[0]! && rect[3]! > rect[1]! ? rect : null;
 }
 
-/** Revalidate the containing view as well as native geometry at confirmation. */
-export function readerLinkClientRect(
+function linkFragments(
   view: ReaderViewRuntime,
   overlay: ReaderLinkOverlay,
   window: Window,
-): readonly number[] | null {
+): readonly (readonly number[])[] {
+  const { pageIndex, rects, nextPageRects } = overlay.position;
+  if (rects.length === 1 && !nextPageRects?.length) {
+    const rect = linkClientRect(view, overlay);
+    return rect ? [rect] : [];
+  }
+  const result: (readonly number[])[] = [];
+  const project = (pageIndex: number, parts: readonly (readonly number[])[]) => {
+    for (const part of parts) {
+      const rect = readerPositionClientRect(view, cloneInto({ pageIndex, rects: [part] }, window));
+      if (rect && rect[2]! > rect[0]! && rect[3]! > rect[1]!) result.push(rect);
+    }
+  };
+  project(pageIndex, rects);
+  if (nextPageRects?.length) project(pageIndex + 1, nextPageRects);
+  return result;
+}
+
+export function readerLinkClientFragments(
+  view: ReaderViewRuntime,
+  overlay: ReaderLinkOverlay,
+  window: Window,
+): readonly (readonly number[])[] {
+  return linkIsCurrent(view, overlay, window) ? linkFragments(view, overlay, window) : [];
+}
+
+function linkIsCurrent(
+  view: ReaderViewRuntime,
+  overlay: ReaderLinkOverlay,
+  window: Window,
+): boolean {
   const native = view as NativeReaderViewRuntime;
   if (
     (native._iframeWindow && native._iframeWindow !== window) ||
     !visibleWindow(window) ||
     !isLink(overlay)
   )
-    return null;
+    return false;
   const pages = native._pdfPages;
   const contains = (overlays: unknown): boolean =>
     Array.isArray(overlays) && overlays.includes(overlay);
-  if (
-    !pages ||
-    (!contains(pages[overlay.position.pageIndex]?.overlays) &&
-      !Object.values(pages).some((page) => contains(page?.overlays)))
-  )
-    return null;
-  return linkClientRect(view, overlay);
+  return (
+    !!pages &&
+    (contains(pages[overlay.position.pageIndex]?.overlays) ||
+      Object.values(pages).some((page) => contains(page?.overlays)))
+  );
+}
+
+interface VisibleLink {
+  readonly overlay: ReaderLinkOverlay;
+  readonly rect: readonly number[];
+  readonly fragments?: readonly (readonly number[])[];
+}
+
+/** Revalidate the containing view as well as native geometry at confirmation. */
+export function readerLinkClientRect(
+  view: ReaderViewRuntime,
+  overlay: ReaderLinkOverlay,
+  window: Window,
+): readonly number[] | null {
+  return linkIsCurrent(view, overlay, window) ? linkClientRect(view, overlay) : null;
+}
+
+function linkPositionKey({ pageIndex, rects, nextPageRects }: ReaderLinkPosition): string {
+  return `${pageIndex}:${rects.map((rect) => rect.join(',')).join(';')}:${nextPageRects?.map((rect) => rect.join(',')).join(';') ?? ''}`;
 }
 
 /** Native overlays retain exact source/destination identity; discovery performs no navigation. */
 export function readerVisibleLinks(
   view: ReaderViewRuntime,
   window: Window,
-): readonly {
-  readonly overlay: ReaderLinkOverlay;
-  readonly rect: readonly number[];
-}[] {
+  exact = false,
+): readonly VisibleLink[] {
   const native = view as NativeReaderViewRuntime;
   if ((native._iframeWindow && native._iframeWindow !== window) || !visibleWindow(window))
     return [];
@@ -108,22 +152,37 @@ export function readerVisibleLinks(
   const width = window.innerWidth || window.document.documentElement.clientWidth;
   const height = window.innerHeight || window.document.documentElement.clientHeight;
   const seen = new Set<string>();
-  const result: { overlay: ReaderLinkOverlay; rect: readonly number[] }[] = [];
+  const result: VisibleLink[] = [];
+  const visible = (rect: readonly number[]) =>
+    rect[2]! > 0 && rect[3]! > 0 && rect[0]! < width && rect[1]! < height;
   for (const page of Object.values(pages)) {
     if (!Array.isArray(page?.overlays)) continue;
     for (const overlay of page.overlays) {
       if (!isLink(overlay)) continue;
-      let key = `${overlay.position.pageIndex}:`;
-      for (const rect of overlay.position.rects) {
-        for (const coordinate of rect) key += `${Math.round(coordinate * 10)},`;
-        key += ';';
+      let key: string;
+      if (exact) {
+        const destination =
+          overlay.type === 'external-link'
+            ? overlay.url
+            : linkPositionKey(
+                overlay.type === 'internal-link'
+                  ? overlay.destinationPosition
+                  : overlay.references[0]!.position,
+              );
+        key = `${linkPositionKey(overlay.position)}|${overlay.type}|${destination}`;
+      } else {
+        key = `${overlay.position.pageIndex}:`;
+        for (const rect of overlay.position.rects) {
+          for (const coordinate of rect) key += `${Math.round(coordinate * 10)},`;
+          key += ';';
+        }
       }
       if (seen.has(key)) continue;
-      const rect = linkClientRect(view, overlay);
-      if (!rect || rect[2]! <= 0 || rect[3]! <= 0 || rect[0]! >= width || rect[1]! >= height)
-        continue;
+      const fragments = exact ? linkFragments(view, overlay, window).filter(visible) : undefined;
+      const rect = fragments ? fragments[0] : linkClientRect(view, overlay);
+      if (!rect || !visible(rect)) continue;
       seen.add(key);
-      result.push({ overlay, rect });
+      result.push(fragments ? { overlay, rect, fragments } : { overlay, rect });
     }
   }
   return result;
