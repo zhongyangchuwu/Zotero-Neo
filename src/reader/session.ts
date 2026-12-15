@@ -1322,6 +1322,11 @@ export class ReaderSession {
       this.renderIndicator(root, { visible: true, text: `-- ${label} --`, kind: 'insert' });
       return;
     }
+    if (this.#selection?.actions.isOpen) {
+      if (this.#indicatorModel)
+        this.renderIndicator(root, { ...this.#indicatorModel, visible: false });
+      return;
+    }
     const { keyBuffer, countBuffer } = this.input;
     if (this.mode === 'normal' && !keyBuffer.length && !countBuffer) {
       if (this.#indicatorModel)

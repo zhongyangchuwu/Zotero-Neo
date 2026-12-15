@@ -3298,8 +3298,15 @@ describe('Reader Selection Actions capture', () => {
       );
       expect(indicator?.textContent).toContain('qr：高亮或添加评论');
       expect(indicator?.textContent).not.toContain('Enter');
+      expect(indicator?.hidden).toBe(false);
       fixture.press('q');
       fixture.press('r');
+      expect(indicator?.hidden).toBe(true);
+      fixture.press('Escape');
+      expect(indicator?.hidden).toBe(false);
+      fixture.press('q');
+      fixture.press('r');
+      expect(indicator?.hidden).toBe(true);
       expect(fixture.menu()?.textContent?.split('\n')).toEqual([
         '为选区添加下划线',
         '高亮并添加评论',

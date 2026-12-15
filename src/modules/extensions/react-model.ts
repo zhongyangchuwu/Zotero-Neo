@@ -60,7 +60,10 @@ export type ExtensionsReactCommand =
   | { readonly type: 'choose'; readonly index: number }
   | { readonly type: 'curated'; readonly index: number }
   | { readonly type: 'select'; readonly index: number }
-  | { readonly type: 'link'; readonly kind: 'homepage' | 'repository' | 'readme' | 'git-log' };
+  | {
+      readonly type: 'link';
+      readonly kind: 'homepage' | 'repository' | 'readme' | 'git-log' | 'settings';
+    };
 
 // One resource inventory for the detail links, shortcuts and link dispatch.
 export const EXTENSION_LINKS = [

@@ -25,6 +25,7 @@ export interface ReaderSelectionActionHost {
   readonly language: () => AppLanguage;
   readonly themeRoot: (root: HTMLElement) => () => void;
   readonly copyText: (text: string) => void;
+  readonly updateIndicator: () => void;
   readonly showStatus: (message: string, duration?: number) => void;
   readonly debug: (message: string) => void;
 }
@@ -96,6 +97,7 @@ export class ReaderSelectionActions {
       this.#mount(pdfWindow, generation);
       if (!this.#canComplete(generation, pdfWindow)) return false;
       this.#render();
+      this.#host.updateIndicator();
       return true;
     } catch (error) {
       const failure = new CleanupFailure();
@@ -193,7 +195,7 @@ export class ReaderSelectionActions {
   }
 
   close(): void {
-    this.#generation += 1;
+    const generation = ++this.#generation;
     const overlay = this.#overlay;
     const themeCleanup = this.#themeCleanup;
     const view = this.#view;
@@ -215,6 +217,7 @@ export class ReaderSelectionActions {
       if (overlay && !isDeadObject(overlay)) overlay.remove();
     });
     failure.run(() => themeCleanup?.());
+    if (overlay && generation === this.#generation) failure.run(() => this.#host.updateIndicator());
     failure.rethrow();
   }
 

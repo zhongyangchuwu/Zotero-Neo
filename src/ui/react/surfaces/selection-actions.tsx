@@ -1,6 +1,7 @@
 import { t } from '../../../i18n';
 import { React } from '../runtime';
 import { createReactView } from '../view';
+import { Kbd } from '../components';
 import type { ReactView } from '../../../platform/native-ui-contracts';
 import type {
   SelectionActionsReactCommand,
@@ -9,11 +10,10 @@ import type {
 
 export const SELECTION_ACTIONS_REACT_CSS = `
 .neo-selection-actions { font:menu; font-family:var(--neo-font-ui); line-height:1.4; }
-.neo-selection-actions .title { font-weight:700; color:var(--zotero-neo-text); margin-bottom:6px; }
-.neo-selection-actions .result-title { letter-spacing:.04em; margin-bottom:8px; }
-.neo-selection-actions .preview { padding:6px 8px; margin-bottom:8px; border-radius:var(--neo-radius-small); background:var(--zotero-neo-elevated); color:var(--zotero-neo-muted); white-space:normal; }
-.neo-selection-actions .status { padding:8px; color:var(--zotero-neo-text); }
-.neo-selection-actions .row { display:block; width:100%; padding:5px 8px; border:0; border-radius:var(--neo-radius-small); background:transparent; color:var(--zotero-neo-text); font:inherit; text-align:start; cursor:pointer; pointer-events:auto; }
+.neo-selection-actions .title { font-weight:600; color:var(--zotero-neo-text); margin-bottom:5px; }
+.neo-selection-actions .preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; color:var(--zotero-neo-muted); margin-bottom:7px; }
+.neo-selection-actions .status { padding:5px 0; color:var(--zotero-neo-text); }
+.neo-selection-actions .row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; width:100%; padding:4px 7px; border:0; border-radius:var(--neo-radius-small); background:transparent; color:var(--zotero-neo-text); font:inherit; text-align:start; cursor:pointer; pointer-events:auto; overflow-wrap:anywhere; }
 .neo-selection-actions .row:hover { background:var(--zotero-neo-elevated); }
 .neo-selection-actions .row.selected { background:var(--zotero-neo-selected); color:var(--zotero-neo-selected-text); font-weight:600; }
 .neo-selection-actions .result { white-space:pre-wrap; user-select:text; -moz-user-select:text; padding:8px; border-radius:var(--neo-radius-small); background:var(--zotero-neo-elevated); color:var(--zotero-neo-text); }
@@ -28,10 +28,17 @@ export function mountSelectionActionsReactView(
   return createReactView(
     root,
     (model) => (
-      <div className="neo-selection-actions">
+      <div
+        className="neo-ui neo-selection-actions"
+        role="group"
+        aria-label={t('reader.selection.actions.title', model.language)}
+        aria-description={
+          model.stage === 'menu' ? t('reader.selection.actions.hints', model.language) : undefined
+        }
+      >
         {model.stage === 'result' ? (
           <>
-            <div className="title result-title">
+            <div className="title">
               {model.resultTitle || t('reader.selection.actions.result', model.language)}
             </div>
             <div className="result">{model.resultText}</div>
@@ -39,16 +46,18 @@ export function mountSelectionActionsReactView(
           </>
         ) : (
           <>
-            <div className="title">{t('reader.selection.actions.title', model.language)}</div>
             <div className="preview">{model.preview}</div>
             {model.stage === 'busy' ? (
-              <div className="status">{model.message}</div>
+              <div className="status" role="status">
+                {model.message}
+              </div>
             ) : (
               <>
                 {model.actions.map((label, index) => (
                   <button
                     type="button"
                     key={index}
+                    aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
                     className={`row${index === model.selected ? ' selected' : ''}`}
                     onPointerDown={(event) => {
                       // Zotero clears the PDF selection at window mousedown, before React sees it.
@@ -61,12 +70,14 @@ export function mountSelectionActionsReactView(
                       dispatch({ type: 'activate', index });
                     }}
                   >
-                    {index < 9 ? index + 1 : '·'}
-                    {'  '}
-                    {label}
+                    <span>{label}</span>
+                    {index < 9 && (
+                      <span aria-hidden="true">
+                        <Kbd>{index + 1}</Kbd>
+                      </span>
+                    )}
                   </button>
                 ))}
-                <div className="help">{t('reader.selection.actions.hints', model.language)}</div>
               </>
             )}
           </>

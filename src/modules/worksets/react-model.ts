@@ -12,4 +12,10 @@ export interface SelectionPanelReactModel {
   readonly footer: string;
 }
 
-export type SelectionPanelReactCommand = 'clear' | 'close' | { select: number };
+export type SelectionPanelReactCommand =
+  | 'clear'
+  | 'close'
+  | 'remove'
+  | 'refresh'
+  | 'reveal'
+  | { select: number };

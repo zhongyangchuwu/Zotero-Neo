@@ -291,7 +291,7 @@ export const APPEARANCE_REACT_CSS = `
 .neo-settings-appearance .appearance-interface :is(select, textarea):focus-visible { outline:2px solid var(--zotero-neo-focus-ring); outline-offset:1px; }
 .neo-settings-appearance .appearance-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:12px; }
 .neo-settings-appearance .appearance-card { padding:12px; border:2px solid var(--zotero-neo-border); border-radius:var(--neo-radius); background:var(--zotero-neo-elevated); }
-.neo-settings-appearance .appearance-card[aria-current="true"] { border-color:var(--zotero-neo-accent); background:var(--zotero-neo-selected); }
+.neo-settings-appearance .appearance-card[aria-current="true"] { border-color:var(--zotero-neo-accent); }
 .neo-settings-appearance .appearance-choice { width:100%; text-align:left; font-weight:600; font-size:1.15em; border:0; background:transparent; }
 .neo-settings-appearance .appearance-note { font-size:.95em; color:var(--zotero-neo-muted); }
 .neo-settings-appearance .appearance-swatches { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:3px; margin:10px 0; }

@@ -7,15 +7,23 @@ import {
 } from '../../src/modules/worksets/selection-panel';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import type { NavigationExecution } from '../../src/core/navigation';
-import type { SelectionPanelReactModel } from '../../src/modules/worksets/react-model';
+import type {
+  SelectionPanelReactCommand,
+  SelectionPanelReactModel,
+} from '../../src/modules/worksets/react-model';
 
 const bridge = vi.hoisted(() => ({
   models: [] as unknown[],
+  dispatch: undefined as ((command: SelectionPanelReactCommand) => void) | undefined,
   dispose: vi.fn(),
 }));
 vi.mock('../../src/platform/native-ui', () => ({
-  mountNativeReactView: (options: { model: unknown }) => {
+  mountNativeReactView: (options: {
+    model: unknown;
+    dispatch: (command: SelectionPanelReactCommand) => void;
+  }) => {
     bridge.models.push(options.model);
+    bridge.dispatch = options.dispatch;
     return {
       ready: Promise.resolve(),
       update: (model: unknown) => bridge.models.push(model),
@@ -49,6 +57,7 @@ const originalZotero = Reflect.get(globalThis, 'Zotero');
 afterEach(() => {
   bridge.models.length = 0;
   bridge.dispose.mockClear();
+  bridge.dispatch = undefined;
   if (originalZotero === undefined) Reflect.deleteProperty(globalThis, 'Zotero');
   else Reflect.set(globalThis, 'Zotero', originalZotero);
 });
@@ -204,7 +213,7 @@ describe('Selection Panel', () => {
       },
       {
         ref: { libraryID: 1, itemID: 99 },
-        title: 'Item 99',
+        title: '',
         state: 'unavailable',
       },
     ]);
@@ -321,6 +330,32 @@ describe('Selection Panel', () => {
     h.session.selection.add({ libraryID: 1, itemID: 3 });
     h.panel.handleKey(h.key('c'));
     expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 3 }]);
+  });
+
+  it('runs surface actions against captured memberships and lets focused buttons activate natively', async () => {
+    const h = harness([item(1), item(2)], [1, 2]);
+    const first = { libraryID: 1, itemID: 1 };
+    h.session.selection.remove(first);
+    h.session.selection.add(first);
+    bridge.dispatch?.('remove');
+    expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 2 }, first]);
+    expect(h.select).not.toHaveBeenCalled();
+    expect(h.clearSelection).not.toHaveBeenCalled();
+
+    const enter = h.key('Enter');
+    Object.defineProperty(enter, 'target', {
+      value: {
+        closest: (selector: string) => (selector === '[data-neo-selection-action]' ? {} : null),
+      },
+    });
+    h.panel.handleKey(enter);
+    expect(enter.preventDefault).not.toHaveBeenCalled();
+    expect(h.navigation).not.toHaveBeenCalled();
+
+    bridge.dispatch?.('reveal');
+    await vi.waitFor(() => expect(h.panel.isOpen).toBe(false));
+    expect(h.navigation).toHaveBeenCalledOnce();
+    expect(h.session.selection.values()).toEqual([{ libraryID: 1, itemID: 2 }, first]);
   });
 });
 
