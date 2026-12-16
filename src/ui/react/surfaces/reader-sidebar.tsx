@@ -96,32 +96,31 @@ export function mountReaderSidebarReactView(
                 {model.retryLabel}
               </button>
             )}
-            {model.status ? (
+            {model.status && (
               <div className="zv-caption-status" role="status">
                 {model.status}
               </div>
-            ) : (
-              model.groups.map((group) => (
-                <details key={group.kind} data-zv-caption-kind={group.kind} open={group.open}>
-                  <summary data-tabstop="1" tabIndex={0}>
-                    {group.label}
-                  </summary>
-                  {group.entries.map((entry) => (
-                    <button
-                      key={entry.index}
-                      type="button"
-                      data-zv-caption={entry.index}
-                      data-tabstop="1"
-                      title={`${entry.title} · ${entry.page}`}
-                      onClick={() => dispatch({ type: 'caption', index: entry.index })}
-                    >
-                      <span className="zv-caption-title">{entry.title}</span>
-                      <span className="zv-caption-page">{entry.page}</span>
-                    </button>
-                  ))}
-                </details>
-              ))
             )}
+            {model.groups.map((group) => (
+              <details key={group.kind} data-zv-caption-kind={group.kind} open={group.open}>
+                <summary data-tabstop="1" tabIndex={0}>
+                  {group.label}
+                </summary>
+                {group.entries.map((entry) => (
+                  <button
+                    key={entry.index}
+                    type="button"
+                    data-zv-caption={entry.index}
+                    data-tabstop="1"
+                    title={`${entry.title} · ${entry.page}`}
+                    onClick={() => dispatch({ type: 'caption', index: entry.index })}
+                  >
+                    <span className="zv-caption-title">{entry.title}</span>
+                    <span className="zv-caption-page">{entry.page}</span>
+                  </button>
+                ))}
+              </details>
+            ))}
           </>
         )}
       </details>

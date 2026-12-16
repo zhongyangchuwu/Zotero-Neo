@@ -117,8 +117,9 @@ export function createReaderNavigationModule(
     captions,
     onCaptionTarget: (target, window) => {
       if (!scope.isCurrent()) return;
-      const current = ports.beginCaptionJump(window);
-      if (!current) return;
+      const viewCurrent = ports.beginCaptionJump(window);
+      if (!viewCurrent) return;
+      const current = () => viewCurrent() && captions.sourceCurrent();
       // The shared history queues Back until this confirmed jump has settled.
       ports.actions.executeNavigation(
         window,
