@@ -6,6 +6,17 @@
 
 ## [未发布]
 
+## [0.10.1] - 2026-12-16
+
+### 修复
+
+- Zotero 大纲中的图表目录同时列出原生图表书签和 Neo 识别到的图表。同一图表在目录中只列一次；原生大纲和页面缩略图不变。
+- 展开图表目录即可开始读取，题注旁显示页码。点题注或按 `Enter` 跳转后，即使立刻按 `Ctrl+o` 也能回到刚才的阅读位置。默认快捷键不变。
+
+### 变更
+
+- [官网首页](https://zhongyangchuwu.github.io/Zotero-Neo/)可直接下载稳定版，也可点播「找图、回原文、做批注」的字幕演示。
+
 ## [0.10.0] - 2026-12-16
 
 ### 变更
@@ -174,7 +185,8 @@
 - 首批 Zotero Neo 键盘工作流，包括 PDF 阅读历史、链接跳转、Flash 文本选择，以及主窗口条目选择和标签工作区。
 - 提供主题感知界面和快捷键自定义，并支持 Unicode 与输入法文本输入。
 
-[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.10.0...main
+[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.10.1...main
+[0.10.1]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.10.1
 [0.10.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.10.0
 [0.9.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.9.0
 [0.8.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.8.0
