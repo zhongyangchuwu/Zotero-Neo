@@ -133,6 +133,7 @@ export const COMMAND_GROUPS = {
       ['nextFigure', ']f'],
       ['prevTable', '[t'],
       ['nextTable', ']t'],
+      ['findReaderCaptions'],
       ['prevBookmark', '[m'],
       ['nextBookmark', ']m'],
       ['clearSearch', '<Esc>'],

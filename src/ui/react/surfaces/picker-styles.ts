@@ -92,6 +92,21 @@ export const PICKER_REACT_CSS = `
   gap: 10px;
 }
 .picker-root:where([data-picker-scope='commands']) .picker-scope { max-width: 32%; }
+
+.picker-root:where([data-picker-scope='captions']) .picker-row {
+  height: auto;
+  min-height: var(--picker-row-height);
+  padding-block: .35em;
+}
+.picker-root:where([data-picker-scope='captions']) .picker-structured-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+.picker-root:where([data-picker-scope='captions']) .picker-column:where([data-column-role='primary']) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .picker-root[data-picker-scope='commands'] .picker-row { border-block-end: 0; }
 
 .picker-container, :where(.picker-container) * { box-sizing: border-box; }
