@@ -28,7 +28,7 @@ import { nativeTokenReservation } from '../../input/shortcut-catalog';
 import { isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
-import { outlineEntryKind } from './outline-presentation';
+import { authoredCaptionKeys, captionOutlineKey, outlineEntryKind } from './outline-presentation';
 import type { ReaderCaptionTarget, ReaderCaptionTargets } from './caption-targets';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
@@ -53,6 +53,8 @@ interface Section {
   view?: NativeReactView<ReaderSidebarViewModel>;
   renderKey?: string;
   captions?: readonly ReaderCaptionTarget[];
+  outline?: readonly ReaderNativeOutlineEntry[] | null;
+  pageLabels?: readonly string[];
 }
 
 interface PdfFocus {
@@ -91,6 +93,13 @@ const NATIVE_KEYS: Partial<Record<ActionId, string>> = {
   uiParent: 'ArrowLeft',
   uiChild: 'ArrowRight',
   uiConfirm: 'Enter',
+};
+
+const CAPTION_ARROW: Partial<Record<string, ActionId>> = {
+  arrowdown: 'uiNext',
+  arrowup: 'uiPrevious',
+  arrowleft: 'uiParent',
+  arrowright: 'uiChild',
 };
 
 function nativePane(pane: SidebarTarget): NativePane {
@@ -368,6 +377,12 @@ export class ReaderNativeSidebar {
     const pane = this.paneForTarget(attachment, target);
     const context = pane && bindingContext(pane);
     const key = keyString(event);
+    const captionArrow = pane === 'captions' && key ? CAPTION_ARROW[key] : undefined;
+    if (captionArrow) {
+      this.#local.deactivate();
+      if (this.executeLocal(captionArrow, event, true)) this.consume(event);
+      return;
+    }
     if (!context || (key && nativeTokenReservation(context, key))) {
       this.#local.deactivate();
       return;
@@ -388,7 +403,9 @@ export class ReaderNativeSidebar {
       for (const kind of SECTION_KINDS) {
         const section = sections[kind];
         if (section?.root.contains(target))
-          return this.sectionCurrent(attachment, section) && !readerSidebarTargetHidden(target)
+          return this.sectionCurrent(attachment, section) &&
+            !section.root.hidden &&
+            !readerSidebarTargetHidden(target)
             ? kind
             : null;
       }
@@ -396,13 +413,13 @@ export class ReaderNativeSidebar {
     return readerSidebarPaneForTarget(this.#host.reader, target);
   }
 
-  private executeLocal(action: ActionId, event: KeyboardEvent): boolean {
+  private executeLocal(action: ActionId, event: KeyboardEvent, nativeCaptionKey = false): boolean {
     const attachment = this.#attachment;
     if (!this.attachmentCurrent(attachment)) return false;
     const target = this.keyTarget(attachment, event);
     if (!target || isEditableElement(target)) return false;
     const pane = this.paneForTarget(attachment, target);
-    if (!pane || bindingContext(pane) !== this.#local.context) return false;
+    if (!pane || (!nativeCaptionKey && bindingContext(pane) !== this.#local.context)) return false;
     const focusPane = Object.hasOwn(SIDEBAR_FOCUS_PANE, action)
       ? SIDEBAR_FOCUS_PANE[action as keyof typeof SIDEBAR_FOCUS_PANE]
       : null;
@@ -434,7 +451,15 @@ export class ReaderNativeSidebar {
     const captions = pane === 'captions';
     if (action === 'uiParent' || action === 'uiChild') {
       const details = target.closest<HTMLDetailsElement>('details');
-      if (details) details.open = action === 'uiChild';
+      const summary = details?.querySelector<HTMLElement>('summary');
+      if (!details || !summary) return false;
+      if (action === 'uiParent') {
+        if (!sameNativeNode(target, summary)) summary.focus();
+        else if (details.open) details.open = false;
+        else
+          details.parentElement?.closest('details')?.querySelector<HTMLElement>('summary')?.focus();
+      } else if (!details.open) details.open = true;
+      else this.moveFocus(details, 'summary, button', summary, 'uiNext', true);
       return true;
     }
     const root = attachment.sections[pane]?.root;
@@ -563,54 +588,68 @@ export class ReaderNativeSidebar {
     const section = this.section('captions');
     if (!section) return;
     const { root } = section;
-    const entries = this.#host.captions.entries;
-    const state = this.#host.captions.state;
+    const captions = this.#host.captions;
+    const entries = captions.entries;
+    const state = captions.state;
     const language = this.#host.language();
     const renderKey = `${state}:${language}`;
-    if (section.renderKey === renderKey && section.captions === entries) return;
-    const empty = {
-      loading: 'reader.sidebar.captionsLoading',
-      idle: 'reader.sidebar.captionsIdle',
-      unavailable: 'reader.sidebar.captionsUnavailable',
-      ready: 'reader.sidebar.captionsEmpty',
-    } as const;
+    const outline = entries.length ? readerSidebarState(this.#host.reader)?.outline : null;
+    const pageLabels = entries.length ? readerPageLabels(this.#host.reader) : undefined;
+    if (
+      section.renderKey === renderKey &&
+      section.captions === entries &&
+      section.outline === outline &&
+      section.pageLabels === pageLabels
+    )
+      return;
+
+    const authored = outline?.length ? authoredCaptionKeys(outline) : null;
     const groups = (['figure', 'table'] as const).map((kind) => ({
       kind,
       label: t(`reader.sidebar.${kind}`, language),
-      open:
-        root.querySelector<HTMLDetailsElement>(`details[data-zv-caption-kind="${kind}"]`)?.open ??
-        false,
-      entries: [] as { index: number; title: string; label: string }[],
+      open: false,
+      entries: [] as { index: number; title: string; page: string }[],
     }));
+    const pageText = t('reader.sidebar.page', language);
     for (const [index, caption] of entries.entries()) {
+      const { pageIndex } = caption.location.position;
+      if (authored?.has(captionOutlineKey(caption, pageIndex))) continue;
       const group = groups[caption.kind === 'figure' ? 0 : 1];
-      const description = caption.title
-        .slice(caption.title.indexOf(caption.label) + caption.label.length)
-        .replace(/^\s*[:：.．、]\s*/, '')
-        .trimStart();
-      const page = t('reader.sidebar.page', language).replace(
-        '{page}',
-        String(caption.location.position.pageIndex + 1),
-      );
       group.entries.push({
         index,
-        title: `${caption.title} · ${page}`,
-        label: `${group.label} ${caption.label} · ${page}${description ? ` · ${description}` : ''}`,
+        title: caption.title,
+        page: pageText.replace('{page}', pageLabels?.[pageIndex] || String(pageIndex + 1)),
       });
     }
+    const visible = groups.filter((group) => group.entries.length);
+    visible.forEach((group, index) => {
+      group.label += ` · ${group.entries.length}`;
+      group.open =
+        root.querySelector<HTMLDetailsElement>(`details[data-zv-caption-kind="${group.kind}"]`)
+          ?.open ?? index === 0;
+    });
+
     section.captions = entries;
-    for (const group of groups) group.label += ` · ${group.entries.length}`;
+    section.outline = outline;
+    section.pageLabels = pageLabels;
+    const covered = entries.length > 0 && !visible.length;
+    if (covered && root.contains(root.ownerDocument.activeElement))
+      readerSidebarFocusTarget(root.ownerDocument, 'outline')?.focus();
+    root.hidden = covered;
     this.renderSection(section, renderKey, {
       kind: 'captions',
       label: t('reader.sidebar.captions', language),
-      open: root.querySelector<HTMLDetailsElement>('details')?.open ?? true,
-      cost: t('reader.sidebar.captionsCost', language),
-      scanLabel:
-        state === 'idle' || state === 'unavailable'
-          ? t('reader.sidebar.scanCaptions', language)
-          : null,
-      status: state === 'ready' && entries.length ? '' : t(empty[state], language),
-      groups,
+      open: root.querySelector<HTMLDetailsElement>('details')?.open ?? false,
+      retryLabel: state === 'unavailable' ? t('reader.sidebar.retryCaptions', language) : null,
+      status:
+        state === 'loading'
+          ? t('reader.sidebar.captionsLoading', language)
+          : state === 'unavailable'
+            ? t('reader.sidebar.captionsUnavailable', language)
+            : state === 'ready' && !entries.length
+              ? t('reader.sidebar.captionsEmpty', language)
+              : '',
+      groups: visible,
     });
   }
 
@@ -735,6 +774,24 @@ export class ReaderNativeSidebar {
     wrapper.insertBefore(root, marksRoot?.parentElement === wrapper ? marksRoot : null);
     if (!this.sectionCurrent(attachment, section)) return null;
     section.lifetime.add(this.#host.themeRoot(root));
+    if (kind === 'captions') {
+      section.lifetime.addEventListener(
+        root,
+        'toggle',
+        (event) => {
+          const details = root.querySelector<HTMLDetailsElement>('details');
+          if (
+            details?.open &&
+            sameNativeNode(details, asElement(event.target)) &&
+            this.sectionCurrent(attachment, section) &&
+            readerOpenSidebarPane(readerSidebarState(this.#host.reader)) === 'outline' &&
+            this.#host.captions.state === 'idle'
+          )
+            void this.#host.captions.load();
+        },
+        true,
+      );
+    }
     return this.sectionCurrent(attachment, section) ? section : null;
   }
 
@@ -830,7 +887,7 @@ export class ReaderNativeSidebar {
       if (command.type !== 'jump-mark' || typeof command.char !== 'string') return;
     } else {
       if (command.type === 'scan-captions') {
-        void captions.load();
+        if (captions.state === 'unavailable') void captions.load();
         return;
       }
       if (command.type !== 'caption' || !Number.isInteger(command.index)) return;

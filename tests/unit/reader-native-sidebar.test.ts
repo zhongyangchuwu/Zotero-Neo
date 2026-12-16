@@ -228,6 +228,11 @@ function harness(
     addEventListener(name: string, callback: EventListener) {
       if (name === 'toggle') this.toggles.push(callback);
     }
+    removeEventListener(name: string, callback: EventListener) {
+      if (name !== 'toggle') return;
+      const index = this.toggles.indexOf(callback);
+      if (index >= 0) this.toggles.splice(index, 1);
+    }
     remove() {
       if (this.parentElement)
         this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
@@ -452,18 +457,31 @@ function harness(
 }
 
 describe('native Reader sidebar consumers', () => {
-  it('exposes the caption search on first open without scanning or reversing a manual collapse', () => {
+  it('loads the catalog only when expanded and reuses it after closing the disclosure', async () => {
     const test = harness();
     try {
       test.sidebar.focus('outline', test.pdf);
-      test.sidebar.refreshCaptions();
-      const details = test.document.querySelector('#zv-reader-captions details');
-      expect(details?.open).toBe(true);
-      details!.open = false;
-      details!.emitToggle();
-      test.sidebar.focus('outline', test.pdf);
-      expect(test.document.querySelector('#zv-reader-captions details')?.open).toBe(false);
+      const details = test.document.querySelector('#zv-reader-captions details')!;
+      expect(details.open).toBe(false);
       expect(test.figures).not.toHaveBeenCalled();
+
+      const summary = details.querySelector('summary')!;
+      summary.focus();
+      test.key('ArrowRight');
+      expect(details.open).toBe(true);
+      details.emitToggle();
+      await Promise.resolve();
+      expect(test.figures).toHaveBeenCalledOnce();
+
+      test.key('ArrowLeft');
+      expect(details.open).toBe(false);
+      details.emitToggle();
+      test.sidebar.focus('outline', test.pdf);
+      expect(details.open).toBe(false);
+      details.open = true;
+      details.emitToggle();
+      await Promise.resolve();
+      expect(test.figures).toHaveBeenCalledOnce();
     } finally {
       test.sidebar.dispose();
     }

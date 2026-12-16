@@ -77,7 +77,7 @@ export interface PickerProvider {
   rowText(item: PickerItem, index: number): string;
   preview(item: PickerItem): PickerPreview;
   /** Optional pure candidate projection/ranking for domain-shaped queries. */
-  filterItems?(items: readonly PickerItem[], query: string): readonly PickerItem[];
+  filterItems?(items: readonly PickerItem[], query: string): PickerItem[];
   /**
    * Optional query refinement for non-terminal candidates such as virtual tag namespaces.
    * Returning a string keeps the chooser open and replaces the query instead of confirming.

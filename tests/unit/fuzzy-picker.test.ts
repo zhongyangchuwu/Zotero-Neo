@@ -15,7 +15,6 @@ import type { PickerOpenOptions, PickerProvider } from '../../src/main/picker/ty
 import type { PickerItem } from '../../src/main/picker/model';
 import { createTagCandidateProvider } from '../../src/main/picker/providers/tags';
 import { createCommandsProvider } from '../../src/main/picker/providers/commands';
-import { createCaptionsProvider } from '../../src/main/picker/providers/captions';
 import { createNotesProvider } from '../../src/modules/notes/provider';
 import { createItemsProvider, isFuzzyPickerItem } from '../../src/modules/library/items-provider';
 import { createTabsProvider } from '../../src/modules/workspace/tabs-provider';
@@ -1178,58 +1177,6 @@ describe('command palette provider', () => {
     },
   );
 
-  it('resolves caption numbers, keywords and pages without jumping until confirmation', async () => {
-    const { window, session } = createPickerHarnessWithFocusStub();
-    const picker = createFuzzyPicker();
-    const confirm = vi.fn();
-    const open = () =>
-      picker.open(window, session, 'captions', {
-        source: createCaptionsProvider(
-          {
-            isCurrent: () => true,
-            load: async () => [
-              { kind: 'figure', label: '4', title: 'Figure 4: Ablation with noise', page: 5 },
-              { kind: 'figure', label: '40', title: 'Figure 40: Longer trial', page: 9 },
-              { kind: 'table', label: '4', title: 'Table 4: Ablation by cohort', page: 9 },
-            ],
-          },
-          'zh-CN',
-        ),
-        closeBeforeConfirm: true,
-        layout: { panes: 1 },
-        confirm: ({ id }) => confirm(id),
-      });
-    await open();
-    const search = (query: string) => {
-      const input = session.picker.input as HTMLInputElement & EmittingElement;
-      input.value = query;
-      input.emit('input');
-      return pickerModel(session).rows.map((row) => row.columns?.[0]?.text);
-    };
-    expect(search('Figure 4')).toEqual(['Figure 4: Ablation with noise']);
-    expect(search('图４')).toEqual(['Figure 4: Ablation with noise']);
-    expect(search('表 4')).toEqual(['Table 4: Ablation by cohort']);
-    expect(search('ablation')).toEqual([
-      'Figure 4: Ablation with noise',
-      'Table 4: Ablation by cohort',
-    ]);
-    expect(search('第 9 页')).toEqual(['Figure 40: Longer trial', 'Table 4: Ablation by cohort']);
-    expect(search('p.5')).toEqual(['Figure 4: Ablation with noise']);
-    expect(pickerModel(session).rows[0]?.columns?.[1]?.text).toBe('第 5 页');
-    expect(search('Figure 400')).toEqual([]);
-    expect(pickerModel(session).empty).toBe('没有匹配的图表题注。');
-    picker.onKeyDown(pickerKey('Escape', session.picker.input), window, session);
-    expect(session.picker.open).toBe(false);
-    expect(confirm).not.toHaveBeenCalled();
-    await open();
-    search('表 4');
-    const runtime = session.picker;
-    picker.onKeyDown(pickerKey('Enter', runtime.input), window, session);
-    await runtime.queue;
-    expect(session.picker.open).toBe(false);
-    expect(confirm).toHaveBeenCalledExactlyOnceWith(2);
-  });
-
   it.each(['zh-CN', 'en'] as const)(
     'finds figure, table, and directory intents in the %s Reader palette',
     async (language) => {
@@ -1255,7 +1202,6 @@ describe('command palette provider', () => {
       const intents =
         language === 'zh-CN'
           ? [
-              ['查找本篇图表', 'findReaderCaptions', '未绑定'],
               ['图表', 'nextFigure', 'z › x'],
               ['图表', 'focusReaderOutline', 'SPC › r › o'],
               ['图表目录', 'focusReaderOutline', 'SPC › r › o'],
@@ -1266,7 +1212,6 @@ describe('command palette provider', () => {
               ['上一张表', 'prevTable', '[ › t'],
             ]
           : [
-              ['find captions', 'findReaderCaptions', 'Unbound'],
               ['figure', 'nextFigure', 'z › x'],
               ['figure directory', 'focusReaderOutline', 'SPC › r › o'],
               ['image', 'nextFigure', 'z › x'],

@@ -32,16 +32,15 @@ describe('Reader sidebar React surfaces', () => {
     view.dispose();
   });
 
-  it('offers a visible, explicit scan without scanning on disclosure or allowing a second scan while loading', () => {
+  it('leaves discovery to the disclosure and offers retry only after a failed read', () => {
     const root = document.createElement('section');
     document.body.append(root);
     const dispatch = vi.fn();
     const model: ReaderSidebarViewModel = {
       kind: 'captions',
       label: '图表目录',
-      cost: '在本机查找',
-      scanLabel: '查找本篇图表',
-      status: '点击正文可继续使用阅读快捷键。',
+      retryLabel: null,
+      status: '',
       open: false,
       groups: [],
     };
@@ -50,13 +49,15 @@ describe('Reader sidebar React surfaces', () => {
     expect(disclosure.textContent).toContain('图表目录');
     disclosure.click();
     expect(dispatch).not.toHaveBeenCalled();
-    const scan = root.querySelector('button')!;
-    expect(scan.textContent).toContain('查找本篇图表');
-    scan.click();
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'scan-captions' });
-    view.update({ ...model, open: true, status: '正在查找…', scanLabel: null });
     expect(root.querySelector('button')).toBeNull();
-    expect(root.querySelector('[role=status]')?.textContent).toBe('正在查找…');
+    view.update({ ...model, open: true, status: '正在生成图表目录…' });
+    expect(root.querySelector('button')).toBeNull();
+    expect(root.querySelector('[role=status]')?.textContent).toBe('正在生成图表目录…');
+    view.update({ ...model, open: true, status: '暂时无法读取图表。', retryLabel: '重试' });
+    const retry = root.querySelector('button')!;
+    expect(retry.textContent).toBe('重试');
+    retry.click();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'scan-captions' });
     view.dispose();
   });
 
@@ -67,8 +68,7 @@ describe('Reader sidebar React surfaces', () => {
     const model: ReaderSidebarViewModel = {
       kind: 'captions',
       label: 'Captions',
-      cost: 'On demand',
-      scanLabel: null,
+      retryLabel: null,
       status: '',
       open: true,
       groups: [
@@ -76,7 +76,9 @@ describe('Reader sidebar React surfaces', () => {
           kind: 'figure',
           label: 'Figures',
           open: true,
-          entries: [{ index: 3, label: 'Figure 4', title: 'Figure 4: Example' }],
+          entries: [
+            { index: 3, title: 'Figure 4: A long caption that might overflow', page: 'Page iv' },
+          ],
         },
       ],
     };
@@ -85,6 +87,9 @@ describe('Reader sidebar React surfaces', () => {
     expect(group.querySelector('summary')?.textContent).toContain('Figures');
     const button = root.querySelector<HTMLButtonElement>('[data-zv-caption]')!;
     button.focus();
+    expect(button.textContent).toContain('Figure 4: A long caption that might overflow');
+    expect(button.textContent).toContain('Page iv');
+    expect(button.title).toBe('Figure 4: A long caption that might overflow · Page iv');
     view.update({ ...model, label: 'Updated' });
     expect(group.open).toBe(true);
     expect(document.activeElement).toBe(button);

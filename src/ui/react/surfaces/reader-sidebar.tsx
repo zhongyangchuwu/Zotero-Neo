@@ -20,19 +20,22 @@ export const READER_SIDEBAR_REACT_CSS = `
   border: 0; background: transparent; color: inherit; font: inherit;
   border-radius: var(--neo-radius-small); padding: 5px; text-align: start; cursor: pointer;
 }
-#zv-reader-captions button {
-  display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  padding: 4px;
+#zv-reader-captions [data-zv-caption] {
+  display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
+  align-items: start; padding: 3px 4px;
 }
+#zv-reader-captions .zv-caption-title {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+#zv-reader-captions :focus-visible > .zv-caption-title {
+  white-space: normal; overflow-wrap: anywhere;
+}
+#zv-reader-captions .zv-caption-page { white-space: nowrap; color: var(--zotero-neo-muted); }
+#zv-reader-captions button:hover > .zv-caption-page { color: inherit; }
 #zv-reader-captions button:hover {
   background: var(--zotero-neo-selected); color: var(--zotero-neo-selected-text);
 }
-#zv-reader-captions .zv-caption-scan {
-  border: 1px solid var(--zotero-neo-border); margin-block: 4px;
-  text-align: center; white-space: normal; font-weight: 600;
-}
-#zv-reader-captions [data-zv-caption-kind="figure"] > summary { color: var(--zotero-neo-mode-insert-text); }
-#zv-reader-captions [data-zv-caption-kind="table"] > summary { color: var(--zotero-neo-mode-visual-text); }
+#zv-reader-captions .zv-caption-retry { margin-inline-start: 4px; text-decoration: underline; }
 #zv-reader-captions :focus-visible { outline: 2px solid var(--zotero-neo-focus-ring); outline-offset: -2px; }
 #zv-reader-captions .zv-caption-status { color: var(--zotero-neo-muted); padding: 4px; }
 #zv-reader-marks .zv-mark-row { display: flex; align-items: center; gap: 4px; }
@@ -53,7 +56,6 @@ export function mountReaderSidebarReactView(
         <summary
           data-tabstop={model.kind === 'captions' ? '1' : undefined}
           tabIndex={model.kind === 'captions' ? 0 : -1}
-          title={model.kind === 'captions' ? model.cost : undefined}
         >
           {model.kind === 'marks' ? `${model.label} (${model.entries.length})` : model.label}
         </summary>
@@ -84,15 +86,14 @@ export function mountReaderSidebarReactView(
           </>
         ) : (
           <>
-            {model.scanLabel && (
+            {model.retryLabel && (
               <button
                 type="button"
-                className="zv-caption-scan"
+                className="zv-caption-retry"
                 data-tabstop="1"
-                title={model.cost}
                 onClick={() => dispatch({ type: 'scan-captions' })}
               >
-                {model.scanLabel}
+                {model.retryLabel}
               </button>
             )}
             {model.status ? (
@@ -111,10 +112,11 @@ export function mountReaderSidebarReactView(
                       type="button"
                       data-zv-caption={entry.index}
                       data-tabstop="1"
-                      title={entry.title}
+                      title={`${entry.title} · ${entry.page}`}
                       onClick={() => dispatch({ type: 'caption', index: entry.index })}
                     >
-                      {entry.label}
+                      <span className="zv-caption-title">{entry.title}</span>
+                      <span className="zv-caption-page">{entry.page}</span>
                     </button>
                   ))}
                 </details>

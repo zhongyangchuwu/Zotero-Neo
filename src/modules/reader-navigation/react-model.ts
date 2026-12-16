@@ -13,8 +13,7 @@ export type ReaderSidebarViewModel =
   | {
       readonly kind: 'captions';
       readonly label: string;
-      readonly cost: string;
-      readonly scanLabel: string | null;
+      readonly retryLabel: string | null;
       readonly status: string;
       readonly open: boolean;
       readonly groups: readonly {
@@ -23,8 +22,8 @@ export type ReaderSidebarViewModel =
         readonly open: boolean;
         readonly entries: readonly {
           readonly index: number;
-          readonly label: string;
           readonly title: string;
+          readonly page: string;
         }[];
       }[];
     };

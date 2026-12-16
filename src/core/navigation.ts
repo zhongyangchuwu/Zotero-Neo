@@ -73,7 +73,11 @@ type EventIntent =
       event: 'main-local-find.confirm' | 'main-selection-panel.reveal';
       surface: 'main';
     }>
-  | Readonly<{ kind: 'event'; event: 'reader-mark.jump'; surface: 'reader' }>;
+  | Readonly<{
+      kind: 'event';
+      event: 'reader-mark.jump' | 'reader-caption.jump';
+      surface: 'reader';
+    }>;
 
 export type NavigationIntent = (
   | RoutedActionIntent

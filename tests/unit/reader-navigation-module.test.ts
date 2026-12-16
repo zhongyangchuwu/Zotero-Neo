@@ -16,7 +16,6 @@ import {
 } from '../../src/reader/types';
 import type { DocumentRegion } from '../../src/document-analysis/contracts';
 import type { NavigationOutcome, NavigationResult } from '../../src/core/navigation';
-import type { ReaderCaptionPickerRequest } from '../../src/core/contracts';
 
 beforeEach(() => {
   vi.stubGlobal('Components', {
@@ -91,80 +90,6 @@ describe('Reader navigation module lifetime', () => {
     await pending.promise;
     await Promise.resolve();
     expect(navigate).not.toHaveBeenCalled();
-  });
-
-  it('reuses caption scans and only jumps the pane that supplied the selected row', async () => {
-    const host = new ModuleHost({ debug: vi.fn(), diagnostic: vi.fn() }, () => true);
-    const window = { document: {} } as PdfWindow;
-    const navigate = vi.fn(async () => true);
-    const figures = vi.fn(
-      async (): Promise<readonly DocumentRegion[]> => [
-        {
-          id: 'caption',
-          kind: 'caption',
-          flow: 'auxiliary',
-          pageIndex: 4,
-          rect: [10, 10, 100, 30],
-          text: 'Table 1: Reading order',
-          format: 'text',
-          anchorPrecision: 'region',
-        },
-      ],
-    );
-    let active = window;
-    const views: ReaderCaptionPickerRequest[] = [];
-    const ports = minimalPorts();
-    const module = host.activate('reader-navigation', (scope) =>
-      createReaderNavigationModule(scope, {
-        ...ports,
-        layout: { ...ports.layout, figures },
-        captureCaptionView: (source) => () => active === source,
-        beginCaptionJump: (source) => () => active === source,
-        openCaptionPicker: (_source, request) => views.push(request),
-        actions: {
-          ...ports.actions,
-          executeNavigation: (_window, intent, perform) => ({
-            isCurrent: intent.isCurrent!,
-            result: Promise.resolve(
-              perform({ isCurrent: intent.isCurrent } as ReaderNativeNavigation),
-            ).then(() => ({ kind: 'completed', evidence: 'settled-change', recorded: true })),
-          }),
-        },
-        sidebar: {
-          ...ports.sidebar,
-          language: () => 'en',
-          bindings: () => DEFAULT_BINDING_SNAPSHOT,
-        },
-        navigationHost: {
-          preparePositionNavigation: (source: PdfWindow, isCurrent: () => boolean) => ({
-            view: source,
-            navigate,
-            isCurrent,
-          }),
-        } as unknown as ReaderNavigationHost,
-        showStatus: vi.fn(),
-      }),
-    );
-    module.executeAction('findReaderCaptions', window, 0);
-    const first = views[0]!;
-    expect(await first.load()).toEqual([
-      { kind: 'table', label: '1', title: 'Table 1: Reading order', page: 5 },
-    ]);
-    expect(navigate).not.toHaveBeenCalled();
-    module.executeAction('findReaderCaptions', window, 0);
-    const second = views[1]!;
-    await second.load();
-    expect(figures).toHaveBeenCalledTimes(1);
-    await second.confirm(0);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(
-      { position: { pageIndex: 4, rects: [[10, 10, 100, 30]] } },
-      undefined,
-    );
-    active = {} as PdfWindow;
-    expect(await first.load()).toBeNull();
-    await first.confirm(0);
-    expect(navigate).toHaveBeenCalledTimes(1);
-    host.dispose();
   });
 
   it('releases the sidebar contributions when native navigation host acquisition fails', () => {

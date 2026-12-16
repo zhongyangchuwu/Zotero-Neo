@@ -433,54 +433,51 @@ describe('NavigationCoordinator', () => {
       evidence: 'native-hard',
     },
     {
-      intent: { kind: 'action', action: 'findReaderCaptions', surface: 'reader' },
+      intent: { kind: 'event', event: 'reader-caption.jump', surface: 'reader' },
       evidence: 'settled-change',
     },
-  ] as const)(
-    'fences Back behind the inline $intent.action completion',
-    async ({ intent, evidence }) => {
-      const h = createCoordinator(tab('B'));
-      h.history.append(tab('A'), tab('B'));
-      const { promise: readerCompletion, resolve: finishReader } =
-        Promise.withResolvers<NavigationOutcome>();
-      let readerEpoch = -1;
-      const readerJump = h.coordinator.execute(intent, {
-        dispatch: 'inline',
-        capture: () => tab('B'),
-        start: (attempt) => {
-          readerEpoch = attempt.epoch;
-          return readerCompletion;
-        },
-      });
-      const traversalIndexes: number[] = [];
-      const traversalEpochs: number[] = [];
-      const back: StartNavigationTraversal = () => ({
-        kind: 'completed',
-        evidence: 'managed-final',
-        targetIndex: h.history.index - 1,
-      });
-      const firstBack = h.coordinator.traverse('navigateBack', (attempt) => {
-        traversalIndexes.push(h.history.index);
-        traversalEpochs.push(attempt.epoch);
-        return back(attempt);
-      });
-      const secondBack = h.coordinator.traverse('navigateBack', (attempt) => {
-        traversalIndexes.push(h.history.index);
-        traversalEpochs.push(attempt.epoch);
-        return back(attempt);
-      });
-      h.setCurrent(tab('C'));
-      finishReader({ kind: 'completed', evidence, destination: tab('C') });
+  ] as const)('fences Back behind an inline Reader completion', async ({ intent, evidence }) => {
+    const h = createCoordinator(tab('B'));
+    h.history.append(tab('A'), tab('B'));
+    const { promise: readerCompletion, resolve: finishReader } =
+      Promise.withResolvers<NavigationOutcome>();
+    let readerEpoch = -1;
+    const readerJump = h.coordinator.execute(intent, {
+      dispatch: 'inline',
+      capture: () => tab('B'),
+      start: (attempt) => {
+        readerEpoch = attempt.epoch;
+        return readerCompletion;
+      },
+    });
+    const traversalIndexes: number[] = [];
+    const traversalEpochs: number[] = [];
+    const back: StartNavigationTraversal = () => ({
+      kind: 'completed',
+      evidence: 'managed-final',
+      targetIndex: h.history.index - 1,
+    });
+    const firstBack = h.coordinator.traverse('navigateBack', (attempt) => {
+      traversalIndexes.push(h.history.index);
+      traversalEpochs.push(attempt.epoch);
+      return back(attempt);
+    });
+    const secondBack = h.coordinator.traverse('navigateBack', (attempt) => {
+      traversalIndexes.push(h.history.index);
+      traversalEpochs.push(attempt.epoch);
+      return back(attempt);
+    });
+    h.setCurrent(tab('C'));
+    finishReader({ kind: 'completed', evidence, destination: tab('C') });
 
-      expect(await readerJump.result).toMatchObject({ kind: 'completed', recorded: true });
-      expect(await firstBack.result).toMatchObject({ kind: 'completed', recorded: false });
-      expect(await secondBack.result).toMatchObject({ kind: 'completed', recorded: false });
-      expect(traversalIndexes).toEqual([2, 1]);
-      expect(traversalEpochs).toEqual([readerEpoch, readerEpoch]);
-      expect(h.history.locations).toEqual([tab('A'), tab('B'), tab('C')]);
-      expect(h.history.index).toBe(0);
-    },
-  );
+    expect(await readerJump.result).toMatchObject({ kind: 'completed', recorded: true });
+    expect(await firstBack.result).toMatchObject({ kind: 'completed', recorded: false });
+    expect(await secondBack.result).toMatchObject({ kind: 'completed', recorded: false });
+    expect(traversalIndexes).toEqual([2, 1]);
+    expect(traversalEpochs).toEqual([readerEpoch, readerEpoch]);
+    expect(h.history.locations).toEqual([tab('A'), tab('B'), tab('C')]);
+    expect(h.history.index).toBe(0);
+  });
 
   it('requires the policy evidence and admits only current changed native receipts', () => {
     const source = reader('reader-A', 0);

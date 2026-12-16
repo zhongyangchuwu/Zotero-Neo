@@ -3,7 +3,6 @@ import type {
   MainWindowControllerApi,
   MainWindowControllerDependencies,
   MainWindow,
-  ReaderCaptionPickerRequest,
 } from '../core/contracts';
 import { CleanupFailure, type Cleanup } from '../core/cleanup';
 import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
@@ -38,7 +37,6 @@ import { MainWindowSession } from './session';
 import { MainNavigation } from './navigation';
 import { FuzzyPicker } from './picker';
 import { createCommandsProvider } from './picker/providers/commands';
-import { createCaptionsProvider } from './picker/providers/captions';
 import { createTagModule } from '../modules/tags';
 import { createWorksetsModule } from '../modules/worksets';
 import { createLibraryModule } from '../modules/library';
@@ -676,31 +674,6 @@ class MainWindowController implements MainWindowControllerApi {
       itemID ? (zoteroItem(itemID) ?? null) : null,
       'reader',
     );
-  }
-
-  openReaderCaptionPicker(
-    owner: MainWindow,
-    request: ReaderCaptionPickerRequest,
-    onClose: (restoreFocus: boolean) => void,
-  ): Cleanup | null {
-    const session = this.readerSession(owner);
-    if (!session || session.picker.open || !request.isCurrent()) return null;
-    activateMainWindow(owner);
-    if (this.session(owner) !== session || session.picker.open || !request.isCurrent()) return null;
-    const { picker } = session;
-    void this.#picker.open(owner, session, 'captions', {
-      source: createCaptionsProvider(request, this.keyGuideLanguage()),
-      layout: { panes: 1 },
-      closeBeforeConfirm: true,
-      confirm: async ({ id }) => {
-        if (typeof id === 'number' && request.isCurrent()) await request.confirm(id);
-      },
-      onClose: (reason) => onClose(reason !== 'retire'),
-    });
-    if (session.picker !== picker || !picker.open) return null;
-    return () => {
-      if (session.picker === picker) this.#picker.close(session);
-    };
   }
 
   openZoteroBasesFromReader(
