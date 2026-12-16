@@ -90,7 +90,11 @@ describe('Reader sidebar React surfaces', () => {
     expect(button.textContent).toContain('Figure 4: A long caption that might overflow');
     expect(button.textContent).toContain('Page iv');
     expect(button.title).toBe('Figure 4: A long caption that might overflow · Page iv');
-    view.update({ ...model, label: 'Updated' });
+    view.update({
+      ...model,
+      label: 'Updated',
+      status: 'Detection failed; bookmarks are still available.',
+    });
     expect(group.open).toBe(true);
     expect(document.activeElement).toBe(button);
     button.click();

@@ -28,9 +28,11 @@ type Location = NonNullable<ReaderNativeOutlineEntry['location']>;
 interface Target {
   readonly location: Location;
   readonly top: number;
-  label: string;
+  readonly label: string;
   readonly clone: boolean;
 }
+
+export type CatalogCaption = Target & Pick<ReaderCaptionTarget, 'kind' | 'title'>;
 
 function targetAt(location: Location | undefined, label: string, clone: boolean): Target | null {
   if (!location) return null;
@@ -50,23 +52,19 @@ function targetAt(location: Location | undefined, label: string, clone: boolean)
   return Number.isFinite(top) ? { location, top, label, clone } : null;
 }
 
-function outlineTargets(
+function headingTargets(
   outline: readonly ReaderNativeOutlineEntry[],
-  category: TargetKind,
   captions: ReaderCaptionTargets,
-  local?: readonly ReaderCaptionTarget[],
 ): Target[] {
   const targets: Target[] = [];
-  const heading = category === 'heading';
   const visit = (entries: readonly ReaderNativeOutlineEntry[]): void => {
     for (const entry of entries) {
-      const identity = heading ? null : documentCaptionIdentity(entry.title);
-      const kind = heading ? outlineEntryKind(entry.title, 0) : identity?.kind;
-      if (heading ? kind === 'section' || kind === 'subsection' : kind === category) {
-        const correction = heading ? captions.headingPosition(entry) : null;
+      const kind = outlineEntryKind(entry.title, 0);
+      if (kind === 'section' || kind === 'subsection') {
+        const correction = captions.headingPosition(entry);
         const target = targetAt(
           correction ? { position: correction } : entry.location,
-          identity?.label ?? '',
+          '',
           correction !== null,
         );
         if (target) targets.push(target);
@@ -75,35 +73,55 @@ function outlineTargets(
     }
   };
   visit(outline);
-  if (local?.length) {
-    const key = (target: Target) =>
-      `${target.location.position.pageIndex}:${target.label.toLowerCase()}`;
-    const byIdentity = new Map<string, number>();
-    targets.forEach((target, index) => byIdentity.set(key(target), index));
-    for (const caption of local) {
-      if (caption.kind !== category) continue;
-      const target = targetAt(caption.location, caption.label, true);
-      if (!target) continue;
-      const id = key(target);
-      const index = byIdentity.get(id);
-      if (index === undefined) {
-        byIdentity.set(id, targets.length);
-        targets.push(target);
-      } else if (
-        caption.association === 'geometry' ||
-        caption.association === 'backend' ||
-        target.top > targets[index].top
-      ) {
-        // Keep the numbered bookmark's ordering and label, but land at the entire group.
-        target.label = targets[index].label;
-        targets[index] = target;
-      }
-    }
-  }
   return targets.sort(
+    (a, b) => a.location.position.pageIndex - b.location.position.pageIndex || b.top - a.top,
+  );
+}
+
+/** One figure/table per kind, label and page; leaves the native outline intact. */
+export function captionCatalog(
+  outline: readonly ReaderNativeOutlineEntry[],
+  detected: readonly ReaderCaptionTarget[],
+  category?: CaptionKind,
+): readonly CatalogCaption[] {
+  const entries = new Map<string, CatalogCaption>();
+  const key = (kind: CaptionKind, target: Target): string =>
+    `${kind}:${target.location.position.pageIndex}:${target.label.toLowerCase()}`;
+  const visit = (bookmarks: readonly ReaderNativeOutlineEntry[]): void => {
+    for (const { title, location, items } of bookmarks) {
+      const identity = documentCaptionIdentity(title);
+      if (identity && (!category || identity.kind === category)) {
+        const target = targetAt(location, identity.label, false);
+        if (target) {
+          const id = key(identity.kind, target);
+          if (!entries.has(id)) entries.set(id, { ...target, kind: identity.kind, title });
+        }
+      }
+      if (items?.length) visit(items);
+    }
+  };
+  visit(outline);
+
+  for (const { kind, label, title, association, location } of detected) {
+    if (category && kind !== category) continue;
+    const target = targetAt(location, label, true);
+    if (!target) continue;
+    const id = key(kind, target);
+    const previous = entries.get(id);
+    const landing =
+      !previous ||
+      association === 'geometry' ||
+      association === 'backend' ||
+      target.top > previous.top
+        ? target
+        : previous;
+    // Keep the full detected title and land on the entire group when its geometry is known.
+    entries.set(id, { ...landing, kind, title, label: previous?.label ?? label });
+  }
+  return Array.from(entries.values()).sort(
     (a, b) =>
       a.location.position.pageIndex - b.location.position.pageIndex ||
-      (local ? captionOrdinal(a.label) - captionOrdinal(b.label) : 0) ||
+      captionOrdinal(a.label) - captionOrdinal(b.label) ||
       b.top - a.top,
   );
 }
@@ -158,7 +176,9 @@ export class ReaderNavigation {
     }
     if (!outline.isCurrent()) return false;
 
-    const targets = outlineTargets(outline.outline, category, captions, local);
+    const targets = caption
+      ? captionCatalog(outline.outline, local ?? [], caption)
+      : headingTargets(outline.outline, captions);
     if (!outline.isCurrent()) return false;
     if (!targets.length) {
       showStatus(
@@ -217,13 +237,10 @@ export class ReaderNavigation {
     pdfWindow: PdfWindow,
     isCurrent: () => boolean,
   ): Promise<boolean> {
-    const { host, captions } = this.#dependencies;
+    const { host } = this.#dependencies;
     return this.navigateTarget(
       pdfWindow,
-      host.preparePositionNavigation(
-        pdfWindow,
-        () => isCurrent() && captions.sourceCurrent(target),
-      ),
+      host.preparePositionNavigation(pdfWindow, isCurrent),
       target,
       target.kind,
     );

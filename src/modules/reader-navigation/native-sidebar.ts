@@ -28,7 +28,8 @@ import { nativeTokenReservation } from '../../input/shortcut-catalog';
 import { isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
-import { authoredCaptionKeys, captionOutlineKey, outlineEntryKind } from './outline-presentation';
+import { outlineEntryKind } from './outline-presentation';
+import { captionCatalog, type CatalogCaption } from './navigation';
 import type { ReaderCaptionTarget, ReaderCaptionTargets } from './caption-targets';
 import { mountNativeReactView } from '../../platform/native-ui';
 import type { NativeReactView } from '../../platform/native-ui-contracts';
@@ -53,6 +54,7 @@ interface Section {
   view?: NativeReactView<ReaderSidebarViewModel>;
   renderKey?: string;
   captions?: readonly ReaderCaptionTarget[];
+  catalog?: readonly CatalogCaption[];
   outline?: readonly ReaderNativeOutlineEntry[] | null;
   pageLabels?: readonly string[];
 }
@@ -403,9 +405,7 @@ export class ReaderNativeSidebar {
       for (const kind of SECTION_KINDS) {
         const section = sections[kind];
         if (section?.root.contains(target))
-          return this.sectionCurrent(attachment, section) &&
-            !section.root.hidden &&
-            !readerSidebarTargetHidden(target)
+          return this.sectionCurrent(attachment, section) && !readerSidebarTargetHidden(target)
             ? kind
             : null;
       }
@@ -593,8 +593,9 @@ export class ReaderNativeSidebar {
     const state = captions.state;
     const language = this.#host.language();
     const renderKey = `${state}:${language}`;
-    const outline = entries.length ? readerSidebarState(this.#host.reader)?.outline : null;
-    const pageLabels = entries.length ? readerPageLabels(this.#host.reader) : undefined;
+    const complete = state === 'ready' || state === 'unavailable';
+    const outline = complete ? readerSidebarState(this.#host.reader)?.outline : null;
+    const pageLabels = complete ? readerPageLabels(this.#host.reader) : undefined;
     if (
       section.renderKey === renderKey &&
       section.captions === entries &&
@@ -603,7 +604,7 @@ export class ReaderNativeSidebar {
     )
       return;
 
-    const authored = outline?.length ? authoredCaptionKeys(outline) : null;
+    const catalog = captionCatalog(outline ?? [], entries);
     const groups = (['figure', 'table'] as const).map((kind) => ({
       kind,
       label: t(`reader.sidebar.${kind}`, language),
@@ -611,9 +612,8 @@ export class ReaderNativeSidebar {
       entries: [] as { index: number; title: string; page: string }[],
     }));
     const pageText = t('reader.sidebar.page', language);
-    for (const [index, caption] of entries.entries()) {
+    for (const [index, caption] of catalog.entries()) {
       const { pageIndex } = caption.location.position;
-      if (authored?.has(captionOutlineKey(caption, pageIndex))) continue;
       const group = groups[caption.kind === 'figure' ? 0 : 1];
       group.entries.push({
         index,
@@ -630,12 +630,9 @@ export class ReaderNativeSidebar {
     });
 
     section.captions = entries;
+    section.catalog = catalog;
     section.outline = outline;
     section.pageLabels = pageLabels;
-    const covered = entries.length > 0 && !visible.length;
-    if (covered && root.contains(root.ownerDocument.activeElement))
-      readerSidebarFocusTarget(root.ownerDocument, 'outline')?.focus();
-    root.hidden = covered;
     this.renderSection(section, renderKey, {
       kind: 'captions',
       label: t('reader.sidebar.captions', language),
@@ -646,7 +643,7 @@ export class ReaderNativeSidebar {
           ? t('reader.sidebar.captionsLoading', language)
           : state === 'unavailable'
             ? t('reader.sidebar.captionsUnavailable', language)
-            : state === 'ready' && !entries.length
+            : state === 'ready' && !catalog.length
               ? t('reader.sidebar.captionsEmpty', language)
               : '',
       groups: visible,
@@ -902,10 +899,15 @@ export class ReaderNativeSidebar {
         });
       return;
     }
-    const target = section.captions?.[command.index];
-    if (!target || !captions.sourceCurrent(target)) return;
+    const catalog = section.catalog;
+    const target = catalog?.[command.index];
+    const sourceCurrent = () =>
+      section.catalog === catalog &&
+      (!section.outline || section.outline === readerSidebarState(reader)?.outline) &&
+      captions.sourceCurrent();
+    if (!target || !sourceCurrent()) return;
     window.focus();
-    if (current() && window === this.#host.activePdfWindow() && captions.sourceCurrent(target))
+    if (current() && window === this.#host.activePdfWindow() && sourceCurrent())
       this.#host.onCaptionTarget(target, window);
   }
 
