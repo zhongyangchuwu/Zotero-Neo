@@ -121,6 +121,7 @@ const originalComponents = Reflect.get(globalThis, 'Components');
 const noopReaderMainOperations: ReaderMainOperations = {
   windowCommand: () => {},
   openNotesPicker: () => {},
+  openReaderCaptionPicker: () => null,
   openZoteroBasesFromReader: () => {},
   navigationForReader: () => null,
   showReaderItemInLibrary: () => {},

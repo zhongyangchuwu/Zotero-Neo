@@ -7,7 +7,8 @@ export type PickerScope =
   | 'tabs'
   | 'notes'
   | 'tags'
-  | 'commands';
+  | 'commands'
+  | 'captions';
 
 /** Structured cell presentation; text still comes from the candidate provider. */
 export interface PickerColumn {

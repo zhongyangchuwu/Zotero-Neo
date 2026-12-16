@@ -56,10 +56,29 @@ export interface ReaderSelectionApi {
   registerSelectionAction(action: ReaderSelectionActionDefinition): () => void;
 }
 
+export interface ReaderCaptionChoice {
+  readonly kind: 'figure' | 'table';
+  readonly label: string;
+  readonly title: string;
+  readonly page: number;
+}
+
+/** One catalog invocation, anchored to the Reader pane that supplied its rows. */
+export interface ReaderCaptionPickerRequest {
+  readonly isCurrent: () => boolean;
+  readonly load: () => Promise<readonly ReaderCaptionChoice[] | null>;
+  readonly confirm: (index: number) => Promise<void>;
+}
+
 /** Window-only commands and typed requests with explicit Reader-owned targets. */
 export interface ReaderMainOperations {
   windowCommand(owner: MainWindow | null, command: WindowCommand, count: number): void;
   openNotesPicker(owner: MainWindow | null, itemID: number | undefined): void;
+  openReaderCaptionPicker(
+    owner: MainWindow,
+    request: ReaderCaptionPickerRequest,
+    onClose: (restoreFocus: boolean) => void,
+  ): (() => void) | null;
   openZoteroBasesFromReader(
     ownerWindow: MainWindow | null,
     showStatus: (message: string) => void,
