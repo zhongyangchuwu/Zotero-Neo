@@ -19,7 +19,6 @@ export function resolveHistoryPolicy(intent: NavigationIntent): HistoryDecision 
     case 'findCollectionItems':
     case 'findNotes':
     case 'findCollections':
-    case 'findReaderCaptions':
     case 'showInLibrary':
       return SETTLED_CHANGE;
     case 'mainNavFirst':

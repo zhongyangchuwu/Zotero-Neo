@@ -1,6 +1,5 @@
 import type {
   MainWindow,
-  ReaderCaptionPickerRequest,
   ReaderControllerDependencies,
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
@@ -198,7 +197,6 @@ export class ReaderSession {
   #markJumpRevision = 0;
   #surfaceMode: ReaderMode = 'normal';
   #interactionRevision = 0;
-  #captionPicker: { window: PdfWindow; close: () => void } | null = null;
   readonly state: ReaderSessionState = { nativeSelection: null, indicator: null };
 
   constructor(dependencies: ReaderSessionDependencies) {
@@ -367,8 +365,6 @@ export class ReaderSession {
                   onJump: (pdfWindow, perform) => this.recordMarkJump(pdfWindow, perform),
                 },
             beginCaptionJump: (window) => this.#beginCaptionJump(window),
-            captureCaptionView: captureView,
-            openCaptionPicker: (window, request) => this.openCaptionPicker(window, request),
             sidebar: {
               bindings: () =>
                 this.#modules.enabled('reader-navigation')
@@ -528,8 +524,6 @@ export class ReaderSession {
           const selection = this.#selection;
           const failure = new CleanupFailure();
           failure.run(() => this.cancelPendingChord());
-          if (this.#captionPicker?.window === pdfWindow)
-            failure.run(() => this.closeCaptionPicker());
           failure.run(() => selection?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.targets.close(pdfWindow));
           failure.run(() => selection?.actions.releaseView(pdfWindow));
@@ -754,7 +748,6 @@ export class ReaderSession {
     // Reject reentrant input and queued work before any host cleanup can fail.
     const failure = new CleanupFailure();
     this.#scope.dispose(failure);
-    failure.run(() => this.closeCaptionPicker());
     this.clearNativeSelection();
     failure.run(() => this.#nativeInput.release());
     failure.run(() => this.#viewLifecycle.dispose());
@@ -813,7 +806,6 @@ export class ReaderSession {
     this.#viewLifecycle.setBodySelectionActive(false);
     this.#markJumpRevision += 1;
     this.#interactionRevision += 1;
-    this.closeCaptionPicker();
     this.#navigationModule?.sidebar.deactivate();
     this.#hints?.targets.close();
     this.#nativeInput.release();
@@ -1041,25 +1033,7 @@ export class ReaderSession {
     if (this.#scope.disposed || this.#nativeInput.ownsInput) return null;
     this.#annotations?.cancelCommentFocus();
     this.#interactionRevision += 1;
-    return this.invocationCurrent(window);
-  }
-
-  private openCaptionPicker(window: PdfWindow, request: ReaderCaptionPickerRequest): void {
-    const owner = readerMainWindow(this.reader);
-    if (!owner || !request.isCurrent()) return;
-    const origin = readerOwnerWindow(this.reader);
-    let close: (() => void) | null = null;
-    close = this.#dependencies.host.main.openReaderCaptionPicker(owner, request, (restoreFocus) => {
-      if (close && this.#captionPicker?.close === close) this.#captionPicker = null;
-      if (restoreFocus && origin && origin !== owner && request.isCurrent()) origin.focus();
-    });
-    if (close) this.#captionPicker = { window, close };
-  }
-
-  private closeCaptionPicker(): void {
-    const picker = this.#captionPicker;
-    this.#captionPicker = null;
-    picker?.close();
+    return this.invocationCurrent(window, null);
   }
 
   private cancelPendingChord(): void {

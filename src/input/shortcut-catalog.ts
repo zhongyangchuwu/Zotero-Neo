@@ -30,7 +30,6 @@ const TABLE_INTENTS = ['图表', '表格', 'tables'];
 /** Bilingual search terms, independent of display labels and effective bindings. */
 const ACTION_SEARCH_ALIASES: Partial<Record<ActionId, readonly string[]>> = {
   openTutor: ['教程', '练习', '入门', 'Tutor', 'tutorial', 'practice'],
-  findReaderCaptions: ['查找图表', '搜索图表', '搜图', '搜表', 'find captions', 'search captions'],
   nextFigure: [
     ...FIGURE_INTENTS,
     '下一张图片',

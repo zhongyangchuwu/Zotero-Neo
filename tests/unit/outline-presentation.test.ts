@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { outlineEntryKind } from '../../src/modules/reader-navigation/outline-presentation';
+import {
+  authoredCaptionKeys,
+  captionOutlineKey,
+  outlineEntryKind,
+} from '../../src/modules/reader-navigation/outline-presentation';
 
 describe('outlineEntryKind', () => {
   it('does not mistake ordinary titles for numbered Figure or Table targets', () => {
@@ -38,4 +42,24 @@ describe('outlineEntryKind', () => {
     expect(outlineEntryKind('  \t ', 0)).toBeNull();
     expect(outlineEntryKind('— · §', 0)).toBeNull();
   });
+});
+
+it('matches authored caption destinations, not group headings or same-numbered objects elsewhere', () => {
+  const linked = (title: string, pageIndex: number) => ({
+    title,
+    location: { position: { pageIndex, rects: [] } },
+  });
+  const keys = authoredCaptionKeys([
+    {
+      title: 'List of figures',
+      expanded: false,
+      items: [linked('Fig. 2: Results', 3), { title: 'Figure 4' }, linked('图 3', 7)],
+    },
+    linked('Table 2: Measurements', 6),
+  ]);
+  expect(keys.has(captionOutlineKey({ kind: 'figure', label: '2' }, 3))).toBe(true);
+  expect(keys.has(captionOutlineKey({ kind: 'table', label: '2' }, 3))).toBe(false);
+  expect(keys.has(captionOutlineKey({ kind: 'figure', label: '2' }, 6))).toBe(false);
+  expect(keys.has(captionOutlineKey({ kind: 'figure', label: '3' }, 7))).toBe(true);
+  expect([...keys].some((key) => key.endsWith(':4'))).toBe(false);
 });

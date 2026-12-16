@@ -53,7 +53,6 @@ export function bindReaderNavigationActions(
   sidebar: ReaderNativeSidebar,
   ports: ReaderNavigationActionPorts,
   language: () => string,
-  openCaptionPicker: (window: PdfWindow) => void,
 ): (action: ReaderNavigationAction, window: PdfWindow, count: number) => boolean {
   const { isCurrent } = scope;
   const captureInvocation = (window: PdfWindow): (() => boolean) => {
@@ -289,9 +288,6 @@ export function bindReaderNavigationActions(
           });
         break;
       }
-      case 'findReaderCaptions':
-        openCaptionPicker(window);
-        break;
       case 'prevBookmark':
       case 'nextBookmark':
         if (!marks) break;
