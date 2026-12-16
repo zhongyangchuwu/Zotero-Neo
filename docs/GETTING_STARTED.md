@@ -2,11 +2,9 @@
 
 组会上有人问：“这张图用的是哪一批数据？”试着从摘要找到那张图，再回到原文，记下要核对的问题。可以全程用鼠标和键盘配合，不用先改设置。
 
-**本站跟随 `main` 分支。** 正式版可能还没有教程、图表目录或新版选区菜单。如果「帮助」里没有 Neo 教程，直接从[打开自己的论文](#打开自己的论文)开始，用 `]f` 找图、用 Zotero 的鼠标工具批注即可。
-
 ## 获取 XPI 安装包
 
-日常使用请从 [GitHub Releases](https://github.com/zhongyangchuwu/Zotero-Neo/releases/latest) 下载 `zotero-neo.xpi`，配合最新稳定版 Zotero。要试用本站描述的未发布功能，登录 GitHub，打开 [main 的构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)，在成功运行的 **Artifacts** 中下载 `zotero-neo-linux`，解压取出 XPI。这个包也适用于 Windows 和 macOS。
+日常使用请[下载稳定版 XPI](https://github.com/zhongyangchuwu/Zotero-Neo/releases/latest/download/zotero-neo.xpi)，配合最新稳定版 Zotero。在线指南跟随 `main` 分支；要试用标注为未发布的功能，请按[开发构建下载步骤](DEVELOPMENT.md#获取开发构建)操作。
 
 ## 在 Zotero 中安装
 
@@ -14,7 +12,7 @@
 
 ## 先用一篇短论文练习
 
-首次邀请中点**开始练习**，空文库、断网也能读。点**自己探索**或关闭邀请后不会再弹。以后可从 **帮助 → Zotero Neo 教程** 打开，也可点条目列表或 PDF 正文，按英文冒号 `:`，搜「教程」或 `Tutor`，按 `Enter`。
+稳定版自带离线教程。首次邀请中点**开始练习**，空文库、断网也能读。点**自己探索**或关闭邀请后不会再弹。以后可从 **帮助 → Zotero Neo 教程** 打开，也可点条目列表或 PDF 正文，按英文冒号 `:`，搜「教程」或 `Tutor`，按 `Enter`。
 
 在 *A Paper About Reading Papers* 的摘要旁，照提示按一次 `]`。练习中的提示会等你选择，按 `Esc` 可收起。先别翻页：看看哪一个字母能带你去看图。读到第 6 页，给原文留一个问题。第 7 页请你自己找回能回答同事的那张图。
 
