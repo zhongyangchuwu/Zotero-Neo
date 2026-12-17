@@ -1,4 +1,4 @@
-import { documentCaptionIdentity } from '../../../packages/pdf-figures/src/local-rules/index.js';
+import { documentCaptionIdentity } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 
 const NUMBERED_HEADING = /^\s*(\d+(?:\.\d+)*)(?:[.)、])?\s+\S/;
 

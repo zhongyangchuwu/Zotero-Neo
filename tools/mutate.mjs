@@ -59,7 +59,7 @@ const probes = [
     [['late-overlay', 'if (!attached) removeOverlayNode(node);', '']],
   ],
   [
-    'packages/pdf-figures/src/local-rules/ruled-tables.ts',
+    'node_modules/@zotero-neo/pdf-figures/src/local-rules/ruled-tables.ts',
     ['unit/local-rule-behavior'],
     [['one-baseline-table', 'cellCount < 2', 'levels.size < 2']],
   ],
@@ -527,7 +527,7 @@ const cases = probes.flatMap(([source, files, mutations]) =>
     .filter(([id]) => !requested.size || requested.has(id))
     .map(([id, from, to]) => ({
       id,
-      file: source.startsWith('packages/')
+      file: source.startsWith('node_modules/')
         ? source
         : `src/${source}${source.endsWith('.tsx') ? '' : '.ts'}`,
       files,
@@ -587,9 +587,14 @@ try {
     'tsconfig.json',
     'vitest.config.ts',
     'src',
-    'packages/pdf-figures/src',
     'tests',
     'vendor',
+    ...(cases.some(({ file }) => file.startsWith('node_modules/'))
+      ? [
+          'node_modules/@zotero-neo/pdf-figures/package.json',
+          'node_modules/@zotero-neo/pdf-figures/src',
+        ]
+      : []),
   ])
     cpSync(path, join(root, path), { recursive: true });
   const controls = new Map();

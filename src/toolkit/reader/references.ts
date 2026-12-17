@@ -2,7 +2,7 @@ import {
   documentRect,
   record,
   type DocumentRect,
-} from '../../../packages/pdf-figures/src/contracts.js';
+} from '@zotero-neo/pdf-figures/source/contracts.js';
 import { nativeBlocks } from '../../document-analysis/native';
 import { recognizeIdentifiers } from '../../identifiers';
 import { analysisPDF } from '../../platform/document-analysis';

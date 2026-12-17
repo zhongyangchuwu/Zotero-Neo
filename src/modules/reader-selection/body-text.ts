@@ -1,4 +1,4 @@
-import type { DocumentRect, DocumentRegion } from '../../../packages/pdf-figures/src/contracts.js';
+import type { DocumentRect, DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
 import type { ReaderTextSourceLocation } from '../../toolkit/reader';
 
 function hasGeometry(rect: readonly number[]): boolean {

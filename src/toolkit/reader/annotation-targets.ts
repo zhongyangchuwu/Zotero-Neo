@@ -1,4 +1,4 @@
-import { documentRect, type DocumentRect } from '../../../packages/pdf-figures/src/contracts.js';
+import { documentRect, type DocumentRect } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { cloneInto } from '../../platform/cross-compartment';
 import { readerWindow } from './host';
 import { visibleElement, visibleWindow } from './visibility';

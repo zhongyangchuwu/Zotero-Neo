@@ -2,16 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type {
   LocalRuleRect as DocumentRect,
   LocalRuleRegion as DocumentRegion,
-} from '../../packages/pdf-figures/src/local-rules/index.js';
+} from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import {
   documentCaptionIdentity,
   localDocumentRegions,
   localFigureRegions,
   type LocalFigurePage,
   type LocalFigureText,
-} from '../../packages/pdf-figures/src/local-rules/index.js';
-import { mayContainDocumentCaption } from '../../packages/pdf-figures/src/local-rules/caption-identity.js';
-import { extractPageFigures } from '../../packages/pdf-figures/src/index.js';
+} from '@zotero-neo/pdf-figures/source/local-rules/index.js';
+import { mayContainDocumentCaption } from '@zotero-neo/pdf-figures/source/local-rules/caption-identity.js';
+import { extractPageFigures } from '@zotero-neo/pdf-figures/source/index.js';
 
 function text(content: string, rect: DocumentRect, fontSize = 10): LocalFigureText {
   return { text: content, rect, fontSize };

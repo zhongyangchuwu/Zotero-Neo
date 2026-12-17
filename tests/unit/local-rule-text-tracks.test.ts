@@ -4,7 +4,7 @@ import {
   type LocalFigurePage,
   type LocalFigureText,
   type LocalRuleRect,
-} from '../../packages/pdf-figures/src/local-rules/index.js';
+} from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 
 function text(value: string, rect: LocalRuleRect, fontSize = 10): LocalFigureText {
   return { text: value, rect, fontSize };

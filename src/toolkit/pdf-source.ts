@@ -2,12 +2,12 @@ import {
   checkParseCurrent,
   documentRect,
   record,
-} from '../../packages/pdf-figures/src/contracts.js';
-import { mayContainDocumentCaption } from '../../packages/pdf-figures/src/local-rules/caption-identity.js';
+} from '@zotero-neo/pdf-figures/source/contracts.js';
+import { mayContainDocumentCaption } from '@zotero-neo/pdf-figures/source/local-rules/caption-identity.js';
 import { cloneInto } from '../platform/cross-compartment';
 import { zoteroMainWindow } from '../platform/zotero-app';
-import type { LocalFigurePage } from '../../packages/pdf-figures/src/local-rules/index.js';
-import { pdfFigureGeometry } from '../../packages/pdf-figures/src/pdf-figure-geometry.js';
+import type { LocalFigurePage } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
+import { pdfFigureGeometry } from '@zotero-neo/pdf-figures/source/pdf-figure-geometry.js';
 
 interface PdfPage {
   readonly view: readonly number[];

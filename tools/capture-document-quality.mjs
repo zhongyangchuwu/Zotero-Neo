@@ -56,8 +56,8 @@ async function capture() {
     ? `
 import { analysisPDF } from ${source('src/platform/document-analysis.ts')};
 import { pdfSourceFigurePages } from ${source('src/toolkit/pdf-source.ts')};
-import { localDocumentRegions } from ${source('packages/pdf-figures/src/local-rules/index.ts')};
-import { documentObjectGroups } from ${source('packages/pdf-figures/src/object-groups.ts')};
+import { localDocumentRegions } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
+import { documentObjectGroups } from '@zotero-neo/pdf-figures/source/object-groups.js';
 
 async function captureLocalLayout(itemID, expectedFingerprint) {
   const start = Date.now();

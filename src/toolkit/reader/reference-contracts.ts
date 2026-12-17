@@ -1,7 +1,4 @@
-import type {
-  DocumentLocation,
-  DocumentRect,
-} from '../../../packages/pdf-figures/src/contracts.js';
+import type { DocumentLocation, DocumentRect } from '@zotero-neo/pdf-figures/source/contracts.js';
 
 /** Native two-page ranges retain their continuation while navigation starts at the first anchor. */
 export interface ReaderReferenceLocation extends DocumentLocation {

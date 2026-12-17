@@ -3,11 +3,11 @@ import { nativeBlocks } from '../../document-analysis/native';
 import type {
   DocumentObjectGroup,
   DocumentRegion,
-} from '../../../packages/pdf-figures/src/contracts.js';
+} from '@zotero-neo/pdf-figures/source/contracts.js';
 import {
   documentObjectGroups,
   documentObjectLocation,
-} from '../../../packages/pdf-figures/src/object-groups.js';
+} from '@zotero-neo/pdf-figures/source/object-groups.js';
 import type { ReaderLocalLayout } from '../../reader/local-layout';
 import type { ReaderLinkPosition, ReaderNativeOutlineEntry } from '../../toolkit/reader';
 
