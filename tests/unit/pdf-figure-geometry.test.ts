@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pdfFigureGeometry } from '../../packages/pdf-figures/src/pdf-figure-geometry.js';
+import { pdfFigureGeometry } from '@zotero-neo/pdf-figures/source/pdf-figure-geometry.js';
 
 const ops = {
   save: 10,

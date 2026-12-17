@@ -1,5 +1,5 @@
-import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
-import { localVisibleRegions } from '../../packages/pdf-figures/src/local-rules/index.js';
+import type { DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
+import { localVisibleRegions } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import { createAbortController } from '../platform/abort-controller';
 import { scheduleAfterPaint } from '../platform/after-paint';
 import { zoteroMainWindow } from '../platform/zotero-app';

@@ -1,4 +1,4 @@
-import { record } from '../../../packages/pdf-figures/src/contracts.js';
+import { record } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { cloneInto } from '../../platform/cross-compartment';
 import type {
   ReaderLinkOverlay,

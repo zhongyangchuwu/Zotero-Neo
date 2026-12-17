@@ -1,5 +1,5 @@
-import type { DocumentRegion } from '../../../packages/pdf-figures/src/contracts.js';
-import { documentTextBlocks, documentText } from '../../../packages/pdf-figures/src/text-blocks.js';
+import type { DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
+import { documentTextBlocks, documentText } from '@zotero-neo/pdf-figures/source/text-blocks.js';
 import type { ReaderTextSpan } from '../../toolkit/reader';
 import { buildMappedTextIndex, type MappedTextIndex } from './token-boundaries';
 import type { Pointer } from '../../toolkit/reader';

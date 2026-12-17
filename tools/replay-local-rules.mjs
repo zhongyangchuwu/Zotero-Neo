@@ -81,8 +81,8 @@ try {
     absWorkingDir: root,
     stdin: {
       contents: [
-        "export { localDocumentRegions, parseLocalRuleProfile } from './packages/pdf-figures/src/local-rules/index.ts';",
-        "export { documentObjectGroups } from './packages/pdf-figures/src/object-groups.ts';",
+        "export { localDocumentRegions, parseLocalRuleProfile } from '@zotero-neo/pdf-figures/source/local-rules/index.js';",
+        "export { documentObjectGroups } from '@zotero-neo/pdf-figures/source/object-groups.js';",
       ].join('\n'),
       resolveDir: root,
       loader: 'ts',
@@ -130,7 +130,11 @@ try {
       sourceTree: 'working-tree',
       sourceSha256: Object.fromEntries(
         Object.keys(bundle.metafile.inputs)
-          .filter((path) => path.startsWith('src/') || path.startsWith('packages/pdf-figures/src/'))
+          .filter(
+            (path) =>
+              path.startsWith('src/') ||
+              path.startsWith('node_modules/@zotero-neo/pdf-figures/src/'),
+          )
           .sort()
           .map((path) => [path, sha256(readFileSync(resolve(root, path)))]),
       ),

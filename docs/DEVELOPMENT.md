@@ -38,16 +38,9 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 ### 独立提取 PDF 图表
 
-安装仓库依赖后，可在 Node.js 24 中运行图表提取器，不需要 Zotero：
+图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
-```bash
-npm run build:pdf-figures
-node packages/pdf-figures/dist/cli.js assets/package/content/tutor.pdf
-```
-
-命令读取本地 PDF，将 JSON 数组写到标准输出。每项包含类型、题注编号、从零开始的 `pageIndex`、题注和主体位置。矩形使用未旋转的 PDF 用户坐标 `[left, bottom, right, top]`。`body` 为 `null` 表示找到题注但未能可靠关联主体；有主体时，`body.rects` 保留分开的面板矩形，`body.rect` 是它们的外接框。工具不做 OCR，也不导出图片或表格单元格。
-
-已拥有页几何的程序可用 `@zotero-neo/pdf-figures` 的 `extractPageFigures`；Node 程序可从 `@zotero-neo/pdf-figures/node` 导入 `extractPdfFigures` 读取文件。Zotero 插件继续使用宿主内置的 PDF.js，命令行的 PDF.js 依赖不进入 XPI。
+Neo 的 `package.json` 固定图表库的 GitHub 提交，`package-lock.json` 锁定归档校验值。更新识别规则时，在独立仓库验证后，再更新这里的提交和锁文件。插件仍使用 Zotero 内置的 PDF.js；命令行专用的 PDF.js 不进入 XPI。
 
 ### 发布小版本
 

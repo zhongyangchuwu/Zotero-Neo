@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { documentCaptionIdentity } from '../../packages/pdf-figures/src/local-rules/index.js';
-import type { DocumentRegion, DocumentRect } from '../../packages/pdf-figures/src/contracts.js';
+import { documentCaptionIdentity } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
+import type { DocumentRegion, DocumentRect } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { nativeDocumentRegions } from '../../src/document-analysis/native';
 import {
   documentObjectGroups,
   documentObjectLocation,
-} from '../../packages/pdf-figures/src/object-groups.js';
+} from '@zotero-neo/pdf-figures/source/object-groups.js';
 
 function region(
   id: string,
