@@ -15,5 +15,6 @@
     "tsBuildInfoFile": "./build/cache/tsconfig.tsbuildinfo",
     "resolveJsonModule": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "packages/pdf-figures/src/**/*.ts"],
+  "exclude": ["packages/pdf-figures/src/cli.ts", "packages/pdf-figures/src/node.ts"]
 }

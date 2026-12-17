@@ -1,12 +1,12 @@
-import type { DocumentRegion } from '../contracts';
-import { pageFigureRegions } from './association';
-import { bodyLines, captionsFromLines } from './captions';
-import { height, intersects, valid, width } from './geometry';
-import { figureTextExclusions, paragraphRegions } from './paragraphs';
-import { DEFAULT_LOCAL_RULE_PROFILE, type LocalRuleProfile } from './profile';
-import { region } from './regions';
-import { graphicsFromPage } from './structures';
-import { lineLeading, textLines, textScale } from './text';
+import type { DocumentRegion } from '../contracts.js';
+import { pageFigureRegions } from './association.js';
+import { bodyLines, captionsFromLines } from './captions.js';
+import { height, intersects, valid, width } from './geometry.js';
+import { figureTextExclusions, paragraphRegions } from './paragraphs.js';
+import { DEFAULT_LOCAL_RULE_PROFILE, type LocalRuleProfile } from './profile.js';
+import { region } from './regions.js';
+import { graphicsFromPage } from './structures.js';
+import { lineLeading, textLines, textScale } from './text.js';
 import type {
   LocalFigurePage,
   LocalRuleObserver,
@@ -15,9 +15,9 @@ import type {
   LocalRuleRegion,
   PageTextLayout,
   RuleContext,
-} from './types';
+} from './types.js';
 
-export { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity';
+export { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity.js';
 export {
   DEFAULT_LOCAL_RULE_PROFILE,
   LOCAL_RULE_ENGINE_REVISION,
@@ -26,7 +26,7 @@ export {
   resolveLocalRuleProfile,
   type LocalRuleOptions,
   type LocalRuleProfile,
-} from './profile';
+} from './profile.js';
 export type {
   LocalFigurePage,
   LocalFigureText,
@@ -34,7 +34,7 @@ export type {
   LocalRuleObserver,
   LocalRuleRect,
   LocalRuleRegion,
-} from './types';
+} from './types.js';
 
 /** Pure, conservative caption-to-visual association in unrotated PDF coordinates. */
 export function localFigureRegions(

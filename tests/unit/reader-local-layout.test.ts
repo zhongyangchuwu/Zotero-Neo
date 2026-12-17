@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DocumentRect } from '../../src/document-analysis/contracts';
-import { documentCaptionIdentity } from '../../src/document-analysis/local-rules';
+import type { DocumentRect } from '../../packages/pdf-figures/src/contracts.js';
+import { documentCaptionIdentity } from '../../packages/pdf-figures/src/local-rules/index.js';
 import { ReaderLocalLayout } from '../../src/reader/local-layout';
 import type { PdfWindow, ReaderRuntime } from '../../src/reader/types';
 

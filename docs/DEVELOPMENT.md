@@ -36,6 +36,19 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压取得 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
 
+### 独立提取 PDF 图表
+
+安装仓库依赖后，可在 Node.js 24 中运行图表提取器，不需要 Zotero：
+
+```bash
+npm run build:pdf-figures
+node packages/pdf-figures/dist/cli.js assets/package/content/tutor.pdf
+```
+
+命令读取本地 PDF，将 JSON 数组写到标准输出。每项包含类型、题注编号、从零开始的 `pageIndex`、题注和主体位置。矩形使用未旋转的 PDF 用户坐标 `[left, bottom, right, top]`。`body` 为 `null` 表示找到题注但未能可靠关联主体；有主体时，`body.rects` 保留分开的面板矩形，`body.rect` 是它们的外接框。工具不做 OCR，也不导出图片或表格单元格。
+
+已拥有页几何的程序可用 `@zotero-neo/pdf-figures` 的 `extractPageFigures`；Node 程序可从 `@zotero-neo/pdf-figures/node` 导入 `extractPdfFigures` 读取文件。Zotero 插件继续使用宿主内置的 PDF.js，命令行的 PDF.js 依赖不进入 XPI。
+
 ### 发布小版本
 
 稳定版按完整、可验收的用户改进发布；修复用补丁版本，新增能力或改变交互契约时提升次版本。每周保留一个发布窗口，有已验收内容才发布；严重回归及时修复，不把每个合并提交自动推给用户。正式版本号不得重复使用，也不得覆盖已公布的 XPI。

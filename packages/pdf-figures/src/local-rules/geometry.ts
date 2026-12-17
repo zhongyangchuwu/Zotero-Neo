@@ -1,4 +1,4 @@
-import type { LocalRuleRect } from './types';
+import type { LocalRuleRect } from './types.js';
 
 const EMPTY_BOUNDS: LocalRuleRect = [Infinity, Infinity, -Infinity, -Infinity];
 

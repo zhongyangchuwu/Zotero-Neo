@@ -1,4 +1,4 @@
-import { documentRect, type DocumentRect } from '../../document-analysis/contracts';
+import { documentRect, type DocumentRect } from '../../../packages/pdf-figures/src/contracts.js';
 import { cloneInto } from '../../platform/cross-compartment';
 import { readerWindow } from './host';
 import { visibleElement, visibleWindow } from './visibility';

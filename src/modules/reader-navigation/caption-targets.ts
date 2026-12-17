@@ -1,10 +1,13 @@
 import { structuredDocumentBlocks } from '../../toolkit/reader';
 import { nativeBlocks } from '../../document-analysis/native';
-import type { DocumentObjectGroup, DocumentRegion } from '../../document-analysis/contracts';
+import type {
+  DocumentObjectGroup,
+  DocumentRegion,
+} from '../../../packages/pdf-figures/src/contracts.js';
 import {
   documentObjectGroups,
   documentObjectLocation,
-} from '../../document-analysis/object-groups';
+} from '../../../packages/pdf-figures/src/object-groups.js';
 import type { ReaderLocalLayout } from '../../reader/local-layout';
 import type { ReaderLinkPosition, ReaderNativeOutlineEntry } from '../../toolkit/reader';
 

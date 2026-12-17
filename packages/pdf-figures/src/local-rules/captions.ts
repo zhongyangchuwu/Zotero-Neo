@@ -1,7 +1,16 @@
-import { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity';
-import { boundsOf, centerX, centerY, contains, height, overlapX, valid, width } from './geometry';
-import { lineLeading, proseLine, sameColumn } from './text';
-import type { Caption, Line, LocalRuleRect } from './types';
+import { documentCaptionIdentity, type DocumentCaptionIdentity } from './caption-identity.js';
+import {
+  boundsOf,
+  centerX,
+  centerY,
+  contains,
+  height,
+  overlapX,
+  valid,
+  width,
+} from './geometry.js';
+import { lineLeading, proseLine, sameColumn } from './text.js';
+import type { Caption, Line, LocalRuleRect } from './types.js';
 
 export function captionsFromLines(
   lines: readonly Line[],

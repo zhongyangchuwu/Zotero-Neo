@@ -1,6 +1,6 @@
-import { boundsOf, connectedComponents, gapY, height, overlapY, readingOrder } from './geometry';
-import { sameColumn } from './text';
-import type { Graphic, LocalRuleRect, RuleContext } from './types';
+import { boundsOf, connectedComponents, gapY, height, overlapY, readingOrder } from './geometry.js';
+import { sameColumn } from './text.js';
+import type { Graphic, LocalRuleRect, RuleContext } from './types.js';
 
 interface PanelRow {
   readonly rect: LocalRuleRect;

@@ -2,15 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type {
   LocalRuleRect as DocumentRect,
   LocalRuleRegion as DocumentRegion,
-} from '../../src/document-analysis/local-rules';
+} from '../../packages/pdf-figures/src/local-rules/index.js';
 import {
   documentCaptionIdentity,
   localDocumentRegions,
   localFigureRegions,
   type LocalFigurePage,
   type LocalFigureText,
-} from '../../src/document-analysis/local-rules';
-import { mayContainDocumentCaption } from '../../src/document-analysis/local-rules/caption-identity';
+} from '../../packages/pdf-figures/src/local-rules/index.js';
+import { mayContainDocumentCaption } from '../../packages/pdf-figures/src/local-rules/caption-identity.js';
+import { extractPageFigures } from '../../packages/pdf-figures/src/index.js';
 
 function text(content: string, rect: DocumentRect, fontSize = 10): LocalFigureText {
   return { text: content, rect, fontSize };
@@ -49,6 +50,44 @@ const composite = page(
     [370, 420, 550, 620],
   ],
 );
+
+it('exposes separate panel and caption bounds and does not invent a body for a lone caption', () => {
+  const [figure] = extractPageFigures({ ...composite, pageIndex: 4 });
+  expect(figure).toEqual({
+    kind: 'figure',
+    label: '2',
+    pageIndex: 4,
+    caption: { text: composite.text[0]!.text, rect: [50, 390, 550, 400] },
+    body: { rect: [50, 420, 550, 620], rects: composite.graphics, text: '(a)\n(b)' },
+  });
+  expect(
+    extractPageFigures(page([text('Table IV: Reported observations.', [50, 450, 260, 460])], [])),
+  ).toEqual([
+    {
+      kind: 'table',
+      label: 'IV',
+      pageIndex: 0,
+      caption: { text: 'Table IV: Reported observations.', rect: [50, 450, 260, 460] },
+      body: null,
+    },
+  ]);
+});
+
+it('keeps caption order when only the later figure has an associated body', () => {
+  const results = extractPageFigures(
+    page(
+      [
+        text('Figure 2: Observed results.', [50, 390, 280, 400]),
+        text('Figure 1: Reference results.', [50, 710, 280, 720]),
+      ],
+      [[50, 420, 280, 520]],
+    ),
+  );
+  expect(results).toMatchObject([
+    { label: '1', body: null },
+    { label: '2', body: { rect: [50, 420, 280, 520] } },
+  ]);
+});
 
 describe('local digital-PDF figure regions', () => {
   it('retains every widely separated panel and its contained labels under one caption', () => {

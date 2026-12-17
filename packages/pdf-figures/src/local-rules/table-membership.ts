@@ -1,4 +1,13 @@
-import { contains, gapY, height, intersects, overlapX, overlapY, union, width } from './geometry';
+import {
+  contains,
+  gapY,
+  height,
+  intersects,
+  overlapX,
+  overlapY,
+  union,
+  width,
+} from './geometry.js';
 import type {
   Line,
   LocalRuleRect,
@@ -6,7 +15,7 @@ import type {
   PaintedComponent,
   RuleContext,
   TextEvidence,
-} from './types';
+} from './types.js';
 
 /** Painted members are top-down: join aligned vertical strokes without spanning a missing run. */
 function hasVerticalSpan(

@@ -1,6 +1,6 @@
-import type { DocumentRect } from '../document-analysis/contracts';
-import type { LocalFigureText } from '../document-analysis/local-rules';
-import { record } from '../document-analysis/contracts';
+import type { DocumentRect } from './contracts.js';
+import type { LocalFigureText } from './local-rules/index.js';
+import { record } from './contracts.js';
 
 type Matrix = readonly [number, number, number, number, number, number];
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];

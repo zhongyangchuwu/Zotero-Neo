@@ -1,4 +1,4 @@
-import { algorithmPanelLines, expansionBarrier } from './body-evidence';
+import { algorithmPanelLines, expansionBarrier } from './body-evidence.js';
 import {
   boundsOf,
   contains,
@@ -10,10 +10,10 @@ import {
   overlapY,
   union,
   width,
-} from './geometry';
-import { compoundPanelBands } from './compound-panels';
-import { region } from './regions';
-import { sameColumn } from './text';
+} from './geometry.js';
+import { compoundPanelBands } from './compound-panels.js';
+import { region } from './regions.js';
+import { sameColumn } from './text.js';
 import type {
   Caption,
   Graphic,
@@ -21,7 +21,7 @@ import type {
   LocalRuleRegion,
   PageTextLayout,
   RuleContext,
-} from './types';
+} from './types.js';
 
 function proposeBand(
   caption: Caption,

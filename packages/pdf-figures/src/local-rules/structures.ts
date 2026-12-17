@@ -1,4 +1,4 @@
-import { algorithmPanelLabels } from './body-evidence';
+import { algorithmPanelLabels } from './body-evidence.js';
 import {
   bounds,
   boundsOf,
@@ -9,11 +9,11 @@ import {
   union,
   valid,
   width,
-} from './geometry';
-import { graphicTextLabels, nativeGraphicLabelLinks } from './graphic-labels';
-import { ruledTableLinks } from './ruled-tables';
-import { addTableComponentLabels } from './table-membership';
-import { tableTextGroups } from './unruled-tables';
+} from './geometry.js';
+import { graphicTextLabels, nativeGraphicLabelLinks } from './graphic-labels.js';
+import { ruledTableLinks } from './ruled-tables.js';
+import { addTableComponentLabels } from './table-membership.js';
+import { tableTextGroups } from './unruled-tables.js';
 import type {
   ComponentLink,
   Graphic,
@@ -23,7 +23,7 @@ import type {
   PaintedComponent,
   PageTextLayout,
   RuleContext,
-} from './types';
+} from './types.js';
 
 function componentParents(size: number) {
   const parents = Array.from({ length: size }, (_, index) => index);

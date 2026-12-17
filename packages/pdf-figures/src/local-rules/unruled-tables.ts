@@ -9,8 +9,8 @@ import {
   overlapY,
   union,
   width,
-} from './geometry';
-import { proseLine, textLines } from './text';
+} from './geometry.js';
+import { proseLine, textLines } from './text.js';
 import type {
   Line,
   LocalFigureText,
@@ -18,7 +18,7 @@ import type {
   PageTextLayout,
   RuleContext,
   TextEvidence,
-} from './types';
+} from './types.js';
 
 /**
  * Repeated cells can prove a table without painted rules. Reconstruct their whitespace from

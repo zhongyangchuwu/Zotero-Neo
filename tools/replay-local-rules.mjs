@@ -81,8 +81,8 @@ try {
     absWorkingDir: root,
     stdin: {
       contents: [
-        "export { localDocumentRegions, parseLocalRuleProfile } from './src/document-analysis/local-rules';",
-        "export { documentObjectGroups } from './src/document-analysis/object-groups';",
+        "export { localDocumentRegions, parseLocalRuleProfile } from './packages/pdf-figures/src/local-rules/index.ts';",
+        "export { documentObjectGroups } from './packages/pdf-figures/src/object-groups.ts';",
       ].join('\n'),
       resolveDir: root,
       loader: 'ts',
@@ -130,7 +130,7 @@ try {
       sourceTree: 'working-tree',
       sourceSha256: Object.fromEntries(
         Object.keys(bundle.metafile.inputs)
-          .filter((path) => path.startsWith('src/'))
+          .filter((path) => path.startsWith('src/') || path.startsWith('packages/pdf-figures/src/'))
           .sort()
           .map((path) => [path, sha256(readFileSync(resolve(root, path)))]),
       ),

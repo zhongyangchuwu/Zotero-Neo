@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseLocalRuleProfile,
   resolveLocalRuleProfile,
-} from '../../src/document-analysis/local-rules/profile';
+} from '../../packages/pdf-figures/src/local-rules/profile.js';
 
 describe('local rule profile identity', () => {
   it('uses the effective configuration rather than JSON property order or omitted defaults', () => {

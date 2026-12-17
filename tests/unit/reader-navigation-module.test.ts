@@ -14,7 +14,7 @@ import {
   type PdfWindow,
   type ReaderRuntime,
 } from '../../src/reader/types';
-import type { DocumentRegion } from '../../src/document-analysis/contracts';
+import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
 import type { NavigationOutcome, NavigationResult } from '../../src/core/navigation';
 
 beforeEach(() => {

@@ -17,7 +17,7 @@ import {
 import { leaseReaderPresentation } from '../../src/toolkit/reader/presentation';
 import { computeSelectionPosition } from '../../src/toolkit/reader/selection-geometry';
 import { readerTextBoundaryPosition, readerTextSpans } from '../../src/toolkit/reader/text-source';
-import type { DocumentRegion } from '../../src/document-analysis/contracts';
+import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
 import type { ReaderVisibleLayout } from '../../src/reader/local-layout';
 import { textAdmissionFixture } from '../fixtures/reader-text-admission';
 const originalComponents = Reflect.get(globalThis, 'Components');

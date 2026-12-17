@@ -37,6 +37,7 @@ Session.vim
 # Node and generated TypeScript output
 node_modules
 build/
+/packages/pdf-figures/dist/
 coverage/
 *.tsbuildinfo
 npm-debug.log*

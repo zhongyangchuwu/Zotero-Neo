@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { documentCaptionIdentity } from '../../src/document-analysis/local-rules';
-import type { DocumentRegion, DocumentRect } from '../../src/document-analysis/contracts';
+import { documentCaptionIdentity } from '../../packages/pdf-figures/src/local-rules/index.js';
+import type { DocumentRegion, DocumentRect } from '../../packages/pdf-figures/src/contracts.js';
 import { nativeDocumentRegions } from '../../src/document-analysis/native';
 import {
   documentObjectGroups,
   documentObjectLocation,
-} from '../../src/document-analysis/object-groups';
+} from '../../packages/pdf-figures/src/object-groups.js';
 
 function region(
   id: string,

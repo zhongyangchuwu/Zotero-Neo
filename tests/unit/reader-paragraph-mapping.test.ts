@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mapDocumentParagraphs } from '../../src/modules/reader-selection/paragraph-mapping';
 import { indexedStructuralTextPosition } from '../../src/modules/reader-selection/text-boundary-motion';
-import type { DocumentRegion } from '../../src/document-analysis/contracts';
+import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
 import type { ReaderTextSpan } from '../../src/toolkit/reader';
 const region = (text: string, id = 'p'): DocumentRegion => ({
   id,

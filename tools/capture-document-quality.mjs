@@ -51,13 +51,13 @@ async function capture() {
     return { doc, file: files[index], md5: hash(bytes, 'md5') };
   });
   const root = resolve(args['source-root'] ?? resolve(import.meta.dirname, '..'));
-  const source = (path) => JSON.stringify(resolve(root, 'src', path));
+  const source = (path) => JSON.stringify(resolve(root, path));
   const imports = local
     ? `
-import { analysisPDF } from ${source('platform/document-analysis.ts')};
-import { pdfSourceFigurePages } from ${source('toolkit/pdf-source.ts')};
-import { localDocumentRegions } from ${source('document-analysis/local-rules/index.ts')};
-import { documentObjectGroups } from ${source('document-analysis/object-groups.ts')};
+import { analysisPDF } from ${source('src/platform/document-analysis.ts')};
+import { pdfSourceFigurePages } from ${source('src/toolkit/pdf-source.ts')};
+import { localDocumentRegions } from ${source('packages/pdf-figures/src/local-rules/index.ts')};
+import { documentObjectGroups } from ${source('packages/pdf-figures/src/object-groups.ts')};
 
 async function captureLocalLayout(itemID, expectedFingerprint) {
   const start = Date.now();
@@ -94,7 +94,7 @@ async function captureLocalLayout(itemID, expectedFingerprint) {
 Object.assign(globalThis, { NeoQualityCapture: { captureLocalLayout } });
 `
     : `
-import { readReaderReferenceDocument } from ${source('toolkit/reader/references.ts')};
+import { readReaderReferenceDocument } from ${source('src/toolkit/reader/references.ts')};
 Object.assign(globalThis, { NeoQualityCapture: { readReaderReferenceDocument } });
 `;
   const bundle = await build({

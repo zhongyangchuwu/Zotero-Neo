@@ -1,4 +1,7 @@
-import type { DocumentLocation, DocumentRect } from '../../document-analysis/contracts';
+import type {
+  DocumentLocation,
+  DocumentRect,
+} from '../../../packages/pdf-figures/src/contracts.js';
 
 /** Native two-page ranges retain their continuation while navigation starts at the first anchor. */
 export interface ReaderReferenceLocation extends DocumentLocation {

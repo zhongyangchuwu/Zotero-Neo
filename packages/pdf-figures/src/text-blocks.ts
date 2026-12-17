@@ -1,4 +1,4 @@
-import type { DocumentRegion } from './contracts';
+import type { DocumentRegion } from './contracts.js';
 
 /** Normalize authored line wraps for comparison while preserving meaningful punctuation. */
 export function documentText(text: string): string {
