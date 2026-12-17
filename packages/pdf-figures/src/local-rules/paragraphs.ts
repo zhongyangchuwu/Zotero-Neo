@@ -1,4 +1,4 @@
-import { expansionBarrier } from './body-evidence';
+import { expansionBarrier } from './body-evidence.js';
 import {
   centerX,
   centerY,
@@ -10,9 +10,9 @@ import {
   readingOrder,
   union,
   width,
-} from './geometry';
-import { region } from './regions';
-import { sameColumn } from './text';
+} from './geometry.js';
+import { region } from './regions.js';
+import { sameColumn } from './text.js';
 import type {
   Graphic,
   Line,
@@ -20,7 +20,7 @@ import type {
   LocalRuleRegion,
   PageTextLayout,
   RuleContext,
-} from './types';
+} from './types.js';
 
 export function figureTextExclusions(
   layout: PageTextLayout,

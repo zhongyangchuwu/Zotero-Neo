@@ -1,4 +1,4 @@
-import { documentCaptionIdentity } from '../../document-analysis/local-rules';
+import { documentCaptionIdentity } from '../../../packages/pdf-figures/src/local-rules/index.js';
 
 const NUMBERED_HEADING = /^\s*(\d+(?:\.\d+)*)(?:[.)、])?\s+\S/;
 

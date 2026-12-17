@@ -1,4 +1,4 @@
-import { documentCaptionIdentity } from './caption-identity';
+import { documentCaptionIdentity } from './caption-identity.js';
 import {
   boundsOf,
   centerY,
@@ -9,8 +9,8 @@ import {
   readingOrder,
   union,
   width,
-} from './geometry';
-import type { Line, LocalFigureText, LocalRuleRect, TextRow } from './types';
+} from './geometry.js';
+import type { Line, LocalFigureText, LocalRuleRect, TextRow } from './types.js';
 
 /** Character weighting prevents a handful of headings or plot ticks setting the body scale. */
 export function textScale(text: readonly LocalFigureText[], fallback: number): number {

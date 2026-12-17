@@ -1,4 +1,4 @@
-import type { DocumentRegion } from '../../document-analysis/contracts';
+import type { DocumentRegion } from '../../../packages/pdf-figures/src/contracts.js';
 import type { ReaderLocalLayout } from '../../reader/local-layout';
 import type { PdfWindow } from '../../reader/types';
 import type { Pointer } from '../../toolkit/reader';

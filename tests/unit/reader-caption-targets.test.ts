@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
-import type { DocumentRegion } from '../../src/document-analysis/contracts';
+import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
 
 const originalZotero = Reflect.get(globalThis, 'Zotero');
 afterEach(() => {

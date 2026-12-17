@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DocumentRegion } from '../../src/document-analysis/contracts';
+import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
 import { readerStructuredParagraphs } from '../../src/modules/reader-selection/structured-text';
 import { textAdmissionFixture } from '../fixtures/reader-text-admission';
 

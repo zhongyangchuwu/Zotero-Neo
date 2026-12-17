@@ -1,6 +1,6 @@
-import { algorithmPanelLines } from './body-evidence';
-import { centerY, contains, gapY, height, intersects, union, width } from './geometry';
-import type { ComponentLink, Line, LocalRuleRect, PageTextLayout, RuleContext } from './types';
+import { algorithmPanelLines } from './body-evidence.js';
+import { centerY, contains, gapY, height, intersects, union, width } from './geometry.js';
+import type { ComponentLink, Line, LocalRuleRect, PageTextLayout, RuleContext } from './types.js';
 
 /** Independent link proposals; shared assembly alone owns component joining. */
 export function ruledTableLinks(

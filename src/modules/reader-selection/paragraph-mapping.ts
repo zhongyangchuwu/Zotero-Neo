@@ -1,5 +1,5 @@
-import type { DocumentRegion } from '../../document-analysis/contracts';
-import { documentTextBlocks, documentText } from '../../document-analysis/text-blocks';
+import type { DocumentRegion } from '../../../packages/pdf-figures/src/contracts.js';
+import { documentTextBlocks, documentText } from '../../../packages/pdf-figures/src/text-blocks.js';
 import type { ReaderTextSpan } from '../../toolkit/reader';
 import { buildMappedTextIndex, type MappedTextIndex } from './token-boundaries';
 import type { Pointer } from '../../toolkit/reader';

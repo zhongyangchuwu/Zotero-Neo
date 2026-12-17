@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pdfFigureGeometry } from '../../src/toolkit/pdf-figure-geometry';
+import { pdfFigureGeometry } from '../../packages/pdf-figures/src/pdf-figure-geometry.js';
 
 const ops = {
   save: 10,

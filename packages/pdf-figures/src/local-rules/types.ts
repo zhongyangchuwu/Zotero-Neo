@@ -1,6 +1,6 @@
-import type { DocumentRect, DocumentRegion } from '../contracts';
-import type { DocumentCaptionIdentity } from './caption-identity';
-import type { LocalRuleProfile } from './profile';
+import type { DocumentRect, DocumentRegion } from '../contracts.js';
+import type { DocumentCaptionIdentity } from './caption-identity.js';
+import type { LocalRuleProfile } from './profile.js';
 
 export type LocalRuleRect = DocumentRect;
 

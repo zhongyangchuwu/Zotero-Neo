@@ -1,9 +1,13 @@
-import { checkParseCurrent, documentRect, record } from '../document-analysis/contracts';
-import { mayContainDocumentCaption } from '../document-analysis/local-rules/caption-identity';
+import {
+  checkParseCurrent,
+  documentRect,
+  record,
+} from '../../packages/pdf-figures/src/contracts.js';
+import { mayContainDocumentCaption } from '../../packages/pdf-figures/src/local-rules/caption-identity.js';
 import { cloneInto } from '../platform/cross-compartment';
 import { zoteroMainWindow } from '../platform/zotero-app';
-import type { LocalFigurePage } from '../document-analysis/local-rules';
-import { pdfFigureGeometry } from './pdf-figure-geometry';
+import type { LocalFigurePage } from '../../packages/pdf-figures/src/local-rules/index.js';
+import { pdfFigureGeometry } from '../../packages/pdf-figures/src/pdf-figure-geometry.js';
 
 interface PdfPage {
   readonly view: readonly number[];

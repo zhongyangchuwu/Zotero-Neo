@@ -1,7 +1,7 @@
 import {
   documentCaptionIdentity,
   type DocumentCaptionIdentity,
-} from './local-rules/caption-identity';
+} from './local-rules/caption-identity.js';
 import {
   boundsOf,
   connectedComponents,
@@ -12,14 +12,14 @@ import {
   overlapY,
   union,
   width,
-} from './local-rules/geometry';
-import { documentTextBlocks } from './text-blocks';
+} from './local-rules/geometry.js';
+import { documentTextBlocks } from './text-blocks.js';
 import type {
   DocumentLocation,
   DocumentObjectGroup,
   DocumentRect,
   DocumentRegion,
-} from './contracts';
+} from './contracts.js';
 
 const EPSILON = 0.01;
 const CAPTION_GAP = 72;

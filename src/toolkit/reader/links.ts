@@ -1,4 +1,4 @@
-import { record } from '../../document-analysis/contracts';
+import { record } from '../../../packages/pdf-figures/src/contracts.js';
 import { cloneInto } from '../../platform/cross-compartment';
 import type {
   ReaderLinkOverlay,

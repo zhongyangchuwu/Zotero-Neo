@@ -59,7 +59,7 @@ const probes = [
     [['late-overlay', 'if (!attached) removeOverlayNode(node);', '']],
   ],
   [
-    'document-analysis/local-rules/ruled-tables',
+    'packages/pdf-figures/src/local-rules/ruled-tables.ts',
     ['unit/local-rule-behavior'],
     [['one-baseline-table', 'cellCount < 2', 'levels.size < 2']],
   ],
@@ -527,7 +527,9 @@ const cases = probes.flatMap(([source, files, mutations]) =>
     .filter(([id]) => !requested.size || requested.has(id))
     .map(([id, from, to]) => ({
       id,
-      file: `src/${source}${source.endsWith('.tsx') ? '' : '.ts'}`,
+      file: source.startsWith('packages/')
+        ? source
+        : `src/${source}${source.endsWith('.tsx') ? '' : '.ts'}`,
       files,
       from,
       to,
@@ -585,6 +587,7 @@ try {
     'tsconfig.json',
     'vitest.config.ts',
     'src',
+    'packages/pdf-figures/src',
     'tests',
     'vendor',
   ])

@@ -1,4 +1,4 @@
-import { algorithmPanelLabels, expansionBarrier } from './body-evidence';
+import { algorithmPanelLabels, expansionBarrier } from './body-evidence.js';
 import {
   boundsOf,
   centerY,
@@ -11,8 +11,8 @@ import {
   overlapY,
   width,
   union,
-} from './geometry';
-import { panelCaptionLead, proseLine } from './text';
+} from './geometry.js';
+import { panelCaptionLead, proseLine } from './text.js';
 import type {
   PageTextLayout,
   ComponentLink,
@@ -20,7 +20,7 @@ import type {
   LocalRuleRect,
   PaintedComponent,
   RuleContext,
-} from './types';
+} from './types.js';
 
 /**
  * Painted connectors can share small node labels. Other labels need an uncontested nearest

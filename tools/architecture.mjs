@@ -9,7 +9,9 @@ const files = (root) =>
     .filter((file) => file.isFile())
     .map((file) => posix.join(file.parentPath.replaceAll('\\', '/'), file.name))
     .sort();
-const sources = new Set([...files('src'), 'manifest.json']);
+const figurePackage = 'packages/pdf-figures/src/';
+const figureCore = files(figurePackage).filter((path) => !/\/(?:cli|node)\.ts$/u.test(path));
+const sources = new Set([...files('src'), ...figureCore, 'manifest.json']);
 const paths = [...sources, ...files('assets/package').filter((p) => p.endsWith('.xhtml'))];
 const graph = new Map();
 const layers = new Map();
@@ -24,7 +26,12 @@ const totals = {
   fields: 0,
   runtimeEdges: 0,
 };
-const layer = (file) => (file.split('/').length > 2 ? file.split('/')[1] : 'entry');
+const layer = (file) =>
+  file.startsWith(figurePackage)
+    ? 'pdf-figures'
+    : file.split('/').length > 2
+      ? file.split('/')[1]
+      : 'entry';
 
 function edge(file, specifier, typeOnly) {
   if (!specifier.startsWith('.')) {
@@ -32,10 +39,19 @@ function edge(file, specifier, typeOnly) {
     return;
   }
   const base = posix.join(posix.dirname(file), specifier);
+  if (file.startsWith(figurePackage) && !base.startsWith(figurePackage)) {
+    errors.push(`${file}: figure extraction core cannot depend on ${specifier}`);
+    return;
+  }
   if (base.startsWith('vendor/')) return;
-  const target = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find(
-    (p) => sources.has(p),
-  );
+  const target = [
+    base,
+    base.replace(/\.js$/u, '.ts'),
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+  ].find((p) => sources.has(p));
   if (!target) {
     errors.push(`${file}: unresolved local edge ${specifier}`);
     return;
@@ -46,7 +62,8 @@ function edge(file, specifier, typeOnly) {
   if (
     ['document-analysis', 'navigation', 'identifiers'].includes(from) &&
     to !== from &&
-    to !== 'core'
+    to !== 'core' &&
+    !(from === 'document-analysis' && to === 'pdf-figures')
   )
     deny('pure algorithms depend only on their own layer and core');
   if (from === 'input' && !['input', 'core', 'i18n'].includes(to))

@@ -86,6 +86,9 @@ it.each([
       } else {
         expect(run.status, run.stderr).toBe(0);
         const report = JSON.parse(readFileSync(output, 'utf8'));
+        expect(report.run.sourceSha256['packages/pdf-figures/src/local-rules/index.ts']).toMatch(
+          /^[a-f0-9]{64}$/,
+        );
         expect(report.observations).toHaveLength(1);
         expect(report.observations[0]).toMatchObject({
           backend: 'local-rules',

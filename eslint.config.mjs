@@ -5,6 +5,7 @@ import tseslint from 'typescript-eslint';
 
 const extensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 const business = `src/{core,input,navigation,document-analysis,modules,reader,main}/**/*.${extensions}`;
+const pdfFigures = `packages/pdf-figures/src/**/*.${extensions}`;
 const hostGlobals = [
   'Zotero',
   'Services',
@@ -78,7 +79,7 @@ function layerRules(layer, targets) {
 
 export default [
   {
-    files: [`src/**/*.${extensions}`],
+    files: [`src/**/*.${extensions}`, pdfFigures],
     languageOptions: { parser: tseslint.parser },
     plugins: { '@typescript-eslint': tseslint.plugin },
     linterOptions: { noInlineConfig: true },
@@ -96,7 +97,7 @@ export default [
     },
   },
   {
-    files: [business],
+    files: [business, pdfFigures],
     rules: {
       'no-restricted-globals': [
         'error',

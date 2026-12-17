@@ -5,7 +5,7 @@ import {
   type DocumentRect,
   type DocumentRegion,
   type DocumentRegionKind,
-} from './contracts';
+} from '../../packages/pdf-figures/src/contracts.js';
 
 const NATIVE_KINDS: Readonly<Record<string, DocumentRegionKind>> = {
   paragraph: 'text',

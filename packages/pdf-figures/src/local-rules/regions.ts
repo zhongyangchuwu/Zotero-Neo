@@ -1,4 +1,4 @@
-import type { LocalRuleRect, LocalRuleRegion } from './types';
+import type { LocalRuleRect, LocalRuleRegion } from './types.js';
 
 export function region(
   id: string,

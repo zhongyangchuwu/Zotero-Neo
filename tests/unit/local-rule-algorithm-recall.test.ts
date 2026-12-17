@@ -6,7 +6,7 @@ import {
   type LocalFigureText,
   type LocalRuleOptions,
   type LocalRuleRect,
-} from '../../src/document-analysis/local-rules';
+} from '../../packages/pdf-figures/src/local-rules/index.js';
 
 function text(value: string, rect: LocalRuleRect, fontSize = 10): LocalFigureText {
   return { text: value, rect, fontSize };

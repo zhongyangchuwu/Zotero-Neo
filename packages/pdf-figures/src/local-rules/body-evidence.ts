@@ -1,6 +1,6 @@
-import { contains, gapX, height, intersects, overlapX, overlapY } from './geometry';
-import { proseLine } from './text';
-import type { Line, LocalRuleRect, PageTextLayout } from './types';
+import { contains, gapX, height, intersects, overlapX, overlapY } from './geometry.js';
+import { proseLine } from './text.js';
+import type { Line, LocalRuleRect, PageTextLayout } from './types.js';
 
 /** An authored algorithm lead and repeated instructions prove text inside a painted frame. */
 export function algorithmPanelLines(
