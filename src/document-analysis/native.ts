@@ -5,7 +5,7 @@ import {
   type DocumentRect,
   type DocumentRegion,
   type DocumentRegionKind,
-} from '../../packages/pdf-figures/src/contracts.js';
+} from '@zotero-neo/pdf-figures/source/contracts.js';
 
 const NATIVE_KINDS: Readonly<Record<string, DocumentRegionKind>> = {
   paragraph: 'text',

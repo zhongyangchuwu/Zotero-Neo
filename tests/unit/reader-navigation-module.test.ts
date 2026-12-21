@@ -14,7 +14,7 @@ import {
   type PdfWindow,
   type ReaderRuntime,
 } from '../../src/reader/types';
-import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
+import type { DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
 import type { NavigationOutcome, NavigationResult } from '../../src/core/navigation';
 
 beforeEach(() => {

@@ -1,5 +1,5 @@
 import { CleanupFailure } from '../../core/cleanup';
-import type { DocumentRegion } from '../../../packages/pdf-figures/src/contracts.js';
+import type { DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { scheduleAfterPaint } from '../../platform/after-paint';
 import type { ReaderLocalLayout, ReaderVisibleLayout } from '../../reader/local-layout';
 import type { PdfWindow } from '../../reader/types';

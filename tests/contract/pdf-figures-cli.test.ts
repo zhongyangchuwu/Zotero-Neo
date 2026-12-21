@@ -3,19 +3,20 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import type { PdfFigure } from '../../packages/pdf-figures/src/index.js';
+import type { PdfFigure } from '@zotero-neo/pdf-figures/source/index.js';
 
 let output: string;
 const tutor = resolve('assets/package/content/tutor.pdf');
 
 beforeAll(() => {
-  const build = resolve('packages/pdf-figures/build');
+  const packageRoot = resolve('node_modules/@zotero-neo/pdf-figures');
+  const build = join(packageRoot, 'build');
   mkdirSync(build, { recursive: true });
   output = mkdtempSync(join(build, 'cli-'));
   execFileSync(process.execPath, [
     'node_modules/typescript/bin/tsc',
     '-p',
-    'packages/pdf-figures/tsconfig.json',
+    join(packageRoot, 'tsconfig.json'),
     '--outDir',
     output,
   ]);

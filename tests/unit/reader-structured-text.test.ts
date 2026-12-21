@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
+import type { DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { readerStructuredParagraphs } from '../../src/modules/reader-selection/structured-text';
 import { textAdmissionFixture } from '../fixtures/reader-text-admission';
 

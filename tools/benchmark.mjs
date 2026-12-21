@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 
-// Bundle outside the measured process. Leave npm packages on Node's normal resolution path.
+// Bundle application code and the shared TypeScript core before starting the measured process.
 mkdirSync('build', { recursive: true });
 const temp = mkdtempSync('build/bench-');
 try {
@@ -13,7 +13,8 @@ try {
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    packages: 'external',
+    // jsdom resolves its worker relative to its installed package.
+    external: ['jsdom'],
     outfile,
   });
   const result = spawnSync(process.execPath, ['--expose-gc', outfile, ...process.argv.slice(2)], {

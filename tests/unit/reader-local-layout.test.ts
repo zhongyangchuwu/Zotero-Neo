@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DocumentRect } from '../../packages/pdf-figures/src/contracts.js';
-import { documentCaptionIdentity } from '../../packages/pdf-figures/src/local-rules/index.js';
+import type { DocumentRect } from '@zotero-neo/pdf-figures/source/contracts.js';
+import { documentCaptionIdentity } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import { ReaderLocalLayout } from '../../src/reader/local-layout';
 import type { PdfWindow, ReaderRuntime } from '../../src/reader/types';
 

@@ -6,7 +6,7 @@ import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/captio
 import { ReaderNavigationHost } from '../../src/toolkit';
 import type { PdfWindow, ReaderRuntime, ReaderViewRuntime } from '../fixtures/reader-native-types';
 import type { ReaderNativeOutlineEntry, ReaderLinkPosition } from '../../src/toolkit/reader';
-import type { DocumentRect, DocumentRegion } from '../../packages/pdf-figures/src/contracts.js';
+import type { DocumentRect, DocumentRegion } from '@zotero-neo/pdf-figures/source/contracts.js';
 
 const originalComponents = Reflect.get(globalThis, 'Components');
 const originalServices = Reflect.get(globalThis, 'Services');

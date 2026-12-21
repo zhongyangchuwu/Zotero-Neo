@@ -9,7 +9,8 @@ const files = (root) =>
     .filter((file) => file.isFile())
     .map((file) => posix.join(file.parentPath.replaceAll('\\', '/'), file.name))
     .sort();
-const figurePackage = 'packages/pdf-figures/src/';
+const figurePackage = 'node_modules/@zotero-neo/pdf-figures/src/';
+const figureSource = '@zotero-neo/pdf-figures/source/';
 const figureCore = files(figurePackage).filter((path) => !/\/(?:cli|node)\.ts$/u.test(path));
 const sources = new Set([...files('src'), ...figureCore, 'manifest.json']);
 const paths = [...sources, ...files('assets/package').filter((p) => p.endsWith('.xhtml'))];
@@ -34,11 +35,14 @@ const layer = (file) =>
       : 'entry';
 
 function edge(file, specifier, typeOnly) {
-  if (!specifier.startsWith('.')) {
+  const sharedFigureSource = specifier.startsWith(figureSource);
+  if (!specifier.startsWith('.') && !sharedFigureSource) {
     if (!typeOnly) errors.push(`${file}: runtime package ${specifier} is not bundled from vendor`);
     return;
   }
-  const base = posix.join(posix.dirname(file), specifier);
+  const base = sharedFigureSource
+    ? figurePackage + specifier.slice(figureSource.length)
+    : posix.join(posix.dirname(file), specifier);
   if (file.startsWith(figurePackage) && !base.startsWith(figurePackage)) {
     errors.push(`${file}: figure extraction core cannot depend on ${specifier}`);
     return;

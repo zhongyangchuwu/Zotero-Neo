@@ -1,7 +1,7 @@
 import type { BindingSnapshot } from '../../core/binding-types';
 import { t } from '../../i18n';
 import { shortcutsForAction } from '../../input/shortcut-catalog';
-import { documentCaptionIdentity } from '../../../packages/pdf-figures/src/local-rules/index.js';
+import { documentCaptionIdentity } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import { readerWindow, type ReaderNavigationHost } from '../../toolkit';
 import type { PdfWindow, ReaderRuntime } from '../../reader/types';
 import { outlineEntryKind } from './outline-presentation';

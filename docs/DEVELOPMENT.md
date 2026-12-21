@@ -38,16 +38,9 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 ### 独立提取 PDF 图表
 
-安装仓库依赖后，可在 Node.js 24 中运行图表提取器，不需要 Zotero：
+图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
-```bash
-npm run build:pdf-figures
-node packages/pdf-figures/dist/cli.js assets/package/content/tutor.pdf
-```
-
-命令读取本地 PDF，将 JSON 数组写到标准输出。每项包含类型、题注编号、从零开始的 `pageIndex`、题注和主体位置。矩形使用未旋转的 PDF 用户坐标 `[left, bottom, right, top]`。`body` 为 `null` 表示找到题注但未能可靠关联主体；有主体时，`body.rects` 保留分开的面板矩形，`body.rect` 是它们的外接框。工具不做 OCR，也不导出图片或表格单元格。
-
-已拥有页几何的程序可用 `@zotero-neo/pdf-figures` 的 `extractPageFigures`；Node 程序可从 `@zotero-neo/pdf-figures/node` 导入 `extractPdfFigures` 读取文件。Zotero 插件继续使用宿主内置的 PDF.js，命令行的 PDF.js 依赖不进入 XPI。
+Neo 的 `package.json` 固定图表库的 GitHub 提交，`package-lock.json` 锁定归档校验值。更新识别规则时，在独立仓库验证后，再更新这里的提交和锁文件。插件仍使用 Zotero 内置的 PDF.js；命令行专用的 PDF.js 不进入 XPI。
 
 ### 发布小版本
 
@@ -207,11 +200,11 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 ### 本地规则内核
 
-`src/document-analysis/local-rules/` 是纯 TypeScript 内核：输入未旋转 PDF 用户坐标中的页面文字与绘图几何，返回纯数据区域；不读取 Zotero、DOM、偏好或磁盘。题注识别、正文阻隔、组件连接、图表关联和段落构建使用固定默认规则，保留无歧义证据要求，不按论文或题号特判。对外的 TypeScript 入口和规则类型仍位于 `index.ts`；Reader 不再读取高级 JSON 规则偏好。
+本地规则内核由 `@zotero-neo/pdf-figures` 提供，输入未旋转 PDF 用户坐标中的页面文字与绘图几何，返回纯数据区域；不读取 Zotero、DOM、偏好或磁盘。题注识别、正文阻隔、组件连接、图表关联和段落构建使用固定默认规则，不按论文或题号特判。Reader 不读取高级 JSON 规则偏好。
 
 `src/reader/local-layout.ts` 按 ReaderSession 管理页面和图表结果。首次图表导航筛查全文文字，仅对题注候选页读取绘图指令并执行本地规则；打开侧栏不启动扫描，图表路径不调用 Zotero 全文 SDT。正文选择在空闲时自动准备当前可见的 1–2 页；Reading Mode 复用已加载视图能明确映射到 PDF 的可见文本块，不启动全文解析。页面缓存有界，图表目标在会话内复用，Reader 关闭或插件停用时释放；不写入附件目录。来源或视图退休时，异步结果不能应用到后继视图。
 
-历史本地规则回放和质量数据保留在评测记录中，不把旧工具链或旧缓存身份当作当前运行时契约。
+历史本地规则回放和图表质量数据见 [pdf-figures benchmark](https://github.com/zhongyangchuwu/pdf-figures/tree/main/benchmark)，旧工具链和缓存身份不是当前运行时契约。
 
 ### 模块基座与启动配置
 
