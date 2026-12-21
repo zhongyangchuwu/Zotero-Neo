@@ -200,11 +200,11 @@ Zotero 管理 Items、视图、标签页、Notes 和 Reader 状态。功能负�
 
 ### 本地规则内核
 
-`src/document-analysis/local-rules/` 是纯 TypeScript 内核：输入未旋转 PDF 用户坐标中的页面文字与绘图几何，返回纯数据区域；不读取 Zotero、DOM、偏好或磁盘。题注识别、正文阻隔、组件连接、图表关联和段落构建使用固定默认规则，保留无歧义证据要求，不按论文或题号特判。对外的 TypeScript 入口和规则类型仍位于 `index.ts`；Reader 不再读取高级 JSON 规则偏好。
+本地规则内核由 `@zotero-neo/pdf-figures` 提供，输入未旋转 PDF 用户坐标中的页面文字与绘图几何，返回纯数据区域；不读取 Zotero、DOM、偏好或磁盘。题注识别、正文阻隔、组件连接、图表关联和段落构建使用固定默认规则，不按论文或题号特判。Reader 不读取高级 JSON 规则偏好。
 
 `src/reader/local-layout.ts` 按 ReaderSession 管理页面和图表结果。首次图表导航筛查全文文字，仅对题注候选页读取绘图指令并执行本地规则；打开侧栏不启动扫描，图表路径不调用 Zotero 全文 SDT。正文选择在空闲时自动准备当前可见的 1–2 页；Reading Mode 复用已加载视图能明确映射到 PDF 的可见文本块，不启动全文解析。页面缓存有界，图表目标在会话内复用，Reader 关闭或插件停用时释放；不写入附件目录。来源或视图退休时，异步结果不能应用到后继视图。
 
-历史本地规则回放和质量数据保留在评测记录中，不把旧工具链或旧缓存身份当作当前运行时契约。
+历史本地规则回放和图表质量数据见 [pdf-figures benchmark](https://github.com/zhongyangchuwu/pdf-figures/tree/main/benchmark)，旧工具链和缓存身份不是当前运行时契约。
 
 ### 模块基座与启动配置
 
