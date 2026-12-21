@@ -36,7 +36,7 @@ C35	#273,#274,f192930813	复合图漏掉小字号说明、旋转标签或跨行�
 C36	#273,#274,f192930813	题注方向相反的相邻对象会被合并；贴近图框的正文或页规则也被吸进图体。	以题注方向、正文和彼此独立的绘图证据限定主体，不能只靠几何距离合并。	test	tests/unit/local-figures.test.ts::keeps disconnected same-kind objects with opposite caption orientations separate,tests/unit/local-figures.test.ts::keeps a short paragraph tail out of a nearly touching painted figure
 C37	#275,#276,2400004a81	扩张图内标签边界时越过正文，将有效图体扩大到无关段落。	图形标签合并不得穿过正文，即使标签外扩距离可以连到图体。	test	tests/unit/local-rule-behavior.test.ts::keeps intervening prose when padded labels
 C38	#275,#276,2400004a81	过大字号的换行子图标签被用来扩大主体。	合并换行子图标签要服从字号约束，不能用无关大字扩张图体。	test	tests/unit/local-rule-behavior.test.ts::does not use an oversized wrapped panel label
-C39	#276,2400004a81	几何回放允许空 baseline，可能把没有比较样本的运行记为有效比较。	质量回放必须拒绝无样本基线，不把未比较当作一致。	test	tests/contract/local-rule-replay.test.ts::refuses a comparison against an empty
+C39	#276,2400004a81,#426	几何回放允许空 baseline，可能把没有比较样本的运行记为有效比较。	质量回放必须拒绝无样本基线，不把未比较当作一致。回放及其测试已迁至 pdf-figures。	retired	-
 C40	#275,#276,2400004a81	配置失效时，最后一个在途分析结果可能仍发布到旧 Reader 界面，掩盖非法配置。	结果只在同一有效配置和来源下发布；非法配置必须报告错误而不是悄悄换用默认值。	retired	-
 C41	#277,#278,9b397bbb57	Form 裁剪已隐藏的文字仍可被提取为可见题注；重用同一字体时容易把有效实例一并滤掉。	按实际裁剪保留可见文字及共享或部分可见片段，不把完全裁净的文字交给题注识别。	test	tests/unit/pdf-figure-geometry.test.ts::removes fully clipped embedded text,tests/unit/pdf-figure-geometry.test.ts::keeps both clipped instances of a reused font
 C42	#277,#278,9b397bbb57	PDF.js 无法找到宿主带的 CCITT wasm 资源时，同页之后的绘图也消失。	离线提取应正确解析已安装的解码资源，能继续提取 CCITT 图像后面的可见绘图。	host	-
