@@ -3,6 +3,17 @@
     "zotero-neo@zotero-neo": {
       "updates": [
         {
+          "version": "0.11.0",
+          "update_link": "https://github.com/zhongyangchuwu/Zotero-Neo/releases/download/v0.11.0/zotero-neo.xpi",
+          "update_hash": "sha256:57657698089c299b05ad988bc1d18c06b0e7ca5a56dee4e4370552bb3bf8909a",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "11.0",
+              "strict_max_version": "11.*"
+            }
+          }
+        },
+        {
           "version": "0.10.1",
           "update_link": "https://github.com/zhongyangchuwu/Zotero-Neo/releases/download/v0.10.1/zotero-neo.xpi",
           "update_hash": "sha256:8074ca98441f78faaa2e8d072da194447d63b25659f57dd263beb2a027942349",
