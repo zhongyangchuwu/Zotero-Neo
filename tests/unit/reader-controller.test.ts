@@ -599,6 +599,20 @@ describe('Reader event lifecycle', () => {
     },
   );
 
+  it('retires a Reader after Zotero destroys its outer document', () => {
+    const created = createUnstartedHistorySession();
+    created.session.start();
+    const document = created.readerWindow.document;
+    const remove = vi.spyOn(document, 'removeEventListener').mockImplementation(() => {
+      throw new Error('cannot access dead object');
+    });
+    Reflect.set(globalThis, 'Components', {
+      utils: readerComponentUtils(undefined, (object) => object === document),
+    });
+    created.session.dispose();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it.each(['disposed', 'detached', 'reattached'] as const)(
     'keeps native keys unclaimed by a %s PDF listener after removal fails',
     (retirement) => {

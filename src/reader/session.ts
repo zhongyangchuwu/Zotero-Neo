@@ -26,7 +26,7 @@ import {
   scrollModeFromPreferences,
 } from '../core/preferences';
 import { copyToClipboard } from '../platform/clipboard';
-import { cloneInto, isDeadObject } from '../platform/cross-compartment';
+import { cloneInto, isDeadObject, listenToNativeEvent } from '../platform/cross-compartment';
 import { asElement, asKeyboardEvent, isEditableElement } from '../platform/dom';
 import { mountNativeReactView } from '../platform/native-ui';
 import { zoteroLocale } from '../platform/zotero-app';
@@ -855,6 +855,7 @@ export class ReaderSession {
     const window = readerWindow(this.#dependencies.reader);
     const document = window?.document;
     if (!document) return;
+    const listen = listenToNativeEvent.bind(null, this.#scope);
     if (!this.#dependencies.tutor) {
       const { reader, host } = this.#dependencies;
       const flush = (exit: 'blur' | 'pagehide' | 'dispose') => {
@@ -862,7 +863,7 @@ export class ReaderSession {
           reportDiagnosticError(host.logger, 'Could not submit pending Reader annotations', error),
         );
       };
-      this.#scope.addEventListener(
+      listen(
         document,
         'focusout',
         (event) => {
@@ -871,7 +872,7 @@ export class ReaderSession {
         true,
       );
       if (typeof window.addEventListener === 'function')
-        this.#scope.addEventListener(window, 'pagehide', (event) => {
+        listen(window, 'pagehide', (event) => {
           if (event.target === document && !('persisted' in event && event.persisted))
             flush('pagehide');
         });
@@ -882,12 +883,12 @@ export class ReaderSession {
       this.#interactionRevision++;
       this.#annotations?.cancelCommentFocus();
     };
-    this.#scope.addEventListener(document, 'focusin', interrupt, true);
+    listen(document, 'focusin', interrupt, true);
     if (this.#annotations && typeof window.addEventListener === 'function') {
-      this.#scope.addEventListener(window, 'pointerdown', interrupt, true);
-      this.#scope.addEventListener(window, 'blur', interrupt);
+      listen(window, 'pointerdown', interrupt, true);
+      listen(window, 'blur', interrupt);
     }
-    this.#scope.addEventListener(
+    listen(
       document,
       'keydown',
       (event) => {

@@ -1,3 +1,5 @@
+import type { CleanupScope } from '../core/cleanup';
+
 export function cloneInto<T extends object>(value: T, targetWindow: Window): T {
   return Components.utils.cloneInto(value, targetWindow) as T;
 }
@@ -10,6 +12,29 @@ export function nativeObjectIdentity<T extends object>(value: T): T {
 /** Detects chrome wrappers invalidated when their content iframe is destroyed. */
 export function isDeadObject(value: object): boolean {
   return (typeof Components !== 'undefined' && Components.utils?.isDeadWrapper?.(value)) || false;
+}
+
+/** A host may destroy the content browser before its close event reaches Neo. */
+export function listenToNativeEvent(
+  scope: CleanupScope,
+  target: EventTarget,
+  type: string,
+  listener: EventListener,
+  capture = false,
+): void {
+  if (scope.disposed || isDeadObject(target)) return;
+  const remove = (): void => {
+    if (!isDeadObject(target)) target.removeEventListener(type, listener, capture);
+  };
+  try {
+    target.addEventListener(type, listener, capture);
+  } catch (error) {
+    try {
+      remove();
+    } catch {}
+    throw error;
+  }
+  scope.add(remove);
 }
 
 /** A chrome key target and a Reader getter can wrap the same native DOM node differently. */
