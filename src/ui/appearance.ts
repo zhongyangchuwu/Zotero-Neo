@@ -28,7 +28,7 @@ function insertRule(target: RuleContainer, text: string): CSSRule | undefined {
   }
 }
 
-function copyRules(source: CSSRuleList, target: CSSGroupingRule): void {
+function copyRules(source: CSSRuleList, target: RuleContainer): void {
   for (let index = 0; index < source.length; index += 1) {
     const rule = source[index]!;
     if (rule.type === rule.STYLE_RULE) {
@@ -38,7 +38,9 @@ function copyRules(source: CSSRuleList, target: CSSGroupingRule): void {
         if (RESOURCE_VALUE.test(style.getPropertyValue(property))) style.removeProperty(property);
       }
       if (!style.length) continue;
-      insertRule(target, `${selectorText} { ${style.cssText} }`);
+      // Restrict the selector subject, including the Neo root in Zotero's chrome document.
+      const selector = `:is(${selectorText}):where(${NEO_APPEARANCE_ROOT}, ${NEO_APPEARANCE_ROOT} *)`;
+      insertRule(target, `${selector} { ${style.cssText} }`);
     } else if (rule.type === rule.MEDIA_RULE || rule.type === rule.SUPPORTS_RULE) {
       const group = rule as CSSMediaRule | CSSSupportsRule;
       const header =
@@ -62,8 +64,7 @@ function applyCss(style: HTMLStyleElement, css: string): void {
   // An unadopted constructable sheet parses without applying rules and discards @import.
   const source = new Sheet();
   source.replaceSync(css);
-  const scope = insertRule(target, `@scope (${NEO_APPEARANCE_ROOT}) {}`);
-  if (scope && 'insertRule' in scope) copyRules(source.cssRules, scope as CSSGroupingRule);
+  copyRules(source.cssRules, target);
 }
 
 /** One shared stylesheet pair and one preference subscription per owner document. */

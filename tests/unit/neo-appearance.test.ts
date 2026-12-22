@@ -57,26 +57,6 @@ const value = (root: HTMLElement, name: string) => computed(root).getPropertyVal
 describe('Neo chrome appearance', () => {
   beforeEach(() => {
     vi.mocked(readAppearanceProfileCss).mockResolvedValue('');
-    // jsdom lacks CSSScopeRule. Give its computed style a scoped group for these tests.
-    const insert = CSSStyleSheet.prototype.insertRule;
-    vi.spyOn(CSSStyleSheet.prototype, 'insertRule').mockImplementation(function (
-      this: CSSStyleSheet,
-      text,
-      index,
-    ) {
-      const root = /^@scope \((.+)\) \{\}$/u.exec(text)?.[1];
-      if (!root) return insert.call(this, text, index);
-      const position = insert.call(this, '@media screen {}', index);
-      const group = this.cssRules[position] as CSSMediaRule;
-      const groupInsert = group.insertRule;
-      group.insertRule = (rule, position) =>
-        groupInsert.call(
-          group,
-          rule.replace(/^([^@{]+)\{/u, `:is($1):where(${root}, ${root} *) {`),
-          position,
-        );
-      return position;
-    });
     // jsdom parses CSSOM rules but lacks constructable sheet replacement. Parse as a separate sheet.
     Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', {
       configurable: true,
@@ -105,7 +85,6 @@ describe('Neo chrome appearance', () => {
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
     Reflect.deleteProperty(CSSStyleSheet.prototype, 'replaceSync');
     document.body.replaceChildren();
     document.head.replaceChildren();
