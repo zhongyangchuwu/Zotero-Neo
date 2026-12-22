@@ -3,6 +3,7 @@ import {
   cloneInto,
   cloneIntoWithFunctions,
   isDeadObject,
+  listenToNativeEvent,
   nativeObjectIdentity,
 } from '../../platform/cross-compartment';
 import { asElement, asKeyboardEvent } from '../../platform/dom';
@@ -157,13 +158,14 @@ function watchView(pane: FollowPane, request: () => void): void {
   const motion = (): void => {
     if (!lifetime.disposed && !isDeadObject(window) && window.document === document) request();
   };
-  lifetime.addEventListener(
+  listenToNativeEvent(
+    lifetime,
     window,
     'scroll',
     motion,
     cloneInto({ capture: true, passive: true }, window),
   );
-  lifetime.addEventListener(window, 'resize', motion);
+  listenToNativeEvent(lifetime, window, 'resize', motion);
   if (!lifetime.disposed && window.ResizeObserver) {
     const size = new window.ResizeObserver(motion);
     lifetime.add(() => size.disconnect());
@@ -297,9 +299,10 @@ class OutlineSurface {
       }),
     );
     for (const event of ['focusin', 'visibilitychange'])
-      this.#lifetime.addEventListener(document, event, this.#request, true);
-    this.#lifetime.addEventListener(window, 'resize', this.#request);
-    this.#lifetime.addEventListener(
+      listenToNativeEvent(this.#lifetime, document, event, this.#request, true);
+    listenToNativeEvent(this.#lifetime, window, 'resize', this.#request);
+    listenToNativeEvent(
+      this.#lifetime,
       document,
       'keydown',
       (event) => {

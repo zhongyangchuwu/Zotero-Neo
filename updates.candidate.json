@@ -5,7 +5,7 @@
         {
           "version": "0.11.0",
           "update_link": "https://github.com/zhongyangchuwu/Zotero-Neo/releases/download/v0.11.0/zotero-neo.xpi",
-          "update_hash": "sha256:8e87ea16ffcf2c4070765c454ea622e59de6dee4e9f71ff813457c60c62b5f1f",
+          "update_hash": "sha256:019e1805094b51ea827990c28faf77797f4c8b4a7c8484ed80878cb6ad74336a",
           "applications": {
             "zotero": {
               "strict_min_version": "11.0",

@@ -20,14 +20,14 @@ export function listenToNativeEvent(
   target: EventTarget,
   type: string,
   listener: EventListener,
-  capture = false,
+  options?: boolean | AddEventListenerOptions,
 ): void {
   if (scope.disposed || isDeadObject(target)) return;
   const remove = (): void => {
-    if (!isDeadObject(target)) target.removeEventListener(type, listener, capture);
+    if (!isDeadObject(target)) target.removeEventListener(type, listener, options);
   };
   try {
-    target.addEventListener(type, listener, capture);
+    target.addEventListener(type, listener, options);
   } catch (error) {
     try {
       remove();

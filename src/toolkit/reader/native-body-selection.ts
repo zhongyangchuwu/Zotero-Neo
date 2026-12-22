@@ -3,6 +3,7 @@ import {
   cloneInto,
   cloneIntoWithFunctions,
   isDeadObject,
+  listenToNativeEvent,
   nativeObjectIdentity,
 } from '../../platform/cross-compartment';
 import type { PdfWindow, ReaderRuntime } from './contracts';
@@ -785,7 +786,8 @@ function mountNativeBodySelection(
     if (gesture === intent) retire(false);
   };
   const listen = (type: string, callback: EventListener, target: EventTarget = window) =>
-    scope.addEventListener(
+    listenToNativeEvent(
+      scope,
       target,
       type,
       (event) => {
