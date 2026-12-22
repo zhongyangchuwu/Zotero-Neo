@@ -187,6 +187,9 @@ function createReaderRegistryHarness(
 ) {
   const service = {
     _readers: [] as ReaderRuntime[],
+    getByTabID(tabID: string) {
+      return this._readers.find((reader) => reader.tabID === tabID);
+    },
     _registeredListeners: [] as {
       type: string;
       handler: (event: ReaderEventRuntime) => void;
@@ -596,6 +599,20 @@ describe('Reader event lifecycle', () => {
     },
   );
 
+  it('retires a Reader after Zotero destroys its outer document', () => {
+    const created = createUnstartedHistorySession();
+    created.session.start();
+    const document = created.readerWindow.document;
+    const remove = vi.spyOn(document, 'removeEventListener').mockImplementation(() => {
+      throw new Error('cannot access dead object');
+    });
+    Reflect.set(globalThis, 'Components', {
+      utils: readerComponentUtils(undefined, (object) => object === document),
+    });
+    created.session.dispose();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it.each(['disposed', 'detached', 'reattached'] as const)(
     'keeps native keys unclaimed by a %s PDF listener after removal fails',
     (retirement) => {
@@ -693,6 +710,62 @@ describe('Reader event lifecycle', () => {
       }
     },
   );
+
+  it('retires input from the source window when Zotero moves a loaded Reader tab', () => {
+    const windowCommand = vi.fn();
+    const palette = vi.fn<ReaderMainOperations['openCommandPalette']>();
+    const created = createUnstartedHistorySession({}, { windowCommand }, DEFAULT_BINDINGS, palette);
+    created.session.dispose();
+    const { service } = createReaderRegistryHarness();
+    const { controller, ownerWindow, reader, pdfWindow } = created;
+    const targetTab = 'moved-reader-tab';
+    const targetWindow = {
+      Zotero_Tabs: { selectedID: targetTab },
+    } as unknown as _ZoteroTypes.MainWindow;
+    const targetScope = created.modules.createScope({
+      kind: 'main',
+      identity: targetWindow,
+      isCurrent: () => true,
+    });
+    targetScope.activate('library', (scope) => scope.guard(() => {}));
+    Reflect.set(reader, '_instanceID', 'transferred-reader');
+    service._readers = [reader];
+    const nativeKey = vi.fn();
+    const view = reader._internalReader!._primaryView!;
+    view._onKeyDown = nativeKey;
+    const listen = vi.spyOn(pdfWindow, 'addEventListener');
+
+    try {
+      controller.start('zotero-neo@zotero-neo');
+      controller.rescan(ownerWindow);
+      controller.forwardKey(readerKey(':').event, ownerWindow);
+      const [, oldPalette] = palette.mock.calls[0]!;
+      const oldKeyListener = listen.mock.calls.find(([type]) => type === 'keydown')?.[1];
+      if (typeof oldKeyListener !== 'function') throw new Error('Expected Reader key listener');
+      for (const key of ' f') controller.forwardKey(readerKey(key).event, ownerWindow);
+
+      // ReaderTab.moveToWindow keeps the native Reader, its view and document in place.
+      Reflect.set(reader, '_window', targetWindow);
+      Reflect.set(reader, 'tabID', targetTab);
+      Reflect.set(Reflect.get(ownerWindow, 'Zotero_Tabs'), 'selectedID', null);
+      const stale = readerKey('f');
+      oldKeyListener(stale.event);
+      view._onKeyDown!(stale.event);
+      expect(stale.preventDefault).not.toHaveBeenCalled();
+      expect(nativeKey).toHaveBeenCalledExactlyOnceWith(stale.event);
+      expect(oldPalette.actionsTagsTarget?.isCurrent()).toBe(false);
+
+      controller.deactivateInactive(targetWindow, targetTab);
+      controller.forwardKey(readerKey('f').event, targetWindow);
+      expect(windowCommand).not.toHaveBeenCalled();
+      for (const key of ' ff') controller.forwardKey(readerKey(key).event, targetWindow);
+      expect(windowCommand).toHaveBeenCalledExactlyOnceWith(targetWindow, 'findAllItems', 1);
+    } finally {
+      controller.shutdown();
+      targetScope.dispose();
+      listen.mockRestore();
+    }
+  });
 
   it('retires the remaining Reader when an earlier live cleanup fails during shutdown', () => {
     const first = createHistorySession();
@@ -940,6 +1013,8 @@ describe('Reader event lifecycle', () => {
   });
 });
 
+let fixtureTabNumber = 0;
+
 function createHistorySession(
   internal: InternalReaderRuntime = {},
   mainOperations: Partial<ReaderMainOperations> = {},
@@ -1074,8 +1149,13 @@ function createHistorySession(
     focus: { focusedWindow: pdfWindow },
   });
   const confirm = vi.fn(() => true);
-  const ownerWindow = { confirm } as unknown as _ZoteroTypes.MainWindow;
+  const tabID = `reader-test-tab-${++fixtureTabNumber}`;
+  const ownerWindow = {
+    confirm,
+    Zotero_Tabs: { selectedID: tabID },
+  } as unknown as _ZoteroTypes.MainWindow;
   const reader = {
+    tabID,
     _iframeWindow: readerWindow,
     _window: ownerWindow,
     _internalReader: {
@@ -1250,13 +1330,10 @@ function configureAnnotationPersistence(
   const saved: AnnotationDraft[] = [];
   const attachments = readers.map((created, index) => {
     const id = 41 + index;
-    const tabID = `annotation-reader-${index}`;
     Reflect.set(created.reader, 'itemID', id);
-    Reflect.set(created.reader, '_instanceID', tabID);
-    Reflect.set(created.reader, 'tabID', tabID);
+    Reflect.set(created.reader, '_instanceID', `annotation-reader-${index}`);
     const internal = created.reader._internalReader!;
     if (!internal._state) Reflect.set(internal, '_state', { readOnly: false });
-    Reflect.set(created.ownerWindow, 'Zotero_Tabs', { selectedID: tabID });
     return {
       id,
       libraryID: 1,
@@ -2777,8 +2854,6 @@ function attachNativeReaderHistory(created: ReaderHistoryHarness) {
     selector.startsWith('.page[') ? page : querySelector(selector),
   );
   Reflect.set(created.reader, 'itemID', 42);
-  Reflect.set(created.reader, 'tabID', 'reader-test-tab');
-  Reflect.set(created.ownerWindow, 'Zotero_Tabs', { selectedID: 'reader-test-tab' });
   const attachment = { id: 42, libraryID: 1, isAttachment: () => true };
   Reflect.set(globalThis, 'Zotero', {
     Items: { get: (id: number) => (id === 42 ? attachment : false) },
@@ -3039,20 +3114,15 @@ describe('Reader module configuration', () => {
     }
   });
 
-  it('uses only a standalone Reader identifier action actual Main opener', () => {
+  it('routes the Reader identifier action to the tab owner and rejects a closed owner', () => {
     const windowCommand = vi.fn();
     const created = createHistorySession(
       {},
       { windowCommand },
       {
         'reader-normal:x': 'mainAddByIdentifier',
-        'reader-normal:xy': 'findAllItems',
       },
     );
-    Reflect.set(created.reader, '_window', {
-      location: { href: 'chrome://zotero/content/reader.xhtml' },
-      opener: created.ownerWindow,
-    });
     const key = readerKey('x');
     created.session.focusAndHandle(key.event);
     expect(key.preventDefault).toHaveBeenCalledOnce();
@@ -3061,7 +3131,6 @@ describe('Reader module configuration', () => {
       'mainAddByIdentifier',
       1,
     );
-    expect(created.session.input.keyBuffer).toEqual([]);
     Reflect.set(created.ownerWindow, 'closed', true);
     const closed = readerKey('x');
     created.session.focusAndHandle(closed.event);
@@ -3983,7 +4052,7 @@ describe('Reader Main surface operations', () => {
     created.session.dispose();
   });
 
-  it.each([false, true])('uses the exact Main window for Bases (standalone: %s)', (standalone) => {
+  it('uses the tab owner for Bases from a binding or the command palette', () => {
     const openZoteroBasesFromReader = vi.fn<ReaderMainOperations['openZoteroBasesFromReader']>();
     const palette = vi.fn<ReaderMainOperations['openCommandPalette']>();
     const created = createHistorySession(
@@ -3992,11 +4061,6 @@ describe('Reader Main surface operations', () => {
       DEFAULT_BINDINGS,
       palette,
     );
-    if (standalone)
-      Reflect.set(created.reader, '_window', {
-        location: { href: 'chrome://zotero/content/reader.xhtml' },
-        opener: created.ownerWindow,
-      });
 
     try {
       for (const value of [' ', 'o', 'b']) {
@@ -4090,11 +4154,13 @@ describe('Reader collection membership operation', () => {
     Reflect.set(created.reader, 'itemID', item.id);
     const ownerWindow = created.reader._window;
     if (!ownerWindow) throw new Error('Expected a Reader owner window');
-    const tabs = { selectedID: 'reader-tab' };
+    const tabs = { selectedID: created.reader.tabID };
     Reflect.set(ownerWindow, 'Zotero_Tabs', tabs);
     vi.stubGlobal('Zotero', {
       Items: { get: (id: number) => (id === item.id ? item : false) },
-      Reader: { getByTabID: (tabID: string) => (tabID === 'reader-tab' ? created.reader : null) },
+      Reader: {
+        getByTabID: (tabID: string) => (tabID === created.reader.tabID ? created.reader : null),
+      },
     });
 
     for (const key of [' ', 'c', 'a']) created.session.focusAndHandle(readerKey(key).event);
@@ -4381,7 +4447,7 @@ describe('reader Space-leader key guide', () => {
   });
 });
 describe('Reader command palette', () => {
-  it.each(['document', 'view', 'reattached view', 'window', 'split'] as const)(
+  it.each(['document', 'view', 'reattached view', 'split'] as const)(
     'refuses commands from a palette owned by a replaced %s',
     (replacement) => {
       const palette = vi.fn<ReaderMainOperations['openCommandPalette']>();
@@ -4395,7 +4461,6 @@ describe('Reader command palette', () => {
         const old = palette.mock.calls[0]![1];
         if (replacement === 'document')
           Reflect.set(pdfWindow, 'document', { ...pdfWindow.document });
-        else if (replacement === 'window') Reflect.set(reader, '_window', {});
         else if (replacement === 'split') {
           const secondary = { ...pdfWindow } as PdfWindow;
           Reflect.set(internal, '_secondaryView', { _iframeWindow: secondary });
@@ -5475,8 +5540,7 @@ describe('Reader native annotation comment focus', () => {
       events.set(type, listener),
     );
     created.session.start();
-    Reflect.set(created.reader, 'tabID', 'reader');
-    const tabs = { selectedID: 'reader' };
+    const tabs = { selectedID: created.reader.tabID };
     Reflect.set(created.ownerWindow, 'Zotero_Tabs', tabs);
     created.session.focusAndHandle(readerKey('i').event);
     expect(native.open).toHaveBeenCalledOnce();
@@ -5841,7 +5905,7 @@ describe('reader split shortcuts', () => {
   it('moves right from the reader into Zotero context notes when no split target exists', () => {
     const focusContext = vi.fn();
     const created = createHistorySession();
-    Reflect.set(created.reader, '_window', { ZoteroContextPane: { focus: focusContext } });
+    Reflect.set(created.ownerWindow, 'ZoteroContextPane', { focus: focusContext });
     const right = controlKey('l');
 
     created.session.focusAndHandle(right.event);

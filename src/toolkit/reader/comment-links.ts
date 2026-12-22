@@ -1,5 +1,5 @@
 import { CleanupFailure, CleanupScope } from '../../core/cleanup';
-import { cloneInto, isDeadObject } from '../../platform/cross-compartment';
+import { cloneInto, isDeadObject, listenToNativeEvent } from '../../platform/cross-compartment';
 import {
   eventElement,
   linkCursor,
@@ -274,16 +274,17 @@ export function installReaderCommentLinks(
       if (!isDeadObject(window) && registry.get(HIGHLIGHT) === highlight)
         registry.delete(HIGHLIGHT);
     });
-    scope.addEventListener(window, 'pointerdown', down as EventListener, true);
-    scope.addEventListener(window, 'pointermove', move as EventListener, true);
-    scope.addEventListener(window, 'click', click as EventListener, true);
-    scope.addEventListener(window, 'pointercancel', reset, true);
-    scope.addEventListener(window, 'dragstart', reset, true);
-    scope.addEventListener(window, 'scroll', layoutChanged, true);
-    scope.addEventListener(window, 'resize', layoutChanged);
-    scope.addEventListener(document, 'visibilitychange', schedulePaint);
-    scope.addEventListener(window, 'blur', reset);
-    scope.addEventListener(root, 'pointerleave', reset);
+    const listen = listenToNativeEvent.bind(null, scope);
+    listen(window, 'pointerdown', down as EventListener, true);
+    listen(window, 'pointermove', move as EventListener, true);
+    listen(window, 'click', click as EventListener, true);
+    listen(window, 'pointercancel', reset, true);
+    listen(window, 'dragstart', reset, true);
+    listen(window, 'scroll', layoutChanged, true);
+    listen(window, 'resize', layoutChanged);
+    listen(document, 'visibilitychange', schedulePaint);
+    listen(window, 'blur', reset);
+    listen(root, 'pointerleave', reset);
     rebuild();
     if (!ownsReader()) {
       dispose();

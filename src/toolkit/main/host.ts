@@ -1,4 +1,4 @@
-import type { SelectLibraryItemResult, ShowInLibraryHost } from '../../operations/show-in-library';
+import type { ShowInLibraryHost } from '../../operations/show-in-library';
 import type { ItemOpenHost } from '../../operations/open-item';
 import type { MainWindow } from '../../core/contracts';
 import type { CollectionView, TreeView } from './private-types';
@@ -9,12 +9,9 @@ import { isDeadObject } from '../../platform/cross-compartment';
 export type TagJson = _ZoteroTypes.Tags.TagJson;
 
 type MainTab = {
-  readonly id?: string;
-  readonly tabID?: string;
+  readonly id: string;
   readonly title?: string;
-  readonly label?: string;
-  readonly type?: string;
-  readonly dataset?: DOMStringMap;
+  readonly type: string;
 };
 
 type MainTabInfo = {
@@ -43,69 +40,77 @@ type TagScopeRow = {
 };
 
 type MainTabs = {
-  readonly selectedID?: string;
-  readonly selectedIsLibrary?: boolean;
-  readonly _selectedID?: string;
-  readonly _tabs?: readonly MainTab[];
-  readonly tabs?: readonly MainTab[];
-  close?(id?: string): void;
-  selectNext?(): void;
-  selectPrev?(): void;
-  select?(id: string, reopening?: boolean, options?: { keepTabFocused: boolean }): void;
-  selectTab?(id: string): void;
-  showTab?(id: string): void;
-  getTabInfo?(id?: string): MainTabInfo;
+  readonly selectedID: string | null;
+  readonly selectedType: string | undefined;
+  readonly selectedIsLibrary: boolean;
+  readonly _tabs: readonly MainTab[];
+  close(id: string): void;
+  canClose(id: string): boolean;
+  selectNext(): void;
+  selectPrev(): void;
+  select(
+    id: string,
+    reopening?: boolean,
+    options?: { keepTabFocused?: boolean; focusElementID?: string },
+  ): void;
+  isLibraryTab(id: string): boolean;
+  getTabInfo(id: string): MainTabInfo;
 };
 
 type LibraryView = {
   readonly tabID: string;
-  readonly isConnected?: boolean;
-  readonly loaded?: boolean;
+  readonly isConnected: boolean;
+  readonly loaded: boolean;
+  _getActiveAdvancedSearch(): unknown;
+  readonly collectionsView?: CollectionView;
+  readonly itemsView?: MainItemsView;
+  readonly tagSelector?: MainTagSelector | null;
   getElement(id: string): HTMLElement | null;
+  onCollectionSelected(): Promise<void>;
+  search(runAdvanced?: boolean): Promise<void>;
+  selectItems(ids: readonly number[]): Promise<boolean>;
+  setAdvancedSearchState(state: 'closed'): Promise<void>;
+  toggleAdvancedSearchState(state: 'open'): Promise<void>;
+  openAdvancedSearchFromQuickSearch(text: string, mode: string): Promise<void>;
+};
+
+type MainItemsView = TreeView<ItemTreeRow, number> & {
+  waitForLoad?(): Promise<void>;
+  readonly onSelect?: MainEventBinding;
+  readonly onRefresh?: MainEventBinding;
+  readonly rowProvider?: {
+    readonly onUpdate?: MainEventBinding<[unknown, MainRowUpdateOptions?]>;
+  };
+  readonly _itemTreeLoadingDeferred?: unknown;
+  readonly _loadingDeferredResolved?: boolean;
+  readonly objectRowCount: number;
+  readonly collectionTreeRows?: readonly TagScopeRow[];
+  setFilter?(type: 'tags', value: ReadonlySet<string>): Promise<void> | void;
+};
+
+type MainTagSelector = {
+  getTagSelection?(): ReadonlySet<string>;
+  setTagSelection(tags: readonly string[]): void;
 };
 
 type MainPane = {
-  readonly libraryView?: LibraryView | null;
-  getLibraryView?(tabID: string): LibraryView | null;
+  readonly libraryView: LibraryView | null;
+  getLibraryView(tabID: string): LibraryView | null;
+  waitForLibraryView(tabID: string): Promise<LibraryView | null>;
   getSelectedLibraryIDs?(): readonly number[];
   readonly collectionsView?: CollectionView;
-  readonly itemsView?: TreeView<ItemTreeRow, number> & {
-    waitForLoad?(): Promise<void>;
-    readonly onSelect?: MainEventBinding;
-    readonly onRefresh?: MainEventBinding;
-    readonly rowProvider?: {
-      readonly onUpdate?: MainEventBinding<[unknown, MainRowUpdateOptions?]>;
-    };
-    readonly _itemTreeLoadingDeferred?: unknown;
-    readonly _loadingDeferredResolved?: boolean;
-    readonly objectRowCount: number;
-    readonly collectionTreeRows?: readonly TagScopeRow[];
-    setFilter?(type: 'tags' | 'search', value: ReadonlySet<string> | string): Promise<void> | void;
-  };
-  onCollectionSelected?(): Promise<void>;
-  getSelectedItems?(): Zotero.Item[];
+  readonly itemsView?: MainItemsView;
+  readonly tagSelector?: MainTagSelector | null;
+  getSelectedItems?(asIDs: undefined, options: { libraryTabOnly: true }): Zotero.Item[];
   getSelectedCollections?(): Zotero.Collection[];
-  selectItem?(id: number, options?: { libraryView: LibraryView }): SelectLibraryItemResult;
-  toggleAdvancedSearchState?(state: 'open' | 'collapsed' | 'closed'): Promise<void> | void;
-  openAdvancedSearchFromQuickSearch?(text: string, mode?: string): Promise<void> | void;
   viewAttachment?(id: number): void;
   openNote?(id: number, options?: { openInWindow: boolean }): Promise<void> | void;
   loadURI?(uri: string): void;
   getCollectionTreeRows?(): readonly TagScopeRow[];
-  tagSelector?: {
-    getTagSelection?(): ReadonlySet<string>;
-    selectedTags?: Set<string>;
-  } | null;
 };
 type MainQuickSearch = HTMLElement & {
-  searchTextbox?: {
-    value?: string;
-    select?(): void;
-    focus?(): void;
-    matches?(selector: string): boolean;
-    hasAttribute?(name: string): boolean;
-  };
-  value?: string;
+  searchTextbox?: (HTMLElement & { value: string; select(): void }) | null;
+  value: string;
 };
 
 export interface MainViewFilterState {
@@ -159,77 +164,84 @@ function mainTabs(window: MainWindow): MainTabs | undefined {
 }
 
 export function selectedMainTabID(window: MainWindow): string | undefined {
-  const tabs = mainTabs(window);
-  return tabs?.selectedID ?? tabs?._selectedID;
+  return mainTabs(window)?.selectedID ?? undefined;
 }
 
-// Zotero 10 owns a single tree per window. In 11 the pane getters follow the most
-// recently active library, even in a Reader. A missing view is NOT the primary tree.
-const SINGLE_LIBRARY_TAB = 'zotero-pane';
-
-export function mainLibrarySelected(window: MainWindow, info?: MainTabInfo): boolean {
-  return (
-    mainTabs(window)?.selectedIsLibrary ??
-    (selectedMainTabID(window) === SINGLE_LIBRARY_TAB ||
-      (info ?? selectedMainTabInfo(window))?.type?.startsWith('library') === true)
-  );
+export function selectedMainTabType(window: MainWindow): string | undefined {
+  return mainTabs(window)?.selectedType;
 }
 
-function libraryView(
+export function mainLibrarySelected(window: MainWindow): boolean {
+  return mainTabs(window)?.selectedIsLibrary === true;
+}
+
+export function mainLibraryView(
   window: MainWindow,
   pane = mainHost(window).ZoteroPane,
-): LibraryView | null | undefined {
-  if (!pane || !('libraryView' in pane)) return undefined;
+): LibraryView | undefined {
+  if (!pane) return;
   const view = pane.libraryView;
   if (
     !view?.tabID ||
-    view.isConnected === false ||
-    view.loaded === false ||
-    (pane.getLibraryView && pane.getLibraryView(view.tabID) !== view) ||
-    (mainTabs(window)?.selectedIsLibrary && selectedMainTabID(window) !== view.tabID)
+    !view.isConnected ||
+    !view.loaded ||
+    pane.getLibraryView(view.tabID) !== view ||
+    (mainLibrarySelected(window) && selectedMainTabID(window) !== view.tabID)
   )
-    return null;
+    return;
   return view;
 }
 
 export function mainLibraryElement(window: MainWindow, id: string): HTMLElement | null {
-  const view = libraryView(window);
-  return view === undefined
-    ? (window.document.getElementById?.(id) ?? null)
-    : (view?.getElement?.(id) ?? null);
+  return mainLibraryView(window)?.getElement(id) ?? null;
+}
+
+/** Wait for the exact newly selected library tab, not its previously active neighbor. */
+export async function waitForMainLibrary(window: MainWindow, tabID: string): Promise<boolean> {
+  const pane = mainHost(window).ZoteroPane;
+  if (!pane || !mainTabs(window)?.isLibraryTab(tabID)) return false;
+  const view = await pane.waitForLibraryView(tabID);
+  return (
+    !window.closed &&
+    selectedMainTabID(window) === tabID &&
+    !!view &&
+    mainLibraryView(window) === view
+  );
 }
 
 /** Capture native identity, never a tab label or a row generation. Invalidating the
  * view also fences work when a load, unload or selection event never arrives. */
 export function captureMainLibrary(window: MainWindow): () => boolean {
   const pane = mainHost(window).ZoteroPane;
-  const view = libraryView(window, pane);
-  const items = pane?.itemsView;
-  const collections = pane?.collectionsView;
+  const view = mainLibraryView(window, pane);
+  const items = view?.itemsView;
+  const collections = view?.collectionsView;
   return () =>
     !window.closed &&
     mainHost(window).ZoteroPane === pane &&
-    libraryView(window, pane) === view &&
-    pane?.itemsView === items &&
-    pane?.collectionsView === collections;
+    mainLibraryView(window, pane) === view &&
+    view?.itemsView === items &&
+    view?.collectionsView === collections;
 }
 
 export function activateLibraryTab(window: MainWindow): boolean {
-  const view = libraryView(window);
-  const id = view === undefined ? SINGLE_LIBRARY_TAB : view?.tabID;
+  const view = mainLibraryView(window);
+  const id = view?.tabID;
   if (!id) return false;
   if (selectedMainTabID(window) !== id) {
     const tabs = mainTabs(window);
-    if (!tabs?.select || !tabs._tabs?.some((tab) => tab.id === id)) return false;
+    if (!tabs?.isLibraryTab(id)) return false;
     // Otherwise native select queues a refocus that steals the identifier popup.
     tabs.select(id, false, { keepTabFocused: true });
   }
-  return selectedMainTabID(window) === id && libraryView(window) === view;
+  return selectedMainTabID(window) === id && mainLibraryView(window) === view;
 }
 
 export function selectedMainTabInfo(window: MainWindow): MainTabInfo | undefined {
-  const info = mainTabs(window)?.getTabInfo?.(selectedMainTabID(window));
-  if (!info) return undefined;
+  const id = selectedMainTabID(window);
+  if (!id) return undefined;
+  const info = mainTabs(window)?.getTabInfo(id);
+  if (!info?.id) return undefined;
   return {
     id: info.id,
     type: info.type,
@@ -241,102 +253,82 @@ export function selectedMainTabInfo(window: MainWindow): MainTabInfo | undefined
 const mainTabSnapshots = new WeakMap<MainTab, MainTabSnapshot>();
 
 function mainTabSnapshot(tab: MainTab): MainTabSnapshot {
-  const id = tab.id ?? tab.tabID ?? tab.dataset?.id;
-  const title = tab.title;
-  const label = tab.label;
-  const type = tab.type;
-  const displayTitle = title ?? label ?? tab.dataset?.title ?? id;
-  const kind = type ?? tab.dataset?.type ?? 'tab';
+  const { id, title, type } = tab;
+  const displayTitle = title ?? id;
+  const kind = type;
   const previous = mainTabSnapshots.get(tab);
   if (
     previous &&
     previous.id === id &&
     previous.title === title &&
-    previous.label === label &&
     previous.type === type &&
     previous.displayTitle === displayTitle &&
     previous.kind === kind
   )
     return previous;
-  const snapshot = Object.freeze({ id, title, label, type, displayTitle, kind });
+  const snapshot = Object.freeze({ id, title, type, displayTitle, kind });
   mainTabSnapshots.set(tab, snapshot);
   return snapshot;
 }
 
-/** Projects only the selected inventory member, preserving native ID fallbacks. */
+/** Projects only the selected inventory member. */
 export function selectedMainTabSnapshot(window: MainWindow): MainTabSnapshot | undefined {
   const tabs = mainTabs(window);
-  const inventory = tabs?._tabs ?? tabs?.tabs;
-  if (!inventory) return undefined;
-  const selectedID = tabs?.selectedID ?? tabs?._selectedID;
-  for (const tab of inventory) {
-    if ((tab.id ?? tab.tabID ?? tab.dataset?.id) === selectedID) return mainTabSnapshot(tab);
-  }
-  return undefined;
+  const selected = tabs?._tabs.find((tab) => tab.id === tabs.selectedID);
+  return selected && mainTabSnapshot(selected);
 }
 
 /** Full inventory projection is reserved for explicit inventory consumers such as Picker. */
 export function mainTabList(window: MainWindow): readonly MainTabSnapshot[] {
-  const tabs = mainTabs(window);
-  return (tabs?._tabs ?? tabs?.tabs ?? []).map(mainTabSnapshot);
+  return mainTabs(window)?._tabs.map(mainTabSnapshot) ?? [];
+}
+
+/** Native item revelation also restores a minimized owner before focusing its tree. */
+function restoreMinimizedMainWindow(window: MainWindow): void {
+  const host = mainHost(window);
+  if (typeof host.STATE_MINIMIZED === 'number' && host.windowState === host.STATE_MINIMIZED)
+    host.restore?.();
 }
 
 /** Restores a minimized Library window before handing keyboard focus to its UI. */
 export function activateMainWindow(window: MainWindow): void {
-  const host = mainHost(window);
-  if (typeof host.STATE_MINIMIZED === 'number' && host.windowState === host.STATE_MINIMIZED)
-    host.restore?.();
+  restoreMinimizedMainWindow(window);
   window.focus();
 }
 
 export function selectMainTab(window: MainWindow, id: string): boolean {
   const tabs = mainTabs(window);
-  if (!tabs) return false;
-
-  const inventory = tabs._tabs ?? tabs.tabs;
-  if (
-    (inventory && !inventory.some((tab) => (tab.id ?? tab.tabID ?? tab.dataset?.id) === id)) ||
-    (!inventory && tabs.getTabInfo && !tabs.getTabInfo(id))
-  ) {
-    return false;
-  }
-
-  if (selectedMainTabID(window) === id) return true;
-  const select = tabs.select ?? tabs.selectTab ?? tabs.showTab;
-  if (!select) return false;
-  select.call(tabs, id);
+  if (!tabs?._tabs.some((tab) => tab.id === id)) return false;
+  if (tabs.selectedID !== id) tabs.select(id);
   return selectedMainTabID(window) === id;
 }
 
 export function cycleMainTab(window: MainWindow, direction: 1 | -1): void {
   const tabs = mainTabs(window);
-  if (!tabs) return;
-  if (direction < 0 && tabs.selectPrev) tabs.selectPrev();
-  else if (direction > 0 && tabs.selectNext) tabs.selectNext();
-  else {
-    const ids: string[] = [];
-    for (const tab of tabs._tabs ?? tabs.tabs ?? []) {
-      const id = tab.id ?? tab.tabID ?? tab.dataset?.id;
-      if (id) ids.push(id);
-    }
-    const index = ids.indexOf(selectedMainTabID(window) ?? '');
-    const next = ids[(index + direction + ids.length) % ids.length];
-    if (next) selectMainTab(window, next);
-  }
+  if (!tabs?.selectedID) return;
+  if (direction < 0) tabs.selectPrev();
+  else tabs.selectNext();
 }
 
 export function closeSelectedMainTab(window: MainWindow): void {
   const tabs = mainTabs(window);
-  tabs?.close?.(selectedMainTabID(window));
+  if (tabs?.selectedID && tabs.canClose(tabs.selectedID)) tabs.close(tabs.selectedID);
 }
 
 export function mainPane(window: MainWindow): MainPane | undefined {
   const pane = mainHost(window).ZoteroPane;
-  return libraryView(window, pane) === null ? undefined : pane;
+  return mainLibraryView(window, pane) ? pane : undefined;
 }
 
 function mainQuickSearch(window: MainWindow): MainQuickSearch | undefined {
   return (mainLibraryElement(window, 'zotero-tb-search') as MainQuickSearch | null) ?? undefined;
+}
+
+/** Leave query completion, its Escape handling and the search menu to Zotero. */
+export function mainQuickSearchOwnsInput(window: MainWindow): boolean {
+  const search = mainQuickSearch(window);
+  const active = window.document.activeElement;
+  return !!(active && search && (active === search || search.contains(active)));
 }
 
 /** The native search input currently owns focus and contains no intentional query. */
@@ -379,7 +371,7 @@ export function focusMainItemsImmediately(window: MainWindow): boolean {
   const candidates = [
     topDiv,
     view?.domEl?.querySelector<HTMLElement>('.virtualized-table'),
-    mainLibraryElement(window, 'item-tree-main-default'),
+    view?.id ? mainLibraryElement(window, view.id) : null,
     view?.domEl,
   ];
   for (const target of candidates) {
@@ -397,20 +389,19 @@ export function focusMainItemsImmediately(window: MainWindow): boolean {
 
 /** The rendered view owns filter rows, which can differ from the collection tree's objects. */
 function mainViewScopeRows(window: MainWindow): readonly TagScopeRow[] | undefined {
-  const pane = mainPane(window);
-  return pane?.itemsView?.collectionTreeRows ?? pane?.getCollectionTreeRows?.();
+  const view = mainLibraryView(window);
+  return view?.itemsView?.collectionTreeRows ?? mainPane(window)?.getCollectionTreeRows?.();
 }
 
 export function mainViewFilterState(window: MainWindow): MainViewFilterState {
+  const view = mainLibraryView(window);
   const rows = mainViewScopeRows(window) ?? [];
-  const quick = mainQuickSearch(window);
-  const quickSearchText = String(
-    quick?.value ?? quick?.searchTextbox?.value ?? rows[0]?.searchText ?? '',
-  );
+  const quickSearchText = mainQuickSearch(window)?.value ?? '';
   return {
     quickSearchText,
     tags: currentTagSelection(window),
-    advancedSearch: rows.some((row) => !!row.advancedSearch),
+    // Zotero also stores structured Quick Search in each row's advanced filter.
+    advancedSearch: rows.some((row) => !!row.advancedSearch) && !!view?._getActiveAdvancedSearch(),
   };
 }
 
@@ -422,49 +413,41 @@ export function focusMainQuickSearch(window: MainWindow): boolean {
 }
 
 export async function applyMainQuickSearch(window: MainWindow, text: string): Promise<boolean> {
-  const view = mainPane(window)?.itemsView;
+  const view = mainLibraryView(window);
   const quick = mainQuickSearch(window);
-  if (!view?.setFilter || !quick) return false;
+  if (!view?.itemsView || !quick?.searchTextbox) return false;
   const current = captureMainLibrary(window);
 
+  // The native value setter cancels pending typed search and updates the query UI.
+  // This is a committed history restore, like Enter, not a synthetic input event.
   quick.value = text;
   if (!current()) return false;
-  if (quick.searchTextbox) quick.searchTextbox.value = text;
-  if (!current()) return false;
-  await view.setFilter('search', text);
+  await view.search(true);
   return current();
 }
 
 export async function openMainAdvancedSearch(window: MainWindow): Promise<boolean> {
-  const pane = mainPane(window);
-  if (!pane) return false;
-  const quick = mainQuickSearch(window);
-  const text = String(quick?.value ?? quick?.searchTextbox?.value ?? '').trim();
-
-  if (text && pane.openAdvancedSearchFromQuickSearch) {
-    let mode = 'fields';
-    try {
-      const prefs = Zotero.Prefs as typeof Zotero.Prefs & {
-        getForWindow?(owner: MainWindow, key: string): unknown;
-      };
-      const key = 'search.quicksearch-mode';
-      mode = String(
-        (prefs.getForWindow ? prefs.getForWindow(window, key) : prefs.get(key)) ?? mode,
-      );
-    } catch {}
-    await pane.openAdvancedSearchFromQuickSearch(text, mode);
-    return true;
+  const view = mainLibraryView(window);
+  if (!view) return false;
+  const text = mainQuickSearch(window)?.value.trim();
+  if (text) {
+    const prefs = Zotero.Prefs as typeof Zotero.Prefs & {
+      getForWindow(owner: MainWindow, key: 'search.quicksearch-mode'): string;
+    };
+    await view.openAdvancedSearchFromQuickSearch(
+      text,
+      prefs.getForWindow(window, 'search.quicksearch-mode'),
+    );
+  } else {
+    await view.toggleAdvancedSearchState('open');
   }
-
-  if (!pane.toggleAdvancedSearchState) return false;
-  await pane.toggleAdvancedSearchState('open');
   return true;
 }
 
 export async function closeMainAdvancedSearch(window: MainWindow): Promise<boolean> {
-  const pane = mainPane(window);
-  if (!pane?.toggleAdvancedSearchState) return false;
-  await pane.toggleAdvancedSearchState('closed');
+  const view = mainLibraryView(window);
+  if (!view) return false;
+  await view.setAdvancedSearchState('closed');
   return true;
 }
 
@@ -700,7 +683,7 @@ export function mainItemTypeIcon(item: Zotero.Item): string | undefined {
 }
 
 export function mainSelectedItems(window: MainWindow): Zotero.Item[] {
-  return mainPane(window)?.getSelectedItems?.() ?? [];
+  return mainPane(window)?.getSelectedItems?.(undefined, { libraryTabOnly: true }) ?? [];
 }
 
 export function mainSelectedItemRefs(window: MainWindow): ItemRef[] {
@@ -732,19 +715,13 @@ export function mainReaderForTab(tabID: string): MainReaderRegistryEntry | null 
   }
 }
 
-/** Prefers the active Reader item, then the selected main-window item. */
+/** Reads a Reader/Note tab's item without borrowing another tab's selection. */
 export function currentMainItem(window: MainWindow): Zotero.Item | undefined {
+  if (mainLibrarySelected(window)) return mainSelectedItems(window)[0];
   const tabID = selectedMainTabID(window);
-  const reader = tabID ? mainReaderForTab(tabID) : null;
-  try {
-    if (reader?.itemID) {
-      const item = Zotero.Items.get(reader.itemID);
-      if (item !== false) return item;
-    }
-  } catch {
-    // Fall through to the selected main-window item.
-  }
-  return mainSelectedItems(window)[0];
+  if (!tabID) return;
+  const itemID = mainReaderForTab(tabID)?.itemID ?? selectedMainTabInfo(window)?.data?.itemID;
+  if (itemID) return Zotero.Items.get(itemID) || undefined;
 }
 
 /** Zotero publishes context during init; its wrapper editor getter dereferences unready native state. */
@@ -783,20 +760,16 @@ export async function applyMainTagFilter(
   const current = captureMainLibrary(window);
   await view.setFilter('tags', new Set(tags));
   if (!current()) throw new Error('Zotero library view was replaced');
-  const selector = mainPane(window)?.tagSelector;
-  if (selector?.selectedTags) selector.selectedTags = new Set(tags);
+  mainLibraryView(window)?.tagSelector?.setTagSelection(tags);
   return view.objectRowCount;
 }
 
 /** Preserve first-selected semantics, not the detached Scope Cursor. */
 export function mainSelectedCollection(window: MainWindow): Zotero.Collection | undefined {
   const pane = mainPane(window);
-  // Zotero 11 retains a throwing singular method. Pick the provider once;
-  // an empty pane result must never resurrect a stale collection in the tree.
+  // The singular pane getter throws for Zotero 11's multi-scope selection.
   if (!pane) throw new Error('Zotero library view is unavailable');
-  const source = pane.getSelectedCollections ? pane : pane.collectionsView;
-  if (!source) return;
-  const selected = source.getSelectedCollections?.();
+  const selected = pane.getSelectedCollections?.();
   if (!Array.isArray(selected) || (selected.length && !selected[0]))
     throw new Error('Invalid Zotero collection selection');
   return selected[0];
@@ -829,25 +802,36 @@ export function mainLibraryTreesAvailable(window: MainWindow): boolean {
 
 /** Operation capabilities capture the owning pane, never expose it to callers. */
 export function mainLibrarySelection(window: MainWindow): ShowInLibraryHost | undefined {
-  const pane = mainHost(window).ZoteroPane;
-  if (!pane?.selectItem) return undefined;
-  const view = libraryView(window, pane);
+  const view = mainLibraryView(window);
+  if (!view) return undefined;
+  const tabID = view.tabID;
+  const sourceTabID = selectedMainTabID(window);
   const current = captureMainLibrary(window);
   return {
     selectItem: async (itemID) => {
-      if (!current()) return false;
-      if (view === undefined) return pane.selectItem!(itemID);
-      if (!view) return false;
-      const result = await pane.selectItem!(itemID, { libraryView: view });
-      return current() && selectedMainTabID(window) === view.tabID && result === true;
+      if (!current() || selectedMainTabID(window) !== sourceTabID) return false;
+      restoreMinimizedMainWindow(window);
+      if (!current() || selectedMainTabID(window) !== sourceTabID) return false;
+      // Pane.selectItem may redirect if its view disconnects before the native
+      // item lookup, and does not report whether the view found the item.
+      if (!(await view.selectItems([itemID]))) return false;
+      if (!current() || selectedMainTabID(window) !== sourceTabID) return false;
+      const tabs = mainTabs(window);
+      if (!tabs?.isLibraryTab(tabID)) return false;
+      if (tabs.selectedID !== tabID)
+        tabs.select(tabID, false, { focusElementID: view.itemsView?.id });
+      return tabs.selectedID === tabID && current();
     },
   };
 }
 
 export function mainItemOpening(window: MainWindow): ItemOpenHost {
-  const pane = mainPane(window);
+  const pane = mainHost(window).ZoteroPane;
   return {
-    viewAttachment: pane?.viewAttachment ? (itemID) => pane.viewAttachment!(itemID) : undefined,
+    viewAttachment:
+      mainLibraryView(window)?.collectionsView && pane?.viewAttachment
+        ? (itemID) => pane.viewAttachment!(itemID)
+        : undefined,
     openNote: pane?.openNote ? (itemID) => pane.openNote!(itemID) : undefined,
     loadURI: pane?.loadURI ? (uri) => pane.loadURI!(uri) : undefined,
   };
@@ -858,9 +842,7 @@ export async function openMainNote(
   itemID: number,
   openInWindow: boolean,
 ): Promise<void> {
-  const pane = mainPane(window);
-  if (pane?.openNote) await pane.openNote(itemID, { openInWindow });
-  else await Zotero.Notes.open(itemID, null, { openInWindow });
+  await mainHost(window).ZoteroPane?.openNote?.(itemID, { openInWindow });
 }
 
 export function focusMainContextPane(window: MainWindow): boolean {

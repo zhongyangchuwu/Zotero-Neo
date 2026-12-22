@@ -19,18 +19,6 @@ const RESOURCE_VALUE = /\\|(?:url|src|image-set|image)\s*\(/i;
 
 type RuleContainer = CSSStyleSheet | CSSGroupingRule;
 
-function scopeContainer(sheet: CSSStyleSheet): CSSGroupingRule | null {
-  try {
-    const index = sheet.insertRule(`@scope (${NEO_APPEARANCE_ROOT}) {}`, 0);
-    const scope = sheet.cssRules[index];
-    if (scope && 'insertRule' in scope) return scope as CSSGroupingRule;
-    sheet.deleteRule(index);
-  } catch {
-    // Zotero 10's Firefox ESR does not have @scope enabled.
-  }
-  return null;
-}
-
 function insertRule(target: RuleContainer, text: string): CSSRule | undefined {
   try {
     return target.cssRules[target.insertRule(text, target.cssRules.length)];
@@ -40,7 +28,7 @@ function insertRule(target: RuleContainer, text: string): CSSRule | undefined {
   }
 }
 
-function copyRules(source: CSSRuleList, target: RuleContainer, scoped: boolean): void {
+function copyRules(source: CSSRuleList, target: RuleContainer): void {
   for (let index = 0; index < source.length; index += 1) {
     const rule = source[index]!;
     if (rule.type === rule.STYLE_RULE) {
@@ -50,19 +38,15 @@ function copyRules(source: CSSRuleList, target: RuleContainer, scoped: boolean):
         if (RESOURCE_VALUE.test(style.getPropertyValue(property))) style.removeProperty(property);
       }
       if (!style.length) continue;
-      // On ESR, intersect the parsed selector's subject with an explicitly owned Neo subtree.
-      // :where() contributes no specificity; :is() preserves the parsed selector list.
-      const selector = scoped
-        ? selectorText
-        : `:is(${selectorText}):where(${NEO_APPEARANCE_ROOT}, ${NEO_APPEARANCE_ROOT} *)`;
+      // Restrict the selector subject, including the Neo root in Zotero's chrome document.
+      const selector = `:is(${selectorText}):where(${NEO_APPEARANCE_ROOT}, ${NEO_APPEARANCE_ROOT} *)`;
       insertRule(target, `${selector} { ${style.cssText} }`);
     } else if (rule.type === rule.MEDIA_RULE || rule.type === rule.SUPPORTS_RULE) {
       const group = rule as CSSMediaRule | CSSSupportsRule;
       const header =
         'media' in group ? `@media ${group.media.mediaText}` : `@supports ${group.conditionText}`;
       const child = insertRule(target, `${header} {}`);
-      if (child && 'insertRule' in child)
-        copyRules(group.cssRules, child as CSSGroupingRule, scoped);
+      if (child && 'insertRule' in child) copyRules(group.cssRules, child as CSSGroupingRule);
     }
   }
 }
@@ -80,8 +64,7 @@ function applyCss(style: HTMLStyleElement, css: string): void {
   // An unadopted constructable sheet parses without applying rules and discards @import.
   const source = new Sheet();
   source.replaceSync(css);
-  const scope = scopeContainer(target);
-  copyRules(source.cssRules, scope ?? target, scope !== null);
+  copyRules(source.cssRules, target);
 }
 
 /** One shared stylesheet pair and one preference subscription per owner document. */

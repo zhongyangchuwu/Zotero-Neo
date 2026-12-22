@@ -48,6 +48,7 @@ interface BodySelection {
 interface ReaderViewLifecycleDependencies {
   readonly reader: ReaderRuntime;
   readonly timerWindow: PdfWindow;
+  readonly isCurrent?: () => boolean;
   readonly onKeyDown: (event: KeyboardEvent, pdfWindow: PdfWindow) => void;
   readonly onKeyUp: (event: KeyboardEvent) => void;
   readonly onPointerDown: (pdfWindow: PdfWindow, event: PointerEvent) => void;
@@ -162,7 +163,7 @@ export class ReaderViewLifecycle {
   #update(rescan: boolean): void {
     // Disposers may ask for another sync. No successor can acquire mid-release.
     const views = this.#views;
-    if (!views || this.#updating) return;
+    if (!views || this.#updating || this.#dependencies.isCurrent?.() === false) return;
     this.#updating = true;
     try {
       const { reader, syncHostBridge } = this.#dependencies;
@@ -246,6 +247,7 @@ export class ReaderViewLifecycle {
     const views = this.#views;
     if (!views || views.has(pdfWindow)) return;
     const displayed = () =>
+      this.#dependencies.isCurrent?.() !== false &&
       readerHasPresentation(this.#dependencies.reader, view) &&
       view._iframeWindow === pdfWindow &&
       liveDocument(pdfWindow) === document;

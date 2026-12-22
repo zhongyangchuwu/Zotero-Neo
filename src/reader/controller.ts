@@ -17,6 +17,7 @@ import {
   readerInstanceID,
   readerInventory,
   readerIsClosed,
+  readerOwnerWindow,
   readerPrimaryWindow,
   readerSelectedTabID,
   readerWindow,
@@ -167,16 +168,14 @@ export class ReaderController implements ReaderControllerApi {
     failure.rethrow();
   }
 
-  rescan(window: MainWindow): void {
+  rescan(_window: MainWindow): void {
     const owner = this.#registration;
     let stage = 'inventory';
     try {
-      const { readers, authoritative } = readerInventory(window, (next) => {
-        stage = next;
-      });
+      const readers = readerInventory();
       if (this.#registration !== owner) return;
       stage = 'reconcile';
-      if (authoritative) this.#reconcileReaders(readers);
+      this.#reconcileReaders(readers);
       stage = 'ensure';
       for (const reader of readers) {
         if (this.#registration !== owner) return;
@@ -192,13 +191,9 @@ export class ReaderController implements ReaderControllerApi {
 
   deactivateInactive(window: MainWindow, activeTabID: string | null): void {
     const activeReader = activeTabID ? readerByTabID(activeTabID) : null;
+    if (activeReader && readerOwnerWindow(activeReader) === window) this.#ensure(activeReader);
     for (const session of this.#readers.values()) {
-      if (!(session instanceof ReaderSession)) continue;
-      const ownerWindow = session.ownerWindow;
-      if (
-        ownerWindow ? ownerWindow !== window : activeReader ? session.reader !== activeReader : true
-      )
-        continue;
+      if (!(session instanceof ReaderSession) || session.ownerWindow !== window) continue;
       if (activeReader && session.reader === activeReader) {
         session.activateInteraction();
         continue;
@@ -211,7 +206,7 @@ export class ReaderController implements ReaderControllerApi {
     const tabID = readerSelectedTabID(window);
     if (!tabID) return;
     const reader = readerByTabID(tabID);
-    if (!reader) return;
+    if (!reader || readerOwnerWindow(reader) !== window) return;
     const session = this.#ensure(reader);
     if (!session || session.nativeEditableFocused()) return;
     session.focusAndHandle(event);
@@ -251,17 +246,25 @@ export class ReaderController implements ReaderControllerApi {
 
   #ensure(reader: ReaderRuntime): ReaderSession | undefined {
     const owner = this.#registration;
-    if (!owner?.ready || this.#tutorReaders.has(reader)) return;
+    if (!owner?.ready || isDeadObject(reader) || this.#tutorReaders.has(reader)) return;
     const instanceID = readerInstanceID(reader);
     if (!instanceID || owner !== this.#registration || owner.failed.has(reader)) return;
     let entry = this.#readers.get(instanceID);
+    if (entry instanceof ReaderSession && entry.reader === reader && !entry.isCurrent()) {
+      // A native tab transfer keeps the Reader object and its content, but not its owner.
+      // Keep the slot reserved until old listeners and wrappers are released.
+      entry.dispose();
+      if (owner !== this.#registration) return;
+      entry = this.#readers.get(instanceID);
+    }
     if (!entry) {
       const pending = { reader, timer: undefined };
       this.#readers.set(instanceID, pending);
       this.#waitAndInject(instanceID, pending, 0);
       entry = this.#readers.get(instanceID);
     }
-    if (entry instanceof ReaderSession && entry.reader === reader) return entry;
+    if (entry instanceof ReaderSession && entry.reader === reader && entry.isCurrent())
+      return entry;
   }
 
   #waitAndInject(instanceID: string, pending: PendingInjection, attempt: number): void {
@@ -272,14 +275,22 @@ export class ReaderController implements ReaderControllerApi {
     let provisional: ReaderSession | null = null;
     try {
       // Native close can outpace inventory reconciliation and destroy the pending PDF view.
-      if (readerIsClosed(reader)) {
+      if (
+        isDeadObject(reader) ||
+        readerIsClosed(reader) ||
+        (reader.tabID && !readerOwnerWindow(reader))
+      ) {
         if (this.#readers.get(instanceID) === pending) this.#readers.delete(instanceID);
         return;
       }
       const pdfWindow = readerPrimaryWindow(reader);
       const uiWindow = readerWindow(reader);
       const ready =
-        pdfWindow && uiWindow && !isDeadObject(uiWindow) && uiWindow.document?.documentElement;
+        pdfWindow &&
+        !isDeadObject(pdfWindow) &&
+        uiWindow &&
+        !isDeadObject(uiWindow) &&
+        uiWindow.document?.documentElement;
       if (this.#readers.get(instanceID) !== pending) return;
       if (ready) {
         // Keep the reservation while Session construction can reenter the controller.

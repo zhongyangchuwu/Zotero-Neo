@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import { nextMainRow, resolveMainEffectiveTargets } from '../../src/main/action-targets';
 import { ModuleHost } from '../../src/core/module-host';
@@ -160,11 +161,11 @@ function harness(focusedRow = 0, initialSelected: readonly number[] = [focusedRo
   } as unknown as Document;
   const window = {
     document,
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       itemsView: view,
       getSelectedItems: () =>
         [...selected].flatMap((index) => (rows[index]?.ref ? [rows[index]!.ref] : [])),
-    },
+    }),
     setTimeout: vi.fn(() => 1),
     clearTimeout: vi.fn(),
   } as unknown as MainWindow;

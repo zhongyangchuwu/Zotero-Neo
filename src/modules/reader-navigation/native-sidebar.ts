@@ -25,7 +25,11 @@ import { compositionOwnsKey } from '../../input/composition';
 import { LocalBindingRuntime } from '../../input/local-binding-runtime';
 import { keyString } from '../../input/keys';
 import { nativeTokenReservation } from '../../input/shortcut-catalog';
-import { isDeadObject, sameNativeNode } from '../../platform/cross-compartment';
+import {
+  isDeadObject,
+  listenToNativeEvent,
+  sameNativeNode,
+} from '../../platform/cross-compartment';
 import { asElement, isEditableElement } from '../../platform/dom';
 import type { ReaderMarks } from './marks';
 import { outlineEntryKind } from './outline-presentation';
@@ -225,8 +229,9 @@ export class ReaderNativeSidebar {
         this.#host.onInput();
       };
       for (const event of ['focusin', 'pointerdown'])
-        attachment.lifetime.addEventListener(document, event, input, true);
-      attachment.lifetime.addEventListener(
+        listenToNativeEvent(attachment.lifetime, document, event, input, true);
+      listenToNativeEvent(
+        attachment.lifetime,
         document,
         'focusout',
         (event) => {
@@ -772,7 +777,8 @@ export class ReaderNativeSidebar {
     if (!this.sectionCurrent(attachment, section)) return null;
     section.lifetime.add(this.#host.themeRoot(root));
     if (kind === 'captions') {
-      section.lifetime.addEventListener(
+      listenToNativeEvent(
+        section.lifetime,
         root,
         'toggle',
         (event) => {

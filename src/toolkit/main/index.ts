@@ -2,9 +2,11 @@
 export { installNoteLinks } from './note-links';
 export {
   selectedMainTabID,
+  selectedMainTabType,
   selectedMainTabInfo,
   mainLibrarySelected,
   captureMainLibrary,
+  waitForMainLibrary,
   selectedMainTabSnapshot,
   mainTabList,
   activateMainWindow,
@@ -13,6 +15,7 @@ export {
   closeSelectedMainTab,
   mainEmptyQuickSearchFocused,
   mainQuickSearchFocusEvent,
+  mainQuickSearchOwnsInput,
   captureMainQuickSearchFocusClaim,
   focusMainItemsImmediately,
   mainViewFilterState,

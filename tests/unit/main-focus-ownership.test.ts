@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import { focusMainItemsImmediately } from '../../src/toolkit/main';
 import { MainFocusOwnership } from '../../src/main/focus-ownership';
@@ -34,6 +35,7 @@ function harness(
     selection.count = 1;
   });
   const itemsView = {
+    id: 'item-tree-main-default',
     rowCount: 3,
     selection,
     onRefresh: {
@@ -75,8 +77,12 @@ function harness(
   };
   const window = {
     document,
-    Zotero_Tabs: { selectedID: 'zotero-pane' },
-    ZoteroPane: { loaded: true, itemsView },
+    Zotero_Tabs: nativeTabs({ selectedID: 'zotero-pane' }),
+    ZoteroPane: libraryPane(
+      { itemsView, collectionsView: { selection: {} } },
+      (id) => document.getElementById(id),
+      'zotero-pane',
+    ),
     setTimeout: (callback: () => void, delay = 0) => {
       const id = ++nextTimer;
       timers.set(id, { dueAt: now + delay, run: callback });
@@ -167,6 +173,20 @@ describe('synchronous Items focus host adapter', () => {
 });
 
 describe('Main startup focus ownership', () => {
+  it.each([false, true])('arms on initial library load unless input intervened (%s)', (intent) => {
+    const h = harness();
+    const pane = Reflect.get(h.window, 'ZoteroPane');
+    const view = pane.libraryView;
+    pane.libraryView = null;
+    h.owner.start();
+    if (intent) h.intent('keydown');
+    pane.libraryView = view;
+    h.owner.start();
+    h.focusSearch();
+    expect(h.document.activeElement).toBe(intent ? h.searchTextbox : h.items);
+    expect(h.selection.count).toBe(intent ? 0 : 1);
+  });
+
   it('waits for the startup Items table and anchors its first row only once', () => {
     const h = harness({ initial: 'search' });
     h.items.isConnected = false;

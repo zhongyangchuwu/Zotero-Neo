@@ -8,8 +8,8 @@ type ReaderEventName = 'renderToolbar' | 'renderTextSelectionPopup';
 export type ReaderEventListener = (event: ReaderEventRuntime) => void;
 
 interface ReaderService {
-  readonly _readers?: readonly ReaderRuntime[] | ReadonlyMap<unknown, ReaderRuntime>;
-  getByTabID?(tabID: string): ReaderRuntime | null | undefined;
+  readonly _readers: readonly ReaderRuntime[];
+  getByTabID(tabID: string): ReaderRuntime | undefined;
   registerEventListener(
     name: ReaderEventName,
     listener: ReaderEventListener,
@@ -18,16 +18,9 @@ interface ReaderService {
   unregisterEventListener(name: ReaderEventName, listener: ReaderEventListener): void;
 }
 
-interface Tab {
-  readonly id?: string;
-  readonly type?: string;
-}
-
 type OwnerWindow = MainWindow & {
   readonly Zotero_Tabs?: {
-    readonly selectedID?: string;
-    readonly _tabs?: readonly Tab[];
-    readonly tabs?: readonly Tab[];
+    readonly selectedID?: string | null;
   };
 };
 
@@ -49,45 +42,18 @@ export function unregisterReaderEvent(name: ReaderEventName, listener: ReaderEve
   readerService().unregisterEventListener(name, listener);
 }
 
-interface ReaderInventory {
-  readonly readers: readonly ReaderRuntime[];
-  /** Only the native array/map inventory authorizes retirement of absent readers. */
-  readonly authoritative: boolean;
-}
-
-export function readerInventory(
-  window: MainWindow,
-  onStage?: (stage: 'inventory' | 'tabs') => void,
-): ReaderInventory {
-  onStage?.('inventory');
-  const service = readerService();
-  const all = service._readers;
-  const authoritative = Array.isArray(all) || all instanceof Map;
-  const readers: ReaderRuntime[] = [];
-  if (Array.isArray(all)) readers.push(...all);
-  else if (all instanceof Map) readers.push(...all.values());
-  // Keep the existing tab fallback, including when an authoritative inventory is empty.
-  if (!readers.length) {
-    onStage?.('tabs');
-    // Tab discovery is native; the window itself is not wrapped.
-    const owner = window as OwnerWindow;
-    const tabs = owner.Zotero_Tabs;
-    for (const tab of tabs?._tabs ?? tabs?.tabs ?? []) {
-      if (!tab.id) continue;
-      const reader = service.getByTabID?.(tab.id);
-      if (reader) readers.push(reader);
-    }
-  }
-  return { readers, authoritative };
+/** Snapshot the native inventory so cleanup and attachment can safely reenter Zotero. */
+export function readerInventory(): readonly ReaderRuntime[] {
+  return readerService()._readers.slice();
 }
 
 export function readerByTabID(tabID: string): ReaderRuntime | null {
-  return readerService().getByTabID?.(tabID) ?? null;
+  return readerService().getByTabID(tabID) ?? null;
 }
 
 export function readerSelectedTabID(window: MainWindow): string | undefined {
   const owner = window as OwnerWindow;
-  return owner.Zotero_Tabs?.selectedID;
+  return owner.Zotero_Tabs?.selectedID ?? undefined;
 }
 
 export function readerInstanceID(reader: ReaderRuntime): string | undefined {
@@ -98,16 +64,8 @@ export function readerInstanceID(reader: ReaderRuntime): string | undefined {
 
 export function readerOwnerWindow(reader: ReaderRuntime): MainWindow | undefined {
   const native = reader as NativeReaderRuntime;
-  return native._window;
-}
-
-/** Uses a standalone Reader's actual opener, never an unrelated global Main window. */
-export function readerMainWindow(reader: ReaderRuntime): MainWindow | undefined {
-  const owner = readerOwnerWindow(reader);
-  if (!owner || isDeadObject(owner) || owner.closed) return undefined;
-  if (owner.location?.href !== 'chrome://zotero/content/reader.xhtml') return owner;
-  const opener = owner.opener as MainWindow | null;
-  return opener && !isDeadObject(opener) && !opener.closed ? opener : undefined;
+  const owner = native._window;
+  return owner && !isDeadObject(owner) && !owner.closed ? owner : undefined;
 }
 
 export function readerWindow(reader: ReaderRuntime): Window | undefined {
@@ -134,11 +92,7 @@ export function readerViewForWindow(
 
 /** Exact owner/tab eligibility used by native producer receipts. */
 export function readerTabIsActive(reader: ReaderRuntime): boolean {
-  const native = reader as NativeReaderRuntime;
-  const tabID = reader.tabID;
-  const owner = native._window as OwnerWindow | undefined;
-  const tabs = owner?.Zotero_Tabs;
-  if (!tabID || !tabs || tabs.selectedID !== tabID || native._isTabClosed === true) return false;
-  const tab = tabs._tabs?.find((candidate) => candidate.id === tabID);
-  return !tabs._tabs || (!!tab && (tab.type === 'reader' || tab.type === 'reader-unloaded'));
+  const { tabID } = reader;
+  const owner = readerOwnerWindow(reader);
+  return !!tabID && !!owner && !readerIsClosed(reader) && readerSelectedTabID(owner) === tabID;
 }

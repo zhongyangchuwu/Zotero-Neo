@@ -37,13 +37,14 @@ function nativeLogHost(
     close: vi.fn(() => stream.close()),
   };
   const file = { clone: () => file, append: () => {} };
-  vi.stubGlobal('Zotero', { debug, getProfileDirectory: () => file });
+  vi.stubGlobal('Zotero', { debug });
+  vi.stubGlobal('Services', { dirsvc: { get: () => file } });
   vi.stubGlobal('Components', {
     classes: {
       '@mozilla.org/network/file-output-stream;1': { createInstance: () => stream },
       '@mozilla.org/intl/converter-output-stream;1': { createInstance: () => converter },
     },
-    interfaces: { nsIFileOutputStream: {}, nsIConverterOutputStream: {} },
+    interfaces: { nsIFile: {}, nsIFileOutputStream: {}, nsIConverterOutputStream: {} },
   });
   return { debug, stream, converter, text: () => Buffer.concat(chunks).toString('utf8') };
 }

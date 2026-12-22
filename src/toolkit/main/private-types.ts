@@ -5,6 +5,7 @@ export type ScopeRow = {
 
 /** Both Zotero trees share native selection mechanics, not row or ID types. */
 export type TreeView<Row = ScopeRow, ID = string> = {
+  readonly id?: string;
   tree?: {
     focus?(): void;
     readonly _topDiv?: HTMLElement;

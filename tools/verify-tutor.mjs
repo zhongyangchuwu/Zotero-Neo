@@ -21,7 +21,7 @@ async function exercise(mouse, expectedProfile, expectedData) {
     Services.dirsvc.get('ProfD', Components.interfaces.nsIFile).path === expectedProfile &&
       z?.DataDirectory.dir === expectedData &&
       z.Neo &&
-      main.Zotero_Tabs.selectedType === 'library',
+      main.Zotero_Tabs.selectedIsLibrary,
     'Wrong test profile/data path, Neo not loaded or library not selected',
   );
   const current = () => Services.wm.getMostRecentWindow('neo:tutor');

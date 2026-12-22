@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import { LibraryNavigation } from '../../src/modules/library/navigation';
@@ -69,7 +70,8 @@ function harness(
   const window = {
     confirm,
     document,
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
+      collectionsView: {},
       itemsView: {
         rowCount: rows.length,
         selection: { focused },
@@ -85,7 +87,7 @@ function harness(
       getSelectedItems: () =>
         nativeSelected.flatMap((index) => (visible[index] ? [visible[index]!] : [])),
       viewAttachment,
-    },
+    }),
     setTimeout: () => 1,
     clearTimeout: () => undefined,
   } as unknown as MainWindow;
@@ -352,11 +354,11 @@ describe('Main action target contracts', () => {
     let current = true;
     const getItemsView = vi.fn(() => undefined);
     const window = {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         get itemsView() {
           return getItemsView();
         },
-      },
+      }),
     } as unknown as MainWindow;
     const navigation = new LibraryNavigation({
       window,

@@ -34,7 +34,7 @@ import { MainWindowSession } from '../../src/main/session';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import { createCommandsProvider } from '../../src/main/picker/providers/commands';
 import { FuzzyPicker } from '../../src/main/picker';
-import type { PickerProvider } from '../../src/main/picker/types';
+import type { PickerOpenOptions, PickerProvider } from '../../src/main/picker/types';
 import type { SettingsReactCommand, SettingsReactModel } from '../../src/main/settings-react-model';
 import type { PickerReactModel } from '../../src/main/picker/react-model';
 import {
@@ -45,6 +45,7 @@ import {
   setDeferredSettings,
 } from './native-settings-host';
 import { appliedModuleFlags } from '../fixtures/module-flags';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 vi.mock('../../src/platform/native-ui', async () => import('./native-settings-host'));
 beforeEach(() => resetNativeHosts());
@@ -348,7 +349,10 @@ function pickerMainWindow(): {
   const window = {
     document,
     innerWidth: 1200,
-    Zotero_Tabs: { _tabs: [{ id: 'tab-b', title: 'Reader B' }], selectedID: 'tab-b' },
+    Zotero_Tabs: nativeTabs({
+      _tabs: [{ id: 'tab-b', type: 'library', title: 'Reader B' }],
+      selectedID: 'tab-b',
+    }),
     focus: vi.fn(),
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -410,7 +414,10 @@ describe('current Zotero collection APIs', () => {
     } as unknown as Document;
     const window = {
       document,
-      ZoteroPane: { collectionsView: view },
+      ZoteroPane: libraryPane({
+        collectionsView: view,
+        itemsView: { domEl: document.activeElement },
+      }),
       setTimeout: vi.fn().mockReturnValue(1),
       clearTimeout: vi.fn(),
     } as unknown as MainWindow;
@@ -504,11 +511,10 @@ describe('current Zotero collection APIs', () => {
   it('reads the first native collection, never the detached cursor or the removed singular API', () => {
     const collection = { id: 42 } as Zotero.Collection;
     const another = { id: 99 } as Zotero.Collection;
-    const stale = { id: 7 } as Zotero.Collection;
     let selected = [collection];
-    const pane = {
+    const pane = libraryPane({
       getSelectedCollection() {
-        throw new Error('ZoteroPane.getSelectedCollection() was removed');
+        throw new Error('Single-collection API cannot represent ScopeSet');
       },
       getSelectedCollections: () => selected,
       collectionsView: {
@@ -518,22 +524,13 @@ describe('current Zotero collection APIs', () => {
             return selected.length;
           },
         },
-        getSelectedCollections: () => [stale],
       },
-    };
+    });
     const window = { ZoteroPane: pane } as unknown as MainWindow;
     expect(mainSelectedCollection(window)).toBe(collection);
     expect(mainSelectedCollection(window)?.id).toBe(42);
     selected = [another, collection];
     expect(mainSelectedCollection(window)).toBe(another);
-    selected = [];
-    expect(mainSelectedCollection(window)).toBeUndefined();
-    Reflect.deleteProperty(pane, 'getSelectedCollections');
-    selected = [stale];
-    expect(mainSelectedCollection(window)).toBe(stale);
-    selected = [stale, another];
-    expect(mainSelectedCollection(window)).toBe(stale);
-    pane.collectionsView.getSelectedCollections = () => [];
     selected = [];
     expect(mainSelectedCollection(window)).toBeUndefined();
   });
@@ -560,7 +557,7 @@ describe('current Zotero collection APIs', () => {
         getElementById: () => null,
         querySelector: () => null,
       },
-      ZoteroPane: { collectionsView: view },
+      ZoteroPane: libraryPane({ collectionsView: view }),
     } as unknown as MainWindow;
     const session = { activePanel: 'items' } as MainWindowSession;
     const navigation = libraryNavigation(window, session);
@@ -599,7 +596,7 @@ describe('current Zotero collection APIs', () => {
         getElementById: () => null,
         querySelector: () => null,
       },
-      ZoteroPane: { collectionsView: view },
+      ZoteroPane: libraryPane({ collectionsView: view }),
     } as unknown as MainWindow;
     const session = { activePanel: 'items' } as MainWindowSession;
     const navigation = libraryNavigation(window, session);
@@ -622,6 +619,7 @@ describe('current Zotero collection APIs', () => {
     });
     const ensureRowIsVisible = vi.fn();
     const itemsView = {
+      domEl: active,
       rowCount: 6,
       selection: {
         get focused() {
@@ -637,7 +635,7 @@ describe('current Zotero collection APIs', () => {
         getElementById: () => null,
         querySelector: () => null,
       },
-      ZoteroPane: { itemsView },
+      ZoteroPane: libraryPane({ itemsView }),
     } as unknown as MainWindow;
     const session = { activePanel: 'items' } as MainWindowSession;
     const navigation = libraryNavigation(window, session);
@@ -667,7 +665,7 @@ describe('current Zotero collection APIs', () => {
         getElementById: () => null,
         querySelector: () => null,
       },
-      ZoteroPane: { collectionsView: view },
+      ZoteroPane: libraryPane({ collectionsView: view }),
     } as unknown as MainWindow;
     const session = { activePanel: 'items' } as MainWindowSession;
     const navigation = libraryNavigation(window, session);
@@ -726,7 +724,7 @@ describe('main item trash and restore', () => {
         getElementById: () => null,
         querySelector: () => null,
       },
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         itemsView: {
           domEl: itemsRoot,
           rowCount: rows.length,
@@ -736,7 +734,7 @@ describe('main item trash and restore', () => {
             return index < 0 ? false : index;
           },
         },
-      },
+      }),
     } as unknown as MainWindow;
     const selection = new SelectionStore();
     for (const item of selected) selection.add({ libraryID: item.libraryID, itemID: item.id });
@@ -881,16 +879,18 @@ describe('directional pane focus', () => {
       get activeElement() {
         return active;
       },
-      getElementById: (id: string) =>
-        id === 'zotero-item-pane' ? details : id === 'zotero-context-pane' ? context : null,
+      getElementById: (id: string) => (id === 'zotero-context-pane' ? context : null),
       querySelector: () => null,
     } as unknown as Document;
     const window = {
       document,
-      ZoteroPane: {
-        collectionsView: { domEl: collections },
-        itemsView: { domEl: items },
-      },
+      ZoteroPane: libraryPane(
+        {
+          collectionsView: { domEl: collections },
+          itemsView: { domEl: items },
+        },
+        (id) => (id === 'zotero-item-pane' ? details : null),
+      ),
       ZoteroContextPane: { focus: () => context.focus() },
     } as unknown as MainWindow;
     const session = { activePanel: 'collections' } as MainWindowSession;
@@ -978,11 +978,18 @@ describe('directional pane focus', () => {
         context: { activeEditor: { _iframe: frame } },
       });
       if (surface === 'main')
-        Reflect.set(window, 'ZoteroPane', { itemsView: { domEl: destination } });
+        Reflect.set(
+          window,
+          'ZoteroPane',
+          libraryPane({ itemsView: { domEl: destination } }, undefined, 'tab-b'),
+        );
       vi.stubGlobal('Services', { focus });
       vi.stubGlobal('Zotero', {
         initialized: false,
-        Reader: { getByTabID: () => (surface === 'reader' ? { focus: focusPane } : null) },
+        Reader: {
+          _readers: [],
+          getByTabID: () => (surface === 'reader' ? { focus: focusPane } : null),
+        },
       });
       const forwardKey = vi.fn();
       const controller = createController({
@@ -1060,13 +1067,14 @@ describe('Main startup focus handoff', () => {
     Reflect.set(globalThis, 'Zotero', { initialized: false });
     const mark = vi.spyOn(MainFocusOwnership.prototype, 'markQuickSearchIntent');
     const host = pickerMainWindow();
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      selectedID: 'zotero-pane',
-      _tabs: [{ id: 'zotero-pane', type: 'library' }],
-    });
+    Reflect.set(host.window, 'Zotero_Tabs', nativeTabs({ selectedID: 'tab-library' }));
     const select = vi.fn();
-    Reflect.set(host.window.document, 'getElementById', (id: string) =>
-      id === 'zotero-tb-search' ? { searchTextbox: { select, value: '' } } : null,
+    Reflect.set(
+      host.window,
+      'ZoteroPane',
+      libraryPane({}, (id) =>
+        id === 'zotero-tb-search' ? { searchTextbox: { select, value: '' } } : null,
+      ),
     );
     const controller = createController();
     try {
@@ -1091,6 +1099,26 @@ describe('Main startup focus handoff', () => {
       else Reflect.set(globalThis, 'Zotero', originalZotero);
       if (originalServices === undefined) Reflect.deleteProperty(globalThis, 'Services');
       else Reflect.set(globalThis, 'Services', originalServices);
+    }
+  });
+
+  it('leaves Escape in the native Zotero 11 query textbox for query completion and clearing', () => {
+    const host = settingsMainHost();
+    const textbox = Object.assign(host.window.document.createElement('input'), { blur: vi.fn() });
+    const search = { searchTextbox: textbox, contains: (node: unknown) => node === textbox };
+    Reflect.set(
+      host.window,
+      'ZoteroPane',
+      libraryPane({}, (id) => (id === 'zotero-tb-search' ? search : null), 'tab-b'),
+    );
+    try {
+      textbox.focus();
+      const escape = host.press('Escape', textbox);
+      expect(escape.preventDefault).not.toHaveBeenCalled();
+      expect(escape.stopPropagation).not.toHaveBeenCalled();
+      expect(textbox.blur).not.toHaveBeenCalled();
+    } finally {
+      host.controller.shutdown();
     }
   });
 });
@@ -1216,7 +1244,7 @@ describe('Main Add by Identifier', () => {
     const open = vi.spyOn(mainToolkit, 'openMainIdentifierLookup').mockReturnValue(true);
     const host = settingsMainHost();
     host.values.set('bindings', JSON.stringify({ 'main-normal:q': 'mainAddByIdentifier' }));
-    Reflect.set(host.window, 'Zotero_Tabs', { selectedID: 'zotero-pane', _tabs: [] });
+    Reflect.set(host.window, 'Zotero_Tabs', nativeTabs({ selectedID: 'tab-library' }));
     try {
       host.press('7');
       host.press('q');
@@ -1277,12 +1305,16 @@ describe('Main Add by Identifier', () => {
       'bindings',
       JSON.stringify({ 'main-normal:x': 'nextTab', 'main-normal:xy': 'previousTab' }),
     );
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      selectedID: 'zotero-pane',
-      _tabs: [],
-      selectNext: next,
-      selectPrev: previous,
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        selectedID: 'zotero-pane',
+        _tabs: [],
+        selectNext: next,
+        selectPrev: previous,
+      }),
+    );
     const input = host.window.document.createElement('textarea');
     const blur = vi.fn();
     Reflect.set(input, 'blur', blur);
@@ -1395,13 +1427,17 @@ describe('Main retirement ownership', () => {
       return scans.length;
     });
     let previousTabs = 0;
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'library', title: 'Library', type: 'library' }],
-      selectedID: 'library',
-      selectPrev: () => {
-        previousTabs += 1;
-      },
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [{ id: 'library', title: 'Library', type: 'library' }],
+        selectedID: 'library',
+        selectPrev: () => {
+          previousTabs += 1;
+        },
+      }),
+    );
     let readerScans = 0;
     let readerDeactivations = 0;
     const dependencies = {
@@ -1531,20 +1567,32 @@ describe('Main Current Item Notes target', () => {
       },
     };
     Reflect.set(host.window.document, 'activeElement', active);
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'library', type: 'library' }],
-      selectedID: 'library',
-    });
-    Reflect.set(host.window, 'ZoteroPane', {
-      getSelectedItems: () => [papers[0], papers[2]],
-      itemsView: {
-        rowCount: papers.length,
-        selection,
-        domEl: { contains: (node: unknown) => node === active },
-        getRow: (row: number) => ({ isObjectRow: true, ref: papers[row] }),
-        getRowIndexByID: (id: number) => id - 1,
-      },
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [{ id: 'library', type: 'library' }],
+        selectedID: 'library',
+      }),
+    );
+    Reflect.set(
+      host.window,
+      'ZoteroPane',
+      libraryPane(
+        {
+          getSelectedItems: () => [papers[0], papers[2]],
+          itemsView: {
+            rowCount: papers.length,
+            selection,
+            domEl: { contains: (node: unknown) => node === active },
+            getRow: (row: number) => ({ isObjectRow: true, ref: papers[row] }),
+            getRowIndexByID: (id: number) => id - 1,
+          },
+        },
+        undefined,
+        'library',
+      ),
+    );
     try {
       host.press('s', active);
       focused = 1;
@@ -1562,6 +1610,40 @@ describe('Main Current Item Notes target', () => {
       open.mockRestore();
       host.controller.shutdown();
       vi.useRealTimers();
+    }
+  });
+
+  it('opens a note in the owning detached Reader window without requiring a Library tab', async () => {
+    const host = settingsMainHost();
+    vi.stubGlobal('Zotero', { initialized: false, Libraries: { userLibraryID: 1 } });
+    const tabs = nativeTabs({
+      selectedID: 'reader-tab',
+      _tabs: [{ id: 'reader-tab', type: 'reader' }],
+    });
+    const openNote = vi.fn(async () => {
+      tabs._tabs.push({ id: 'note-tab', type: 'note' });
+      tabs.select('note-tab');
+    });
+    Reflect.set(host.window, 'Zotero_Tabs', tabs);
+    Reflect.set(host.window, 'ZoteroPane', { libraryView: null, openNote });
+    let picker: PickerOpenOptions | undefined;
+    const open = vi
+      .spyOn(FuzzyPicker.prototype, 'open')
+      .mockImplementation(async (_window, session, _scope, options) => {
+        picker = options;
+        session.picker.options = options;
+      });
+    try {
+      host.controller.openNotesPicker(host.window, undefined);
+      const confirm = picker?.confirm;
+      if (!confirm) throw new Error('Notes picker was not admitted');
+      await confirm({ id: 42, title: 'Note', search: 'note' }, false);
+      expect(openNote).toHaveBeenCalledExactlyOnceWith(42, { openInWindow: false });
+      expect(tabs.selectedID).toBe('note-tab');
+      expect(tabs._tabs.map(({ type }) => type)).toEqual(['reader', 'note']);
+    } finally {
+      open.mockRestore();
+      host.controller.shutdown();
     }
   });
 });
@@ -1950,10 +2032,14 @@ describe('Main Settings Center shell', () => {
   it('opens Neo Settings through the named Reader operation without switching tabs', () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const host = settingsMainHost();
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'reader-tab', title: 'Reader', type: 'reader' }],
-      selectedID: 'reader-tab',
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [{ id: 'reader-tab', title: 'Reader', type: 'reader' }],
+        selectedID: 'reader-tab',
+      }),
+    );
     try {
       host.controller.windowCommand(host.window, 'openNeoSettings', 1);
       expect(host.drawer()?.id).toBe('zotero-neo-settings-center');
@@ -2245,13 +2331,17 @@ describe('Main tab picker routing', () => {
   it('opens the Tabs picker from the Main owner binding', async () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const host = pickerMainWindow();
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      _tabs: [
-        { id: 'library', title: 'Library', type: 'library' },
-        { id: 'reader', title: 'Reader', type: 'reader' },
-      ],
-      selectedID: 'library',
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [
+          { id: 'library', title: 'Library', type: 'library' },
+          { id: 'reader', title: 'Reader', type: 'reader' },
+        ],
+        selectedID: 'library',
+      }),
+    );
     const controller = createController();
     controller.addWindow(host.window);
 
@@ -2284,7 +2374,7 @@ describe('Reader to Main integration', () => {
     vi.stubGlobal('Components', { utils: { isDeadWrapper: () => false } });
     const owner = pickerMainWindow();
     const other = pickerMainWindow();
-    const tabs = {
+    const tabs = nativeTabs({
       _tabs: [
         { id: 'first-tab', title: 'First' },
         { id: 'second-tab', title: 'Second' },
@@ -2296,12 +2386,16 @@ describe('Reader to Main integration', () => {
       select(id: string) {
         this.selectedID = id;
       },
-    };
-    Reflect.set(owner.window, 'Zotero_Tabs', tabs);
-    Reflect.set(other.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'other-tab', title: 'Other', type: 'library' }],
-      selectedID: 'other-tab',
     });
+    Reflect.set(owner.window, 'Zotero_Tabs', tabs);
+    Reflect.set(
+      other.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [{ id: 'other-tab', title: 'Other', type: 'library' }],
+        selectedID: 'other-tab',
+      }),
+    );
 
     const primary = {
       document: owner.window.document,
@@ -2466,12 +2560,16 @@ describe('Main H/L tab defaults', () => {
     const host = pickerMainWindow();
     const previous = vi.fn();
     const next = vi.fn();
-    Reflect.set(host.window, 'Zotero_Tabs', {
-      _tabs: [{ id: 'library', title: 'Library', type: 'library' }],
-      selectedID: 'library',
-      selectPrev: previous,
-      selectNext: next,
-    });
+    Reflect.set(
+      host.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        _tabs: [{ id: 'library', title: 'Library', type: 'library' }],
+        selectedID: 'library',
+        selectPrev: previous,
+        selectNext: next,
+      }),
+    );
     const controller = createController();
     controller.addWindow(host.window);
 
@@ -2513,11 +2611,12 @@ describe('repeated tab switching', () => {
     let timer = 0;
     const window = {
       document,
-      Zotero_Tabs: {
+      Zotero_Tabs: nativeTabs({
+        selectedID: 'tab-library',
         selectNext: () => {
           selectedIndex += 1;
         },
-      },
+      }),
       addEventListener: () => {},
       removeEventListener: () => {},
       setInterval: () => ++timer,
@@ -2549,7 +2648,7 @@ describe('repeated tab switching', () => {
     const makeWindow = (selectNext: () => void): MainWindow =>
       ({
         document,
-        Zotero_Tabs: { selectNext },
+        Zotero_Tabs: nativeTabs({ selectedID: 'tab-library', selectNext }),
         addEventListener: () => {},
         removeEventListener: () => {},
         setInterval: () => ++timer,
@@ -2605,7 +2704,11 @@ describe('main pending-prefix key guide', () => {
       };
       const window = {
         document,
-        Zotero_Tabs: { selectNext: () => (next += 1), selectPrev: () => (previous += 1) },
+        Zotero_Tabs: nativeTabs({
+          selectedID: 'tab-library',
+          selectNext: () => (next += 1),
+          selectPrev: () => (previous += 1),
+        }),
         addEventListener: () => {},
         removeEventListener: () => {},
         setInterval: () => 0,
@@ -2819,15 +2922,26 @@ describe('Reader Show in Library and owner routing', () => {
       isNote: () => false,
     } as Zotero.Item;
     const other = { id: 83, libraryID: 1 } as Zotero.Item;
-    const selectItem = vi.fn();
-    Reflect.set(second.window, 'Zotero_Tabs', {
-      selectedID: 'reader-tab',
-      _tabs: [{ id: 'reader-tab', title: 'Reader', type: 'reader' }],
-    });
-    Reflect.set(second.window, 'ZoteroPane', {
-      getSelectedItems: () => [other],
-      selectItem,
-    });
+    const selectItems = vi.fn(async (_ids: number[]) => true);
+    Reflect.set(
+      second.window,
+      'Zotero_Tabs',
+      nativeTabs({
+        selectedID: 'reader-tab',
+        _tabs: [
+          { id: 'reader-tab', title: 'Reader', type: 'reader' },
+          { id: 'tab-library', title: 'Library', type: 'library' },
+        ],
+      }),
+    );
+    Reflect.set(
+      second.window,
+      'ZoteroPane',
+      libraryPane({
+        getSelectedItems: () => [other],
+        selectItems,
+      }),
+    );
 
     const readerDocument = {
       defaultView: null as Window | null,
@@ -2869,7 +2983,10 @@ describe('Reader Show in Library and owner routing', () => {
                 ? other
                 : false,
       },
-      Reader: { getByTabID: (tabID: string) => (tabID === 'reader-tab' ? reader : null) },
+      Reader: {
+        _readers: [reader],
+        getByTabID: (tabID: string) => (tabID === 'reader-tab' ? reader : null),
+      },
       locale: 'en-US',
       initialized: false,
     });
@@ -2925,9 +3042,9 @@ describe('Reader Show in Library and owner routing', () => {
 
     try {
       press('x');
-      await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(paper.id));
-      expect(selectItem).toHaveBeenCalledTimes(1);
-      expect(selectItem).not.toHaveBeenCalledWith(other.id);
+      await vi.waitFor(() => expect(selectItems).toHaveBeenCalledWith([paper.id]));
+      expect(selectItems).toHaveBeenCalledTimes(1);
+      expect(selectItems).not.toHaveBeenCalledWith([other.id]);
 
       press(' ');
       press(',');
@@ -2951,23 +3068,31 @@ describe('Reader Show in Library and owner routing', () => {
 describe('Main jump history integration', () => {
   function historyHost() {
     const host = pickerMainWindow();
-    const tabs = {
+    const tabs = nativeTabs({
       selectedID: 'source-tab',
-      _tabs: [{ id: 'source-tab' }, { id: 'zotero-pane' }],
+      _tabs: [{ id: 'source-tab' }, { id: 'zotero-pane', type: 'library' }],
       select(id: string) {
         if (this._tabs.some((tab) => tab.id === id)) this.selectedID = id;
       },
-    };
-    const selectItem = vi.fn();
-    Reflect.set(host.window, 'Zotero_Tabs', tabs);
-    Reflect.set(host.window, 'ZoteroPane', {
-      collectionsView: {
-        selection: { count: 0, focused: 0, selected: new Set<number>() },
-      },
-      itemsView: { selection: {} },
-      selectItem,
-      getSelectedItems: () => [],
     });
+    const selectItem = vi.fn<(ids: number[]) => boolean | Promise<boolean>>();
+    Reflect.set(host.window, 'Zotero_Tabs', tabs);
+    Reflect.set(
+      host.window,
+      'ZoteroPane',
+      libraryPane(
+        {
+          collectionsView: {
+            selection: { count: 0, focused: 0, selected: new Set<number>() },
+          },
+          itemsView: { selection: {} },
+          selectItems: selectItem,
+          getSelectedItems: () => [],
+        },
+        undefined,
+        'zotero-pane',
+      ),
+    );
     return { host, tabs, selectItem };
   }
 
@@ -3012,7 +3137,7 @@ describe('Main jump history integration', () => {
         focusEvents.dispatchEvent(new Event('focusin'));
       });
     }
-    const quickSearch = { value: '', searchTextbox: { value: '' } };
+    const quickSearch = { value: '', searchTextbox: { value: '' }, contains: () => false };
     Reflect.set(doc, 'getElementById', (id: string) =>
       id === tree.id
         ? tree
@@ -3033,53 +3158,62 @@ describe('Main jump history integration', () => {
     };
     const paper = { id: 10, libraryID: 1 } as Zotero.Item;
     Reflect.set(globalThis, 'Zotero', {
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       Items: { get: () => paper },
       initialized: false,
       locale: 'en-US',
     });
     h.tabs.selectedID = 'zotero-pane';
-    Reflect.set(h.host.window, 'ZoteroPane', {
-      onCollectionSelected: async () => {
-        loadedScopeRow = scopeRows[focused]!;
-      },
-      collectionsView: {
-        rowCount: scopeRows.length,
-        tree: {
-          _topDiv: tree,
-          _onSelection: (row: number) => {
-            focused = row;
+    Reflect.set(
+      h.host.window,
+      'ZoteroPane',
+      libraryPane(
+        {
+          onCollectionSelected: async () => {
+            loadedScopeRow = scopeRows[focused]!;
           },
-        },
-        selection: {
-          get count() {
-            return selected.size;
+          search: async () => {},
+          collectionsView: {
+            rowCount: scopeRows.length,
+            tree: {
+              _topDiv: tree,
+              _onSelection: (row: number) => {
+                focused = row;
+              },
+            },
+            selection: {
+              get count() {
+                return selected.size;
+              },
+              get focused() {
+                return focused;
+              },
+              selected,
+              select,
+            },
+            getRow: (row: number) => scopeRows[row],
+            getRowIndexByID: (id: string) => scopeRows.findIndex((row) => row.id === id),
+            ensureRowIsVisible: () => {},
           },
-          get focused() {
-            return focused;
+          itemsView: {
+            get collectionTreeRows() {
+              return [loadedScopeRow];
+            },
+            rowCount: 1,
+            objectRowCount: 1,
+            tree: { _topDiv: items, _onSelection: () => {} },
+            selection: { focused: 0, select: () => {} },
+            getRow: () => ({ isObjectRow: true, ref: paper }),
+            getRowIndexByID: () => 0,
+            waitForLoad: async () => {},
+            setFilter: async () => {},
           },
-          selected,
-          select,
+          getSelectedItems: () => [paper],
         },
-        getRow: (row: number) => scopeRows[row],
-        getRowIndexByID: (id: string) => scopeRows.findIndex((row) => row.id === id),
-        ensureRowIsVisible: () => {},
-      },
-      itemsView: {
-        get collectionTreeRows() {
-          return [loadedScopeRow];
-        },
-        rowCount: 1,
-        objectRowCount: 1,
-        tree: { _topDiv: items, _onSelection: () => {} },
-        selection: { focused: 0, select: () => {} },
-        getRow: () => ({ isObjectRow: true, ref: paper }),
-        getRowIndexByID: () => 0,
-        waitForLoad: async () => {},
-        setFilter: async () => {},
-      },
-      getSelectedItems: () => [paper],
-    });
+        (id) => doc.getElementById(id),
+        'zotero-pane',
+      ),
+    );
     const controller = historyController(logger);
     const press = (key: string, ctrlKey = false): void => {
       h.host.keydown({
@@ -3143,7 +3277,7 @@ describe('Main jump history integration', () => {
     } as unknown as Zotero.Item;
     Reflect.set(globalThis, 'Zotero', {
       Items: { get: (id: number) => (id === paper.id ? paper : attachment) },
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       initialized: false,
       locale: 'en-US',
     });
@@ -3195,7 +3329,7 @@ describe('Main jump history integration', () => {
     const h = historyHost();
     h.tabs._tabs = ['source-tab', 'tab-A', 'tab-B', 'tab-C'].map((id) => ({ id }));
     Reflect.set(globalThis, 'Zotero', {
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       initialized: false,
       locale: 'en-US',
     });
@@ -3245,7 +3379,7 @@ describe('Main jump history integration', () => {
     h.selectItem.mockResolvedValueOnce(false);
     Reflect.set(globalThis, 'Zotero', {
       Items: { get: (id: number) => (id === target.id ? target : false) },
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       locale: 'en-US',
       initialized: false,
     });
@@ -3267,7 +3401,7 @@ describe('Main jump history integration', () => {
       await vi.waitFor(() => expect(messages).toContain('Unable to show item in Library'));
       controller.windowCommand(h.host.window, 'navigateBack', 1);
       await vi.waitFor(() => expect(messages).toContain('✗ No earlier location'));
-      expect(h.selectItem).toHaveBeenCalledWith(target.id);
+      expect(h.selectItem).toHaveBeenCalledWith([target.id]);
       expect(h.tabs.selectedID).toBe('source-tab');
     } finally {
       controller.shutdown();
@@ -3281,13 +3415,10 @@ describe('Main jump history integration', () => {
     const originalZotero = Reflect.get(globalThis, 'Zotero');
     const h = historyHost();
     const target = { id: 92, libraryID: 1 } as Zotero.Item;
-    h.selectItem.mockImplementationOnce(() => {
-      h.tabs.selectedID = 'zotero-pane';
-      return true;
-    });
+    h.selectItem.mockResolvedValueOnce(true);
     Reflect.set(globalThis, 'Zotero', {
       Items: { get: (id: number) => (id === target.id ? target : false) },
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       locale: 'en-US',
       initialized: false,
     });
@@ -3327,7 +3458,7 @@ describe('Main jump history integration', () => {
     h.selectItem.mockResolvedValueOnce(true);
     Reflect.set(globalThis, 'Zotero', {
       Items: { get: (id: number) => (id === target.id ? target : false) },
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       locale: 'en-US',
       initialized: false,
     });
@@ -3366,7 +3497,7 @@ describe('Main jump history integration', () => {
     );
     Reflect.set(globalThis, 'Zotero', {
       Items: { get: (id: number) => (id === target.id ? target : false) },
-      Reader: { getByTabID: () => null },
+      Reader: { _readers: [], getByTabID: () => null },
       locale: 'en-US',
       initialized: false,
     });
@@ -3428,7 +3559,7 @@ describe('Main CurrentTarget routing', () => {
     } as unknown as Document;
     const window = {
       document,
-      ZoteroPane: { collectionsView: collectionView },
+      ZoteroPane: libraryPane({ collectionsView: collectionView }),
       addEventListener: () => {},
       removeEventListener: () => {},
       setInterval: () => 1,
@@ -3490,10 +3621,18 @@ describe('Main CurrentTarget routing', () => {
       ensureRowIsVisible: vi.fn(),
     };
     Reflect.set(host.window.document, 'activeElement', active);
-    Reflect.set(host.window, 'ZoteroPane', {
-      itemsView,
-      getSelectedItems: () => [...selected].map((index) => items[index]!),
-    });
+    Reflect.set(
+      host.window,
+      'ZoteroPane',
+      libraryPane(
+        {
+          itemsView,
+          getSelectedItems: () => [...selected].map((index) => items[index]!),
+        },
+        undefined,
+        'tab-b',
+      ),
+    );
     const controller = createController({
       preferences: {
         ...defaultPreferences,
@@ -3580,7 +3719,7 @@ describe('collection navigation repeat pacing', () => {
     let timer = 0;
     const window = {
       document,
-      ZoteroPane: { collectionsView: collectionView },
+      ZoteroPane: libraryPane({ collectionsView: collectionView }),
       addEventListener: () => {},
       removeEventListener: () => {},
       setInterval: () => ++timer,

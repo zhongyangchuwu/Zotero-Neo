@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 import { CleanupScope } from '../../src/core/cleanup';
 import type { MainWindow } from '../../src/core/contracts';
@@ -243,10 +244,10 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     itemFocused = index;
   });
   const quickSearch = { value: 'alpha', searchTextbox: { value: 'alpha', select: vi.fn() } };
-  const tabs = {
+  const tabs = nativeTabs({
     selectedID: 'zotero-pane',
     _tabs: [
-      { id: 'zotero-pane' },
+      { id: 'zotero-pane', type: 'library' },
       { id: 'reader-A' },
       { id: 'reader-B' },
       { id: 'reader-C' },
@@ -254,15 +255,15 @@ function harness(isSessionCurrent: () => boolean = () => true) {
       { id: 'note-A' },
     ],
     getTabInfo(id?: string) {
-      if (id === 'zotero-pane') return { type: 'library' };
-      if (id?.startsWith('note-')) return { type: 'note' };
-      if (id?.startsWith('reader-')) return { type: 'reader' };
+      if (id === 'zotero-pane') return { id, type: 'library' };
+      if (id?.startsWith('note-')) return { id, type: 'note' };
+      if (id?.startsWith('reader-')) return { id, type: 'reader' };
       return undefined;
     },
     select(id: string) {
       if (this._tabs.some((tab) => tab.id === id)) this.selectedID = id;
     },
-  };
+  });
   const document = {
     activeElement: null,
     getElementById: (id: string) => (id === 'zotero-tb-search' ? quickSearch : null),
@@ -275,55 +276,59 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     setTimeout,
     clearTimeout: vi.fn(),
     Zotero_Tabs: tabs,
-    ZoteroPane: {
-      onCollectionSelected,
-      collectionsView: {
-        rowCount: scopeRows.length,
-        tree: {
-          _onSelection: (index: number) => {
-            scopeFocused = index;
+    ZoteroPane: libraryPane(
+      {
+        onCollectionSelected,
+        collectionsView: {
+          rowCount: scopeRows.length,
+          tree: {
+            _onSelection: (index: number) => {
+              scopeFocused = index;
+            },
+          },
+          selection: {
+            get focused() {
+              return scopeFocused;
+            },
+            get count() {
+              return selectedScopes.size;
+            },
+            selected: selectedScopes,
+            select: selectScope,
+            toggleSelect: toggleScope,
+            clearSelection: () => selectedScopes.clear(),
+          },
+          getRow: (index: number) => scopeRows[index],
+          getRowIndexByID: (id: string) => {
+            const index = scopeRows.findIndex((row) => row.id === id);
+            return index < 0 ? false : index;
           },
         },
-        selection: {
-          get focused() {
-            return scopeFocused;
+        itemsView: {
+          get collectionTreeRows() {
+            return renderedScopeIDs.map((id) => ({ id }));
           },
-          get count() {
-            return selectedScopes.size;
+          rowCount: itemRows.length,
+          waitForLoad: vi.fn(async () => {}),
+          selection: {
+            get focused() {
+              return itemFocused;
+            },
+            select: selectItemCursor,
           },
-          selected: selectedScopes,
-          select: selectScope,
-          toggleSelect: toggleScope,
-          clearSelection: () => selectedScopes.clear(),
+          tree: { _onSelection: moveItemCursor },
+          getRow: (index: number) => itemRows[index],
+          getRowIndexByID: (id: number) => {
+            const index = itemRows.findIndex((row) => row.ref.id === id);
+            return index < 0 ? false : index;
+          },
+          ensureRowIsVisible: vi.fn(),
         },
-        getRow: (index: number) => scopeRows[index],
-        getRowIndexByID: (id: string) => {
-          const index = scopeRows.findIndex((row) => row.id === id);
-          return index < 0 ? false : index;
-        },
+        getSelectedItems: () => [],
       },
-      itemsView: {
-        get collectionTreeRows() {
-          return renderedScopeIDs.map((id) => ({ id }));
-        },
-        rowCount: itemRows.length,
-        waitForLoad: vi.fn(async () => {}),
-        selection: {
-          get focused() {
-            return itemFocused;
-          },
-          select: selectItemCursor,
-        },
-        tree: { _onSelection: moveItemCursor },
-        getRow: (index: number) => itemRows[index],
-        getRowIndexByID: (id: number) => {
-          const index = itemRows.findIndex((row) => row.ref.id === id);
-          return index < 0 ? false : index;
-        },
-        ensureRowIsVisible: vi.fn(),
-      },
-      getSelectedItems: () => [],
-    },
+      document.getElementById,
+      'zotero-pane',
+    ),
   } as unknown as MainWindow;
 
   let quickText = 'alpha';
@@ -1328,7 +1333,7 @@ describe('Main jump history', () => {
     expect(h.session.jumpHistory.index).toBe(index);
     expect(h.status).toHaveBeenLastCalledWith(h.session, '→ Back partial · missing tab', 3200);
 
-    h.tabs._tabs.push({ id: 'zotero-pane' });
+    h.tabs._tabs.push({ id: 'zotero-pane', type: 'library' });
     h.setQuickSearchAvailable(false);
     await expect(traversal(h, -1)).resolves.toBe(false);
     expect(h.session.jumpHistory.index).toBe(index);

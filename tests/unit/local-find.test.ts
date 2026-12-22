@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import {
@@ -109,7 +110,7 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[], i
 
   const window = {
     document,
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       itemsView: {
         get rowCount() {
           return rows.length;
@@ -123,7 +124,7 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[], i
         getRow: (index: number) => rows[index],
         ensureRowIsVisible,
       },
-    },
+    }),
   } as unknown as MainWindow;
 
   const selection = new SelectionStore();

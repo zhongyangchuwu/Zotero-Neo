@@ -24,11 +24,11 @@ function containsTarget(root: unknown, node: unknown): boolean {
   }
 }
 
-function renderedTree(window: MainWindow, panel: MainTreePanel): HTMLElement | null {
+function renderedTree(window: MainWindow, panel: MainTreePanel, id?: string): HTMLElement | null {
   const root = mainLibraryElement(window, `zotero-${panel}-tree`);
   return (
-    mainLibraryElement(window, panel === 'items' ? 'item-tree-main-default' : 'collection-tree') ??
-    root?.querySelector<HTMLElement>('.virtualized-table') ??
+    (id && mainLibraryElement(window, id)) ||
+    root?.querySelector<HTMLElement>('.virtualized-table') ||
     root
   );
 }
@@ -48,13 +48,10 @@ export function mainTreeFocused(
     containsTarget(view?.tree?._topDiv, active) ||
     containsTarget(view?.domEl, active) ||
     containsTarget(view?.tree, active) ||
-    containsTarget(renderedTree(window, panel), active)
+    containsTarget(renderedTree(window, panel, view?.id), active)
   )
     return true;
-  // Older trees can report only an active row ID. Never match another view by suffix.
-  if (pane && 'libraryView' in pane) return false;
-  const id = active.id ?? '';
-  return panel === 'items' ? id.includes('item-tree') : id.includes('collection');
+  return false;
 }
 
 export function mainFocusedPanel(window: MainWindow, fallback: MainTreePanel): MainTreePanel {
@@ -73,7 +70,7 @@ export function focusMainPanel(window: MainWindow, panel: MainTreePanel): boolea
   const hasScopeSelection =
     panel === 'collections' && (selectedScopeRows.length > 0 || !!view?.selection?.count);
   const topDiv = view?.tree?._topDiv;
-  const target = topDiv ?? view?.tree ?? view?.domEl ?? renderedTree(window, panel);
+  const target = topDiv ?? view?.tree ?? view?.domEl ?? renderedTree(window, panel, view?.id);
   if (!target?.focus && !view?.focus) return false;
   target?.focus?.();
   if (
@@ -208,7 +205,7 @@ function asFocusElement(value: unknown): FocusElement | null {
   return value as FocusElement;
 }
 function focusRect(element: FocusElement): DOMRect | null {
-  if (element.hidden || element.getAttribute?.('hidden') === 'true') return null;
+  if (element.hidden || element.hasAttribute?.('hidden')) return null;
   const rect = element.getBoundingClientRect();
   const width = rect.width ?? rect.right - rect.left;
   const height = rect.height ?? rect.bottom - rect.top;
@@ -237,11 +234,11 @@ export function focusMainDirection(
   const collectionsRoot =
     asFocusElement(collections?.domEl) ??
     asFocusElement(collections?.tree) ??
-    asFocusElement(renderedTree(window, 'collections'));
+    asFocusElement(renderedTree(window, 'collections', collections?.id));
   const itemsRoot =
     asFocusElement(items?.domEl) ??
     asFocusElement(items?.tree) ??
-    asFocusElement(renderedTree(window, 'items'));
+    asFocusElement(renderedTree(window, 'items', items?.id));
   const detailRoot = asFocusElement(mainLibraryElement(window, 'zotero-item-pane'));
   const contextRoot = asFocusElement(document.getElementById('zotero-context-pane'));
   const targets: FocusTarget[] = [];

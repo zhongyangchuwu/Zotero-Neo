@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import { mainIdentifierLookupOwnsInput, openMainIdentifierLookup } from '../../src/toolkit/main';
 
@@ -45,14 +46,17 @@ function harness() {
     },
   };
   const nativeFocusTasks: Array<() => void> = [];
-  const tabs = {
+  const tabs = nativeTabs({
     selectedID: 'reader',
-    _tabs: [{ id: 'zotero-pane' }, { id: 'reader' }],
+    _tabs: [
+      { id: 'zotero-pane', type: 'library' },
+      { id: 'reader', type: 'reader' },
+    ],
     select: (id: string, _reopening?: boolean, options?: { keepTabFocused?: boolean }) => {
       tabs.selectedID = id;
       if (!options?.keepTabFocused) nativeFocusTasks.push(items.focus);
     },
-  };
+  });
   const nativeWindowState = { value: 3 };
   const lookup = {
     getActivePanel: () => ({ querySelector: () => input }),
@@ -65,10 +69,14 @@ function harness() {
   const window = {
     document,
     Zotero_Tabs: tabs,
-    ZoteroPane: {
-      getSelectedLibraryIDs: () => scope.libraryIDs,
-      itemsView: { tree: { _topDiv: items } },
-    },
+    ZoteroPane: libraryPane(
+      {
+        getSelectedLibraryIDs: () => scope.libraryIDs,
+        itemsView: { tree: { _topDiv: items } },
+      },
+      document.getElementById,
+      'zotero-pane',
+    ),
     Zotero_Lookup: lookup,
     STATE_MINIMIZED: 2,
     get windowState() {
@@ -104,12 +112,14 @@ function harness() {
 describe('native identifier entry', () => {
   it('keeps the selected secondary library and never falls through to the primary controls', () => {
     const h = harness();
-    const tab = { id: 'secondary' };
+    const tab = { id: 'secondary', type: 'library' };
     h.tabs._tabs.push(tab);
     h.tabs.selectedID = tab.id;
     const popup = { state: 'closed' };
     const view = {
       tabID: tab.id,
+      isConnected: true,
+      loaded: true,
       getElement: (id: string) =>
         id === 'zotero-lookup-panel' ? popup : id === 'zotero-tb-lookup' ? h.button : null,
     };
@@ -124,7 +134,7 @@ describe('native identifier entry', () => {
     expect(h.panel.state).toBe('closed');
     expect(h.document.activeElement).toBe(h.input);
     popup.state = 'closed';
-    Reflect.set(pane, 'libraryView', { tabID: tab.id, getElement: () => null });
+    Reflect.set(pane, 'libraryView', { ...view, getElement: () => null });
     expect(openMainIdentifierLookup(h.window)).toBe(false);
     Reflect.set(pane, 'libraryView', null);
     expect(openMainIdentifierLookup(h.window)).toBe(false);
@@ -210,7 +220,7 @@ describe('native identifier entry', () => {
 
   it('does not open against a Library tab that is no longer available', () => {
     const h = harness();
-    h.tabs._tabs = [{ id: 'reader' }];
+    h.tabs._tabs = [{ id: 'reader', type: 'reader' }];
     expect(openMainIdentifierLookup(h.window)).toBe(false);
     expect(h.tabs.selectedID).toBe('reader');
     expect(h.document.activeElement).toBe(h.reader);

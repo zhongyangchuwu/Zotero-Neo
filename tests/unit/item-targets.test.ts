@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import { MAIN_ITEM_TARGET } from '../../src/main/main-item-target';
@@ -55,12 +56,12 @@ describe('Surface-owned item target resolution', () => {
     const candidates = [parent, child, group];
     const row = vi.fn((id: number) => (id === 1 ? 0 : false));
     const window = {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         getSelectedItems: () => {
           throw new Error('native selection is not authoritative');
         },
         itemsView: { getRowIndexByID: row, getRow: () => ({ ref: parent }) },
-      },
+      }),
     } as unknown as MainWindow;
     for (let mask = 1; mask < 8; mask++) {
       const selection = new SelectionStore();
@@ -96,7 +97,7 @@ describe('Surface-owned item target resolution', () => {
     s.selection.add({ libraryID: 1, itemID: parent.id });
     s.selection.add({ libraryID: 1, itemID: other.id });
     const window = {
-      ZoteroPane: { itemsView: { rowCount: 0, selection: { focused: 0 } } },
+      ZoteroPane: libraryPane({ itemsView: { rowCount: 0, selection: { focused: 0 } } }),
     } as unknown as MainWindow;
 
     expect(MAIN_ITEM_TARGET.resolve(window, s.selection)).toMatchObject({

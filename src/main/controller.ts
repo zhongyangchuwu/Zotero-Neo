@@ -51,8 +51,11 @@ import {
   mainNoteEditorWindows,
   mainReaderForTab,
   selectedMainTabID,
+  selectedMainTabType,
+  waitForMainLibrary,
   activateMainWindow,
   mainIdentifierLookupOwnsInput,
+  mainQuickSearchOwnsInput,
   mainTagScope,
   currentMainItemCursorRef,
   mainItemCursorRow,
@@ -94,7 +97,9 @@ class MainWindowController implements MainWindowControllerApi {
 
   constructor(dependencies: MainWindowControllerDependencies) {
     this.#dependencies = dependencies;
-    this.#navigation = new MainNavigation(dependencies.logger, (window) => this.rescan(window));
+    this.#navigation = new MainNavigation(dependencies.logger, (window) => {
+      if (this.session(window)) this.rescan(window);
+    });
     this.#navigationExecutor = new MainNavigationExecutor(
       dependencies.logger,
       this.#navigation,
@@ -275,13 +280,23 @@ class MainWindowController implements MainWindowControllerApi {
         language,
         choose: (options) => choose('notes', options),
         selectNote: async (itemID, surface, isCurrent, afterSelection) => {
-          const execution = select(
-            itemID,
-            { kind: 'action', action: 'findNotes', surface, isCurrent },
-            afterSelection,
-          );
-          if (!execution) throw new Error('Library item selection is unavailable');
-          return execution.result;
+          const intent = { kind: 'action', action: 'findNotes', surface, isCurrent } as const;
+          const selection = select(itemID, intent, afterSelection);
+          if (selection) return selection.result;
+          // Detached Reader/Note windows still own native note tabs. Opening a
+          // note does not require creating a Library tab or borrowing another window.
+          const tabID = selectedMainTabID(window);
+          return this.#navigationExecutor.execute(window, session, intent, {
+            dispatch: 'serial-navigation',
+            start: async (attempt) => {
+              if (!attempt.isCurrent() || selectedMainTabID(window) !== tabID)
+                return { kind: 'stale' };
+              await afterSelection();
+              return attempt.isCurrent()
+                ? { kind: 'completed', evidence: 'settled-change' }
+                : { kind: 'stale' };
+            },
+          }).result;
         },
       }),
     );
@@ -427,6 +442,7 @@ class MainWindowController implements MainWindowControllerApi {
           this.deactivateMainSurface(session);
         }
         if (!isCurrent() || !current() || ownsView !== current) return;
+        session.focusOwnership.start();
         const row = mainItemCursorRow(window);
         if (
           row !== undefined &&
@@ -446,7 +462,6 @@ class MainWindowController implements MainWindowControllerApi {
         else releaseView = release;
       };
       session.syncLibrary();
-      if (isCurrent()) session.focusOwnership.start();
       if (!isCurrent()) return;
       this.#dependencies.logger.debug(`main window attached sessions=${this.#sessions.size}`);
       if (!isCurrent()) return;
@@ -501,6 +516,19 @@ class MainWindowController implements MainWindowControllerApi {
       addListener(window.document, 'keydown', keydown, true);
       if (!isCurrent()) return;
       addListener(window, 'keydown', pickerKeydown, true);
+      if (!isCurrent()) return;
+      // Native tab-content emits this after ZoteroPane follows the selected tab.
+      // Capture it even when no focus event accompanies the tab selection.
+      addListener(
+        window.document,
+        'tab-selection-change',
+        (event) => {
+          if (!(event as CustomEvent<{ selected: boolean }>).detail?.selected) return;
+          session.syncLibrary?.();
+          if (isCurrent()) this.syncSurfaceActivation(window, session);
+        },
+        true,
+      );
       if (!isCurrent()) return;
       addListener(window.document, 'focusin', (event) => {
         session.syncLibrary?.();
@@ -609,8 +637,20 @@ class MainWindowController implements MainWindowControllerApi {
   ): void {
     this.#navigationExecutor.execute(window, session, intent, {
       dispatch: 'inline',
-      start: () =>
-        move() ? { kind: 'completed', evidence: 'settled-change' } : { kind: 'unchanged' },
+      start: (attempt) => {
+        if (!move()) return { kind: 'unchanged' };
+        const tabID = selectedMainTabID(window);
+        if (tabID && selectedMainTabType(window) === 'library-loading') {
+          // Keep tab movement immediate, but record its destination only once
+          // the newly selected Library has restored its native state.
+          return waitForMainLibrary(window, tabID).then((ready) =>
+            ready && attempt.isCurrent() && selectedMainTabID(window) === tabID
+              ? ({ kind: 'completed', evidence: 'settled-change' } as const)
+              : ({ kind: 'stale' } as const),
+          );
+        }
+        return { kind: 'completed', evidence: 'settled-change' };
+      },
     });
   }
   private readerSession(owner: MainWindow | null): MainWindowSession | undefined {
@@ -898,6 +938,11 @@ class MainWindowController implements MainWindowControllerApi {
       target.ownerDocument !== window.document
     )
       return;
+    // The native query textbox owns Escape as well as typing and completion.
+    if (mainQuickSearchOwnsInput(window)) {
+      session.input.reset();
+      return;
+    }
     const editable = isEditableElement(active) ? active : isEditableElement(target) ? target : null;
     if (editable) {
       session.input.reset();

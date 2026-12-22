@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import {
@@ -40,23 +41,32 @@ function harness(options: {
     tags: activeTags,
     advancedSearch: options.advanced ? {} : undefined,
   }));
-  const tagSelector = { selectedTags: new Set<string>(activeTags) };
+  const tagSelector = {
+    selectedTags: new Set(activeTags),
+    setTagSelection(tags: readonly string[]) {
+      this.selectedTags = new Set(tags);
+    },
+  };
   const document = {
-    getElementById: (id: string) => (id === 'zotero-tb-search' ? searchBar : null),
+    getElementById: () => null,
   } as unknown as Document;
   const window = {
     document,
-    ZoteroPane: {
-      getCollectionTreeRows: () => rows,
-      getCollectionTreeRow: () => {
-        if (rows.length > 1) throw new Error('Expected a single selected collection tree row');
-        return rows[0];
+    ZoteroPane: libraryPane(
+      {
+        _getActiveAdvancedSearch: () => rows[0]?.advancedSearch,
+        getCollectionTreeRows: () => rows,
+        getCollectionTreeRow: () => {
+          if (rows.length > 1) throw new Error('Expected a single selected collection tree row');
+          return rows[0];
+        },
+        itemsView: { rowCount: 7, objectRowCount: 7, collectionTreeRows: rows, setFilter },
+        tagSelector,
+        openAdvancedSearchFromQuickSearch,
+        toggleAdvancedSearchState,
       },
-      itemsView: { rowCount: 7, objectRowCount: 7, collectionTreeRows: rows, setFilter },
-      tagSelector,
-      openAdvancedSearchFromQuickSearch,
-      toggleAdvancedSearchState,
-    },
+      (id) => (id === 'zotero-tb-search' ? searchBar : null),
+    ),
   } as unknown as MainWindow;
 
   return {
@@ -134,7 +144,7 @@ describe('Main View host adapter', () => {
 
   it('converts non-empty Quick Search through Zotero native Advanced Search handling', async () => {
     vi.stubGlobal('Zotero', {
-      Prefs: { get: vi.fn(() => 'titleCreatorYear') },
+      Prefs: { getForWindow: vi.fn(() => 'titleCreatorYear') },
     });
     const h = harness({ quick: 'alpha beta' });
 
@@ -148,7 +158,7 @@ describe('Main View host adapter', () => {
 
   it('opens an empty native Advanced Search when Quick Search is empty', async () => {
     vi.stubGlobal('Zotero', {
-      Prefs: { get: vi.fn(() => 'fields') },
+      Prefs: { getForWindow: vi.fn(() => 'fields') },
     });
     const h = harness({ quick: '' });
 

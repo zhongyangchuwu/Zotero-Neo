@@ -38,10 +38,7 @@ function log(message: string): void {
 }
 
 function startupLogFile() {
-  const directory =
-    typeof Zotero.getProfileDirectory === 'function'
-      ? Zotero.getProfileDirectory()
-      : Services.dirsvc.get('ProfD', Components.interfaces.nsIFile);
+  const directory = Services.dirsvc.get('ProfD', Components.interfaces.nsIFile);
   const file = directory.clone();
   file.append('zotero-neo-startup.log');
   return file;
@@ -92,16 +89,10 @@ async function startup(context: BootstrapContext, reason: number): Promise<void>
     `startup called reason=${reason} claimInitialLibraryFocus=${runtimeContext.mayClaimInitialLibraryFocus} (app process +${startedAt - APP_START_TS}ms)`,
   );
 
-  const loader = Services.scriptloader as typeof Services.scriptloader & {
-    loadSubScriptWithOptions?(
-      url: string,
-      options: { target: typeof globalThis; allowUnsafeURL: true },
-    ): void;
-  };
-  const url = `${context.rootURI}content/zotero-neo.js`;
-  if (loader.loadSubScriptWithOptions)
-    loader.loadSubScriptWithOptions(url, { target: globalThis, allowUnsafeURL: true });
-  else loader.loadSubScript(url);
+  Services.scriptloader.loadSubScriptWithOptions(`${context.rootURI}content/zotero-neo.js`, {
+    target: globalThis,
+    allowUnsafeURL: true,
+  });
   if (!ZoteroNeo) throw new Error('Zotero Neo runtime bundle did not install its controller');
 
   const pendingController = ZoteroNeo;

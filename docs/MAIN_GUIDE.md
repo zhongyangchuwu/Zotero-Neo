@@ -99,7 +99,7 @@
 
 按 `i` 后可输入 GitHub `owner/repo`、仓库或 Release 链接，或 HTTPS `.xpi` 直链。留空可用方向键选择精选扩展，例如提供独立多视图文献表格、纯文本自定义属性与按列分组的 [Zotero Bases](https://github.com/zhongyangchuwu/Zotero-Bases)，再按 `Enter` 继续。GitHub 来源会查最新正式发布；如有多个安装包，先选一个。核对来源、文件名和可用的版本信息后按 `Enter` 安装，按 `Esc` 取消。第三方扩展可以访问 Zotero 数据和本机文件，只安装信任的来源。
 
-Zotero 10 要求新安装的 XPI 声明更新地址；缺少 `update_url` 的安装包会被拒绝。
+Zotero 要求新安装的 XPI 声明更新地址；缺少 `update_url` 的安装包会被拒绝。
 
 `u` 更新所选扩展，`U` 更新所有可更新的第三方扩展。Neo 先查原生更新；只有已装扩展没有原生更新地址时，才查本机记住的 GitHub 来源。批量更新不会因单个失败而中断。`x` 卸载所选扩展，按 `Enter` 确认。若 Zotero 延期处理，面板顶部会提示重启。
 

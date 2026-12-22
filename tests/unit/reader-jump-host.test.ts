@@ -44,8 +44,6 @@ interface TestFixture {
   readonly select: Mock<(tabID: string) => void>;
   readonly setSelectedID: (tabID: string) => void;
   readonly setOnSelect: (handler: (tabID: string) => void) => void;
-  readonly setMainWindow: (window: MainWindow) => void;
-  readonly mainWindow: () => MainWindow;
   readonly readers: Map<string, ReaderRuntime>;
   readonly items: Map<number, TestItem>;
   readonly open: Mock<
@@ -53,7 +51,6 @@ interface TestFixture {
   >;
   readonly setOpenHandler: (handler: (itemID: number) => Promise<ReaderRuntime | void>) => void;
   readonly file: { readonly exists: Mock<() => boolean>; readonly isReadable: Mock<() => boolean> };
-  readonly getTabIDByItemID: Mock<(itemID: number) => string | undefined>;
   readonly cloneCalls: Array<{
     readonly value: object;
     readonly target: Window | undefined;
@@ -74,25 +71,19 @@ afterEach(() => {
 function createFixture(): TestFixture {
   const tabs: TestTab[] = [{ id: 'library-tab', type: 'library' }];
   let selectedID = 'library-tab';
-  let activeMainWindow: MainWindow;
   let onSelect: (tabID: string) => void = () => {};
   const select = vi.fn((tabID: string) => {
     selectedID = tabID;
     onSelect(tabID);
   });
-  const getTabIDByItemID = vi.fn(
-    (itemID: number) =>
-      tabs.find(
-        (tab) =>
-          tab.data?.itemID === itemID && (tab.type === 'reader' || tab.type === 'reader-unloaded'),
-      )?.id,
-  );
   const tabHost = {
     _tabs: tabs,
     get selectedID() {
       return selectedID;
     },
-    getTabIDByItemID,
+    getTabInfo(id: string) {
+      return { ...tabs.find((tab) => tab.id === id) };
+    },
     select,
   };
   const ownerFocus = vi.fn();
@@ -100,7 +91,6 @@ function createFixture(): TestFixture {
     Zotero_Tabs: tabHost,
     focus: ownerFocus,
   } as unknown as MainWindow;
-  activeMainWindow = ownerWindow;
   const readers = new Map<string, ReaderRuntime>();
   const items = new Map<number, TestItem>();
   const file = {
@@ -112,10 +102,7 @@ function createFixture(): TestFixture {
     openHandler(itemID),
   );
   const readerService = {
-    get _readers(): ReaderRuntime[] {
-      return [...readers.values()];
-    },
-    getByTabID: vi.fn((tabID: string) => readers.get(tabID) ?? null),
+    getByTabID: vi.fn((tabID: string) => readers.get(tabID)),
     open,
   };
   const cloneCalls: Array<{ readonly value: object; readonly target: Window | undefined }> = [];
@@ -128,7 +115,6 @@ function createFixture(): TestFixture {
     Reader: readerService,
     Items: { get: (id: number) => items.get(id) ?? false },
     File: { pathToFile: vi.fn(() => file) },
-    getMainWindow: () => activeMainWindow,
   });
 
   return {
@@ -136,7 +122,6 @@ function createFixture(): TestFixture {
     ownerWindow,
     ownerFocus,
     tabs,
-    getTabIDByItemID,
     select,
     selectedID: () => selectedID,
     setSelectedID: (tabID) => {
@@ -145,10 +130,6 @@ function createFixture(): TestFixture {
     setOnSelect: (handler) => {
       onSelect = handler;
     },
-    setMainWindow: (window) => {
-      activeMainWindow = window;
-    },
-    mainWindow: () => activeMainWindow,
     readers,
     items,
     open,
@@ -409,22 +390,28 @@ describe('ReaderJumpHostAdapter restore', () => {
     },
   );
 
-  it('reuses a matching reader-unloaded tab rather than opening a duplicate', async () => {
+  it('waits for a native reader-loading tab rather than opening a duplicate', async () => {
+    vi.useFakeTimers();
     const fixture = createFixture();
     addItem(fixture, 42);
-    fixture.tabs.push({ id: 'reader-unloaded-tab', type: 'reader-unloaded' });
-    fixture.getTabIDByItemID.mockReturnValue('reader-unloaded-tab');
+    const tab = { id: 'reader-unloaded-tab', type: 'reader-unloaded', data: { itemID: 42 } };
+    fixture.tabs.push(tab);
     fixture.setOnSelect((tabID) => {
       if (tabID !== 'reader-unloaded-tab' || fixture.readers.has(tabID)) return;
-      addReader(fixture, 42, tabID);
+      addReader(fixture, 42, tabID, {}, 'reader-loading');
+      setTimeout(() => {
+        tab.type = 'reader';
+      }, 75);
     });
 
-    const actualTabID = await fixture.adapter.restoreJumpLocation(
+    const restoring = fixture.adapter.restoreJumpLocation(
       fixture.ownerWindow,
       jumpLocation('closed-old-hint', 42),
       () => true,
       () => {},
     );
+    await vi.advanceTimersByTimeAsync(125);
+    const actualTabID = await restoring;
 
     expect(actualTabID).toBe('reader-unloaded-tab');
     expect(fixture.open).not.toHaveBeenCalled();
@@ -436,13 +423,11 @@ describe('ReaderJumpHostAdapter restore', () => {
     const fixture = createFixture();
     addItem(fixture, 42);
     addItem(fixture, 99);
-    fixture.setMainWindow(createOtherWindow());
+    Reflect.set(Reflect.get(globalThis, 'Zotero'), 'getMainWindow', createOtherWindow);
     const wrongReader = addReader(fixture, 99, 'recycled-old-tab').reader;
-    fixture.ownerFocus.mockImplementation(() => fixture.setMainWindow(fixture.ownerWindow));
     const retainedView = createPdfView({ pageIndex: 2, top: 10, left: 4 });
     fixture.setOpenHandler(async (itemID) => {
       expect(itemID).toBe(42);
-      expect(fixture.mainWindow()).toBe(fixture.ownerWindow);
       return addReader(fixture, itemID, 'restored-new-tab', { primary: retainedView }).reader;
     });
 
@@ -457,8 +442,9 @@ describe('ReaderJumpHostAdapter restore', () => {
     expect(fixture.open).toHaveBeenCalledWith(42, undefined, {
       allowDuplicate: true,
       openInBackground: true,
+      window: fixture.ownerWindow,
     });
-    expect(fixture.ownerFocus).toHaveBeenCalledOnce();
+    expect(fixture.ownerFocus).not.toHaveBeenCalled();
     expect(fixture.selectedID()).toBe('restored-new-tab');
     expect(fixture.readers.get('restored-new-tab')?.focus).toHaveBeenCalledOnce();
     expect(retainedView.navigate).not.toHaveBeenCalled();

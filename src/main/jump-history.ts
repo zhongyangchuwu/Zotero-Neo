@@ -30,6 +30,7 @@ import {
   selectMainTab,
   selectedMainTabID,
   selectedMainTabInfo,
+  waitForMainLibrary,
 } from '../toolkit/main';
 import type { MainNavigation } from './navigation';
 import type { MainViewFilterState } from '../toolkit/main';
@@ -167,7 +168,7 @@ export class MainNavigationExecutor {
         this.#reader.captureJumpLocation(tabID, tabInfo?.data?.itemID) ?? { kind: 'tab', tabID }
       );
     }
-    if (!mainLibrarySelected(window, tabInfo)) return { kind: 'tab', tabID };
+    if (!mainLibrarySelected(window)) return { kind: 'tab', tabID };
 
     if (!mainLibraryTreesAvailable(window)) return null;
     const view = this.#viewActions.state(window);
@@ -363,6 +364,9 @@ export class MainNavigationExecutor {
     this.#navigation.afterTabSwitch(window);
     if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return 'stale';
     if (location.kind === 'tab') return 'restored';
+    const ready = await waitForMainLibrary(window, location.tabID);
+    if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return 'stale';
+    if (!ready) return { missing: 'library view' };
     const ownsView = captureMainLibrary(window);
     const claimed = captureMainQuickSearchFocusClaim(window);
     const current = () =>
@@ -376,6 +380,15 @@ export class MainNavigationExecutor {
       if (!(await selectMainScope(window, location.scopeIDs, current)))
         return current() ? { missing: step } : 'stale';
       if (!inScope()) return 'stale';
+      // Closing Advanced afterward would also remove a structured Quick Search
+      // predicate, since Zotero stores both in the same native filter.
+      step = 'Advanced Search';
+      if (!location.advancedSearch && view.state(window).advancedSearch) {
+        if (!(await view.closeAdvancedSearch(window)))
+          return current() ? { missing: step } : 'stale';
+        if (!inScope()) return 'stale';
+        if (view.state(window).advancedSearch) return { missing: step };
+      }
       step = 'Quick Search';
       const applied = await view.applyQuickSearch(window, location.quickSearchText);
       if (!inScope()) return 'stale';
@@ -387,12 +400,7 @@ export class MainNavigationExecutor {
       const filters = view.state(window);
       if (!sameStrings(filters.tags, location.tags)) return { missing: step };
       step = 'Advanced Search';
-      if (filters.advancedSearch !== location.advancedSearch) {
-        if (location.advancedSearch || !(await view.closeAdvancedSearch(window)))
-          return current() ? { missing: step } : 'stale';
-        if (!inScope()) return 'stale';
-        if (view.state(window).advancedSearch) return { missing: step };
-      }
+      if (filters.advancedSearch !== location.advancedSearch) return { missing: step };
       step = 'Cursor';
       if (location.cursor && !restoreMainItemCursorAnchor(window, location.cursor))
         return { missing: step };

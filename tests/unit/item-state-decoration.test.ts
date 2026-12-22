@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import {
   installItemDecoration,
@@ -126,19 +127,22 @@ function decorationHarness(
         }
         return makeStyle();
       },
-      getElementById: (id: string) => (id === 'item-tree-main-default' ? currentRoot : null),
     },
-    ZoteroPane: {
-      itemsView: {
-        rowCount: 10_000,
-        selection: {
-          get focused() {
-            return focused;
+    ZoteroPane: libraryPane(
+      {
+        itemsView: {
+          id: 'item-tree-main-default',
+          rowCount: 10_000,
+          selection: {
+            get focused() {
+              return focused;
+            },
           },
+          getRow,
         },
-        getRow,
       },
-    },
+      (id) => (id === 'item-tree-main-default' ? currentRoot : null),
+    ),
     MutationObserver: FakeMutationObserver,
     setTimeout: (callback: () => void) => {
       const id = ++nextTimer;

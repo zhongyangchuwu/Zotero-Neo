@@ -128,40 +128,34 @@ describe('module runtime lifecycle', () => {
     main.dispose();
   });
 
-  it('routes exact contexts to the Reader owner or the separate opener for identifier lookup', () => {
+  it('uses only the Reader tab owner for item finding and identifier lookup', () => {
     const { runtime } = setup();
     const owner = {};
-    const opener = {};
-    let receiver: object | null = opener;
-    const other = runtime.createScope({ kind: 'main', identity: opener, isCurrent: () => true });
+    const other = runtime.createScope({ kind: 'main', identity: {}, isCurrent: () => true });
     const reader = runtime.createScope({
       kind: 'reader',
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainOpener: () => receiver,
     });
     other.activate('library', (scope) => scope.guard(() => {}));
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
-    expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
+    expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(false);
     const projected = () =>
       reader
         .filterBindings(DEFAULT_BINDING_SNAPSHOT)
         .entries.filter(
           ({ mode, action }) => mode === 'reader-normal' && action === 'mainAddByIdentifier',
         );
-    expect(projected().length).toBeGreaterThan(0);
-    receiver = null;
     expect(projected()).toEqual([]);
-    receiver = opener;
-    expect(projected().length).toBeGreaterThan(0);
     const main = runtime.createScope({ kind: 'main', identity: owner, isCurrent: () => true });
     main.activate('library', (scope) => scope.guard(() => {}));
     expect(reader.available('reader-normal', 'findAllItems')).toBe(true);
+    expect(projected().length).toBeGreaterThan(0);
     expect(reader.available('reader-normal', 'mainYankCitekey')).toBe(false);
     main.dispose();
     expect(reader.available('reader-normal', 'findAllItems')).toBe(false);
-    expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(true);
+    expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(false);
     reader.dispose();
     expect(projected()).toEqual([]);
     expect(reader.available('reader-normal', 'mainAddByIdentifier')).toBe(false);
@@ -177,7 +171,6 @@ describe('module runtime lifecycle', () => {
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainOpener: () => null,
     });
     const tagCommands = () =>
       reader

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCollectionTransactionDB } from '../fixtures/collection-transactions';
+import { libraryPane } from '../fixtures/library-view';
 import type { ItemTargetSet } from '../../src/core/item-target';
 import type { AppLanguage } from '../../src/i18n';
 import { MAIN_ITEM_TARGET } from '../../src/main/main-item-target';
@@ -105,7 +106,7 @@ function workflowHarness(language: AppLanguage = 'en') {
   ];
   const selectItem = vi.fn();
   Object.assign(window, {
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       collectionsView: {
         selection: scopeSelection,
         getRow: (index: number) => scopeRows[index],
@@ -126,7 +127,7 @@ function workflowHarness(language: AppLanguage = 'en') {
         },
       },
       selectItem,
-    },
+    }),
   });
   class NativeSearch {
     text = '';
@@ -965,6 +966,9 @@ describe('collection workflows', () => {
       'div',
     ) as HTMLElement;
     tree.id = 'collection-tree';
+    Reflect.set(Reflect.get(h.window, 'ZoteroPane').libraryView.collectionsView, 'tree', {
+      _topDiv: tree,
+    });
     tree.focus();
     h.scopeSelection.selected = new Set([1]);
     await h.start(() => h.actions.move());

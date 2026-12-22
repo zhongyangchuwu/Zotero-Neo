@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import { ModuleHost } from '../../src/core/module-host';
 import type { MainWindow } from '../../src/core/contracts';
 import { resolveInteractionAppearance } from '../../src/main/interaction-appearance';
@@ -73,7 +74,7 @@ function fixture() {
   };
   const window = {
     document,
-    ZoteroPane: { itemsView: view, getSelectedItems: () => [rows[focused]!.ref] },
+    ZoteroPane: libraryPane({ itemsView: view, getSelectedItems: () => [rows[focused]!.ref] }),
     setTimeout: vi.fn(() => 1),
     clearTimeout: vi.fn(),
   } as unknown as MainWindow;

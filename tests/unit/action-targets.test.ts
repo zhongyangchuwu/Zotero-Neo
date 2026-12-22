@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import {
@@ -31,7 +32,7 @@ function harness(
 
   const rows = visible.map((ref) => ({ isObjectRow: true, ref }));
   const window = {
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       getSelectedItems: () =>
         nativeSelected.flatMap((index) => (visible[index] ? [visible[index]!] : [])),
       itemsView: {
@@ -43,7 +44,7 @@ function harness(
           return index < 0 ? false : index;
         },
       },
-    },
+    }),
   } as unknown as MainWindow;
   const selection = new SelectionStore();
 
