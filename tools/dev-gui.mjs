@@ -207,7 +207,7 @@ async function start() {
     '-purgecaches',
     '-start-debugger-server',
     String(config.debugPort),
-    '-ZoteroDebugText',
+    '-debug-text',
   ];
   const child = spawn(config.zoteroExecutable, args, {
     detached: true,

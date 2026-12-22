@@ -29,7 +29,7 @@ async function exercise(mouse, profile, data, file, exit, replay) {
     Services.dirsvc.get('ProfD', Components.interfaces.nsIFile).path === profile &&
       z.DataDirectory.dir === data &&
       z.Neo &&
-      tabs.selectedType === 'library' &&
+      tabs.selectedIsLibrary &&
       !Services.wm.getMostRecentWindow('neo:tutor') &&
       !document.getElementById('zotero-neo-invitation') &&
       !(await z.DB.valueQueryAsync('SELECT COUNT(*) FROM items')) &&
@@ -106,7 +106,7 @@ async function exercise(mouse, profile, data, file, exit, replay) {
       // The load hook schedules its own focus. Don't simulate readiness by
       // focusing the tree early: that queued focus would steal the next popup.
       await until(
-        () => tabs.selectedType === 'library' && document.activeElement === tree,
+        () => tabs.selectedIsLibrary && document.activeElement === tree,
         'native secondary tree focus',
       );
       type(' fq');
@@ -447,7 +447,7 @@ async function exercise(mouse, profile, data, file, exit, replay) {
     await until(() => !z.Reader.getByTabID(reopened.tabID), 'reopened tab closed');
     check((await saved()).length === 1, 'Hint dismissal changed the annotation count');
     timings.hints = 'copy + link dismissed';
-    if (typeof tabs.addLibraryTab === 'function') await checkLibraryViews();
+    await checkLibraryViews();
     await checkCollectionPicker(other);
     return {
       ...timings,

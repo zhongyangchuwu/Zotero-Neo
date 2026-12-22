@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import type { Logger } from '../../src/core/logging';
 import {
@@ -90,7 +91,7 @@ function nativeCursorLifecycleHarness() {
       return row < 0 ? false : row;
     },
   };
-  const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+  const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
   return {
     window,
     view,
@@ -122,7 +123,7 @@ describe('Main View lifecycle', () => {
     change.mockClear();
     b.focusItem(12);
     const delivery = a.updateRows([11, 12, 10], 1);
-    Reflect.set(a.window, 'ZoteroPane', { itemsView: b.view });
+    Reflect.set(a.window, 'ZoteroPane', libraryPane({ itemsView: b.view }));
     await delivery;
     await a.view.onRefresh.run();
     await a.view.onSelect.run();
@@ -182,7 +183,7 @@ describe('Main View lifecycle', () => {
       },
       ensureRowIsVisible: vi.fn(),
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
     const workset = new SelectionStore();
     workset.add({ libraryID: 1, itemID: 10 });
     workset.add({ libraryID: 1, itemID: 12 });
@@ -251,7 +252,7 @@ describe('Main View lifecycle', () => {
       },
       ensureRowIsVisible: vi.fn(),
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
     const workset = new SelectionStore();
     workset.add({ libraryID: 1, itemID: 10 });
     workset.add({ libraryID: 1, itemID: 12 });
@@ -383,7 +384,7 @@ describe('Main View lifecycle', () => {
         return index < 0 ? false : index;
       },
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
     const workset = new SelectionStore();
     workset.add({ libraryID: 1, itemID: 10 });
     workset.add({ libraryID: 1, itemID: 11 });
@@ -414,7 +415,7 @@ describe('Main item Cursor host adapter', () => {
       selected = new Set([index]);
     });
     const window = {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         itemsView: {
           rowCount: 8,
           selection: {
@@ -425,7 +426,7 @@ describe('Main item Cursor host adapter', () => {
           },
           ensureRowIsVisible,
         },
-      },
+      }),
     } as unknown as MainWindow;
 
     expect(selectMainItemCursorAnchor(window, 4, true)).toBe(true);
@@ -448,7 +449,7 @@ describe('Main item Cursor host adapter', () => {
       selected.add(index);
     });
     const window = {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         getSelectedItems: () => [...selected].map((index) => items[index]!),
         itemsView: {
           rowCount: items.length,
@@ -461,7 +462,7 @@ describe('Main item Cursor host adapter', () => {
           },
           ensureRowIsVisible: vi.fn(),
         },
-      },
+      }),
     } as unknown as MainWindow;
 
     expect(moveMainItemCursor(window, 1, true)).toBe(true);
@@ -474,15 +475,15 @@ describe('Main item Cursor host adapter', () => {
   it('clamps the Cursor anchor and fails closed when native select is unavailable', () => {
     const select = vi.fn();
     const available = {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         itemsView: { rowCount: 3, selection: { select } },
-      },
+      }),
     } as unknown as MainWindow;
     expect(selectMainItemCursorAnchor(available, 20)).toBe(true);
     expect(select).toHaveBeenCalledWith(2, false);
 
     const unavailable = {
-      ZoteroPane: { itemsView: { rowCount: 3, selection: {} } },
+      ZoteroPane: libraryPane({ itemsView: { rowCount: 3, selection: {} } }),
     } as unknown as MainWindow;
     expect(selectMainItemCursorAnchor(unavailable, 1)).toBe(false);
   });
@@ -518,7 +519,7 @@ describe('Main item Cursor host adapter', () => {
       },
       ensureRowIsVisible: vi.fn(),
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
 
     expect(currentMainItemCursorRef(window)).toEqual({ libraryID: 1, itemID: 11 });
     expect(mainItemRefAtRow(window, 2)).toEqual({ libraryID: 1, itemID: 12 });
@@ -545,7 +546,7 @@ describe('Main item Cursor host adapter', () => {
       onSelect: binding(selectListeners),
       onRefresh: binding(refreshListeners),
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
     const onSelect = vi.fn();
     const onRefresh = vi.fn();
 
@@ -574,7 +575,7 @@ describe('Main item Cursor host adapter', () => {
       removeListener: (listener: () => void) => listeners.delete(listener),
     };
     const view = { onSelect: first };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
     const onSelect = vi.fn();
     const dispose = observeMainItemView(window, { onSelect });
     const old = [...listeners][0]!;
@@ -614,7 +615,7 @@ describe('Main item Cursor host adapter', () => {
         return index < 0 ? false : index;
       },
     };
-    const window = { ZoteroPane: { itemsView: view } } as unknown as MainWindow;
+    const window = { ZoteroPane: libraryPane({ itemsView: view }) } as unknown as MainWindow;
 
     expect(mainItemRowForRef(window, { libraryID: 2, itemID: 10 })).toBeUndefined();
     expect(

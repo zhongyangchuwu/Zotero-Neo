@@ -1,10 +1,5 @@
 import type { MainWindow } from '../core/contracts';
-import {
-  mainContextNoteFocused,
-  mainReaderForTab,
-  selectedMainTabID,
-  selectedMainTabInfo,
-} from '../toolkit/main';
+import { mainContextNoteFocused, selectedMainTabID, selectedMainTabType } from '../toolkit/main';
 
 type ActiveSurface =
   | { readonly kind: 'main' }
@@ -18,11 +13,12 @@ type ActiveSurface =
 export function resolveActiveSurface(window: MainWindow): ActiveSurface {
   if (mainContextNoteFocused(window)) return { kind: 'note' };
 
-  const tab = selectedMainTabInfo(window);
-  if (tab?.type?.startsWith('note')) return { kind: 'note' };
-
-  const tabID = selectedMainTabID(window);
-  if (tabID && mainReaderForTab(tabID)) return { kind: 'reader', tabID };
+  const type = selectedMainTabType(window);
+  if (type?.startsWith('note')) return { kind: 'note' };
+  if (type?.startsWith('reader')) {
+    const tabID = selectedMainTabID(window);
+    if (tabID) return { kind: 'reader', tabID };
+  }
 
   return { kind: 'main' };
 }

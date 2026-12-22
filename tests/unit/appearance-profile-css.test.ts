@@ -36,10 +36,9 @@ function mount(files: Record<string, Entry>) {
     const entry = entries.get(path);
     return entry?.kind === 'file' ? entry.text : undefined;
   });
-  vi.stubGlobal('Zotero', {
-    getProfileDirectory: () => new ProfileFile('/profile'),
-    File: { getContentsAsync: read },
-  });
+  vi.stubGlobal('Zotero', { File: { getContentsAsync: read } });
+  vi.stubGlobal('Services', { dirsvc: { get: () => new ProfileFile('/profile') } });
+  vi.stubGlobal('Components', { interfaces: { nsIFile: {} } });
   return read;
 }
 

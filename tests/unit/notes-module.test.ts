@@ -16,6 +16,7 @@ function harness() {
   const selected: [number, NavigationSurface][] = [];
   const window = {
     ZoteroPane: {
+      libraryView: null,
       openNote: (itemID: number) => {
         opened.push(itemID);
       },

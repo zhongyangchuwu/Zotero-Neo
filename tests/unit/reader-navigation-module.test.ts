@@ -126,7 +126,6 @@ describe('Reader navigation module lifetime', () => {
         identity: {},
         isCurrent: () => true,
         mainOwner: () => null,
-        mainOpener: () => null,
       });
     const failed = attach();
     const live = attach();

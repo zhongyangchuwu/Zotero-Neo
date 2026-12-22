@@ -4,7 +4,7 @@
 
 ## 获取 XPI 安装包
 
-日常使用请[下载稳定版 XPI](https://github.com/zhongyangchuwu/Zotero-Neo/releases/latest/download/zotero-neo.xpi)，配合最新稳定版 Zotero。在线指南跟随 `main` 分支；要试用标注为未发布的功能，请按[开发构建下载步骤](DEVELOPMENT.md#获取开发构建)操作。
+在 Zotero 11 中，请安装[发布页](https://github.com/zhongyangchuwu/Zotero-Neo/releases)上标明支持 Zotero 11 的稳定版 XPI。如果最新发布还未标明支持，可按[开发构建下载步骤](DEVELOPMENT.md#获取开发构建)使用当前构建。在线指南跟随 `main` 分支。
 
 ## 在 Zotero 中安装
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCollectionTransactionDB } from '../fixtures/collection-transactions';
+import { libraryPane } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import {
@@ -71,7 +72,7 @@ function targetHarness(
       getElementById: () => null,
       querySelector: () => null,
     },
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       itemsView: {
         rowCount: rows.length,
         selection: { focused: 0 },
@@ -81,7 +82,7 @@ function targetHarness(
           return index < 0 ? false : index;
         },
       },
-    },
+    }),
   } as unknown as MainWindow;
 
   const selection = new SelectionStore();

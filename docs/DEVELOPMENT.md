@@ -2,7 +2,7 @@
 
 ## 兼容范围与验证
 
-当前 `manifest.json` 支持 Zotero `10.0.*`（`strict_min_version: 10.0`、`strict_max_version: 10.0.*`）。修改宿主接缝时，既要运行仓库验证，也要在 Zotero 中操作受影响的工作流。
+当前构建只支持 Zotero 11（`strict_min_version: 11.0`、`strict_max_version: 11.*`）。修改宿主接缝时，按 [Zotero 11 开发者指南](https://www.zotero.org/support/dev/zotero_11_for_developers)核对接口，并在隔离的 Zotero 配置中操作受影响的工作流。文库界面包括多个窗口和各自的文库标签；没有文库标签的窗口仍可打开阅读器或笔记。
 
 需要 Node.js 24 和 npm。插件与 VitePress 文档站使用同一个仓库根目录，命令统一定义在根 `package.json`。先在该目录安装锁定依赖，再运行任一构建：
 
@@ -10,7 +10,7 @@
 npm ci
 ```
 
-如果 npm 12 以 `EALLOWGIT` 拒绝锁定的 Git 依赖，在同一根目录改用 `npm ci --allow-git=all --ignore-scripts`。这只影响本次共享依赖安装，不修改全局 npm 策略。
+如果 npm 12 报 `EALLOWGIT` 或 `EALLOWREMOTE`，在同一根目录改用 `npm ci --allow-git=all --allow-remote=all --ignore-scripts`。这只为本次安装启用锁定的 Git 和远程归档依赖，不修改全局 npm 策略。
 
 两种 XPI 构建入口都会调用 `npm run verify`。除格式、架构边界、类型、Vitest 和打包检查外，CI 还核对历史缺陷对应的测试是否实际通过，并运行交互负载。修改相关行为时，查阅[缺陷清单、不变量和实机复测步骤](https://github.com/zhongyangchuwu/Zotero-Neo/blob/main/evidence/engineering/README.md)。`npm run bench` 用于本机对照，`npm run --silent architecture -- --graph` 输出依赖图。
 
@@ -251,7 +251,7 @@ Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show 
 | Main 条目、标签页、Note 上下文与过滤 | `src/toolkit/main/host.ts` | `Space fc` 取 `getSelectedCollections()` 返回的首个分类，只有面板没有此接口时才读取原生树。空列表表示未选分类，不能再从树或分离的光标推断。Zotero 11 的单数方法仍存在，但调用会抛错。 |
 | Main tree 焦点、ScopeSet 与行 Cursor | `src/toolkit/main/tree.ts`、`host.ts` | 保留原生 Scope 选择与仅焦点的条目行操作；generation 令牌隔离替换或尚未稳定的行视图回调。 |
 | 分类身份、条目搜索与 Scope 选择 | `src/toolkit/main/collections.ts` | 提供稳定分类 ID、路径与库可写性；先限制原生搜索 ID 数量再加载候选。Enter、分类跳转与历史恢复共用同一条确认路径，等待 `onCollectionSelected()` 和条目视图加载后，核对原生选择、渲染范围和视图身份。 |
-| 分类事务回调屏障 | `src/toolkit/main/collection-transactions.ts` | 只在进入的事务体内捕获回调，按实际所属 ID 分发一次。局部观察原生 10.0.6 在 SQL 提交后的 `_commitCount` 增量，在共享回调执行前确认该事务结果，区分 SQL 回滚与提交后回调失败。仅恢复自有临时 registrar/counter descriptor，保留外部替换，不清空共享队列，也不安装宿主常驻 patch。 |
+| 分类事务回调屏障 | `src/toolkit/main/collection-transactions.ts` | 只在进入的事务体内捕获回调，按实际所属 ID 分发一次。观察 Zotero 在 SQL 提交后更新的 `_commitCount`，在共享回调执行前区分 SQL 回滚与提交后回调失败。仅恢复自有临时 registrar/counter descriptor，保留外部替换，不清空共享队列，也不安装宿主常驻 patch。 |
 | Main 渲染行装饰 | `src/toolkit/main/rendered-items.ts` | 管理行标记与观察者；安装失败时先退休回调，再释放资源，保留原错误。 |
 | 已安装扩展与偏好 | `src/toolkit/main/plugins.ts` | 将 Mozilla AddonManager 和 Zotero 偏好注册表投影为元数据/能力；扩展管理策略仍属于 Plugin Manager。 |
 | Reader 注册、清单与身份 | `src/toolkit/reader/host.ts` | Reader 身份就是原生句柄；只有权威原生清单才能据此退休缺失 session。 |
@@ -284,7 +284,7 @@ Reader 目标发现与交互由以下功能负责，上述 Toolkit 提供宿主�
 | `src/modules/reader-hints/target-hints.ts` | 同一个视图负责提示、按键、布局和目的地标记。确认时核对窗口、文档和 PDF 视图；旧文档的按键不能选中新提示。 |
 | `src/modules/reader-hints/link-hints.ts` | 把捕获的目的地交给原生导航，保留历史语义。失效后的回执不能改变新视图。 |
 
-Zotero 10.0.6 的标识符工具提供 DOI/arXiv 匹配与清理基线，不决定 Reader 扫描策略。Reader 增加 HTTP(S)，保留每次可见出现和 arXiv `vN` 版本，只扫描当前视图可见同行片段，不猜跨行拼接或使用 OCR。批注目标遵守 Zotero 可见性/过滤状态，并要求支持的当前视图几何。摘录里的 DOI 仍是独立复制意图。裸 DOI/arXiv 跟随时构造解析 URL；HTTP(S) 字面量保留原始路径、查询、fragment 与大小写。
+Reader 复用 Zotero 的 DOI/arXiv 匹配与清理规则，另外识别 HTTP(S)。扫描只检查当前视图可见的同行片段，保留每次出现的位置和 arXiv `vN` 版本，不猜跨行拼接或使用 OCR。批注目标遵守 Zotero 可见性和过滤状态，并要求支持的当前视图几何。摘录里的 DOI 仍是独立复制意图。裸 DOI/arXiv 跟随时构造解析 URL；HTTP(S) 字面量保留原始路径、查询、fragment 与大小写。
 
 原生 Reader 按页、按矩形转换批注几何，并将载荷克隆进所属 realm。跨屏外片段的总包围盒不代表存在可见锚点。确认前重新验证原生模型身份、字段/过滤/视图快照；有界布局无法放下不重叠标签时，退休该交互，不提供被遮挡但仍能选择的目标。
 

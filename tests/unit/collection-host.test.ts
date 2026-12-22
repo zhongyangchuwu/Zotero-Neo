@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import {
   mainActiveCollection,
@@ -58,6 +59,7 @@ function host() {
     }),
   };
   const view = {
+    id: 'collection-tree',
     _filter: '',
     selection,
     getRow: (index: number) => rows[index],
@@ -78,17 +80,19 @@ function host() {
   const tree = { contains: (node: unknown) => node === tree };
   const document = {
     activeElement: null as unknown,
-    getElementById: (id: string) =>
-      id === 'zotero-collections-search' ? field : id === 'collection-tree' ? tree : null,
+    getElementById: () => null,
     querySelector: () => null,
   };
-  const pane = {
-    collectionsView: view,
-    itemsView: itemView,
-    onCollectionSelected: vi.fn<() => Promise<void>>(async () => {
-      pane.itemsView.collectionTreeRows = [...selected].map((index) => ({ id: rows[index]!.id }));
-    }),
-  };
+  const pane = libraryPane(
+    {
+      collectionsView: view,
+      itemsView: itemView,
+      onCollectionSelected: vi.fn<() => Promise<void>>(async () => {
+        pane.itemsView.collectionTreeRows = [...selected].map((index) => ({ id: rows[index]!.id }));
+      }),
+    },
+    (id) => (id === 'zotero-collections-search' ? field : id === 'collection-tree' ? tree : null),
+  );
   const window = { document, ZoteroPane: pane } as unknown as MainWindow;
   vi.stubGlobal('Zotero', {
     Collections: {

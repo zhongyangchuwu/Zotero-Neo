@@ -82,7 +82,6 @@ function compose(raw: string, extensions: boolean): InteractionApp {
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainOpener: () => owner,
     });
     const invokers = new Map<BindingContext, Map<ActionId, (count: number) => boolean>>();
     let handled = 0;

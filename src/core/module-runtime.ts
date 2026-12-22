@@ -37,8 +37,6 @@ type ModuleScopeOptions = {
       readonly kind: 'reader';
       /** Owns Settings inspection and ordinary Main routing. */
       readonly mainOwner: () => object | null;
-      /** Only a contribution explicitly admitted through its standalone Reader's opener. */
-      readonly mainOpener: () => object | null;
       /** A restricted Reader only projects commands supported by its local capabilities. */
       readonly accepts?: (context: BindingContext, action: ActionId) => boolean;
     }
@@ -156,23 +154,18 @@ export class BuiltinModuleRuntime {
 }
 
 const NO_BINDINGS = new BindingSnapshot([]);
-type Receivers = {
-  owner: BuiltinModuleScope<ModuleHostKind> | null;
-  opener: BuiltinModuleScope<ModuleHostKind> | null;
-};
 
 /** Base-owned attachment state; modules still receive only their existing named ports. */
 export class BuiltinModuleScope<Kind extends ModuleHostKind> {
   readonly #host: ModuleHost;
   readonly #runtime: BuiltinModuleRuntime;
   readonly #options: ModuleScopeOptions;
-  #bindingCache:
-    | (Receivers & {
-        source: BindingSnapshot;
-        revision: number;
-        filtered: BindingSnapshot;
-      })
-    | null = null;
+  #bindingCache: {
+    owner: BuiltinModuleScope<ModuleHostKind> | null;
+    source: BindingSnapshot;
+    revision: number;
+    filtered: BindingSnapshot;
+  } | null = null;
 
   constructor(
     runtime: BuiltinModuleRuntime,
@@ -240,7 +233,11 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     return this.isCurrent() && this.#available(context, action);
   }
 
-  #available(context: BindingContext, action: ActionId, receivers?: Receivers): boolean {
+  #available(
+    context: BindingContext,
+    action: ActionId,
+    owner?: BuiltinModuleScope<ModuleHostKind> | null,
+  ): boolean {
     const options = this.#options;
     if (options.kind === 'reader' && options.accepts && !options.accepts(context, action))
       return false;
@@ -251,11 +248,7 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     let scope: BuiltinModuleScope<ModuleHostKind> | null = this;
     if (contribution.host !== options.kind) {
       if (options.kind !== 'reader' || contribution.host !== 'main') return false;
-      if (receivers) scope = contribution.viaOpener ? receivers.opener : receivers.owner;
-      else
-        scope = this.#runtime.mainScope(
-          contribution.viaOpener ? options.mainOpener() : options.mainOwner(),
-        );
+      scope = owner === undefined ? this.#runtime.mainScope(options.mainOwner()) : owner;
     }
     return scope?.enabled(contribution.module) ?? false;
   }
@@ -266,23 +259,15 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
     const options = this.#options;
     const revision = this.#runtime.revision;
     const cache = this.#bindingCache;
-    // Resolve the only two possible receivers once, not once per saved shortcut.
     const owner = options.kind === 'reader' ? this.#runtime.mainScope(options.mainOwner()) : null;
-    const opener = options.kind === 'reader' ? this.#runtime.mainScope(options.mainOpener()) : null;
-    if (
-      cache?.source === bindings &&
-      cache.revision === revision &&
-      cache.owner === owner &&
-      cache.opener === opener
-    )
+    if (cache?.source === bindings && cache.revision === revision && cache.owner === owner)
       return cache.filtered;
-    const receivers = { owner, opener };
     const entries = bindings.entries.filter(({ mode, action }) =>
-      this.#available(mode, action, receivers),
+      this.#available(mode, action, owner),
     );
     const filtered =
       entries.length === bindings.entries.length ? bindings : new BindingSnapshot(entries);
-    this.#bindingCache = { source: bindings, revision, filtered, owner, opener };
+    this.#bindingCache = { source: bindings, revision, filtered, owner };
     return filtered;
   }
 

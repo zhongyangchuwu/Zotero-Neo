@@ -9,6 +9,7 @@ import type { NativeReaderViewRuntime as ReaderViewRuntime } from './private-typ
 
 interface ReaderHostKeyBridgeDependencies {
   readonly reader: ReaderRuntime;
+  readonly isCurrent?: () => boolean;
   readonly nativeEditableFocused: () => boolean;
   readonly consumesKey: (key: KeyToken, pdfWindow: PdfWindow | undefined) => boolean;
   readonly debug: (message: string) => void;
@@ -91,7 +92,7 @@ export class ReaderHostKeyBridge {
     const window = view._iframeWindow;
     if (window && isDeadObject(window)) return;
     const document = window?.document;
-    const { reader, nativeEditableFocused, consumesKey, debug } = this.#dependencies;
+    const { reader, isCurrent, nativeEditableFocused, consumesKey, debug } = this.#dependencies;
     const current = () =>
       !isDeadObject(view) &&
       view._iframeWindow === window &&
@@ -100,7 +101,13 @@ export class ReaderHostKeyBridge {
     if (!readerHasPresentation(reader, view) || this.#patches !== patches) return;
     const owns = () => this.#patches?.get(view) === patch;
     const wrapper = (event: KeyboardEvent): unknown => {
-      if (owns() && readerHasPresentation(reader, view) && patch.installed() && owns()) {
+      if (
+        owns() &&
+        isCurrent?.() !== false &&
+        readerHasPresentation(reader, view) &&
+        patch.installed() &&
+        owns()
+      ) {
         if (nativeEditableFocused()) return undefined;
         if (!compositionOwnsKey(event, false)) {
           const key = keyString(event);

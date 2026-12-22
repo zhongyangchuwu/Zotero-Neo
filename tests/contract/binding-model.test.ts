@@ -223,7 +223,6 @@ it('routes and displays the effective commands of default, current and migrated 
       identity: {},
       isCurrent: () => true,
       mainOwner: () => owner,
-      mainOpener: () => owner,
     });
     try {
       activate(main);

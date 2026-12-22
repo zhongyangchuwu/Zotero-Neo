@@ -15,21 +15,19 @@ import type {
 } from './private-types';
 
 interface ReaderTabsRuntime {
-  readonly selectedID?: string;
-  readonly _tabs?: readonly ReaderTabRuntime[];
-  getTabIDByItemID?(itemID: number): string | undefined;
-  select?(tabID: string, reopening?: boolean, options?: unknown): void;
+  readonly selectedID: string | null;
+  readonly _tabs: readonly ReaderTabRuntime[];
+  select(tabID: string, reopening?: boolean): void;
 }
 
 interface ReaderTabRuntime {
-  readonly id?: string;
-  readonly type?: string;
+  readonly id: string;
+  readonly type: string;
   readonly data?: { readonly itemID?: number };
 }
 
 type ReaderWindowRuntime = MainWindow & {
   readonly Zotero_Tabs?: ReaderTabsRuntime;
-  focus?(): void;
 };
 
 interface ReaderAttachmentRuntime {
@@ -49,23 +47,22 @@ interface ReaderFileRuntime {
 }
 
 interface ReaderServiceRuntime {
-  readonly _readers?: readonly ReaderRuntime[];
-  getByTabID?(tabID: string): ReaderRuntime | null | undefined;
-  open?(
+  getByTabID(tabID: string): ReaderRuntime | undefined;
+  open(
     itemID: number,
     location?: unknown,
     options?: {
       readonly allowDuplicate?: boolean;
       readonly openInBackground?: boolean;
+      readonly window: MainWindow;
     },
-  ): Promise<ReaderRuntime | void>;
+  ): Promise<ReaderRuntime | undefined>;
 }
 
 interface ReaderHostRuntime {
   readonly Reader: ReaderServiceRuntime;
   readonly Items: { get(id: number): ReaderAttachmentRuntime | null | false };
   readonly File?: { pathToFile(path: string): ReaderFileRuntime };
-  getMainWindow?(): MainWindow | null;
 }
 
 interface NativePdfPosition {
@@ -76,7 +73,7 @@ interface NativePdfPosition {
 
 interface RestoreTab {
   readonly id: string;
-  readonly tab: ReaderTabRuntime | undefined;
+  readonly tab: ReaderTabRuntime;
   reader: ReaderRuntime | undefined;
 }
 
@@ -152,7 +149,7 @@ export class ReaderJumpHostAdapter {
   captureJumpLocation(tabID: string, itemID?: number): ReaderJumpLocation | null {
     if (!tabID) return null;
     try {
-      const reader = hostRuntime().Reader.getByTabID?.(tabID) ?? null;
+      const reader = hostRuntime().Reader.getByTabID(tabID);
       const readerItemID = reader?.itemID;
       if (reader && readerItemID !== undefined) {
         if (itemID !== undefined && itemID !== readerItemID) return null;
@@ -266,7 +263,7 @@ export class ReaderJumpHostAdapter {
       const deadline = Date.now() + RESTORE_TIMEOUT_MS;
       const owner = window as ReaderWindowRuntime;
       const tabs = owner.Zotero_Tabs;
-      if (owner.closed === true || !tabs?.select) return null;
+      if (owner.closed === true || !tabs) return null;
       const host = hostRuntime();
       const service = host.Reader;
       let selectedID = tabs.selectedID;
@@ -281,15 +278,13 @@ export class ReaderJumpHostAdapter {
         )
           return false;
         if (target) {
-          const { id, tab: captured, reader } = target;
-          const nativeTabs = tabs._tabs;
-          const tab = nativeTabs?.find((candidate) => candidate.id === id);
-          if (captured ? tab !== captured : nativeTabs && !tab) return false;
-          if (tab && !this.#tabMatches(tab, itemID, reader !== undefined)) return false;
+          const { id, tab, reader } = target;
           if (
-            reader &&
-            (!this.#readerMatches(reader, owner, id, itemID) ||
-              !this.#registrationMatches(service, id, reader))
+            tabs._tabs.find((candidate) => candidate.id === id) !== tab ||
+            !this.#tabMatches(tab, itemID, reader !== undefined) ||
+            (reader &&
+              (!this.#readerMatches(reader, owner, id, itemID) ||
+                service.getByTabID(id) !== reader))
           )
             return false;
         }
@@ -303,38 +298,21 @@ export class ReaderJumpHostAdapter {
 
       target = this.#existingTab(owner, service, tabs, itemID, location.tabID);
       if (!target) {
-        if (host.getMainWindow?.() !== owner) {
-          owner.focus?.();
-          if (
-            !(await this.#wait(current, deadline, () =>
-              host.getMainWindow?.() === owner ? true : null,
-            ))
-          )
-            return null;
-        }
-        if (!current()) return null;
-        const opening = service.open?.(itemID, undefined, {
-          allowDuplicate: true,
-          openInBackground: true,
-        });
-        if (!opening) return null;
-        const opened = await this.#wait(current, deadline, Promise.resolve(opening));
-        if (opened === null || !current()) return null;
-        if (opened !== undefined) {
-          const reader = opened;
-          const id = reader.tabID;
-          if (typeof id !== 'string' || !id || !this.#readerMatches(reader, owner, id, itemID))
-            return null;
-          target = await this.#wait(current, deadline, () => {
-            const nativeTabs = tabs._tabs;
-            const tab = nativeTabs?.find((candidate) => candidate.id === id);
-            if ((nativeTabs && !tab) || !this.#registrationMatches(service, id, reader))
-              return null;
-            return { id, tab, reader };
-          });
-        } else {
-          target = this.#existingTab(owner, service, tabs, itemID, location.tabID);
-        }
+        const opened = await this.#wait(
+          current,
+          deadline,
+          service.open(itemID, undefined, {
+            allowDuplicate: true,
+            openInBackground: true,
+            window: owner,
+          }),
+        );
+        if (!opened || !current()) return null;
+        const id = opened.tabID;
+        if (!id || !this.#readerMatches(opened, owner, id, itemID)) return null;
+        const tab = tabs._tabs.find((candidate) => candidate.id === id);
+        if (!tab || service.getByTabID(id) !== opened) return null;
+        target = { id, tab, reader: opened };
       }
       if (!target || !current()) return null;
       const { id, tab } = target;
@@ -342,8 +320,8 @@ export class ReaderJumpHostAdapter {
         selectedID = id;
         tabs.select(id, false);
         const reader = await this.#wait(current, deadline, () => {
-          const registered = this.#registeredReader(service, id);
-          return this.#readerMatches(registered, owner, id, itemID) && tab?.type === 'reader'
+          const registered = service.getByTabID(id);
+          return this.#readerMatches(registered, owner, id, itemID) && tab.type === 'reader'
             ? registered
             : null;
         });
@@ -494,21 +472,11 @@ export class ReaderJumpHostAdapter {
   }
 
   #tabMatches(tab: ReaderTabRuntime, itemID: number, loaded = false): boolean {
-    const tabItemID = tab.data?.itemID;
-    const type = tab.type;
+    const { type } = tab;
     return (
-      (type === 'reader' || (!loaded && type === 'reader-unloaded')) &&
-      (tabItemID === undefined || tabItemID === itemID)
+      tab.data?.itemID === itemID &&
+      (type === 'reader' || (!loaded && (type === 'reader-unloaded' || type === 'reader-loading')))
     );
-  }
-
-  #registeredReader(service: ReaderServiceRuntime, id: string): ReaderRuntime | undefined {
-    return service.getByTabID?.(id) ?? service._readers?.find((reader) => reader.tabID === id);
-  }
-
-  #registrationMatches(service: ReaderServiceRuntime, id: string, reader: ReaderRuntime): boolean {
-    const registered = this.#registeredReader(service, id);
-    return registered === reader || (!registered && !service.getByTabID && !service._readers);
   }
 
   #readerMatches(
@@ -533,30 +501,21 @@ export class ReaderJumpHostAdapter {
     itemID: number,
     preferredTabID: string,
   ): RestoreTab | null {
-    const match = (tab: ReaderTabRuntime | undefined, hint = false): RestoreTab | null => {
-      if (!tab?.id || !this.#tabMatches(tab, itemID)) return null;
+    const match = (tab: ReaderTabRuntime | undefined): RestoreTab | null => {
+      if (!tab || !this.#tabMatches(tab, itemID)) return null;
       const { id } = tab;
-      const reader = this.#registeredReader(service, id);
-      if (reader) {
-        if (!this.#readerMatches(reader, owner, id, itemID)) return null;
-      } else if (!hint && tab.data?.itemID !== itemID) {
-        return null;
-      }
-      return { id, tab, reader };
+      const reader = service.getByTabID(id);
+      if (reader && !this.#readerMatches(reader, owner, id, itemID)) return null;
+      return { id, tab, reader: tab.type === 'reader' ? reader : undefined };
     };
-    const nativeTabs = tabs._tabs;
-    const preferred = match(nativeTabs?.find((tab) => tab.id === preferredTabID));
+    const preferred = match(tabs._tabs.find((tab) => tab.id === preferredTabID));
     if (preferred) return preferred;
-    for (const tab of nativeTabs ?? []) {
+    for (const tab of tabs._tabs) {
       if (tab.id === preferredTabID) continue;
       const candidate = match(tab);
       if (candidate) return candidate;
     }
-    const hintedID = tabs.getTabIDByItemID?.(itemID);
-    return match(
-      nativeTabs?.find((tab) => tab.id === hintedID),
-      true,
-    );
+    return null;
   }
 
   #wait<T>(

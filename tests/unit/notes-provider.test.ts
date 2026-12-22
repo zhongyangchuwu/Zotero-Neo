@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import { createNotesProvider } from '../../src/modules/notes/provider';
@@ -144,8 +145,11 @@ describe('notes provider item and library sources', () => {
       { readerItemID: 6, searchIDs: [11, 12], allItems: [current, unrelated] },
     );
     const window = windowForPicker({
-      Zotero_Tabs: { selectedID: 'reader' },
-      ZoteroPane: { getSelectedItems: () => [selectedBase] },
+      Zotero_Tabs: nativeTabs({
+        selectedID: 'reader',
+        _tabs: [{ id: 'reader', type: 'reader', data: { itemID: 6 } }],
+      }),
+      ZoteroPane: libraryPane({ getSelectedItems: () => [selectedBase] }),
     });
 
     const provider = createNotesProvider(window, logger);
@@ -198,7 +202,7 @@ describe('notes provider item and library sources', () => {
       allItems: [globalNote],
     });
     const missingProvider = createNotesProvider(
-      windowForPicker({ ZoteroPane: { getSelectedItems: () => [] } }),
+      windowForPicker({ ZoteroPane: { libraryView: null } }),
       logger,
     );
     const emptyItem = parentItem(5, 'Empty paper');
@@ -237,7 +241,12 @@ describe('notes provider item and library sources', () => {
     Reflect.set(Reflect.get(globalThis, 'Zotero'), 'Reader', {
       getByTabID: () => ({ itemID: readerItemID }),
     });
-    const window = windowForPicker({ Zotero_Tabs: { selectedID: 'reader' } });
+    const window = windowForPicker({
+      Zotero_Tabs: nativeTabs({
+        selectedID: 'reader',
+        _tabs: [{ id: 'reader', type: 'reader' }],
+      }),
+    });
     const provider = createNotesProvider(window, logger);
 
     expect(provider.title).toBe('Current item notes');

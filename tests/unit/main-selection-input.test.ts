@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { libraryPane } from '../fixtures/library-view';
 import type { MainWindow, MainWindowControllerDependencies } from '../../src/core/contracts';
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
 import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
@@ -131,6 +132,7 @@ function harness(
     clearSelection,
   };
   const itemsView = {
+    id: 'item-tree-main-default',
     domEl: itemRoot,
     tree: {
       _onSelection: (index: number, _shift: boolean, _toggle: boolean, moveFocused: boolean) => {
@@ -162,7 +164,7 @@ function harness(
       return element;
     },
     createElement: () => themedElement(),
-    getElementById: (id: string) => (id === 'item-tree-main-default' ? itemRoot : null),
+    getElementById: () => null,
     querySelector: () => null,
     addEventListener: (type: string, listener: EventListener) => {
       if (type === 'keydown') keydown.add(listener);
@@ -175,11 +177,14 @@ function harness(
   const window = {
     confirm,
     document,
-    ZoteroPane: {
-      itemsView,
-      collectionsView: { domEl: collectionRoot },
-      getSelectedItems: () => [...selected].flatMap((row) => rows[row]?.ref ?? []),
-    },
+    ZoteroPane: libraryPane(
+      {
+        itemsView,
+        collectionsView: { domEl: collectionRoot },
+        getSelectedItems: () => [...selected].flatMap((row) => rows[row]?.ref ?? []),
+      },
+      (id) => (id === 'item-tree-main-default' ? itemRoot : null),
+    ),
     addEventListener: () => {},
     removeEventListener: () => {},
     setInterval: () => 1,

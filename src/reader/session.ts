@@ -94,7 +94,6 @@ import {
   readerSidebarContainsTarget,
   readerInstanceID,
   readerOwnerWindow,
-  readerMainWindow,
   readerWindow,
   readerIsClosed,
   readerByTabID,
@@ -174,6 +173,8 @@ const READER_INPUT_TIMERS: InputTimerHost = {
 
 export class ReaderSession {
   readonly #dependencies: ReaderSessionDependencies;
+  readonly #ownerWindow: MainWindow | null;
+  readonly #tabID: string | undefined;
   readonly #scope = new CleanupScope();
   readonly #pendingTimers = new Map<ReaderTimer, () => void>();
   readonly #hostKeyBridge: ReaderHostKeyBridge;
@@ -202,6 +203,8 @@ export class ReaderSession {
   constructor(dependencies: ReaderSessionDependencies) {
     this.#dependencies = dependencies;
     const { reader, tutor, host } = dependencies;
+    this.#ownerWindow = readerOwnerWindow(reader) ?? null;
+    this.#tabID = reader.tabID;
     const { logger, preferences } = host;
     const debug = (message: string) => logger.debug(message);
     const language = () => this.keyGuideLanguage();
@@ -222,9 +225,8 @@ export class ReaderSession {
     this.#modules = host.modules.createScope({
       kind: 'reader',
       identity: this,
-      isCurrent: () => !this.#scope.disposed,
+      isCurrent: () => this.isCurrent(),
       mainOwner: () => (tutor ? null : this.ownerWindow),
-      mainOpener: () => (tutor ? null : (readerMainWindow(reader) ?? null)),
       accepts: tutor
         ? (context, action) => context !== 'reader-marks' && isTutorAction(action)
         : undefined,
@@ -289,6 +291,7 @@ export class ReaderSession {
       );
       this.#hostKeyBridge = new ReaderHostKeyBridge({
         reader,
+        isCurrent: () => this.isCurrent(),
         nativeEditableFocused: () => this.nativeEditableFocused(),
         consumesKey: (key, pdfWindow) => this.readerConsumesKey(key, pdfWindow),
         debug,
@@ -296,7 +299,8 @@ export class ReaderSession {
       this.#jumpHistoryBridge = new ReaderJumpHistoryBridge({
         reader,
         host: dependencies.jumpHost,
-        navigation: () => (tutor ? null : host.main.navigationForReader(this.ownerWindow)),
+        navigation: () =>
+          tutor || !this.isCurrent() ? null : host.main.navigationForReader(this.ownerWindow),
         debug,
       });
       this.#navigationHost = new ReaderNavigationHost({
@@ -456,6 +460,7 @@ export class ReaderSession {
       this.#viewLifecycle = new ReaderViewLifecycle({
         reader,
         timerWindow: dependencies.firstPdfWindow,
+        isCurrent: () => this.isCurrent(),
         onKeyDown: (event, pdfWindow) => this.handleKeyDown(event, pdfWindow),
         onKeyUp: (event) => this.handleKeyUp(event),
         onPointerDown: (pdfWindow, event) => {
@@ -572,7 +577,19 @@ export class ReaderSession {
   }
 
   get ownerWindow(): MainWindow | null {
-    return readerOwnerWindow(this.#dependencies.reader) ?? null;
+    return this.#ownerWindow;
+  }
+
+  /** Moving a loaded tab preserves its Reader and documents, but invalidates this session. */
+  isCurrent(): boolean {
+    const { reader } = this;
+    return (
+      !this.#scope.disposed &&
+      !isDeadObject(reader) &&
+      !readerIsClosed(reader) &&
+      (readerOwnerWindow(reader) ?? null) === this.#ownerWindow &&
+      reader.tabID === this.#tabID
+    );
   }
 
   /** Routes one Reader effect through exact-view ownership and evidence-based completion. */
@@ -591,10 +608,8 @@ export class ReaderSession {
     const isCurrent = (): boolean => {
       try {
         return (
-          !this.#scope.disposed &&
+          this.isCurrent() &&
           presentation.current() &&
-          this.ownerWindow === ownerWindow &&
-          reader.tabID === tabID &&
           reader.itemID === itemID &&
           canFilterReaderBody(reader) &&
           (intent.isCurrent?.() ?? true)
@@ -700,7 +715,7 @@ export class ReaderSession {
   }
 
   start(): void {
-    if (this.#scope.disposed) return;
+    if (!this.isCurrent()) return;
     this.#dependencies.host.logger.debug(
       `injecting reader ${readerInstanceID(this.#dependencies.reader) ?? '?'}`,
     );
@@ -732,8 +747,9 @@ export class ReaderSession {
     if (this.#dependencies.tutor) return;
     try {
       this.#scope.add(
-        installReaderCommentLinks(reader, (uri) =>
-          openSafeURI(uri, readerMainWindow(reader) ?? null),
+        installReaderCommentLinks(
+          reader,
+          (uri) => this.isCurrent() && openSafeURI(uri, this.ownerWindow),
         ),
       );
     } catch (error) {
@@ -770,7 +786,7 @@ export class ReaderSession {
   }
 
   acceptSelectionParams(params: AnnotationSelectionParams): void {
-    if (this.#scope.disposed || this.#dependencies.tutor) return;
+    if (!this.isCurrent() || this.#dependencies.tutor) return;
     this.#viewLifecycle.sync();
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
@@ -797,11 +813,12 @@ export class ReaderSession {
   }
 
   activateInteraction(): void {
-    if (this.#scope.disposed) return;
+    if (!this.isCurrent()) return;
     this.#viewLifecycle.setBodySelectionActive(canFilterReaderBody(this.#dependencies.reader));
   }
 
   deactivateInteraction(): void {
+    if (!this.isCurrent()) return;
     this.#annotations?.cancelCommentFocus();
     this.#viewLifecycle.setBodySelectionActive(false);
     this.#markJumpRevision += 1;
@@ -818,7 +835,7 @@ export class ReaderSession {
   }
 
   focusAndHandle(event: KeyboardEvent): void {
-    if (this.#scope.disposed) return;
+    if (!this.isCurrent()) return;
     const pdfWindow = this.#navigationHost.activePdfWindow();
     if (!pdfWindow) return;
     // A host-forwarded key can reach a newly focused split before its first rescan.
@@ -861,6 +878,7 @@ export class ReaderSession {
       this.#scope.add(() => flush('dispose'));
     }
     const interrupt = (): void => {
+      if (!this.isCurrent()) return;
       this.#interactionRevision++;
       this.#annotations?.cancelCommentFocus();
     };
@@ -874,8 +892,7 @@ export class ReaderSession {
       'keydown',
       (event) => {
         const key = asKeyboardEvent(event);
-        if (!key || this.#scope.disposed || readerWindow(this.reader)?.document !== document)
-          return;
+        if (!key || !this.isCurrent() || readerWindow(this.reader)?.document !== document) return;
         const pdfWindow = this.#navigationHost.activePdfWindow();
         if (this.nativeEditableFocused() && !this.#nativeInput.ownsInput) {
           this.#annotations?.cancelCommentFocus();
@@ -910,7 +927,7 @@ export class ReaderSession {
     pdfWindow: PdfWindow,
     sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target),
   ): void {
-    if (this.#scope.disposed) return;
+    if (!this.isCurrent()) return;
     this.#annotations?.cancelCommentFocus();
     const sidebar = this.#navigationModule?.sidebar;
     if (!this.#nativeInput.ownsInput && sidebarTarget) {
@@ -1030,7 +1047,7 @@ export class ReaderSession {
 
   /** Retires prior presentation work before admitting a jump in the initiating PDF view. */
   #beginCaptionJump(window: PdfWindow): (() => boolean) | null {
-    if (this.#scope.disposed || this.#nativeInput.ownsInput) return null;
+    if (!this.isCurrent() || this.#nativeInput.ownsInput) return null;
     this.#annotations?.cancelCommentFocus();
     this.#interactionRevision += 1;
     return this.invocationCurrent(window, null);
@@ -1101,7 +1118,7 @@ export class ReaderSession {
   }
 
   private executeAction(action: ActionId, count: number, pdfWindow: PdfWindow | null): void {
-    if (this.#scope.disposed || this.#nativeInput.ownsInput) return;
+    if (!this.isCurrent() || this.#nativeInput.ownsInput) return;
     if (this.#dependencies.tutor && !isTutorAction(action)) {
       this.showTutorUnavailable();
       return;
@@ -1114,11 +1131,9 @@ export class ReaderSession {
     this.#interactionRevision += 1;
     this.#markJumpRevision += 1;
     if (action === 'openCommandPalette') {
-      if (!pdfWindow || this.#scope.disposed) return;
-      const ownerWindow = readerMainWindow(this.reader);
-      if (!ownerWindow) return;
-      const current = this.invocationCurrent(pdfWindow, null);
-      const isCurrent = () => current() && readerMainWindow(this.reader) === ownerWindow;
+      const ownerWindow = this.ownerWindow;
+      if (!pdfWindow || !ownerWindow) return;
+      const isCurrent = this.invocationCurrent(pdfWindow, null);
       this.#dependencies.host.main.openCommandPalette(ownerWindow, {
         mode: 'normal',
         bindingMode: 'reader-normal',
@@ -1158,20 +1173,15 @@ export class ReaderSession {
       reader,
       host: { main },
     } = this.#dependencies;
-    if (isWindowCommand(action)) {
-      const owner =
-        action === 'mainAddByIdentifier' || action === 'openTutor'
-          ? readerMainWindow(reader)
-          : readerOwnerWindow(reader);
-      return main.windowCommand(owner ?? null, action, Math.max(1, count || 1));
-    }
     const ownerWindow = this.ownerWindow;
+    if (isWindowCommand(action))
+      return main.windowCommand(ownerWindow, action, Math.max(1, count || 1));
     switch (action) {
       case 'findNotes':
         return main.openNotesPicker(ownerWindow, reader.itemID);
       case 'openZoteroBases': {
         const isCurrent = this.invocationCurrent(pdfWindow, null);
-        main.openZoteroBasesFromReader(readerMainWindow(reader) ?? null, (message) => {
+        main.openZoteroBasesFromReader(ownerWindow, (message) => {
           if (isCurrent()) this.showStatus(message);
         });
         return;
@@ -1304,9 +1314,8 @@ export class ReaderSession {
   private liveIndicatorRoot(document?: Document): HTMLElement | null {
     const root = this.state.indicator;
     if (!root || isDeadObject(root)) return null;
-    const reader = this.#dependencies.reader;
-    // A tab switch or the layout status timer can run before Zotero retires its Reader entry.
-    if (readerIsClosed(reader)) return null;
+    if (!this.isCurrent()) return null;
+    const { reader } = this;
     const window = readerWindow(reader);
     if (window && isDeadObject(window)) return null;
     if (document && window?.document !== document) return null;
@@ -1461,7 +1470,7 @@ export class ReaderSession {
 
   private readerViewCurrent(window: PdfWindow): boolean {
     return (
-      !this.#scope.disposed &&
+      this.isCurrent() &&
       !this.#nativeInput.ownsInput &&
       !!this.#viewLifecycle.capture(window) &&
       this.#navigationHost.activePdfWindow() === window &&
@@ -1474,28 +1483,28 @@ export class ReaderSession {
     pdfWindow: PdfWindow,
     revision: number | null = this.#interactionRevision,
   ): () => boolean {
-    const { reader, ownerWindow } = this;
-    const { tabID, itemID } = reader;
+    const { reader } = this;
+    const { itemID } = reader;
     const chrome = readerWindow(reader);
     if (chrome && isDeadObject(chrome)) return () => false;
     const document = chrome?.document;
     const presentation = this.#viewLifecycle.capture(pdfWindow);
     return () =>
-      !this.#scope.disposed &&
+      this.isCurrent() &&
       (revision === null || this.#interactionRevision === revision) &&
       !!presentation &&
       presentation.current() &&
       this.#navigationHost.activePdfWindow() === pdfWindow &&
       readerWindow(reader) === chrome &&
       (!chrome || (!isDeadObject(chrome) && chrome.document === document)) &&
-      this.ownerWindow === ownerWindow &&
-      reader.tabID === tabID &&
       reader.itemID === itemID &&
       canFilterReaderBody(reader);
   }
 
   selectionContext(): ReaderSelectionContext | null {
-    return this.#dependencies.tutor ? null : (this.#selection?.context() ?? null);
+    return this.#dependencies.tutor || !this.isCurrent()
+      ? null
+      : (this.#selection?.context() ?? null);
   }
 
   private copyText(text: string, current?: () => boolean): boolean {

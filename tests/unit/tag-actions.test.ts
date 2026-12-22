@@ -13,6 +13,7 @@ import { createTagModule } from '../../src/modules/tags';
 import { mainTagScope, mainViewFilterState, applyMainTagFilter } from '../../src/toolkit/main';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import { createCollectionTransactionDB } from '../fixtures/collection-transactions';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 const originalZotero = Reflect.get(globalThis, 'Zotero');
 
@@ -66,7 +67,12 @@ function harness(options: {
     activeFilters.clear();
     for (const tag of tags) activeFilters.add(tag);
   });
-  const tagSelector = { selectedTags: new Set<string>() };
+  const tagSelector = {
+    selectedTags: new Set<string>(),
+    setTagSelection(tags: readonly string[]) {
+      this.selectedTags = new Set(tags);
+    },
+  };
   const rows = scopes.map((scope) => ({
     type: scope.type,
     ref: { libraryID: scope.libraryID },
@@ -87,13 +93,11 @@ function harness(options: {
     document: { activeElement: null, getElementById: () => null },
     setTimeout: () => 1,
     clearTimeout: () => undefined,
-    Zotero_Tabs: {
-      selectedID: 'library',
-      getTabInfo: () => ({ type: 'library' }),
-    },
-    ZoteroPane: {
+    Zotero_Tabs: nativeTabs({ selectedID: 'tab-library' }),
+    ZoteroPane: libraryPane({
       getSelectedItems: () => items,
       getCollectionTreeRows: () => rows,
+      _getActiveAdvancedSearch: () => rows[0]?.advancedSearch,
       getCollectionTreeRow: () => {
         if (rows.length > 1) throw new Error('Expected a single selected collection tree row');
         return rows[0];
@@ -113,7 +117,7 @@ function harness(options: {
         setFilter,
       },
       tagSelector,
-    },
+    }),
   } as unknown as MainWindow;
   const selection = new SelectionStore();
   for (const item of items) selection.add({ libraryID: item.libraryID, itemID: item.id });

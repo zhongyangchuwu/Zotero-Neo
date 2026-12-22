@@ -58,12 +58,8 @@ const PICKER_COMMANDS = [
   ['uiPreviousPane'],
 ] as const;
 
-function main<const Id extends string, const A extends readonly Command[]>(
-  module: Id,
-  actions: A,
-  viaOpener?: true,
-) {
-  return { owner: { module, host: 'main' as const, viaOpener }, actions };
+function main<const Id extends string, const A extends readonly Command[]>(module: Id, actions: A) {
+  return { owner: { module, host: 'main' as const }, actions };
 }
 function reader<const Id extends string, const A extends readonly Command[]>(
   module: Id,
@@ -178,7 +174,7 @@ export const COMMAND_GROUPS = {
     surface(['enterInsert', 'i'], ['recolorBlue', 'zb']),
     main('workspace', [['showInLibrary']]),
     reader('library', [CITEKEY]),
-    main('library', [ADD_IDENTIFIER], true),
+    main('library', [ADD_IDENTIFIER]),
   ],
   'reader-select': [
     reader('reader-selection', [

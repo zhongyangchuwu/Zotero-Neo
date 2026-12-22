@@ -23,7 +23,7 @@ for (const file of ['NOTICE', 'provenance.json']) {
 cpSync(resolve(root, 'manifest.json'), resolve(buildRoot, 'manifest.json'));
 
 const common = {
-  target: ['firefox115'],
+  target: ['firefox153'],
   charset: 'utf8',
   legalComments: 'none',
   minify: false,

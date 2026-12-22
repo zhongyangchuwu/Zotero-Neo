@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { nativeTabs } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import { resolveActiveSurface } from '../../src/main/active-surface';
@@ -21,10 +22,17 @@ function mainWindow(
   const tabID = options.tabID ?? 'zotero-pane';
   const window = {
     document: { activeElement },
-    Zotero_Tabs: {
+    Zotero_Tabs: nativeTabs({
       selectedID: tabID,
-      getTabInfo: () => (options.tabType ? { type: options.tabType } : undefined),
-    },
+      _tabs:
+        tabID === 'reader-tab'
+          ? [{ id: tabID, type: options.tabType ?? 'reader' }]
+          : [
+              { id: tabID, type: options.tabType ?? 'library' },
+              { id: 'reader-tab', type: 'reader' },
+            ],
+    }),
+    ZoteroPane: { libraryView: null },
     ZoteroContextPane: options.contextNote
       ? {
           context: {
@@ -52,6 +60,15 @@ describe('active Surface resolution', () => {
     });
 
     expect(resolveActiveSurface(mainWindow({ tabID: 'reader-tab' }))).toEqual({
+      kind: 'reader',
+      tabID: 'reader-tab',
+    });
+  });
+
+  it('keeps a detached Reader tab out of Main input while its Reader is loading', () => {
+    expect(
+      resolveActiveSurface(mainWindow({ tabID: 'reader-tab', tabType: 'reader-loading' })),
+    ).toEqual({
       kind: 'reader',
       tabID: 'reader-tab',
     });

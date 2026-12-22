@@ -21,10 +21,7 @@ export class ZoteroLogger implements Logger {
     let additionalCloseFailure: string | undefined;
     try {
       if (!this.#epoch) this.#epoch = Date.now();
-      const directory =
-        typeof Zotero.getProfileDirectory === 'function'
-          ? Zotero.getProfileDirectory()
-          : Services.dirsvc.get('ProfD', Components.interfaces.nsIFile);
+      const directory = Services.dirsvc.get('ProfD', Components.interfaces.nsIFile);
       const file = directory.clone();
       file.append(this.#fileName);
       const stream = Components.classes['@mozilla.org/network/file-output-stream;1'].createInstance(

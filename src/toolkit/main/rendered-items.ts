@@ -89,11 +89,12 @@ export function installMainRenderedItemDecoration(
     failure.rethrow();
   };
   const syncRoot = (): void => {
-    const table = mainPane(window)?.itemsView?.tree?._topDiv;
+    const view = mainPane(window)?.itemsView;
+    const table = view?.tree?._topDiv;
     const root =
       table?.querySelectorAll && table.isConnected !== false
         ? table
-        : mainLibraryElement(window, 'item-tree-main-default');
+        : (view?.id && mainLibraryElement(window, view.id)) || null;
     if (mounted?.root === root) return;
     releaseRoot();
     if (disposed) return;

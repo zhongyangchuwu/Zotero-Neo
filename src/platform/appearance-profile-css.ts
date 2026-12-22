@@ -3,13 +3,7 @@ const MAX_BYTES = 1024 * 1024;
 /** Reads an optional stylesheet from the active Zotero profile, not the data directory. */
 export async function readAppearanceProfileCss(): Promise<string> {
   if (typeof Zotero === 'undefined') return '';
-  const profile =
-    typeof Zotero.getProfileDirectory === 'function'
-      ? Zotero.getProfileDirectory()
-      : typeof Services !== 'undefined' && Services.dirsvc
-        ? Services.dirsvc.get('ProfD', Components.interfaces.nsIFile)
-        : null;
-  if (!profile) return '';
+  const profile = Services.dirsvc.get('ProfD', Components.interfaces.nsIFile);
   const directory = profile.clone();
   directory.append('docs');
   if (!directory.exists()) return '';

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { nativeTabs } from '../fixtures/library-view';
 import type { MainWindow } from '../../src/core/contracts';
 import type { ItemTargetSet } from '../../src/core/item-target';
 import { ModuleHost } from '../../src/core/module-host';
@@ -16,13 +17,13 @@ function harness() {
   let onAcquire: (() => void) | undefined;
   const ports: WorkspaceModuleHost = {
     window: {
-      Zotero_Tabs: {
+      Zotero_Tabs: nativeTabs({
         selectedID: 'b',
         _tabs: [
-          { id: 'a', title: 'First' },
-          { id: 'b', title: 'Second' },
+          { id: 'a', title: 'First', type: 'library-unloaded' },
+          { id: 'b', title: 'Second', type: 'reader' },
         ],
-      },
+      }),
     } as unknown as MainWindow,
     logger,
     language: () => 'en',

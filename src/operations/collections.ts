@@ -169,7 +169,7 @@ function editCollection<K extends 'name' | 'parentID'>(
   }, STRUCTURE_WRITE);
 }
 
-/** Match native 10.0.6 deletion: trash the collection subtree, never its items. */
+/** Match native deletion: trash the collection subtree, never its items. */
 export async function deleteCollection(
   collectionID: number,
   isCurrent: () => boolean = () => true,

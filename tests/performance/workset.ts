@@ -4,6 +4,7 @@ import { LibraryNavigation } from '../../src/modules/library/navigation';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import { visibleMainSelectionCount } from '../../src/toolkit/main';
 import type { Measure } from './measure';
+import { libraryPane } from '../fixtures/library-view';
 
 // Exercise the confirmed operation through the actual target resolver and transaction port.
 // Reproduce the visibility projection of the status badge without charging React or disk latency.
@@ -22,7 +23,7 @@ export async function workset(measure: Measure) {
   const window = {
     confirm: () => true,
     document: { activeElement, getElementById: () => null, querySelector: () => null },
-    ZoteroPane: {
+    ZoteroPane: libraryPane({
       getSelectedItems: () => [rows[0]!.ref],
       itemsView: {
         tree: root,
@@ -35,7 +36,7 @@ export async function workset(measure: Measure) {
           return id - 1;
         },
       },
-    },
+    }),
   } as unknown as MainWindow;
   const navigation = new LibraryNavigation({
     window,

@@ -1,5 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
-import { mainLibraryElement, mainPane, mainScopeSelectedIDs } from './host';
+import { mainLibraryElement, mainLibraryView, mainPane, mainScopeSelectedIDs } from './host';
 import { zoteroItem } from '../../platform/zotero-items';
 import { mainTreeFocused } from './tree';
 import type { CollectionView, ScopeRow } from './private-types';
@@ -231,17 +231,17 @@ export async function selectMainScope(
   target: string | readonly string[],
   isCurrent: () => boolean,
 ): Promise<boolean> {
-  const pane = mainPane(window);
-  const view = pane?.collectionsView;
+  const library = mainLibraryView(window);
+  const view = library?.collectionsView;
   const selection = view?.selection;
-  const items = pane?.itemsView;
-  if (!pane || !view || !selection || !items?.waitForLoad) return false;
+  const items = library?.itemsView;
+  if (!library || !view || !selection || !items?.waitForLoad) return false;
   const current = () =>
     isCurrent() &&
-    mainPane(window) === pane &&
-    pane.collectionsView === view &&
+    mainLibraryView(window) === library &&
+    library.collectionsView === view &&
     view.selection === selection &&
-    pane.itemsView === items;
+    library.itemsView === items;
   if (!current() || selection.selectEventsSuppressed) return false;
   const restore = typeof target !== 'string';
   const tree = !restore && view.tree?._topDiv;
@@ -257,11 +257,7 @@ export async function selectMainScope(
     await items.waitForLoad();
     return current() && matches();
   }
-  if (
-    !pane.onCollectionSelected ||
-    (ids.length > 1 && (!selection.toggleSelect || new Set(ids).size !== ids.length))
-  )
-    return false;
+  if (ids.length > 1 && (!selection.toggleSelect || new Set(ids).size !== ids.length)) return false;
   const rowFor = (id: string) => {
     const row = view.getRowIndexByID?.(id);
     if (
@@ -285,7 +281,7 @@ export async function selectMainScope(
   }
   if (!current() || selectedScopeID(window, view) !== first) return false;
   if (ids.length > 1) {
-    await pane.onCollectionSelected();
+    await library.onCollectionSelected();
     if (!current() || selectedScopeID(window, view) !== first) return false;
   }
   for (let i = 1; i < ids.length; i++) {
@@ -297,7 +293,7 @@ export async function selectMainScope(
   if (!current() || !matches()) return false;
   // A select event can precede rendering. Wait behind the native serial handler,
   // then check the rendered scopes after the item load, not before it.
-  await pane.onCollectionSelected();
+  await library.onCollectionSelected();
   if (!current()) return false;
   await items.waitForLoad();
   // VirtualizedTable.focus() queues a timer on click. Hand off once behind it,

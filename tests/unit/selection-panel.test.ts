@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 import type { MainWindow } from '../../src/core/contracts';
 import {
@@ -7,6 +8,7 @@ import {
 } from '../../src/modules/worksets/selection-panel';
 import { SelectionStore } from '../../src/modules/worksets/selection-store';
 import type { NavigationExecution } from '../../src/core/navigation';
+import { mainLibrarySelection } from '../../src/toolkit/main';
 import type {
   SelectionPanelReactCommand,
   SelectionPanelReactModel,
@@ -89,17 +91,17 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
   const moveFocused = vi.fn((index: number) => {
     focused = index;
   });
-  const tabs = {
+  const tabs = nativeTabs({
     selectedID: 'reader-test',
-    _tabs: [{ id: 'reader-test' }, { id: 'zotero-pane' }],
+    _tabs: [
+      { id: 'reader-test', type: 'reader' },
+      { id: 'zotero-pane', type: 'library' },
+    ],
     select(id: string) {
       if (this._tabs.some((tab) => tab.id === id)) this.selectedID = id;
     },
-  };
-  const selectItem = vi.fn((_itemID: number): boolean | Promise<boolean> => {
-    tabs.selectedID = 'zotero-pane';
-    return true;
   });
+  const selectItem = vi.fn((_itemIDs: readonly number[]): boolean | Promise<boolean> => true);
   const window = {
     document: {
       activeElement: null,
@@ -109,30 +111,34 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
     setTimeout: vi.fn(() => 1),
     clearTimeout: vi.fn(),
     Zotero_Tabs: tabs,
-    ZoteroPane: {
-      collectionsView: {
-        selection: { count: 0, focused: 0, selected: new Set<number>() },
-      },
-      itemsView: {
-        rowCount: rows.length,
-        selection: {
-          get focused() {
-            return focused;
+    ZoteroPane: libraryPane(
+      {
+        collectionsView: {
+          selection: { count: 0, focused: 0, selected: new Set<number>() },
+        },
+        itemsView: {
+          rowCount: rows.length,
+          selection: {
+            get focused() {
+              return focused;
+            },
+            select,
+            clearSelection,
+            toggleSelect,
           },
-          select,
-          clearSelection,
-          toggleSelect,
+          tree: { _onSelection: moveFocused },
+          getRow: (index: number) => rows[index],
+          getRowIndexByID: (id: number) => {
+            const index = rows.findIndex((row) => row.ref.id === id);
+            return index < 0 ? false : index;
+          },
+          ensureRowIsVisible: vi.fn(),
         },
-        tree: { _onSelection: moveFocused },
-        getRow: (index: number) => rows[index],
-        getRowIndexByID: (id: number) => {
-          const index = rows.findIndex((row) => row.ref.id === id);
-          return index < 0 ? false : index;
-        },
-        ensureRowIsVisible: vi.fn(),
+        selectItems: selectItem,
       },
-      selectItem,
-    },
+      undefined,
+      'zotero-pane',
+    ),
   } as unknown as MainWindow;
 
   const selection = new SelectionStore();
@@ -146,7 +152,7 @@ function harness(items: readonly Zotero.Item[], visibleIDs: readonly number[]) {
   const navigation = vi.fn(
     (itemID: number, isCurrent: () => boolean): NavigationExecution => ({
       isCurrent,
-      result: Promise.resolve(selectItem(itemID)).then((selected) =>
+      result: Promise.resolve(mainLibrarySelection(window)!.selectItem!(itemID)).then((selected) =>
         selected === false
           ? {
               kind: 'failed' as const,
@@ -274,7 +280,7 @@ describe('Selection Panel', () => {
     );
 
     h.panel.handleKey(h.key('Enter'));
-    await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith(selected.id));
+    await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith([selected.id]));
     expect(h.panel.isOpen).toBe(true);
     finishSelection(true);
     await vi.waitFor(() => expect(h.panel.isOpen).toBe(false));
@@ -294,7 +300,7 @@ describe('Selection Panel', () => {
       expect((bridge.models.at(-1) as SelectionPanelReactModel).footer).toContain('Reveal failed'),
     );
 
-    expect(h.selectItem).toHaveBeenCalledWith(selected.id);
+    expect(h.selectItem).toHaveBeenCalledWith([selected.id]);
     expect(h.panel.isOpen).toBe(true);
     expect(h.session.selection.values()).toEqual(selectionBefore);
   });
@@ -308,7 +314,7 @@ describe('Selection Panel', () => {
     );
 
     h.panel.handleKey(h.key('Enter'));
-    await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith(selected.id));
+    await vi.waitFor(() => expect(h.selectItem).toHaveBeenCalledWith([selected.id]));
     h.panel.close(false);
     h.panel.open();
     const footer = (bridge.models.at(-1) as SelectionPanelReactModel).footer;

@@ -8,6 +8,7 @@ import {
   moveMainItemCursor,
   observeMainItemView,
   mainLibrarySelected,
+  mainLibraryTreesAvailable,
   captureMainLibrary,
 } from '../toolkit/main';
 import type { MainWindowSession } from './session';
@@ -18,6 +19,7 @@ export class MainFocusOwnership {
   readonly #session: MainWindowSession;
   readonly #mayClaimInitialLibraryFocus: boolean;
   readonly #scope = new CleanupScope();
+  #started = false;
   #ownsStartup: (() => boolean) | null = null;
 
   constructor(
@@ -31,13 +33,21 @@ export class MainFocusOwnership {
   }
 
   start(): void {
+    if (!this.#mayClaimInitialLibraryFocus || this.#scope.disposed) return;
     const doc = this.#window.document;
-    if (
-      !this.#mayClaimInitialLibraryFocus ||
-      !mainLibrarySelected(this.#window) ||
-      this.#scope.disposed
-    )
+    if (!this.#started) {
+      this.#started = true;
+      const cancel = (): void => this.dispose();
+      for (const type of ['pointerdown', 'keydown', 'beforeinput', 'input', 'compositionstart'])
+        this.#scope.addEventListener(doc, type, cancel, true);
+    }
+    if (this.#ownsStartup) {
+      if (!this.#ownsStartup()) this.dispose();
       return;
+    }
+    // Zotero 11 opens the window before constructing its initial Library view.
+    // Input still vetoes the claim while that view is loading.
+    if (!mainLibrarySelected(this.#window) || !mainLibraryTreesAvailable(this.#window)) return;
     const preFocused = mainEmptyQuickSearchFocused(this.#window);
     const active = doc.activeElement;
     if (
@@ -46,11 +56,12 @@ export class MainFocusOwnership {
       active !== doc.body &&
       active !== doc.documentElement &&
       active.localName !== 'window'
-    )
+    ) {
+      this.dispose();
       return;
+    }
 
     this.#ownsStartup = captureMainLibrary(this.#window);
-    const cancel = (): void => this.dispose();
     const onFocus = (event: Event): void => {
       if (!this.#ownsStartup) return;
       if (
@@ -64,8 +75,6 @@ export class MainFocusOwnership {
       if (!preFocused) this.#claim();
     };
     this.#scope.addEventListener(doc, 'focusin', onFocus, true);
-    for (const type of ['pointerdown', 'keydown', 'beforeinput', 'input', 'compositionstart'])
-      this.#scope.addEventListener(doc, type, cancel, true);
     this.#scope.add(
       observeMainItemView(this.#window, {
         onRefresh: () => this.#claim(),

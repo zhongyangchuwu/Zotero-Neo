@@ -18,15 +18,18 @@ async function bootstrap(deferCreation = false) {
   const sandbox: Record<string, unknown> = {
     APP_STARTUP: 1,
     Zotero: {
-      version: '10.0.3',
+      version: '11.0',
       initializationPromise: database.promise,
       getMainWindows: () => [window],
-      getProfileDirectory: () => ({ clone: () => ({ append: () => {} }) }),
       debug: () => {},
     },
     Services: {
+      dirsvc: { get: () => ({ clone: () => ({ append: () => {} }) }) },
       scriptloader: {
-        loadSubScript: () => {
+        loadSubScriptWithOptions: (url: string, options: { allowUnsafeURL?: boolean }) => {
+          // Gecko 153 rejects loading the XPI's own file: and jar:file: scripts without opt-in.
+          if (!url.startsWith('file:') || !options.allowUnsafeURL)
+            throw new Error('Gecko rejected the local runtime bundle');
           const controller = {
             init: async () => {
               active = true;
@@ -59,7 +62,7 @@ async function bootstrap(deferCreation = false) {
           createInstance: () => ({ init: () => {}, write: () => {}, close: () => {} }),
         },
       },
-      interfaces: { nsIFileOutputStream: {} },
+      interfaces: { nsIFile: {}, nsIFileOutputStream: {} },
     },
   };
   const source = await transform(SOURCE, { loader: 'ts', format: 'esm' });

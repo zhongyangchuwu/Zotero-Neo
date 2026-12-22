@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MainWindow } from '../../src/core/contracts';
-import { readerMainWindow, type ReaderRuntime } from '../../src/toolkit/reader';
+import { readerOwnerWindow, type ReaderRuntime } from '../../src/toolkit/reader';
 
 function reader(window: unknown): ReaderRuntime {
   return { _window: window } as unknown as ReaderRuntime;
@@ -20,36 +20,25 @@ describe('Reader library-window ownership', () => {
     vi.stubGlobal('Components', { utils: { isDeadWrapper: () => false } });
     const owner = mainWindow();
     Reflect.set(owner, 'opener', mainWindow());
-    expect(readerMainWindow(reader(owner))).toBe(owner);
+    expect(readerOwnerWindow(reader(owner))).toBe(owner);
   });
 
-  it('routes a standalone Reader to its own opener and rejects a closed opener', () => {
+  it('rejects a closed owner even when its opener is still live', () => {
     vi.stubGlobal('Components', { utils: { isDeadWrapper: () => false } });
     const owner = mainWindow();
-    const standalone: {
-      closed: boolean;
-      location: { href: string };
-      opener: MainWindow | null;
-    } = {
-      closed: false,
-      location: { href: 'chrome://zotero/content/reader.xhtml' },
-      opener: owner,
-    };
-    expect(readerMainWindow(reader(standalone))).toBe(owner);
+    Reflect.set(owner, 'opener', mainWindow());
     Reflect.set(owner, 'closed', true);
-    expect(readerMainWindow(reader(standalone))).toBeUndefined();
-    standalone.opener = null;
-    expect(readerMainWindow(reader(standalone))).toBeUndefined();
+    expect(readerOwnerWindow(reader(owner))).toBeUndefined();
   });
 
   it('does not dereference a destroyed Reader window', () => {
     const dead = {
-      get location() {
+      get closed() {
         throw new Error('Destroyed window must not be read');
       },
     };
     vi.stubGlobal('Components', { utils: { isDeadWrapper: (value: unknown) => value === dead } });
-    expect(readerMainWindow(reader(dead))).toBeUndefined();
-    expect(readerMainWindow(reader(undefined))).toBeUndefined();
+    expect(readerOwnerWindow(reader(dead))).toBeUndefined();
+    expect(readerOwnerWindow(reader(undefined))).toBeUndefined();
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { libraryPane, nativeTabs } from '../fixtures/library-view';
 
 import { ACTIONS_BY_CONTEXT, isActionId, type ActionId } from '../../src/core/actions';
 import {
@@ -128,7 +129,7 @@ describe('fuzzy picker bibliographic items', () => {
       Libraries: { userLibraryID: 7 },
     });
     const { window } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [] } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedCollections: () => [] }) });
 
     const provider = createItemsProvider(window, 'collection');
     await provider.load();
@@ -152,7 +153,7 @@ describe('fuzzy picker bibliographic items', () => {
       getSelectedCollections: () => result,
       collectionsView: { selection: { count: 1 }, getSelectedCollections: () => [collection] },
     };
-    Object.assign(window, { ZoteroPane: pane });
+    Object.assign(window, { ZoteroPane: libraryPane(pane) });
     const provider = createItemsProvider(window, 'collection');
     await expect(provider.load()).resolves.toEqual([]);
     expect(provider.title).not.toBe('My Library');
@@ -411,7 +412,7 @@ describe('bibliographic picker previews', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [] } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [] }) });
     const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'all', { source: createItemsProvider(window, 'all') });
@@ -539,11 +540,11 @@ describe('item picker target resolution', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, {
-      ZoteroPane: {
+      ZoteroPane: libraryPane({
         getSelectedItems: () => nativeSelection,
         selectItem,
-        collectionsView: { getSelectedCollections: () => [collection] },
-      },
+        getSelectedCollections: () => [collection],
+      }),
     });
     const picker = createFuzzyPicker();
     const options: PickerOpenOptions = {
@@ -816,7 +817,7 @@ describe('picker IME boundary', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [], selectItem }) });
     const picker = createFuzzyPicker();
 
     await picker.open(window, session, 'all', { source: createItemsProvider(window, 'all') });
@@ -880,7 +881,7 @@ describe('picker mouse activation', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [], selectItem }) });
     const picker = createFuzzyPicker({ mouseEnabled: () => mouseEnabled });
 
     await picker.open(window, session, 'all', {
@@ -1325,7 +1326,7 @@ describe('command palette provider', () => {
   });
   it('never dispatches a queued confirmation into a rebuilt library with the same tab ID', async () => {
     const { window, session } = createPickerHarnessWithFocusStub();
-    const pane = { libraryView: { tabID: 'secondary' } };
+    const pane = libraryPane({}, undefined, 'secondary');
     Reflect.set(window, 'ZoteroPane', pane);
     const picker = createFuzzyPicker();
     const confirm = vi.fn();
@@ -1335,7 +1336,7 @@ describe('command palette provider', () => {
     });
     picker.onKeyDown(pickerKey('Enter', session.picker.results), window, session);
     const queued = session.picker.queue;
-    pane.libraryView = { tabID: 'secondary' };
+    pane.libraryView = { ...pane.libraryView };
     await queued;
     expect(confirm).not.toHaveBeenCalled();
     picker.close(session);
@@ -1564,8 +1565,11 @@ describe('unified Notes picker', () => {
     });
     const { window, session } = createPickerHarness();
     Object.assign(window, {
-      Zotero_Tabs: { selectedID: 'reader-tab' },
-      ZoteroPane: { getSelectedItems: () => [] },
+      Zotero_Tabs: nativeTabs({
+        selectedID: 'reader-tab',
+        _tabs: [{ id: 'reader-tab', type: 'reader', data: { itemID: attachment.id } }],
+      }),
+      ZoteroPane: { libraryView: null },
     });
     const picker = createFuzzyPicker();
 
@@ -1641,7 +1645,7 @@ describe('unified Notes picker', () => {
       Notes: { open: vi.fn() },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem, openNote } });
+    Object.assign(window, { ZoteroPane: { libraryView: null, openNote } });
     const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'notes', {
@@ -1698,7 +1702,7 @@ describe('picker async lifecycle', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [] } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [] }) });
     const picker = createFuzzyPicker({ diagnostic });
 
     const opening = picker.open(window, session, 'all', {
@@ -2034,7 +2038,7 @@ describe('pointer activation lifecycle', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [] }) });
     const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
@@ -2073,7 +2077,7 @@ describe('pointer activation lifecycle', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [] }) });
     const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
@@ -2119,7 +2123,7 @@ describe('pointer activation lifecycle', () => {
       Libraries: { userLibraryID: 1 },
     });
     const { window, session } = createPickerHarness();
-    Object.assign(window, { ZoteroPane: { getSelectedItems: () => [], selectItem } });
+    Object.assign(window, { ZoteroPane: libraryPane({ getSelectedItems: () => [] }) });
     const picker = createFuzzyPicker({ mouseEnabled: () => true });
 
     await picker.open(window, session, 'all', {
@@ -3481,10 +3485,10 @@ describe('picker exact focus handoff', () => {
       const other = make('div');
       const editor = make('input');
       tree.append(editor);
-      const pane = {
+      const pane = libraryPane({
         collectionsView: { tree: { _topDiv: tree }, selection: { count: 1 } },
         itemsView: { tree: { _topDiv: other } },
-      };
+      });
       Reflect.set(window, 'ZoteroPane', pane);
       root.focus();
       const picker = createFuzzyPicker();
