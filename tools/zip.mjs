@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { inflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = new Uint32Array(256);
 for (let index = 0; index < CRC_TABLE.length; index += 1) {
@@ -34,6 +35,8 @@ function filesUnder(root) {
 }
 
 export function zipDirectory(sourceDirectory, outputFile) {
+  // Only the build installs devDependencies. Release verification can read XPIs without them.
+  const { deflateRaw } = createRequire(import.meta.url)('pako');
   const localParts = [];
   const centralParts = [];
   let localOffset = 0;
@@ -45,7 +48,8 @@ export function zipDirectory(sourceDirectory, outputFile) {
 
     const nameBytes = Buffer.from(name, 'utf8');
     const data = readFileSync(absolute);
-    const compressed = deflateRawSync(data, { level: 9 });
+    // Node's bundled Chromium zlib and system zlib produce different bytes at the same level.
+    const compressed = deflateRaw(data, { level: 9, legacyHash: true });
     const checksum = crc32(data);
 
     const localHeader = Buffer.alloc(30);
