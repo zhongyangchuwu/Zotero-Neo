@@ -31,6 +31,7 @@ export async function verifyTables(h) {
   const lengths = tables.map((item) => item.footnoteText.length);
   check(
     raw.engineVersion === options.engineVersion &&
+      raw.mode === 'precise' &&
       raw.pages.length === 12 &&
       lengths.join() === '457,537,508,108,446,734,742',
     `Expected all seven full paper-04 table notes, got ${lengths}`,

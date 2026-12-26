@@ -2,9 +2,13 @@
 // worker, explicitly ask ORT for two threads even when Gecko declines sharing.
 import { InferenceSession, Tensor, env } from './ort/ort.wasm.min.mjs';
 import { INPUT_SIZE } from './v4/preprocess.js';
-import { fetchBytes, wasmThreads } from './v4/wasm.js';
+import { wasmThreads } from './v4/wasm.js';
 
-self.onmessage = async () => {
+self.onmessage = ({ data: { model, wasm } }) => {
+  void probe(model, wasm).catch((error) => self.postMessage({ failure: String(error) }));
+};
+
+async function probe(model, wasm) {
   const report = {
     isolated: self.crossOriginIsolated,
     sharedArrayBuffer: typeof SharedArrayBuffer,
@@ -24,12 +28,11 @@ self.onmessage = async () => {
     channel.port1.close();
     channel.port2.close();
   }
-  const bytes = (path) => fetchBytes(new URL(path, import.meta.url));
   env.wasm.numThreads = report.requested;
   env.wasm.proxy = false;
   env.wasm.wasmPaths = { mjs: new URL('./ort/ort-wasm-simd-threaded.mjs', import.meta.url) };
-  env.wasm.wasmBinary = await bytes('./ort/ort-wasm-simd-threaded.wasm');
-  const session = await InferenceSession.create(await bytes('./model.onnx'), {
+  env.wasm.wasmBinary = wasm;
+  const session = await InferenceSession.create(model, {
     executionProviders: ['wasm'],
     logSeverityLevel: 3,
     enableCpuMemArena: false,
@@ -51,4 +54,4 @@ self.onmessage = async () => {
     await session.release();
   }
   self.postMessage(report);
-};
+}

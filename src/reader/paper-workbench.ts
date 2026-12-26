@@ -1,5 +1,5 @@
-import { extractPageFigures, type PdfFigure } from '@zotero-neo/pdf-figures/source/index.js';
 import { isDeadObject } from '../platform/cross-compartment';
+import { quickPaper } from '../platform/paper-quick';
 import { attachWorkbench } from '../platform/workbench-bridge';
 import {
   leaseFigureLinks,
@@ -27,20 +27,6 @@ function documentHash(source: LoadedPaper, owner: Window) {
     void result.catch(() => digests.delete(source.identity));
   }
   return result;
-}
-
-/** Explicit no-model fallback: borrow the open pages, never the attachment path. */
-async function detect(source: LoadedPaper, current: () => boolean, signal: AbortSignal) {
-  const records: PdfFigure[] = [];
-  for (let i = 0; i < source.pageCount; i++) {
-    signal.throwIfAborted();
-    if (!current()) throw new Error('Reader closed');
-    const ready = () => !signal.aborted && current();
-    const page = await source.readPage(i, (caption) => ready() && caption(), ready);
-    if (page && ready()) records.push(...extractPageFigures(page));
-  }
-  signal.throwIfAborted();
-  return records;
 }
 
 /** Keep a queued or running scan alive across tab switches, never across a view's close. */
@@ -98,7 +84,7 @@ export class PaperWorkbench {
             scanning: (running) => {
               lease.scanning = running;
             },
-            detect: (signal) => detect(source, current, signal),
+            quick: (signal, progress) => quickPaper({ hash, source, signal, current, progress }),
           });
           if (current()) lease.release = release;
           else release();

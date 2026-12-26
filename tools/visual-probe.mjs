@@ -22,6 +22,7 @@ export async function exerciseVisuals({
   button,
   click,
   saveWithKey,
+  snapshot,
   select,
   remember,
   released,
@@ -191,17 +192,24 @@ export async function exerciseVisuals({
       const trace = line.match(/Neo: paper scan (\{[^\n]+\})/);
       if (trace) pipeline = JSON.parse(trace[1]);
     };
+    let elapsed;
     z.Debug.addListener(telemetry);
-    observe.clicked(await click(trigger, 0));
-    await observe.during(1);
-    const elapsed = await observe.finish();
-    z.Debug.removeListener(telemetry);
+    try {
+      observe.clicked(await click(trigger, 0));
+      await observe.during(1);
+      elapsed = await observe.finish();
+    } finally {
+      if (!elapsed) observe.stop();
+      z.Debug.removeListener(telemetry);
+    }
     if (trigger === 'Index figures') {
       check(
         elapsed.firstMs > 0 && elapsed.firstMs <= elapsed.elapsedMs,
         `Missing first visible result: ${JSON.stringify(elapsed)}`,
       );
     }
+    if (options.stage !== 'legacy')
+      check(root().dataset.indexMode === 'precise', 'Precise result mislabeled in native Reader');
     check(
       pipeline?.prefetchedPages === pages - 1 && pipeline.overlapMs > 0,
       `No render/inference overlap: ${JSON.stringify(pipeline)}`,
@@ -269,9 +277,9 @@ export async function exerciseVisuals({
       'Gallery output',
     );
   }
-  async function editCrop() {
+  async function editCrop(id = 'fig-1') {
     await gallery(0);
-    await click(query('[data-card="fig-1"]'));
+    await click(query(`[data-card="${id}"]`));
     await click('Edit boxes');
     const handle = () => query('.pvi-editor-subject.is-selected .pvi-editor-handle.top-left');
     await until(() => visible(handle()), 'Original box editor');
@@ -1046,6 +1054,7 @@ export async function exerciseVisuals({
         button,
         click,
         saveWithKey,
+        snapshot,
         select,
         remember,
         released,

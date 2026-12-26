@@ -296,7 +296,8 @@ export async function compareWithCpu({ pdf, index, engineRoot, modelPath, output
     throw new Error('name must be a safe filename component');
   }
   const { index: cpu, cpuMs } = await runCpu(pdf, engineRoot, modelPath);
-  const comparison = compareIndexes(index, cpu);
+  // The CPU CLI emits the same precise detector index without Neo's mode marker.
+  const comparison = compareIndexes(index, { ...cpu, mode: 'precise' });
   await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
   const directory = await realpath(outputDirectory);
   const detailsPath = join(directory, `${name}.parity-${randomUUID()}.json`);

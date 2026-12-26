@@ -30,7 +30,7 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
         );
     },
   };
-  if (exerciseVisuals || options.light || options.threadProbe) {
+  if (exerciseVisuals || options.threadProbe) {
     for (const message of Services.console.getMessageArray()) monitor.observe(message);
     Services.console.registerListener(monitor);
   }
@@ -100,6 +100,11 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
   w.resizeTo(1280, 900);
   const libraries = z.Libraries.userLibraryID;
   let addon = await AddonManager.getAddonByID(id);
+  const figureID = 'zoterofigure@polygon.org';
+  const figureTab = () => reader?._iframeWindow.document.getElementById('zoterofigure-sidebar-tab');
+  const figureLauncher = () =>
+    reader?._iframeWindow.document.querySelector('.zoterofigure-sidebar-empty-action');
+  let figure;
   let attachment = options.attachment;
   async function installXpi() {
     const install = await AddonManager.getInstallForFile(z.File.pathToFile(xpi));
@@ -116,6 +121,18 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
   } else {
     await until(() => addon?.isActive && z.Neo, 'Neo startup after restart');
     if (options.stage === 'upgrade') await installXpi();
+  }
+  if (options.figureXpi) {
+    if (!restart) {
+      const install = await AddonManager.getInstallForFile(z.File.pathToFile(options.figureXpi));
+      await install.install();
+    }
+    figure = await AddonManager.getAddonByID(figureID);
+    check(
+      figure?.isActive && figure.version === '1.0.9',
+      'Expected the real Zotero Figure 1.0.9 companion',
+    );
+    checks.push('Zotero Neo and Zotero Figure installed together');
   }
   if (options.stage !== 'legacy') {
     await until(() => z.ZoteroNeo?.api?.version === 1, 'Public API v1');
@@ -139,13 +156,27 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     const probe = new w.Worker('chrome://zotero-neo-ui/content/engine/thread-probe.mjs', {
       type: 'module',
     });
-    let threads;
+    let threads, failure;
     try {
       probe.onmessage = ({ data }) => {
         threads = data;
       };
-      probe.postMessage(null);
-      await until(() => threads, 'ORT shared-memory forward pass', 45000);
+      probe.onerror = (event) => {
+        failure = event.message;
+      };
+      const binary = await IOUtils.read(options.modelFile);
+      probe.postMessage(
+        {
+          model: binary.subarray(0, options.pack.modelBytes),
+          wasm: binary.subarray(options.pack.modelBytes),
+        },
+        [binary.buffer],
+      );
+      await until(() => threads || failure, 'ORT shared-memory forward pass', 45000);
+      check(
+        !failure && threads && !threads.failure,
+        `ORT thread probe: ${failure ?? threads?.failure}`,
+      );
       check(
         threads.requested === 2 &&
           threads.shape?.join() === '1,14,8400' &&
@@ -179,20 +210,14 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     const prefs = z.Utilities.Internal.openPreferences('zotero-neo-prefs');
     const control = (name) => prefs.document.getElementById(`zv-paper-model-${name}`);
     try {
-      const expected = options.light ? /missing|缺少/ : /ready|就绪/;
-      await until(
-        () => expected.test(control('status')?.textContent),
-        'Local model preference status',
-        12000,
-      );
-      for (const name of ['import', 'choose-path', 'reset', 'recheck'])
+      const ready = () =>
+        control('status')?.dataset.state === 'ready' && !control('recheck').disabled;
+      await until(ready, 'Local model preference status', 12000);
+      for (const name of ['download', 'import', 'recheck', 'delete'])
         check(visible(control(name)), `Missing model control: ${name}`);
       await click(control('recheck'));
-      await until(
-        () => expected.test(control('status')?.textContent) && !control('recheck').disabled,
-        'Recheck weights',
-      );
-      if (!options.light) await snapshot('28-zotero-model', prefs);
+      await until(ready, 'Verify installed model');
+      await snapshot('28-zotero-model', prefs);
       checks.push(`preferences: ${control('status').textContent}`);
     } finally {
       prefs.close();
@@ -483,6 +508,7 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
         button,
         click,
         saveWithKey,
+        snapshot,
         select,
         remember,
         released,
@@ -561,100 +587,6 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
   }
   const opened = meter.now();
   await select(firstID, 5);
-  if (options.light) {
-    await click('Index figures');
-    await until(
-      () => root().dataset.detection === 'error' && button('Use native detector'),
-      'Missing-model recovery',
-    );
-    check(
-      !meter.record.started && /not installed|missing/i.test(query('.detection-error').textContent),
-      'Missing weights did not fail closed',
-    );
-    const readable = () => {
-      const page = app.pdfViewer.getPageView(5);
-      return page.renderingState === 3 && visible(page.div.querySelector('canvas'));
-    };
-    await until(readable, 'Native PDF still readable with missing weights', 15000);
-    await snapshot('29-zotero-fallback');
-    const pathPref = 'extensions.zotero-neo.paper-workbench.modelPath';
-    Services.prefs.setStringPref(pathPref, file);
-    await click('Retry');
-    await until(
-      () => /validate|invalid/i.test(query('.detection-error').textContent),
-      'Bad weight integrity warning',
-    );
-    check(!meter.record.started, 'Invalid model reached inference');
-    await noIndex(cache);
-    checks.push('missing and invalid weights leave no index');
-    if (options.wasmFault) {
-      Services.prefs.setStringPref(pathPref, options.modelPath);
-      await click('Retry');
-      await until(
-        () =>
-          root().dataset.detection === 'error' &&
-          /WASM/.test(query('.detection-error').textContent),
-        'WASM error recovery',
-        20000,
-      );
-      await meter.idle();
-      check(
-        meter.record.inferenceWorkers === 1 &&
-          !meter.record.started &&
-          !meter.record.pdfWorkers &&
-          visible(button('Use native detector')),
-        'Invalid WASM must offer recovery without opening a raster or PDF worker',
-      );
-      await until(readable, 'Native PDF still readable after WASM failure');
-      await noIndex(cache);
-      checks.push('invalid ORT WASM: clean worker shutdown, no index and native recovery offered');
-    }
-    const scans = meter.record.started;
-    await click('Use native detector');
-    await until(
-      () => root().dataset.indexed === 'true' && root().dataset.source === 'local',
-      'Offline fallback',
-      35000,
-    );
-    const native = await read('index');
-    check(
-      native.items.length &&
-        scans === meter.record.started &&
-        native.items.some((item) => item.mentions.length),
-      'Native detector missing figures or references',
-    );
-    result.native = {
-      items: native.items.length,
-      mentions: native.items.reduce((sum, item) => sum + item.mentions.length, 0),
-    };
-    checks.push('explicit zero-model fallback and native references');
-    if (!options.wasmFault) {
-      Services.prefs.setStringPref(pathPref, options.modelPath);
-      await complete('external', 'Re-index figures', (scan) =>
-        scan.during(6, () => query('[data-directory-item]')),
-      );
-      check(
-        (await read('index')).engineVersion === options.engineVersion,
-        'External weight index missing',
-      );
-    }
-    const previous = remember();
-    await addon.uninstall();
-    await released(previous);
-    await until(
-      async () => !('ZoteroNeo' in z) && !z.Neo && !(await AddonManager.getAddonByID(id)),
-      'Removed light XPI and namespace',
-    );
-    result.collection = await checkCollection();
-    result.memory = await meter.close();
-    Services.console.unregisterListener(monitor);
-    result.errors = hostErrors;
-    check(!result.errors.length, `Light host errors: ${result.errors}`);
-    checks.push(
-      'No host console errors, retained Reader objects, workers or external API after uninstall',
-    );
-    return result;
-  }
   if (!restart) {
     await reader._initPromise;
     await app.pdfViewer.pagesPromise;
@@ -709,12 +641,14 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
   check(
     root().dataset.hash === hash &&
       root().dataset.source === (restart ? 'profile' : 'wasm') &&
+      root().dataset.indexMode === 'precise' &&
       !query('.reader-page, .textLayer, iframe'),
     'Expected the actual attachment and no second Reader',
   );
   const index = await read('index');
   check(
     index.schemaVersion === '1.0' &&
+      index.mode === 'precise' &&
       index.engineVersion === options.engineVersion &&
       index.docHash === hash &&
       index.pages.length === app.pdfDocument.numPages &&
@@ -878,6 +812,18 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     );
     key('Escape');
     await until(() => !visible(find()), 'Native search dismissal');
+    if (figure) {
+      const { _internalReader: native } = reader;
+      native.toggleSidebar(true);
+      await until(() => visible(figureTab()), 'Actual Figure sidebar tab alongside Neo');
+      await click(figureTab());
+      await until(
+        () => visible(figureLauncher()),
+        'The companion sidebar opens on the native Reader',
+      );
+      native.toggleSidebar(false);
+      checks.push('Zotero Figure sidebar remains usable after Neo and native Escape handling');
+    }
     await until(() => !reader._internalReader._primaryView._scrolling, 'Native paging settled');
     showReferencePage();
     let pos;
@@ -1060,7 +1006,10 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       (item) => item.kind === 'table' && item.footnoteText && item.footnoteBoxes.length,
     );
     check(
-      detected.docHash === secondHash && detected.engineVersion === options.engineVersion && table,
+      detected.docHash === secondHash &&
+        detected.mode === 'precise' &&
+        detected.engineVersion === options.engineVersion &&
+        table,
       'Long table notes were lost',
     );
     await click(query(`[data-card=\"${table.id}\"]`));
@@ -1162,6 +1111,7 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     await click('Close editor');
     await click('Gallery');
     await until(() => query('[data-card] canvas'), 'Canvas before disable');
+    if (figure) query('[data-card]').focus();
     const disabling = remember();
     await addon.disable();
     await released(disabling);
@@ -1174,6 +1124,21 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     await addon.uninstall();
     await released(uninstalling);
     await until(async () => !z.Neo && !(await AddonManager.getAddonByID(id)), 'Plugin uninstall');
+    if (figure) {
+      check(
+        !doc.activeElement?.closest('.pvi-workbench'),
+        'Uninstall left focus inside the removed Neo workbench',
+      );
+      reader._internalReader.toggleSidebar(true);
+      await until(() => visible(figureTab()), 'Figure sidebar survives Neo uninstall');
+      if (!visible(figureLauncher())) await click(figureTab());
+      await until(
+        () => visible(figureLauncher()),
+        'Figure sidebar still acts on the live PDF after Neo uninstall',
+      );
+      await figure.uninstall();
+      checks.push('Native focus and Figure sidebar survive Neo disable, re-enable, and uninstall');
+    }
     result.collection = await checkCollection();
     checks.push('disable, re-enable, uninstall with live Reader');
   }

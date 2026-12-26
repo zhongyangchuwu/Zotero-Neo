@@ -1,273 +1,153 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 
-// Model the actual Git/GitHub boundary. In particular, tag lookup excludes
-// drafts, and the asset API accepts uploads to published releases too: draft
-// safety is the publisher's read/check responsibility, not a fake server guard.
 const statePath = process.env.RELEASE_FIXTURE_STATE;
 const state = JSON.parse(readFileSync(statePath, 'utf8'));
 const args = process.argv.slice(2);
-const program = basename(process.argv[1]);
-if (state.recordCalls) {
-  (state.calls ||= []).push([program, ...args]);
-  writeFileSync(statePath, JSON.stringify(state));
-}
-const save = () => writeFileSync(statePath, JSON.stringify(state));
+const api = 'repos/example/neo';
 const fail = (message) => {
   console.error(message);
   process.exit(1);
 };
 const output = (value) => console.log(JSON.stringify(value));
-const snapshot = () => {
-  if (state.release && !state.release.draft) state.publicSnapshots.push({ ...state.assets });
+const log = (event) => {
+  state.events.push(event);
+  writeFileSync(statePath, JSON.stringify(state));
 };
-const mutate = (event) => {
-  state.mutations.push(event);
-  snapshot();
-  save();
-};
-const metadata = () =>
-  Object.entries(state.assets).map(([name, data], index) => ({
-    id: index + 100 + (state.assetIdOffset || 0),
-    name,
-    size: Buffer.from(data, 'base64').length,
-    state: 'uploaded',
-    browser_download_url: `https://github.com/example/neo/releases/download/v1.2.3/${name}`,
-    ...state.assetMetadata?.[name],
-  }));
 const option = (flag) => {
   const index = args.indexOf(flag);
   return index < 0 ? undefined : args[index + 1];
 };
-const values = (flag) => args.flatMap((arg, index) => (arg === flag ? [args[index + 1]] : []));
-const pages = (responses) => {
-  if (args.includes('--paginate') && args.includes('--slurp')) output(responses);
-  else if (args.includes('--paginate')) responses.forEach(output);
-  else output(responses[0]);
+const fields = (flag) => args.flatMap((arg, index) => (arg === flag ? [args[index + 1]] : []));
+const pages = (items) => {
+  if (!args.includes('--paginate') || !args.includes('--slurp')) fail('expected paginated listing');
+  output([items.slice(0, 1), items.slice(1)]);
 };
-const externalChange = (change, field) => {
-  if (change === 'replace') {
-    state.release = {
-      id: 99,
-      tag_name: 'v1.2.3',
-      draft: false,
-      upload_url: 'https://uploads.github.com/repos/example/neo/releases/99/assets{?name,label}',
-    };
-    state.assets = {};
-  } else {
-    state.release.draft = false;
-  }
-  (state.externalChanges ||= []).push(change);
-  delete state[field];
-  snapshot();
-  save();
-};
-const upload = (name, file) => {
-  if (Object.hasOwn(state.assets, name)) fail('gh: already_exists (HTTP 422)');
-  let bytes = readFileSync(file);
-  if (state.corruptUpload && name.endsWith('.xpi')) bytes = Buffer.from('corrupt upload');
-  state.assets[name] = bytes.toString('base64');
-  mutate(`upload:${name}`);
-  if (state.failUpload) fail('network failed during upload');
-  return metadata().find((asset) => asset.name === name);
-};
+const assetUrl = (name) => `https://github.com/example/neo/releases/download/${state.tag}/${name}`;
+const releaseUrl = (id) => `https://uploads.github.com/${api}/releases/${id}/assets`;
+const assets = () =>
+  Object.entries(state.assets).map(([name, bytes], index) => ({
+    id: 100 + index,
+    name,
+    size: Buffer.from(bytes, 'base64').length,
+    state: 'uploaded',
+    browser_download_url: state.release.draft
+      ? `https://github.com/example/neo/releases/download/untagged-42/${name}`
+      : assetUrl(name),
+  }));
 
-if (program === 'git') {
-  if (args[0] === 'rev-parse' && args[1] === 'HEAD') {
-    console.log(state.head);
-  } else if (args[0] === 'ls-remote') {
-    const ref = args[2];
-    if (state.remoteCommit) {
-      console.log(`${state.tagObject || state.remoteCommit}\t${ref}`);
-      if (state.tagObject) console.log(`${state.remoteCommit}\t${ref}^{}`);
-    }
-  } else if (args[0] === 'tag') {
-    state.localTagCommit = args[2];
-    mutate('tag');
-  } else if (args[0] === 'push') {
-    if (state.remoteCommit) fail('tag already exists');
-    state.remoteCommit = state.localTagCommit;
-    mutate('push-tag');
-  } else {
-    fail(`unsupported git operation: ${args.join(' ')}`);
+switch (basename(process.argv[1])) {
+  case 'pre-push': {
+    const [, , remoteRef] = readFileSync(0, 'utf8').trim().split(' ');
+    if (remoteRef !== 'refs/heads/main') fail('publisher must push only official main');
+    const race = state.raceTips.shift();
+    if (race) execFileSync('git', ['--git-dir', state.remote, 'update-ref', remoteRef, race]);
+    log('push');
+    break;
   }
-} else if (program === 'gh') {
-  if (args[0] === 'api') {
-    const endpoint = args.find((arg) => arg.startsWith('repos/') || arg.startsWith('https://'));
+  case 'gh': {
+    if (args[0] !== 'api') fail('unexpected gh invocation');
     const method = option('--method') || 'GET';
-    if (state.apiFailure) fail(state.apiFailure);
-    if (endpoint?.startsWith('https://uploads.github.com/')) {
-      if (method !== 'POST') fail('upload endpoint requires POST');
+    const endpoint = args.find((arg) => arg.startsWith('repos/') || arg.startsWith('https://'));
+    const data = Object.fromEntries(
+      [...fields('-f'), ...fields('-F')].map((field) => {
+        const split = field.indexOf('=');
+        return [field.slice(0, split), field.slice(split + 1)];
+      }),
+    );
+    if (method === 'POST' && endpoint === `${api}/releases`) {
       if (
-        state.changeAtUpload &&
-        Object.keys(state.assets).length === (state.changeAtUploadAssetCount || 0)
+        state.release ||
+        data.tag_name !== state.tag ||
+        data.target_commitish !== state.commit ||
+        data.draft !== 'true'
       ) {
-        externalChange(state.changeAtUpload, 'changeAtUpload');
-      }
-      const url = new URL(endpoint);
-      if (
-        !state.release ||
-        url.pathname !== `/repos/example/neo/releases/${state.release.id}/assets`
-      ) {
-        fail('gh: Not Found (HTTP 404)');
-      }
-      const name = url.searchParams.get('name');
-      const file = option('--input');
-      const headers = values('-H');
-      const bytes = readFileSync(file);
-      const mediaType = name.endsWith('.xpi') ? 'application/zip' : 'text/plain; charset=utf-8';
-      if (
-        !headers.includes(`Content-Type: ${mediaType}`) ||
-        !headers.includes(`Content-Length: ${bytes.length}`)
-      )
-        fail('incorrect raw upload headers');
-      // No draft-only guard: the real server permits public asset uploads.
-      output(upload(name, file));
-    } else if (method === 'POST' && endpoint === 'repos/example/neo/releases') {
-      const fields = new Map(
-        [...values('-f'), ...values('-F')].map((field) => {
-          const split = field.indexOf('=');
-          return [field.slice(0, split), field.slice(split + 1)];
-        }),
-      );
-      if (state.release?.tag_name === fields.get('tag_name')) fail('gh: already_exists (HTTP 422)');
-      if (
-        fields.get('draft') !== 'true' ||
-        fields.get('generate_release_notes') !== 'true' ||
-        fields.get('target_commitish') !== state.remoteCommit
-      )
         fail('invalid draft creation');
+      }
       state.release = {
         id: 42,
-        tag_name: fields.get('tag_name'),
-        body: fields.get('body'),
+        tag_name: data.tag_name,
+        body: data.body,
         draft: true,
-        upload_url: 'https://uploads.github.com/repos/example/neo/releases/42/assets{?name,label}',
+        prerelease: data.prerelease === 'true',
+        upload_url: `${releaseUrl(42)}{?name,label}`,
       };
-      state.assets = {};
-      mutate('create-draft');
+      log('create-draft');
       output(state.release);
-    } else if (method === 'PATCH') {
+    } else if (method === 'POST' && endpoint?.startsWith('https://uploads.github.com/')) {
+      const url = new URL(endpoint);
+      const name = url.searchParams.get('name');
+      const bytes = readFileSync(option('--input'));
+      const mediaType = name.endsWith('.xpi') ? 'application/zip' : 'text/plain; charset=utf-8';
       if (
         !state.release ||
-        endpoint !== `repos/example/neo/releases/${state.release.id}` ||
-        option('-F') !== 'draft=false'
-      )
-        fail('invalid publication request');
-      state.release.draft = false;
-      mutate('publish');
-      output(state.release);
-    } else if (endpoint === 'repos/example/neo/releases?per_page=100') {
-      const current = state.release ? [state.release] : [];
-      pages(state.precedingReleases ? [state.precedingReleases, current] : [current]);
-    } else if (endpoint === 'repos/example/neo/releases/tags/v1.2.3') {
-      if (!state.release || state.release.draft || state.release.tag_name !== 'v1.2.3') {
-        fail('gh: Not Found (HTTP 404)');
-      }
-      output(state.release);
-    } else if (/^repos\/example\/neo\/releases\/[0-9]+$/.test(endpoint || '')) {
-      if (
-        state.changeBeforeRefresh &&
-        Object.keys(state.assets).length === (state.changeBeforeRefreshAssetCount || 0)
+        `${url.origin}${url.pathname}` !== releaseUrl(state.release.id) ||
+        !fields('-H').includes(`Content-Type: ${mediaType}`) ||
+        !fields('-H').includes(`Content-Length: ${bytes.length}`) ||
+        Object.hasOwn(state.assets, name)
       ) {
-        externalChange(state.changeBeforeRefresh, 'changeBeforeRefresh');
+        fail('invalid or duplicate upload');
       }
-      if (!state.release || endpoint !== `repos/example/neo/releases/${state.release.id}`) {
-        fail('gh: Not Found (HTTP 404)');
-      }
-      output(state.wrongTagOnRead ? { ...state.release, tag_name: 'v9.9.9' } : state.release);
-    } else if (
-      state.release &&
-      endpoint === `repos/example/neo/releases/${state.release.id}/assets`
-    ) {
-      const assets = metadata();
-      pages([assets.slice(0, 1), assets.slice(1)]);
-    } else if (/^repos\/example\/neo\/releases\/assets\/[0-9]+$/.test(endpoint || '')) {
-      const id = Number(endpoint.split('/').at(-1));
-      const asset = metadata().find((entry) => entry.id === id);
-      if (!asset) fail('gh: Not Found (HTTP 404)');
-      if (!values('-H').includes('Accept: application/octet-stream')) output(asset);
-      else process.stdout.write(Buffer.from(state.assets[asset.name], 'base64'));
-      if (state.moveTagOnDownload) {
-        state.remoteCommit = 'e'.repeat(40);
-        save();
-      }
-      if (state.replaceReleaseOnDownload) {
-        state.release.id = 99;
-        delete state.replaceReleaseOnDownload;
-        save();
-      }
-      if (state.replaceAssetsOnDownload) {
-        state.assetIdOffset = 1000;
-        delete state.replaceAssetsOnDownload;
-        save();
-      }
-      if (state.replaceRealTagOnDownload) {
-        const result = spawnSync(process.env.RELEASE_FIXTURE_REAL_GIT, [
-          '--git-dir',
-          state.remotePath,
-          'update-ref',
-          'refs/tags/v1.2.3',
-          state.replaceRealTagOnDownload,
-        ]);
-        if (result.status !== 0) fail('failed real tag race fixture');
-        delete state.replaceRealTagOnDownload;
-        save();
-      }
+      // GitHub accepts uploads even after publication. That boundary is enforced by the publisher.
+      if (state.corruptUpload === name) bytes[0] ^= 1;
+      state.assets[name] = bytes.toString('base64');
+      log(`upload:${name}`);
+      output(assets().find((asset) => asset.name === name));
+    } else if (method === 'PATCH' && endpoint === `${api}/releases/${state.release?.id}`) {
+      if (data.draft !== 'false' || !state.release.draft) fail('invalid publication request');
+      state.release.draft = false;
+      log('publish');
+      output(state.release);
+    } else if (method !== 'GET') {
+      fail('unexpected GitHub mutation');
+    } else if (endpoint === `${api}/releases?per_page=100`) {
+      pages(state.release ? [state.release] : []);
+    } else if (endpoint === `${api}/releases/${state.release?.id}`) {
+      output(state.release);
+    } else if (endpoint === `${api}/releases/${state.release?.id}/assets`) {
+      pages(assets());
+    } else if (endpoint?.startsWith(`${api}/releases/assets/`)) {
+      const asset = assets().find(({ id }) => id === Number(endpoint.split('/').at(-1)));
+      if (!asset || !fields('-H').includes('Accept: application/octet-stream'))
+        fail('invalid asset API download');
+      log(`api:${asset.name}`);
+      process.stdout.write(Buffer.from(state.assets[asset.name], 'base64'));
     } else {
-      fail(`unsupported API endpoint: ${endpoint}`);
+      fail(`unsupported fixture API endpoint: ${endpoint}`);
     }
-  } else if (args[0] === 'release' && args[1] === 'upload') {
-    // Faithful fallback for detecting a regression to tag-resolved CLI uploads.
-    if (
-      !state.release ||
-      args[2] !== state.release.tag_name ||
-      option('--repo') !== 'example/neo'
-    ) {
-      fail('release not found');
-    }
-    if (state.changeAtUpload) externalChange(state.changeAtUpload, 'changeAtUpload');
-    for (const file of args.slice(3, args.indexOf('--repo'))) upload(basename(file), file);
-  } else if (args[0] === 'release' && args[1] === 'download') {
-    if (
-      !state.release ||
-      args[2] !== state.release.tag_name ||
-      option('--repo') !== 'example/neo'
-    ) {
-      fail('release not found');
-    }
-    for (const name of values('--pattern')) {
-      if (!state.assets[name]) fail('missing download asset');
-      writeFileSync(join(option('--dir'), name), Buffer.from(state.assets[name], 'base64'));
-    }
-  } else {
-    fail(`unsupported gh operation: ${args.join(' ')}`);
+    break;
   }
-} else if (program === 'curl') {
-  const url = args.at(-1);
-  if (state.publicUnavailable) fail('curl: public URL unavailable (HTTP 404)');
-  if (
-    args[0] !== '--disable' ||
-    !args.includes('--fail') ||
-    !args.includes('--location') ||
-    option('--proto') !== '=https' ||
-    option('--proto-redir') !== '=https' ||
-    args.some((arg) => ['--user', '--header', '--cookie', '-H', '-u', '-b'].includes(arg))
-  )
-    fail('public download must not use credentials or unsafe redirects');
-  if (url === 'https://raw.githubusercontent.com/example/neo/main/updates.json') {
-    state.feedReads = (state.feedReads || 0) + 1;
-    const feed =
-      state.feedReads > 1 && state.changedPublicFeed ? state.changedPublicFeed : state.publicFeed;
-    save();
-    process.stdout.write(Buffer.from(feed, 'base64'));
-  } else {
-    const name = url?.split('/').at(-1);
-    const asset = metadata().find((entry) => entry.browser_download_url === url);
-    if (!asset || !state.assets[name]) fail('curl: unknown public URL');
-    process.stdout.write(Buffer.from(state.publicAssets?.[name] || state.assets[name], 'base64'));
+  case 'curl': {
+    if (
+      args[0] !== '--disable' ||
+      !args.includes('--fail') ||
+      !args.includes('--location') ||
+      option('--proto') !== '=https' ||
+      option('--proto-redir') !== '=https' ||
+      args.some((arg) => ['--user', '--header', '--cookie', '-H', '-u', '-b'].includes(arg))
+    ) {
+      fail('public download must be unauthenticated over HTTPS');
+    }
+    if (!state.release || state.release.draft) fail('the unauthenticated URL is not public');
+    const asset = assets().find(({ browser_download_url }) => browser_download_url === args.at(-1));
+    if (!asset || state.publicUnavailable === asset.name) fail('curl: public URL unavailable');
+    const bytes = Buffer.from(state.assets[asset.name], 'base64');
+    if (state.corruptPublic === asset.name) bytes[0] ^= 1;
+    if (state.replaceTagOnPublic) {
+      execFileSync('git', [
+        '--git-dir',
+        state.remote,
+        'update-ref',
+        `refs/tags/${state.tag}`,
+        state.replaceTagOnPublic,
+      ]);
+      delete state.replaceTagOnPublic;
+    }
+    log(`public:${asset.name}`);
+    process.stdout.write(bytes);
+    break;
   }
-} else {
-  fail(`unsupported fixture program: ${program}`);
+  default:
+    fail(`unsupported fixture program: ${process.argv[1]}`);
 }

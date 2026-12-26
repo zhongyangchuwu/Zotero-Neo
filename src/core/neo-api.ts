@@ -17,6 +17,7 @@ export interface NeoApi {
   enqueueBatchIndex(options: {
     keys: string[];
     force?: boolean;
+    showProgress?: boolean;
     window?: Window;
   }): Promise<NeoBatchAdmission>;
   openComparison(options: { keys: string[]; groupName?: string; window?: Window }): Promise<void>;

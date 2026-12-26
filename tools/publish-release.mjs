@@ -2,278 +2,244 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
-import { validateRelease } from './check-release.mjs';
+import { planPromotion, promoteFeeds } from './promote-release.mjs';
 import {
+  betaFeed,
   command,
-  fullXpiName,
+  manifestIdentity,
+  publicDownload,
   readPackagedManifest,
+  requireManifestIdentity,
   root,
   sha256,
   xpiName,
 } from './release-metadata.mjs';
 
-function readJson(path) {
-  return JSON.parse(readFileSync(path, 'utf8'));
-}
+const checksumName = 'SHA256SUMS.txt';
 
-function remoteCommit(tag) {
+function requireTagCommit(tag, expected) {
   const ref = `refs/tags/${tag}`;
-  const output = command('git', ['ls-remote', 'origin', ref, `${ref}^{}`]);
-  let direct;
-  let peeled;
-  // ls-remote emits SHA then ref; peel annotated tags to their commit.
-  for (const line of output.trim().split('\n').filter(Boolean)) {
-    const [sha, name] = line.split(/\s+/);
-    if (name === ref) direct = sha;
-    if (name === `${ref}^{}`) peeled = sha;
-  }
-  return peeled || direct;
-}
-
-function requireCommit(tag, expected) {
-  const actual = remoteCommit(tag);
+  const refs = new Map(
+    command('git', ['ls-remote', 'origin', ref, `${ref}^{}`])
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t').reverse()),
+  );
+  const actual = refs.get(`${ref}^{}`) || refs.get(ref);
   if (actual !== expected) {
     throw new Error(`tag ${tag} resolves to ${actual || 'no commit'}, expected ${expected}`);
   }
 }
 
 function publish() {
-  const [tag, expectedCommit, inputXpi, inputFull] = process.argv.slice(2);
-  if (!/^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/.test(tag || '')) {
-    throw new Error('expected a version tag');
-  }
-  if (!/^[0-9a-f]{40}$/.test(expectedCommit || '') || !inputXpi || !inputFull) {
-    throw new Error('expected source commit SHA and both light and offline XPI paths');
+  const [tag, sourceCommit, input, ...extra] = process.argv.slice(2);
+  if (!tag || !/^[0-9a-f]{40}$/.test(sourceCommit || '') || !input || extra.length) {
+    throw new Error('usage: node tools/publish-release.mjs <tag> <source commit> <zotero-neo.xpi>');
   }
   const repository = process.env.GITHUB_REPOSITORY;
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository || '')) {
-    throw new Error('GITHUB_REPOSITORY must identify the release repository');
-  }
-  if (command('git', ['rev-parse', 'HEAD']).trim() !== expectedCommit) {
+  if (!repository) throw new Error('GITHUB_REPOSITORY must identify the release repository');
+  if (command('git', ['rev-parse', 'HEAD']).trim() !== sourceCommit) {
     throw new Error('checked-out source does not match expected source commit');
   }
+  const source = JSON.parse(command('git', ['show', `${sourceCommit}:manifest.json`]));
+  const identity = manifestIdentity(tag, source, repository);
+  const prerelease = identity.feed === betaFeed;
+  requireTagCommit(tag, sourceCommit);
 
-  const manifest = readJson(join(root, 'manifest.json'));
-  const updates = readJson(join(root, 'updates.candidate.json'));
-  const addonId = validateRelease(tag, manifest, updates);
+  const changelog = command('git', ['show', `${sourceCommit}:CHANGELOG.md`]);
+  const section = changelog
+    .split(/^## /m)
+    .find((part) => part.startsWith(`[${identity.version}] `));
+  const notes = section?.slice(section.search(/\n|$/) + 1).trim();
+  if (!notes) throw new Error(`missing release notes for ${tag}`);
+
   const directory = mkdtempSync(join(tmpdir(), 'zotero-neo-release-'));
   try {
-    // Snapshot both inputs before the first remote mutation. The feed admits only the light XPI.
-    const entry = updates.addons[addonId].updates.find(
-      (update) => update.version === manifest.version,
-    );
-    const files = new Map();
-    const checksums = [];
-    for (const [name, input, pin, field] of [
-      [xpiName, inputXpi, entry.update_hash, 'update_hash'],
-      [fullXpiName, inputFull, updates.full_hash, 'full_hash'],
-    ]) {
-      const bytes = readFileSync(resolve(root, input));
-      const digest = sha256(bytes);
-      if (pin !== `sha256:${digest}`)
-        throw new Error(`prepared ${field} does not match ${name} SHA256`);
-      const archive = join(directory, name);
-      writeFileSync(archive, bytes);
-      if (validateRelease(tag, readPackagedManifest(archive), updates) !== addonId)
-        throw new Error(`packaged extension identity differs from source manifest: ${name}`);
-      const checksum = `${digest}  ${name}\n`;
-      checksums.push(checksum);
-      files.set(name, bytes);
-      files.set(`${name}.sha256`, Buffer.from(checksum));
-      writeFileSync(`${archive}.sha256`, checksum);
-    }
-    const section = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
-      .split(/^## /m)
-      .find((part) => part.startsWith(`[${manifest.version}] `));
-    const notes = section?.slice(section.indexOf('\n') + 1).trim();
-    if (!notes) throw new Error(`missing release notes for ${tag}`);
-    const body = `${notes}\n\n### SHA-256\n\n\`\`\`text\n${checksums.join('')}\`\`\`\n`;
+    // Snapshot the exact build artifact before any remote mutation.
+    const archive = join(directory, xpiName);
+    const bytes = readFileSync(resolve(root, input));
+    writeFileSync(archive, bytes);
+    requireManifestIdentity(identity, readPackagedManifest(archive));
+    const digest = sha256(bytes);
+    const checksum = Buffer.from(`${digest}  ${xpiName}\n`);
+    writeFileSync(join(directory, checksumName), checksum);
+    const files = new Map([
+      [xpiName, bytes],
+      [checksumName, checksum],
+    ]);
+    const plan = planPromotion(identity, digest, sourceCommit);
 
     const api = `repos/${repository}`;
-    // The tag endpoint only finds published releases. Listing includes drafts
-    // for this authenticated writer; require a unique exact match across pages.
-    const getRelease = (id) => {
-      const release = JSON.parse(command('gh', ['api', `${api}/releases/${id}`]));
-      if (release.id !== id) throw new Error('release response does not match captured ID');
-      return release;
-    };
-    const discoverRelease = () => {
-      const releases = JSON.parse(
-        command('gh', ['api', '--paginate', '--slurp', `${api}/releases?per_page=100`]),
-      )
-        .flat()
-        .filter((release) => release.tag_name === tag);
-      if (releases.length > 1) throw new Error('release tag is ambiguous; refusing mutation');
-      return releases.length === 0 ? null : getRelease(releases[0].id);
-    };
-    const getAssets = (release) =>
-      JSON.parse(
-        command('gh', ['api', '--paginate', '--slurp', `${api}/releases/${release.id}/assets`]),
-      ).flat();
+    const request = (args) => JSON.parse(command('gh', ['api', ...args]));
+    const list = (endpoint) => request(['--paginate', '--slurp', endpoint]).flat();
     const checkRelease = (release) => {
       if (
-        !release ||
-        release.tag_name !== tag ||
+        release?.tag_name !== tag ||
         !Number.isSafeInteger(release.id) ||
         release.id <= 0 ||
-        typeof release.draft !== 'boolean'
+        typeof release.draft !== 'boolean' ||
+        release.prerelease !== prerelease ||
+        release.upload_url !==
+          `https://uploads.github.com/${api}/releases/${release.id}/assets{?name,label}`
       ) {
-        throw new Error('release identity is missing or inconsistent');
+        throw new Error('release identity or channel is missing or inconsistent');
       }
+      return release;
     };
-    const assetIdentity = (assets) =>
+    const assetsFor = (release) => list(`${api}/releases/${release.id}/assets`);
+    const assetIds = (assets) =>
       assets
         .map(({ id, name, size, state }) => ({ id, name, size, state }))
         .sort((left, right) => left.name.localeCompare(right.name));
+    const download = (id) =>
+      command(
+        'gh',
+        ['api', `${api}/releases/assets/${id}`, '-H', 'Accept: application/octet-stream'],
+        { binary: true },
+      );
     const refresh = (release, expectedAssets) => {
-      requireCommit(tag, expectedCommit);
-      const current = getRelease(release.id);
-      checkRelease(current);
+      requireTagCommit(tag, sourceCommit);
+      const current = checkRelease(request([`${api}/releases/${release.id}`]));
       if (
         current.id !== release.id ||
         current.draft !== release.draft ||
-        current.upload_url !== release.upload_url ||
-        JSON.stringify(assetIdentity(getAssets(current))) !==
-          JSON.stringify(assetIdentity(expectedAssets))
+        !isDeepStrictEqual(assetIds(assetsFor(current)), assetIds(expectedAssets))
       ) {
         throw new Error('release changed before mutation or during verification');
       }
-      return current;
     };
-    const verifyAssets = (release) => {
-      checkRelease(release);
-      const assets = getAssets(release);
+    const validateAsset = (asset, name) => {
       if (
-        assets.length !== files.size ||
-        ![...files.keys()].every(
-          (name) =>
-            assets.filter((asset) => asset.name === name && asset.state === 'uploaded').length ===
-            1,
-        )
+        !Number.isSafeInteger(asset.id) ||
+        asset.id <= 0 ||
+        asset.name !== name ||
+        asset.state !== 'uploaded' ||
+        asset.size !== files.get(name).length
       ) {
-        throw new Error(
-          'existing release must contain both packages and their checksums; refusing repair',
-        );
+        throw new Error(`release asset identity or size differs for ${name}; refusing overwrite`);
       }
-      const download = (name) => {
-        const asset = assets.find((entry) => entry.name === name);
-        if (!Number.isSafeInteger(asset.id) || asset.id <= 0) {
-          throw new Error('release asset identity is invalid');
+    };
+    const admittedAssets = (release) => {
+      const assets = assetsFor(release);
+      const names = new Set();
+      const ids = new Set();
+      for (const asset of assets) {
+        if (!files.has(asset.name) || names.has(asset.name) || ids.has(asset.id)) {
+          throw new Error('release contains an unexpected or ambiguous asset; refusing mutation');
         }
-        return command(
-          'gh',
-          ['api', `${api}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'],
-          true,
-        );
-      };
-      for (const [name, bytes] of files) {
-        if (!download(name).equals(bytes))
-          throw new Error(`existing release bytes differ for ${name}; refusing overwrite`);
+        validateAsset(asset, asset.name);
+        names.add(asset.name);
+        ids.add(asset.id);
       }
-      refresh(release, assets);
       return assets;
     };
-
-    let release = discoverRelease();
-    const commit = remoteCommit(tag);
-    if (commit && commit !== expectedCommit) {
-      throw new Error(`tag ${tag} resolves to ${commit}, expected ${expectedCommit}`);
-    }
-    if (!commit) {
-      if (
-        release ||
-        process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
-        process.env.GITHUB_REF !== 'refs/heads/main'
-      ) {
-        throw new Error('release tag is absent; only manual main publication may create it');
+    const verifyUploaded = (assets) => {
+      for (const asset of assets) {
+        if (!download(asset.id).equals(files.get(asset.name))) {
+          throw new Error(`release asset bytes differ for ${asset.name}; refusing overwrite`);
+        }
       }
-      command('git', ['tag', tag, expectedCommit]);
-      command('git', ['push', 'origin', `refs/tags/${tag}`]);
-    }
-    requireCommit(tag, expectedCommit);
+    };
 
-    if (!release) {
-      requireCommit(tag, expectedCommit);
-      // Creating through the API returns the new ID/upload URL directly; a
-      // subsequent tag lookup could admit a replacement release instead.
-      release = JSON.parse(
-        command('gh', [
-          'api',
+    // The authenticated release list includes drafts, unlike lookup by tag.
+    const matches = list(`${api}/releases?per_page=100`).filter(
+      (release) => release.tag_name === tag,
+    );
+    if (matches.length > 1) throw new Error('release tag is ambiguous; refusing mutation');
+    let release;
+    requireTagCommit(tag, sourceCommit);
+    if (matches.length) {
+      release = checkRelease(request([`${api}/releases/${matches[0].id}`]));
+      if (release.id !== matches[0].id)
+        throw new Error('release response does not match captured ID');
+    } else {
+      release = checkRelease(
+        request([
           '--method',
           'POST',
           `${api}/releases`,
           '-f',
           `tag_name=${tag}`,
           '-f',
-          `target_commitish=${expectedCommit}`,
+          `target_commitish=${sourceCommit}`,
           '-f',
           `name=Zotero Neo ${tag}`,
           '-f',
-          `body=${body}`,
+          `body=${notes}\n\n### SHA-256\n\n\`\`\`text\n${checksum}\`\`\`\n`,
+          '-F',
+          `prerelease=${prerelease}`,
           '-F',
           'draft=true',
-          '-F',
-          'generate_release_notes=true',
         ]),
       );
-      checkRelease(release);
-      if (release.draft !== true) throw new Error('new release is not a draft; refusing upload');
-      const uploadUrl = release.upload_url?.replace(/\{\?name,label\}$/, '');
-      if (uploadUrl !== `https://uploads.github.com/${api}/releases/${release.id}/assets`) {
-        throw new Error('release upload URL does not match admitted release identity');
-      }
-      const admittedAssets = [];
-      // GitHub has no atomic draft-only upload precondition. Refresh the exact
-      // ID and complete admitted asset state immediately before each mutation;
-      // never resolve a tag again or claim protection from an external writer
-      // publishing between this read and the server accepting the upload.
-      for (const [name, bytes] of files) {
-        const file = join(directory, name);
-        const mediaType = name.endsWith('.xpi') ? 'application/zip' : 'text/plain; charset=utf-8';
-        const size = bytes.length;
-        refresh(release, admittedAssets);
-        const asset = JSON.parse(
-          command('gh', [
-            'api',
-            '--method',
-            'POST',
-            `${uploadUrl}?name=${encodeURIComponent(name)}`,
-            '--input',
-            file,
-            '-H',
-            `Content-Type: ${mediaType}`,
-            '-H',
-            `Content-Length: ${size}`,
-          ]),
-        );
-        if (
-          !Number.isSafeInteger(asset.id) ||
-          asset.id <= 0 ||
-          asset.name !== name ||
-          asset.state !== 'uploaded' ||
-          asset.size !== size
-        ) {
-          throw new Error('uploaded asset identity or size does not match admitted bytes');
-        }
-        admittedAssets.push(asset);
+      if (!release.draft) throw new Error('new release is not a draft; refusing upload');
+    }
+
+    let assets = admittedAssets(release);
+    if (release.draft && assets.length < files.size) {
+      // Resume only a draft whose existing bytes are already the expected ones.
+      // Never delete or replace an asset, even on a partially uploaded draft.
+      verifyUploaded(assets);
+      for (const [name, data] of files) {
+        if (assets.some((asset) => asset.name === name)) continue;
+        const mediaType = name === xpiName ? 'application/zip' : 'text/plain; charset=utf-8';
+        refresh(release, assets);
+        const asset = request([
+          '--method',
+          'POST',
+          `${release.upload_url.split('{')[0]}?name=${name}`,
+          '--input',
+          join(directory, name),
+          '-H',
+          `Content-Type: ${mediaType}`,
+          '-H',
+          `Content-Length: ${data.length}`,
+        ]);
+        validateAsset(asset, name);
+        assets.push(asset);
       }
     }
-    const verifiedAssets = verifyAssets(release);
+    const uploaded = admittedAssets(release);
+    if (
+      uploaded.length !== files.size ||
+      !isDeepStrictEqual(assetIds(uploaded), assetIds(assets))
+    ) {
+      throw new Error('release assets are incomplete or changed; refusing publication');
+    }
+    verifyUploaded(uploaded);
+    refresh(release, uploaded);
     if (release.draft) {
-      refresh(release, verifiedAssets);
-      command('gh', [
-        'api',
-        '--method',
-        'PATCH',
-        `${api}/releases/${release.id}`,
-        '-F',
-        'draft=false',
-      ]);
-      console.log(`[release] published ${tag} at ${expectedCommit}\n${checksums.join('')}`);
-    } else {
-      console.log(`[release] ${tag} already contains identical verified assets; no changes`);
+      const published = checkRelease(
+        request(['--method', 'PATCH', `${api}/releases/${release.id}`, '-F', 'draft=false']),
+      );
+      if (published.id !== release.id || published.draft)
+        throw new Error('release did not become public');
+      release = published;
     }
+
+    const verifyPublic = () => {
+      const publicAssets = admittedAssets(release);
+      if (!isDeepStrictEqual(assetIds(publicAssets), assetIds(uploaded))) {
+        throw new Error('public release asset identities differ from verified uploads');
+      }
+      for (const asset of publicAssets) {
+        const url = `${identity.homepage}/releases/download/${tag}/${asset.name}`;
+        if (
+          asset.browser_download_url !== url ||
+          !publicDownload(url).equals(files.get(asset.name))
+        ) {
+          throw new Error(`public release URL or bytes differ for ${asset.name}`);
+        }
+      }
+      refresh(release, uploaded);
+    };
+    const pushed = promoteFeeds(directory, identity, digest, sourceCommit, plan, verifyPublic);
+    console.log(
+      `[release] verified ${tag}; official feeds ${pushed ? 'updated' : 'already current'}\n${checksum}`,
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

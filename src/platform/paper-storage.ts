@@ -78,12 +78,17 @@ export function createPaperStorage(owner: Window, docHash: string) {
   }
 
   return {
-    async hasCurrentIndex(): Promise<boolean> {
+    async hasCurrentIndex(mode: 'quick' | 'precise' = 'precise'): Promise<boolean> {
       await documentWrites.get(files.path);
       try {
         const value = await files.read(indexName);
-        // Only the current engine's raw, verified output is a batch cache hit.
-        return record(value)?.schemaVersion === '1.0' && validIndex(value, docHash);
+        const raw = record(value);
+        // Do not discard an existing precise index just because its assets were removed.
+        return (
+          raw?.schemaVersion === '1.0' &&
+          (mode === 'quick' || raw.mode !== 'quick') &&
+          validIndex(value, docHash)
+        );
       } catch (error) {
         if (error instanceof InvalidPaperJSON) return false;
         throw error;

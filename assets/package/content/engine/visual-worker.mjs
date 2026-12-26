@@ -1,57 +1,9 @@
-import { AnnotationMode, getDocument, PDFWorker, VerbosityLevel } from './pdfjs/legacy/build/pdf.mjs';
+import { AnnotationMode } from 'resource://zotero/reader/pdf/build/pdf.mjs';
+import { openPaperPdf } from './pdf-host.mjs';
 import { tableNote, visualCrop, visualText } from './visual-layout.mjs';
 
-const resources = {
-  cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href,
-  standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href,
-  wasmUrl: new URL('./pdfjs/wasm/', import.meta.url).href,
-};
-const workerURL = new URL('./pdfjs/legacy/build/pdf.worker.mjs', import.meta.url);
 let pdf;
 let active;
-
-// Match the packaged detector's browser PDF.js runtime without loading its inference code.
-self.document = {
-  baseURI: self.location.href,
-  fonts: self.fonts,
-  createElement(tag) {
-    if (tag !== 'canvas') throw new Error('Unsupported PDF rendering surface.');
-    return new OffscreenCanvas(1, 1);
-  },
-};
-
-async function open(bytes) {
-  const port = new Worker(workerURL, { type: 'module' });
-  const fatal = (event) => {
-    if (event instanceof ErrorEvent) event.preventDefault();
-    port.terminate();
-    self.postMessage({ type: 'fatal', message: 'The packaged PDF.js worker failed.' });
-  };
-  port.addEventListener('error', fatal);
-  port.addEventListener('messageerror', fatal);
-  const worker = PDFWorker.create({ port, verbosity: VerbosityLevel.ERRORS });
-  try {
-    pdf = await getDocument({
-      data: bytes, worker, ...resources, cMapPacked: true, disableFontFace: true,
-      verbosity: VerbosityLevel.ERRORS, isOffscreenCanvasSupported: false, isImageDecoderSupported: false,
-      useWorkerFetch: false,
-      BinaryDataFactory: class {
-        async fetch({ kind, filename }) {
-          if (!Object.hasOwn(resources, kind) || !/^[\w.-]+$/u.test(filename) || filename === '.' || filename === '..') {
-            throw new Error('Invalid packaged PDF resource.');
-          }
-          const response = await fetch(new URL(filename, resources[kind]));
-          if (!response.ok) throw new Error('Could not read a packaged PDF resource.');
-          return new Uint8Array(await response.arrayBuffer());
-        }
-      },
-    }).promise;
-  } catch (error) {
-    worker.destroy();
-    port.terminate();
-    throw error;
-  }
-}
 
 async function pages(signal) {
   const result = [];
@@ -126,7 +78,9 @@ self.onmessage = async ({ data }) => {
     let value;
     switch (data.type) {
       case 'open':
-        await open(data.bytes);
+        pdf = (await openPaperPdf(data.bytes, signal, () => {
+          self.postMessage({ type: 'fatal', message: 'The Zotero PDF.js worker failed.' });
+        })).pdf;
         break;
       case 'pages':
         value = await pages(signal);

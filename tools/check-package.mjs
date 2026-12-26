@@ -3,14 +3,15 @@ import { resolve } from 'node:path';
 
 import { openZip } from './zip.mjs';
 import { verifyEngine } from './paper-engine.mjs';
+import { buildManifest } from './release-metadata.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const full = process.argv.includes('--full');
-const archive = resolve(root, full ? 'build/zotero-neo-full.xpi' : 'zotero-neo.xpi');
+if (process.argv.length > 2) throw new Error('Usage: node tools/check-package.mjs (one XPI)');
+const archive = resolve(root, 'zotero-neo.xpi');
 const bytes = readFileSync(archive);
 const zip = openZip(bytes);
 const members = zip.names;
-if (!full && !bytes.equals(readFileSync(resolve(root, 'build/zotero-neo.xpi'))))
+if (!bytes.equals(readFileSync(resolve(root, 'build/zotero-neo.xpi'))))
   throw new Error('The installable XPI differs from the release archive');
 const expected = [
   'LICENSE',
@@ -22,8 +23,9 @@ const expected = [
   'content/engine/visual-worker.mjs',
   'content/engine/visual-layout.mjs',
   'content/engine/inference-session.mjs',
+  'content/engine/pdf-host.mjs',
   'content/engine/worker.mjs',
-  ...verifyEngine(zip, full),
+  ...verifyEngine(zip),
   'content/react-runtime.js',
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
@@ -79,9 +81,9 @@ if (!zip.read('content/tutor.pdf').subarray(0, 5).equals(Buffer.from('%PDF-'))) 
 const manifest = JSON.parse(zip.read('manifest.json').toString('utf8'));
 if (manifest.version !== JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version)
   throw new Error('The package and manifest versions differ');
-const versioned = resolve(root, `build/zotero-neo-${manifest.version}${full ? '-full' : ''}.xpi`);
-if (!bytes.equals(readFileSync(versioned)))
-  throw new Error(`Versioned package differs from the verified XPI: ${versioned}`);
+const source = JSON.parse(readFileSync(resolve(root, 'manifest.json'), 'utf8'));
+if (JSON.stringify(manifest) !== JSON.stringify(buildManifest(source)))
+  throw new Error('Packaged manifest differs from the expected release channel');
 if (manifest.applications?.zotero?.id !== 'zotero-neo@zotero-neo') {
   throw new Error('Packaged manifest has the wrong extension ID');
 }

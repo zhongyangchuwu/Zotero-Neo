@@ -1,10 +1,20 @@
 import type {
   PaperDispatch,
+  PaperDetectionMode,
   PaperOperation,
   PaperProgress,
   PaperView,
 } from '../../src/core/paper-port.ts';
 import type { WorkbenchServices } from './model.ts';
+
+export class PaperDetectionError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 interface Pending {
   resolve(value: unknown): void;
@@ -122,7 +132,7 @@ export function documentPort(dispatch: PaperDispatch, lifetime: AbortSignal) {
     },
   };
   async function detect(
-    engine: 'wasm' | 'local',
+    engine: PaperDetectionMode,
     signal: AbortSignal,
     onProgress: (progress: PaperProgress) => void,
   ) {
@@ -159,17 +169,15 @@ export function documentPort(dispatch: PaperDispatch, lifetime: AbortSignal) {
       },
       fail(code) {
         if (code === 'cancelled') return new DOMException('Indexing cancelled', 'AbortError');
-        if (code === 'missing')
-          return new Error(
-            'The layout model is not installed. Import it in Zotero Settings → Zotero Neo.',
-          );
-        if (code === 'invalid')
-          return new Error(
-            'The detection assets could not be validated. Check the model in Zotero Settings → Zotero Neo.',
-          );
-        if (engine === 'wasm')
-          return new Error('WASM could not index this PDF. Retry or use the native detector.');
-        return new Error('Zotero could not finish indexing this PDF.');
+        const message =
+          code === 'missing'
+            ? 'The layout model is not installed.'
+            : code === 'invalid'
+              ? 'The layout model could not be validated.'
+              : engine === 'precise'
+                ? 'Precise indexing failed for this PDF. Retry or use Quick.'
+                : 'Quick indexing could not finish for this PDF.';
+        return new PaperDetectionError(code, message);
       },
     });
     signal.addEventListener('abort', abort, { once: true });
@@ -181,5 +189,13 @@ export function documentPort(dispatch: PaperDispatch, lifetime: AbortSignal) {
       signal.removeEventListener('abort', abort);
     }
   }
-  return { host, receive, detect };
+  return {
+    host,
+    receive,
+    detect,
+    modelInstalled: async () => (await call('model-status', '')) === true,
+    openModelPreferences: async () => {
+      await call('model-preferences', '');
+    },
+  };
 }

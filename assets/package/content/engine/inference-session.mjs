@@ -1,18 +1,18 @@
 import { InferenceSession, Tensor, env } from './ort/ort.wasm.min.mjs';
 import { INPUT_SIZE } from './v4/preprocess.js';
-import { fetchBytes, wasmThreads } from './v4/wasm.js';
+import { wasmThreads } from './v4/wasm.js';
 
 // One actual session per batch. Independent, disposable raster workers receive
 // a page-data port, but only the host can attach a document or release the lock.
 self.onmessage = ({ data }) => {
-  void serve(data.model).then(
+  void serve(data.model, data.wasm).then(
     () => self.postMessage({ type: 'released' }),
     () => self.postMessage({ type: 'failed' }),
   );
-  data.model = null;
+  data.model = data.wasm = null;
 };
 
-function serve(model) {
+function serve(model, wasm) {
   const stop = Promise.withResolvers();
   let port;
   let session;
@@ -54,8 +54,8 @@ function serve(model) {
     try {
       if (closing) return;
       const started = performance.now();
-      session = await openSession(model);
-      model = null;
+      session = await openSession(model, wasm);
+      model = wasm = null;
       opened = {
         type: 'opened', sessionId: crypto.randomUUID(), initMs: performance.now() - started,
         threads: env.wasm.numThreads,
@@ -74,13 +74,13 @@ function serve(model) {
   });
 }
 
-async function openSession(model) {
+async function openSession(model, wasm) {
   // Probe in this worker, not the chrome window. In Gecko a shared WASM
   // allocation can succeed even when posting its buffer to a pthread cannot.
   env.wasm.numThreads = wasmThreads(2);
   env.wasm.proxy = false;
   env.wasm.wasmPaths = { mjs: new URL('./ort/ort-wasm-simd-threaded.mjs', import.meta.url) };
-  env.wasm.wasmBinary = await fetchBytes(new URL('./ort/ort-wasm-simd-threaded.wasm', import.meta.url));
+  env.wasm.wasmBinary = wasm;
   try {
     return await InferenceSession.create(model, {
       executionProviders: ['wasm'],

@@ -1,184 +1,100 @@
+import { createRequire } from 'node:module';
+
 import { describe, expect, it } from 'vitest';
 
 import { validateRelease } from '../../tools/check-release.mjs';
 
-interface ManifestFixture {
-  readonly version: string;
-  readonly homepage_url: string;
-  readonly browser_specific_settings: { readonly gecko: { readonly id: string } };
-  readonly applications: {
-    readonly zotero: {
-      readonly id: string;
-      readonly strict_min_version: string;
-      readonly strict_max_version: string;
+const addonId = 'neo@example.test';
+const repository = 'example/neo';
+const stableUrl = `https://raw.githubusercontent.com/${repository}/main/updates.json`;
+const betaUrl = `https://raw.githubusercontent.com/${repository}/main/updates-beta.json`;
+
+interface Manifest {
+  version: string;
+  homepage_url: string;
+  browser_specific_settings: { gecko: { id: string; update_url: string } };
+  applications: {
+    zotero: {
+      id: string;
+      update_url: string;
+      strict_min_version: string;
+      strict_max_version: string;
     };
   };
 }
 
-interface UpdatesFixture {
-  readonly addons: Record<
-    string,
-    {
-      readonly updates: ReadonlyArray<{
-        readonly version: string;
-        readonly update_link: string;
-        readonly applications: {
-          readonly zotero: {
-            readonly strict_min_version: string;
-            readonly strict_max_version: string;
-          };
-        };
-      }>;
-    }
-  >;
-}
-
-const version = '1.2.3';
-const addonId = 'zotero-neo@example.test';
-const expectedLink = `https://example.test/zotero-neo/releases/download/v${version}/zotero-neo.xpi`;
-
-function releaseFixture(): { manifest: ManifestFixture; updates: UpdatesFixture } {
-  const manifest: ManifestFixture = {
+function manifest(version: string): Manifest {
+  return {
     version,
-    homepage_url: 'https://example.test/zotero-neo/',
-    browser_specific_settings: { gecko: { id: addonId } },
+    homepage_url: `https://github.com/${repository}`,
+    browser_specific_settings: { gecko: { id: addonId, update_url: stableUrl } },
     applications: {
       zotero: {
         id: addonId,
-        strict_min_version: '7.0',
-        strict_max_version: '10.*',
+        update_url: stableUrl,
+        strict_min_version: '11.0',
+        strict_max_version: '11.*',
       },
     },
   };
-  const updates: UpdatesFixture = {
-    addons: {
-      [addonId]: {
-        updates: [
-          {
-            version,
-            update_link: expectedLink,
-            applications: {
-              zotero: {
-                strict_min_version: '7.0',
-                strict_max_version: '10.*',
-              },
-            },
-          },
-        ],
-      },
-    },
-  };
-  return { manifest, updates };
 }
 
-describe('release validator contract', () => {
-  it('accepts a self-consistent release fixture', () => {
-    const { manifest, updates } = releaseFixture();
+const { buildManifest }: { buildManifest: (source: Manifest) => Manifest } = createRequire(
+  import.meta.url,
+)('../../tools/release-metadata.mjs');
 
-    expect(validateRelease(`v${version}`, manifest, updates)).toBe(addonId);
+describe('release manifest contract', () => {
+  it.each([
+    ['1.2.3', stableUrl],
+    ['1.2.3-beta.1', betaUrl],
+    ['1.2.3-rc.1', betaUrl],
+  ])('puts both update URLs for %s in its channel', (version, url) => {
+    const source = manifest(version);
+    const packaged = buildManifest(source);
+    expect(packaged.browser_specific_settings.gecko.update_url).toBe(url);
+    expect(packaged.applications.zotero.update_url).toBe(url);
+    expect(source.browser_specific_settings.gecko.update_url).toBe(stableUrl);
+    expect(source.applications.zotero.update_url).toBe(stableUrl);
+    expect(validateRelease(`v${version}`, source, packaged)).toBe(addonId);
   });
 
-  const rejectionCases: ReadonlyArray<
-    readonly [
-      description: string,
-      tag: string,
-      mutate: (
-        manifest: ManifestFixture,
-        updates: UpdatesFixture,
-      ) => { manifest: ManifestFixture; updates: UpdatesFixture },
-    ]
-  > = [
-    ['a mismatched tag', 'v9.9.9', (manifest, updates) => ({ manifest, updates })],
-    [
-      'inconsistent extension IDs',
-      `v${version}`,
-      (manifest, updates) => ({
-        manifest: {
-          ...manifest,
-          applications: {
-            ...manifest.applications,
-            zotero: { ...manifest.applications.zotero, id: 'other@example.test' },
-          },
-        },
-        updates,
-      }),
-    ],
-    [
-      'a missing addon update feed',
-      `v${version}`,
-      (manifest) => ({ manifest, updates: { addons: {} } }),
-    ],
-    [
-      'a missing version entry',
-      `v${version}`,
-      (manifest) => ({
-        manifest,
-        updates: { addons: { [addonId]: { updates: [] } } },
-      }),
-    ],
-    [
-      'a duplicate version entry',
-      `v${version}`,
-      (manifest, updates) => ({
-        manifest,
-        updates: {
-          addons: {
-            [addonId]: {
-              updates: [...updates.addons[addonId]!.updates, ...updates.addons[addonId]!.updates],
-            },
-          },
-        },
-      }),
-    ],
-    [
-      'a wrong release URL',
-      `v${version}`,
-      (manifest, updates) => ({
-        manifest,
-        updates: {
-          addons: {
-            [addonId]: {
-              updates: [
-                {
-                  ...updates.addons[addonId]!.updates[0]!,
-                  update_link: 'https://example.test/wrong.xpi',
-                },
-              ],
-            },
-          },
-        },
-      }),
-    ],
-    [
-      'incompatible Zotero versions',
-      `v${version}`,
-      (manifest, updates) => ({
-        manifest,
-        updates: {
-          addons: {
-            [addonId]: {
-              updates: [
-                {
-                  ...updates.addons[addonId]!.updates[0]!,
-                  applications: {
-                    zotero: {
-                      ...updates.addons[addonId]!.updates[0]!.applications.zotero,
-                      strict_max_version: '9.*',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        },
-      }),
-    ],
-  ];
+  it.each(['01.2.3', '1.2.3-alpha.1', '1.2.3-rc', '1.2.3-beta.01', '1.2.3+metadata'])(
+    'rejects unrecognized release version %s',
+    (version) => {
+      const source = manifest(version);
+      expect(() => buildManifest(source)).toThrow('expected X.Y.Z');
+      expect(() => validateRelease(`v${version}`, source, source)).toThrow('expected X.Y.Z');
+    },
+  );
 
-  it.each(rejectionCases)('rejects %s', (_description, tag, mutate) => {
-    const { manifest, updates } = releaseFixture();
-    const fixture = mutate(manifest, updates);
+  it('rejects a tag that does not match the source version', () => {
+    const source = manifest('1.2.3');
+    expect(() => validateRelease('v1.2.4', source, buildManifest(source))).toThrow(
+      'does not match',
+    );
+  });
 
-    expect(() => validateRelease(tag, fixture.manifest, fixture.updates)).toThrow(Error);
+  it('rejects a package with a different addon identity or compatibility', () => {
+    const source = manifest('1.2.3');
+    const foreign = buildManifest(source);
+    foreign.browser_specific_settings.gecko.id = 'other@example.test';
+    foreign.applications.zotero.id = 'other@example.test';
+    expect(() => validateRelease('v1.2.3', source, foreign)).toThrow('differ from tagged source');
+    const incompatible = buildManifest(source);
+    incompatible.applications.zotero.strict_max_version = '12.*';
+    expect(() => validateRelease('v1.2.3', source, incompatible)).toThrow(
+      'differ from tagged source',
+    );
+  });
+
+  it.each(['gecko', 'zotero'] as const)('rejects a beta package with a stable %s URL', (app) => {
+    const source = manifest('1.2.3-beta.1');
+    const packaged = buildManifest(source);
+    const settings =
+      app === 'gecko' ? packaged.browser_specific_settings.gecko : packaged.applications.zotero;
+    settings.update_url = stableUrl;
+    expect(() => validateRelease('v1.2.3-beta.1', source, packaged)).toThrow(
+      'differ from tagged source',
+    );
   });
 });

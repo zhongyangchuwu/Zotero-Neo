@@ -19,12 +19,14 @@ export async function exerciseUpgrade(h) {
     const key = entry(0).key;
     const summary = async () => (await z.ZoteroNeo.api.getIndexSummary([key]))[key];
     const before = await digest();
+    const legacyHash = await IOUtils.computeHexDigest(index, 'sha256');
     await h.select(attachment[0], 1);
     await h.until(() => h.button('Upgrade index'), 'One-click upgrade for the stale cache');
     const original = await summary();
     check(
       original.indexed &&
         original.engineVersion === '4.2.0' &&
+        (await IOUtils.computeHexDigest(index, 'sha256')) === legacyHash &&
         !original.equationCount &&
         !h.meter.record.inferenceWorkers,
       `Unexpected eager migration: ${JSON.stringify(original)}`,
@@ -33,8 +35,12 @@ export async function exerciseUpgrade(h) {
     await h.scan(0, 'Upgrade index');
     const upgraded = await summary();
     const after = await digest();
+    const raw = await read(index);
     check(
       upgraded.engineVersion === options.engineVersion &&
+        raw.mode === 'precise' &&
+        raw.engineVersion === options.engineVersion &&
+        h.root().dataset.indexMode === 'precise' &&
         upgraded.equationCount === 18 &&
         before === after &&
         !h.button('Upgrade index'),

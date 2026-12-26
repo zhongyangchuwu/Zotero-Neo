@@ -195,7 +195,8 @@ Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、�
 | `tools/build.mjs` | esbuild/XPI 打包流水线 |
 | `tools/check-package.mjs` | 生成 XPI 的成员契约 |
 | `tools/check-release.mjs` | 发布元数据校验器 |
-| `.github/workflows/build.yml` | Ubuntu 验证／构建和受保护的 tag 发布 |
+| `.github/workflows/build.yml` | Ubuntu 验证与开发包构建 |
+| `.github/workflows/release.yml` | 标签发版、回验和 Stable／Beta 更新清单 |
 | `docs/DEVELOPMENT.md` | 构建、架构、发布和维护约束 |
 | `manifest.json` | 扩展 manifest |
 | `tools/build.sh` / `tools/build.ps1` | POSIX 和 Windows 验证／构建包装脚本 |

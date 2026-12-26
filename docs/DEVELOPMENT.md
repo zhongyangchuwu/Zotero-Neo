@@ -31,57 +31,40 @@ Windows 可使用：
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
-以上脚本产出轻量版 `zotero-neo.xpi`。只打包插件可运行 `npm run build:xpi`（不含权重）或 `npm run build:xpi:full`（离线版）；安装包分别是 `build/zotero-neo.xpi` 和 `build/zotero-neo-full.xpi`。权重路径、安装与真机验证见[图表工作台](../packages/reader-ui/ZOTERO_NEO_BRIDGE.md)。
+以上脚本产出同一个 `zotero-neo.xpi`。只打包并检查成员可运行 `npm run build:xpi`，从 `build/zotero-neo.xpi` 安装。无需下载模型即可构建。
 
 ### 获取开发构建
 
-在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压后按需选用轻量版或离线版。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
+在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压得到 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
 
 ### 独立提取 PDF 图表
 
 图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
-无模型检测复用 Zotero 内置的 PDF.js。WASM 检测使用 `vendor/pdf-figures/engine-browser.zip`，包含浏览器引擎、PDF.js、ONNX Runtime 和许可证，不包含 Node CPU 入口。
+两档模式均复用 Zotero 自带的 PDF.js。快速模式只借文本和绘制几何；精准模式从固定归档 `vendor/pdf-figures/engine-browser.zip` 选取引擎和 ORT 的静态脚本。从压缩包校验源码成员，不打包另一套 PDF.js、ONNX 权重或 ORT WASM 二进制。
 
-在独立仓库验证新引擎后，运行 `npm run engine:replace -- ../pdf-figures/build/v43/engine-browser.zip 12b5d57841ee022a24a763fbce2ec7a4870453d9af838c73f2dea4940512b555`。更换引擎时一并替换路径和官方摘要。命令会校验版本、模型兼容性和各文件摘要，再更新归档与版本记录。运行 `npm run build:release` 打包并校验 `build/zotero-neo-<版本>.xpi` 和 `build/zotero-neo-<版本>-full.xpi`。模型路径和真机验证见[图表工作台](../packages/reader-ui/ZOTERO_NEO_BRIDGE.md)。
+在独立仓库验证新引擎后，运行 `npm run engine:replace -- <engine-browser.zip> <归档的 SHA-256>`。若引擎版本或二进制改变，一并更新 `src/core/paper-model-assets.json` 的版本、大小、SHA-256 及来源，然后复验打包、模型安装和真实索引。
 
 ### 发布小版本
 
-稳定版按完整、可验收的用户改进发布；修复用补丁版本，新增能力或改变交互契约时提升次版本。每周保留一个发布窗口，有已验收内容才发布；严重回归及时修复，不把每个合并提交自动推给用户。正式版本号不得重复使用，也不得覆盖已公布的 XPI。
+1. 同步 `manifest.json`、`package.json` 和 `package-lock.json` 的版本，在 `CHANGELOG.md` 写对应版本说明。扩展 ID 不变，只声明实际支持的 Zotero 版本。
+2. 合并前通过 PR CI，并用确切的 `zotero-neo.xpi` 在隔离配置测试安装和升级。以 SHA-256 确认 CI 包和验收包相同。合并不会自动发版。
+3. 在已核验的 `main` 提交上推送 `v<版本>` 标签。`.github/workflows/release.yml` 从该标签构建单包，上传 `zotero-neo.xpi` 和 `SHA256SUMS.txt`，下载回验后才更新清单。同版本的不同字节会被拒绝；不要移动已发布标签或覆盖其资产。
 
-#### 准备候选
+正式版使用 `https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates.json`；`-beta.N`、`-rc.N` 使用同路径的 `updates-beta.json`，并标记 GitHub 预发布。两份文件由公开仓库的 raw 路径直接托管，不用启用 Pages。新 Beta/RC 只更新 Beta 清单，正式版同时更新两份。Beta 用户升级到正式 XPI 后就跟随 Stable；要重新加入 Beta，手动安装更新的预发布版。
 
-1. 在功能分支同步 `manifest.json`、`package.json` 和 `package-lock.json` 的版本。扩展 ID 与 `update_url` 保持不变，兼容范围只声明实际支持的 Zotero。
-2. 构建确切候选，运行适用检查，并按[安装升级验收](internal/ACCEPTANCE.md#_3-安装和升级)验证持久包。记录源码提交、包 SHA-256、宿主版本和真实结果；热重载不代替升级。
-3. 从该包准备候选清单，例如：
+工作流的发布 job 需要仓库允许 GitHub Actions 写 Releases 和 `main` 上的更新清单。如果分支保护禁止机器人写入，先为发布身份开通相应权限；发布成功但清单未成功时，先修复权限再重跑该标签的工作流，不重打标签。远端在线升级应使用另一个保留旧版的隔离配置复验。
 
-   ```bash
-   node tools/prepare-release.mjs v1.0.0 build/zotero-neo.xpi --full build/zotero-neo-full.xpi --output updates.candidate.json
-   node tools/check-release.mjs v1.0.0
-   ```
+### 托管固定模型资产
 
-   准备工具保留正式 `updates.json` 的历史，不继承未发布的旧候选，也不修改正式更新清单。候选中的 `full_hash` 只校验离线版，不写入自动更新清单。代码或包版本变化后必须重新准备哈希；文档与候选清单本身不进入 XPI。
-4. 通过 PR 合并候选，要求最新 HEAD 的 CI 通过。取得同一源码的 CI 包并核对已验收哈希；不把相同版本号当作相同包的证据。
-
-#### 发布与推广
-
-获得发布授权后，从已验收的 `main` 运行 **Build and release**，填写 `release_tag`。工作流固定本轮源码 SHA，验证候选与两个安装包；只在标签不存在时创建标签，不重定向旧标签。发布器先创建草稿、上传双包及各自的 `.sha256` 文件、下载回验，再公开 Release。已存在的同字节资产可幂等复用，冲突或不完整的资产拒绝覆盖。
-
-在 `CHANGELOG.md` 的对应版本下填写中文用户说明：主要改进、影响现有设置的变化、宿主兼容范围、已知限制与是否需要重启。发布器会将该段说明和两个包的 SHA-256 写入 Release。
-
-公开 Release 不等于已向用户推送。取得该标签的完整源码 SHA 后，执行：
+默认下载使用已固定修订的公开 ONNX 权重和 ORT WASM，插件只在用户点击后下载并校验。也可托管同字节的单个 `.bin`，用于镜像或本地导入。用 `v4.3.0` 对应的已验证 ONNX 权重运行：
 
 ```bash
-GITHUB_REPOSITORY=zhongyangchuwu/Zotero-Neo node tools/promote-release.mjs v1.0.0 <完整源码SHA> --output /tmp/neo-updates.json
+npm run model:pack -- /path/to/model.onnx build/zotero-neo-model-4.3.0.bin
+sha256sum build/zotero-neo-model-4.3.0.bin
 ```
 
-该命令只读取远端，核对稳定版标签、公开 Release、包身份、哈希、下载可达性及正式清单，输出待审查的新清单；不会直接推送或更改 `main`。将输出作为独立 PR 的 `updates.json` 变更，在合并前再次核对 Release 与版本单调递增。正式清单只接纳稳定版，不把候选或预发布自动推给普通用户。
-
-清单合并后，从保留旧版本的独立 profile 使用 Zotero 原生更新检查完成真实网络升级，并核对安装字节、设置和重启后的行为。发布前的本地持久升级与发布后的网络发现分别记录，不把其中一个称作另一个。
-
-#### 失败与恢复
-
-包验收、发布或下载校验失败时，不推广清单。先保留错误和确切身份，再解决原因；不要移动已发布标签、重传同号不同字节或跳过哈希。若用户已安装有问题的版本，发布更高的补丁版本修复；从清单移除版本只会停止后续分发，不会让已安装用户自动降级。GitHub 没有跨标签、Release、资产与 Git 提交的原子事务，工具的末次核对不能防止所有外部并发改动，发布期间应避免其他写入者修改同一发行。
+脚本只拼接固定权重与归档内的 ORT WASM，拒绝不匹配的输入。包大小为 `32527728` 字节，SHA-256 为 `663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7`。将它一次性上传到独立的 `model-v4.3.0` Release，或 Hugging Face 仓库的固定 revision；把公开 HTTPS 下载地址填入 Zotero Neo 设置。这个模型标签不以 `v` 开头，不触发插件发版；插件小版本无须重复上传模型。
 
 ### 文档站
 

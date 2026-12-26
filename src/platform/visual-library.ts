@@ -19,6 +19,7 @@ const CONTENT = 'chrome://zotero-neo-ui/content/visual-library';
 const LAYOUT = 'comparisons.json';
 interface TabOwner extends Window {
   Zotero_Tabs: {
+    _tabs: readonly { lastFocusedElement?: Element | null }[];
     add(options: { type: string; title: string; data: { icon: string }; onClose(): void }): {
       id: string;
       container: Element;
@@ -26,6 +27,7 @@ interface TabOwner extends Window {
     select(id: string): void;
     close(id: string): void;
   };
+  ZoteroPane?: { lastFocusedElement?: Element | null };
 }
 type OpenComparison = (IDs: ReadonlySet<number>, groupName?: string) => Promise<void>;
 
@@ -342,6 +344,24 @@ export class VisualLibrary {
       // The privileged tab is a local chrome document. Do not set remote="false":
       // on Gecko 153 the presence of the attribute selects a remote process.
       const browser = owner.document.createXULElement('browser') as unknown as HTMLIFrameElement;
+      // ZoteroPane remembers the last blurred element, including controls
+      // inside this chrome browser. Clear only focus owned by the closed tab,
+      // after the view tears down and before Zotero removes the tab panel.
+      scope.add(() => {
+        if (isDeadObject(browser) || isDeadObject(owner)) return;
+        const content = browser.contentDocument;
+        const forget = (slot: { lastFocusedElement?: Element | null }) => {
+          const node = slot.lastFocusedElement;
+          if (!node || isDeadObject(node)) return;
+          if (
+            nativeObjectIdentity(node) === nativeObjectIdentity(browser) ||
+            (content && nativeObjectIdentity(node.ownerDocument) === nativeObjectIdentity(content))
+          )
+            slot.lastFocusedElement = null;
+        };
+        if (owner.ZoteroPane) forget(owner.ZoteroPane);
+        tabs._tabs?.forEach(forget);
+      });
       const tab: Tab = { owner, id, browser, signal, ready: ready.promise, failed: false, dispose };
       this.#tab = tab;
       browser.setAttribute('type', 'content');

@@ -12,10 +12,16 @@ export function createMeter(w, check, wait, until) {
   const round = (n) => Math.round(n * 10) / 10;
   const rss = () => round(memory.resident / 1048576);
   const entry = 'chrome://zotero-neo-ui/content/engine/';
-  const workers = () =>
+  const historicalPdf = `${entry}pdfjs/legacy/build/pdf.worker.mjs`;
+  const hostPdf = 'resource://zotero/reader/pdf/build/pdf.worker.mjs';
+  const isPdfWorker = (worker) =>
+    worker.url === historicalPdf ||
+    (worker.url === hostPdf && worker.parent?.url === `${entry}worker.mjs`);
+  const ownedWorkers = () =>
     [...registry.getWorkerDebuggerEnumerator()]
-      .map((item) => item.QueryInterface(Ci.nsIWorkerDebugger).url)
-      .filter((url) => url.startsWith(entry));
+      .map((item) => item.QueryInterface(Ci.nsIWorkerDebugger))
+      .filter((worker) => worker.url.startsWith(entry) || isPdfWorker(worker));
+  const workers = () => ownedWorkers().map((worker) => worker.url);
   const record = {
     started: 0,
     pdfWorkers: 0,
@@ -34,7 +40,7 @@ export function createMeter(w, check, wait, until) {
         record.inferenceWorkers++;
         record.maxSessions = Math.max(record.maxSessions, ++sessions);
       }
-      if (worker.url === `${entry}pdfjs/legacy/build/pdf.worker.mjs`) record.pdfWorkers++;
+      if (isPdfWorker(worker)) record.pdfWorkers++;
     },
     onUnregister(worker) {
       if (worker.url === `${entry}inference-session.mjs`) sessions--;
@@ -43,15 +49,12 @@ export function createMeter(w, check, wait, until) {
   registry.addListener(listener);
   const sample = () => {
     record.peakMiB = Math.max(record.peakMiB, rss());
-    const active = workers();
+    const active = ownedWorkers();
     record.maxConcurrent = Math.max(
       record.maxConcurrent,
-      active.filter((url) => url === `${entry}worker.mjs`).length,
+      active.filter((worker) => worker.url === `${entry}worker.mjs`).length,
     );
-    record.maxPdfWorkers = Math.max(
-      record.maxPdfWorkers,
-      active.filter((url) => url === `${entry}pdfjs/legacy/build/pdf.worker.mjs`).length,
-    );
+    record.maxPdfWorkers = Math.max(record.maxPdfWorkers, active.filter(isPdfWorker).length);
   };
   const interval = w.setInterval(sample, 50);
   async function idle() {
@@ -226,7 +229,7 @@ export function createMeter(w, check, wait, until) {
       record.remainingWorkers = workers().length;
       check(
         record.maxConcurrent <= 1 && record.maxSessions <= 1 && !record.remainingWorkers,
-        'Concurrent or retained engine workers',
+        `Concurrent or retained engine workers: ${JSON.stringify(record)}`,
       );
       return record;
     },

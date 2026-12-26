@@ -1,3 +1,5 @@
+import type { PageInfo } from '../../packages/reader-ui/model';
+import { openPdfSource } from '../toolkit/pdf-source';
 import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import type { NeoBatchAdmission } from '../core/neo-api';
 import { PaperBatchControl, type PaperBatchJob } from '../core/paper-batch-control';
@@ -11,6 +13,9 @@ import {
   type PaperBatchView,
 } from './paper-batch-view';
 import { withPaperBatch } from './paper-engine';
+import { paperModelInstalled } from './paper-model';
+import { withIndexPdf } from './paper-pdf-lease';
+import { quickPaper } from './paper-quick';
 import { isLivePDF, PaperSourceError, verifyPaperSource } from './paper-source';
 import { createPaperStorage } from './paper-storage';
 import { indexChanged, rememberPaper } from './visual-catalog';
@@ -72,11 +77,14 @@ class ItemFailure extends Error {
 /** One serial queue for both confirmed native batches and background API requests. */
 export class PaperBatch {
   readonly #menus = new Map<MenuKind, string>();
-  readonly #pending: { session: Session; force: boolean }[] = [];
+  readonly #pending: { session: Session; force: boolean; showProgress: boolean }[] = [];
   readonly #scheduled = new Set<number>();
   #admitting = Promise.resolve();
   #session?: Session;
   #active?: Session;
+  #running?: Promise<void>;
+  #blocked = false;
+  #generation = 0;
 
   constructor(readonly translate: (key: string) => string) {}
 
@@ -104,12 +112,15 @@ export class PaperBatch {
                 ),
               );
               context.setVisible(visible);
-              context.setEnabled(!this.#active && this.#session?.data.state !== 'confirm');
+              context.setEnabled(
+                !this.#blocked && !this.#active && this.#session?.data.state !== 'confirm',
+              );
             },
             onCommand: (_, context) => {
               const window = context.menuElem?.ownerDocument.defaultView;
               if (
                 !window ||
+                this.#blocked ||
                 !this.#menus.has(kind) ||
                 this.#active ||
                 this.#session?.data.state === 'confirm'
@@ -138,10 +149,17 @@ export class PaperBatch {
     attachmentIDs: readonly number[],
     force: boolean,
     assertOpen: () => void,
+    showProgress = false,
   ): Promise<NeoBatchAdmission> {
+    if (this.#blocked) return Promise.resolve({ queued: 0, skipped: attachmentIDs.length });
+    const generation = this.#generation;
+    const check = () => {
+      assertOpen();
+      if (generation !== this.#generation) throw new Error('Paper batch admission cancelled');
+    };
     // Limit file hashing/cache admission to one request at a time, independent of the scan.
     const admission = this.#admitting.then(() =>
-      this.#admit(owner, attachmentIDs, force, assertOpen),
+      this.#admit(owner, attachmentIDs, force, check, showProgress),
     );
     this.#admitting = admission.then(
       () => {},
@@ -155,8 +173,11 @@ export class PaperBatch {
     attachmentIDs: readonly number[],
     force: boolean,
     assertOpen: () => void,
+    showProgress: boolean,
   ): Promise<NeoBatchAdmission> {
     const targets: Target[] = [];
+    assertOpen();
+    const mode = (await paperModelInstalled()) ? 'precise' : 'quick';
     assertOpen();
     try {
       for (const id of attachmentIDs) {
@@ -166,7 +187,7 @@ export class PaperBatch {
         if (!isLivePDF(item)) continue;
         try {
           const { hash } = await verifyPaperSource(item, assertOpen, MAX_PDF_BYTES);
-          if (!force && (await createPaperStorage(owner, hash).hasCurrentIndex())) {
+          if (!force && (await createPaperStorage(owner, hash).hasCurrentIndex(mode))) {
             assertOpen();
             continue;
           }
@@ -181,7 +202,8 @@ export class PaperBatch {
         this.#scheduled.add(id);
         targets.push({ id, title });
       }
-      if (targets.length) this.#schedule(this.#createSession(owner, targets, 'queued'), force);
+      if (targets.length)
+        this.#schedule(this.#createSession(owner, targets, 'queued'), force, showProgress);
     } catch (error) {
       for (const { id } of targets) this.#scheduled.delete(id);
       throw error;
@@ -189,26 +211,34 @@ export class PaperBatch {
     return { queued: targets.length, skipped: attachmentIDs.length - targets.length };
   }
 
-  #schedule(session: Session, force: boolean): void {
+  #schedule(session: Session, force: boolean, showProgress = false): void {
     session.data.state = 'queued';
-    this.#pending.push({ session, force });
+    this.#pending.push({ session, force, showProgress });
     this.#render(session);
     this.#pump();
   }
 
   #pump(): void {
-    if (this.#active) return;
+    if (this.#blocked || this.#active) return;
     const next = this.#pending.shift();
     if (!next) return;
     this.#active = next.session;
-    void this.#run(next.session, next.force);
+    const run = this.#run(next.session, next.force, next.showProgress);
+    this.#running = run;
+    const retire = () => {
+      if (this.#running === run) this.#running = undefined;
+    };
+    void run.then(retire, retire);
   }
 
   #open(owner: Window, targets: Target[]): void {
     const parent = owner.document.getElementById('appcontent');
     if (!parent) return;
+    this.#mount(parent, this.#createSession(owner, targets, 'confirm'));
+  }
+
+  #mount(parent: Element, session: Session): void {
     this.#retire();
-    const session = this.#createSession(owner, targets, 'confirm');
     this.#session = session;
     try {
       session.view = mountPaperBatch(parent, session.scope, this.translate, (action, force) =>
@@ -263,7 +293,7 @@ export class PaperBatch {
       this.#active === session || this.#pending.some((pending) => pending.session === session);
     switch (action) {
       case 'start':
-        if (data.state !== 'confirm' || !data.total) return;
+        if (this.#blocked || data.state !== 'confirm' || !data.total) return;
         session.targets = session.targets.filter((target) => {
           if (this.#scheduled.has(target.id)) return false;
           this.#scheduled.add(target.id);
@@ -312,14 +342,28 @@ export class PaperBatch {
     session.view.render(data);
   }
 
-  async #run(session: Session, force: boolean): Promise<void> {
+  async #run(session: Session, force: boolean, showProgress: boolean): Promise<void> {
     const { owner, control, data } = session;
     let draining: Promise<void> | undefined;
     try {
-      await withPaperBatch(owner, control.signal, (scan) => {
-        draining = this.#drain(session, scan, force);
+      // An explicit user command can display progress without a second
+      // confirmation. Never displace a pending native confirmation or batch.
+      if (
+        showProgress &&
+        this.#session?.data.state !== 'confirm' &&
+        this.#session?.data.state !== 'queued'
+      ) {
+        const parent = owner.document.getElementById('appcontent');
+        if (parent) this.#mount(parent, session);
+      }
+      const mode = (await paperModelInstalled()) ? 'precise' : 'quick';
+      control.signal.throwIfAborted();
+      const perform = (scan: Scan) => {
+        draining = this.#drain(session, scan, force, mode);
         return draining;
-      });
+      };
+      if (mode === 'precise') await withPaperBatch(owner, control.signal, perform);
+      else await perform((job) => this.#quick(owner, job));
       data.state = control.signal.aborted ? 'cancelled' : 'completed';
     } catch {
       // Engine admission is released on abort, even if local IO is still
@@ -338,7 +382,52 @@ export class PaperBatch {
     }
   }
 
-  async #drain(session: Session, scan: Scan, force: boolean): Promise<void> {
+  #quick(owner: Window, job: Parameters<Scan>[0]): ReturnType<Scan> {
+    const { hash, signal } = job;
+    return withIndexPdf(signal, async () => {
+      const source = await openPdfSource(
+        async () => {
+          const bytes = await job.read();
+          const digest = await owner.crypto.subtle.digest('SHA-256', bytes);
+          if (
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('') !==
+            hash
+          )
+            throw new ItemFailure('changed');
+          return bytes;
+        },
+        signal,
+        owner,
+        { useWasm: false },
+      );
+      const pages: PageInfo[] = [];
+      try {
+        const index = await quickPaper({
+          hash,
+          signal,
+          progress: job.progress,
+          source: {
+            pageCount: source.pageCount,
+            async readQuickPage(number, check, needPainting) {
+              await job.checkpoint();
+              return source.readQuickPage(number, check, needPainting);
+            },
+          },
+          onPage: (page) => pages.push({ ...page, box: [...page.box] }),
+        });
+        return { index, pages };
+      } finally {
+        await source.destroy();
+      }
+    });
+  }
+
+  async #drain(
+    session: Session,
+    scan: Scan,
+    force: boolean,
+    mode: 'quick' | 'precise',
+  ): Promise<void> {
     const { control, data } = session;
     for (const target of session.targets) {
       const outcome = await control.runDocument((job) => {
@@ -349,7 +438,7 @@ export class PaperBatch {
         data.pages = 0;
         data.result = undefined;
         this.#render(session);
-        return this.#index(session, target, job, scan, force);
+        return this.#index(session, target, job, scan, force, mode);
       });
       if (outcome.type === 'done') {
         data.result = outcome.value;
@@ -369,7 +458,14 @@ export class PaperBatch {
     }
   }
 
-  async #index(session: Session, target: Target, job: PaperBatchJob, scan: Scan, force: boolean) {
+  async #index(
+    session: Session,
+    target: Target,
+    job: PaperBatchJob,
+    scan: Scan,
+    force: boolean,
+    mode: 'quick' | 'precise',
+  ) {
     const { signal, checkpoint, beginCommit } = job;
     const { owner, data } = session;
     let problem: BatchProblem = 'unreadable';
@@ -380,7 +476,7 @@ export class PaperBatch {
 
       problem = 'storageFailed';
       const storage = createPaperStorage(owner, hash);
-      const cached = !force && (await storage.hasCurrentIndex());
+      const cached = !force && (await storage.hasCurrentIndex(mode));
       await checkpoint();
       problem = 'scanFailed';
       const detected = cached
@@ -426,6 +522,21 @@ export class PaperBatch {
       signal.throwIfAborted();
       if (error instanceof PaperSourceError) throw new ItemFailure(error.problem);
       throw error instanceof ItemFailure ? error : new ItemFailure(problem);
+    }
+  }
+
+  /** Stop admissions and wait through local IO and engine teardown before deleting model files. */
+  async withAdmissionStopped(run: () => Promise<void>): Promise<void> {
+    if (this.#blocked) throw new Error('Paper batch is already suspended');
+    this.#blocked = true;
+    this.#generation++;
+    try {
+      while (this.#pending.length) this.#pending[0].session.scope.dispose();
+      this.#active?.control.cancel();
+      await Promise.all([this.#admitting, this.#running]);
+      await run();
+    } finally {
+      this.#blocked = false;
     }
   }
 

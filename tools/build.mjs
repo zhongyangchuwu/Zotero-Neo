@@ -1,16 +1,18 @@
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 
-import manifest from '../manifest.json' with { type: 'json' };
+import sourceManifest from '../manifest.json' with { type: 'json' };
 import { stageEngine } from './paper-engine.mjs';
+import { buildManifest } from './release-metadata.mjs';
 import { zipDirectory } from './zip.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const packageAssets = resolve(root, 'assets/package');
 const buildRoot = resolve(root, 'build/addon');
-const full = process.argv.includes('--full');
-const outputXpi = resolve(root, full ? 'build/zotero-neo-full.xpi' : 'zotero-neo.xpi');
+const manifest = buildManifest(sourceManifest);
+const outputXpi = resolve(root, 'zotero-neo.xpi');
+if (process.argv.length > 2) throw new Error('Usage: node tools/build.mjs (one XPI)');
 
 rmSync(buildRoot, { recursive: true, force: true });
 rmSync(outputXpi, { force: true });
@@ -23,8 +25,8 @@ cpSync(resolve(root, 'vendor/fuzzysort/LICENSE'), resolve(licenseDirectory, 'fuz
 for (const file of ['NOTICE', 'provenance.json']) {
   cpSync(resolve(root, 'vendor/react', file), resolve(licenseDirectory, `react-${file}`));
 }
-cpSync(resolve(root, 'manifest.json'), resolve(buildRoot, 'manifest.json'));
-stageEngine(buildRoot, full);
+writeFileSync(resolve(buildRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+stageEngine(buildRoot);
 
 const common = {
   target: ['firefox153'],
@@ -133,6 +135,5 @@ await build({
 });
 
 zipDirectory(buildRoot, outputXpi);
-if (!full) cpSync(outputXpi, resolve(root, 'build/zotero-neo.xpi'));
-cpSync(outputXpi, resolve(root, `build/zotero-neo-${manifest.version}${full ? '-full' : ''}.xpi`));
+cpSync(outputXpi, resolve(root, 'build/zotero-neo.xpi'));
 console.log(`Built ${outputXpi}`);

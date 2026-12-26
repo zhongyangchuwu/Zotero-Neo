@@ -1,10 +1,10 @@
-import type { PaperDispatch, PaperView, PaperWindow } from '../core/paper-port';
+import type { PaperDispatch, PaperProgress, PaperView, PaperWindow } from '../core/paper-port';
 import { CleanupScope } from '../core/cleanup';
 import { createAbortController } from './abort-controller';
 import { copyToClipboard } from './clipboard';
 import { isDeadObject, nativeObjectIdentity } from './cross-compartment';
-import { indexPaper, prewarmPaper } from './paper-engine';
-import { PaperModelError } from './paper-model';
+import { indexPaper } from './paper-engine';
+import { paperModelInstalled, PaperModelError } from './paper-model';
 import { createPaperStorage } from './paper-storage';
 import { indexChanged, rememberPaper } from './visual-catalog';
 import { outputFromReader } from './visual-output';
@@ -25,7 +25,7 @@ export function attachWorkbench(options: {
   pageCount: number;
   read(): Promise<Uint8Array>;
   scanning(running: boolean): void;
-  detect(signal: AbortSignal): Promise<unknown>;
+  quick(signal: AbortSignal, progress: (update: PaperProgress) => void): Promise<unknown>;
 }): () => void {
   const { owner, attachmentID, target, hash, title } = options;
   const frame = nativeObjectIdentity(target) as PaperWindow;
@@ -60,10 +60,7 @@ export function attachWorkbench(options: {
       switch (operation) {
         case 'read': {
           const value = await storage.read(key);
-          if (key === indexKey && current()) {
-            if (value) bind();
-            else scope.add(prewarmPaper(owner));
-          }
+          if (key === indexKey && value && current()) bind();
           return value;
         }
         case 'write':
@@ -80,6 +77,14 @@ export function attachWorkbench(options: {
         case 'copy':
           if (!key || key.length > 250_004) throw new Error('Invalid clipboard content');
           return copyToClipboard(key);
+        case 'model-status':
+          return paperModelInstalled();
+        case 'model-preferences':
+          // Opening a chrome dialog re-enters Gecko; leave the Reader's exported
+          // function and input dispatch before calling the native window opener.
+          await new Promise<void>((resolve) => Services.tm.dispatchToMainThread(resolve));
+          if (current()) Zotero.Utilities.Internal.openPreferences('zotero-neo-prefs');
+          return;
         case 'output':
         case 'detect':
         case 'stream': {
@@ -94,17 +99,20 @@ export function attachWorkbench(options: {
             if (operation === 'output')
               return await outputFromReader(owner, attachmentID, hash, data, signal);
             if (operation === 'stream') return await storage.request(key, data, signal, chunk);
-            if (key === 'local') return await options.detect(signal);
-            if (key !== 'wasm') throw new Error('Unknown paper detector');
+            if (key !== 'quick' && key !== 'precise') throw new Error('Unknown paper detector');
             options.scanning(true);
-            const index = await indexPaper({
-              owner,
-              hash,
-              read: options.read,
-              pageCount: options.pageCount,
-              signal,
-              progress: (update) => chunk(JSON.stringify(update)),
-            });
+            const progress = (update: PaperProgress) => chunk(JSON.stringify(update));
+            const index =
+              key === 'quick'
+                ? await options.quick(signal, progress)
+                : await indexPaper({
+                    owner,
+                    hash,
+                    read: options.read,
+                    pageCount: options.pageCount,
+                    signal,
+                    progress,
+                  });
             if (!current()) controller.abort();
             signal.throwIfAborted();
             await storage.write(indexKey, index, signal);
@@ -113,11 +121,16 @@ export function attachWorkbench(options: {
             return index;
           } catch (error) {
             if (operation === 'detect')
-              failure = signal.aborted
-                ? 'cancelled'
-                : error instanceof PaperModelError
-                  ? error.code
-                  : 'failed';
+              failure =
+                signal.aborted ||
+                (typeof error === 'object' &&
+                  error !== null &&
+                  'name' in error &&
+                  error.name === 'AbortError')
+                  ? 'cancelled'
+                  : error instanceof PaperModelError
+                    ? error.code
+                    : 'failed';
             throw error;
           } finally {
             if (operation === 'detect') options.scanning(false);

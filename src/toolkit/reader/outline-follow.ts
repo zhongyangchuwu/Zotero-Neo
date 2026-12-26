@@ -191,21 +191,24 @@ function fenceNativeReveal(row: HTMLElement, window: Window, suppress: () => boo
   const original = native.scrollIntoView;
   const descriptor = Object.getOwnPropertyDescriptor(native, 'scrollIntoView');
   let owned = true;
-  const { scrollIntoView } = cloneIntoWithFunctions(
-    {
-      scrollIntoView(options?: ScrollIntoViewOptions | boolean): void {
-        if (
-          owned &&
-          typeof options === 'object' &&
-          options?.block === 'nearest' &&
-          options.inline === 'nearest' &&
-          suppress()
-        )
-          return;
-        original.call(native, options);
+  // Xrays hide function-valued properties on the cloned holder.
+  const { scrollIntoView } = nativeObjectIdentity(
+    cloneIntoWithFunctions(
+      {
+        scrollIntoView(options?: ScrollIntoViewOptions | boolean): void {
+          if (
+            owned &&
+            typeof options === 'object' &&
+            options?.block === 'nearest' &&
+            options.inline === 'nearest' &&
+            suppress()
+          )
+            return;
+          original.call(native, options);
+        },
       },
-    },
-    window,
+      window,
+    ),
   );
   const wrapper = nativeObjectIdentity(scrollIntoView);
   Object.defineProperty(native, 'scrollIntoView', {
@@ -215,11 +218,9 @@ function fenceNativeReveal(row: HTMLElement, window: Window, suppress: () => boo
   });
   return () => {
     owned = false;
-    if (
-      isDeadObject(native) ||
-      Object.getOwnPropertyDescriptor(native, 'scrollIntoView')?.value !== wrapper
-    )
-      return;
+    if (isDeadObject(native)) return;
+    const current = Object.getOwnPropertyDescriptor(native, 'scrollIntoView')?.value;
+    if (typeof current !== 'function' || nativeObjectIdentity(current) !== wrapper) return;
     if (descriptor) Object.defineProperty(native, 'scrollIntoView', descriptor);
     else Reflect.deleteProperty(native, 'scrollIntoView');
   };

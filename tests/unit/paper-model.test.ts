@@ -1,97 +1,242 @@
+import { webcrypto } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import manifest from '../../src/core/paper-model-assets.json';
 import {
   checkPaperModel,
-  choosePaperModel,
-  PaperModelError,
-  readPaperModel,
-  resetPaperModel,
+  deletePaperModel,
+  downloadPaperModel,
+  importPaperModel,
+  inspectPaperModel,
+  paperModelInstalled,
+  readPaperAssets,
+  readPaperModelSources,
+  savePaperModelSources,
 } from '../../src/platform/paper-model';
 
-const HASH = '6c25a56caf796a074e26def15eea9018686836155fd9e15e5e0950e9c08a4cac';
-const BYTES = 19_505_323;
-const ROOT = '/profile/zotero-neo';
-const DIRECTORY = `${ROOT}/paper-workbench`;
-const PROFILE_MODEL = `${DIRECTORY}/model.onnx`;
-const LOCAL_MODEL = '/downloads/model.onnx';
-const PREF = 'extensions.zotero-neo.paper-workbench.modelPath';
-const ENGINE = 'chrome://zotero-neo-ui/content/engine';
-const CONFIG = `${ENGINE}/config.json`;
-const BUNDLED_MODEL = `${ENGINE}/model.onnx`;
-const NOT_FOUND = 0x80520012;
-
-type Entry =
-  | { kind: 'directory' }
-  | { kind: 'link' }
-  | { kind: 'file'; size: number; marker: number };
-
-function fakeHost(bundled = false) {
-  const files = new Map<string, Entry>([['/profile', { kind: 'directory' }]]);
-  const prefs = new Map<string, string>();
-  const manifest = { bundled, bytes: BYTES, sha256: HASH };
-  const pickerType = { returnOK: 0, returnCancel: 1, modeOpen: 0 };
-  const picker = {
-    result: pickerType.returnOK,
-    file: { path: LOCAL_MODEL },
-    init() {},
-    appendFilter() {},
-    open(callback: (result: number) => void) {
-      callback(this.result);
+vi.mock('../../src/core/paper-model-assets.json', async () => {
+  // Vitest hoists this factory ahead of the file's static imports.
+  const { createHash } = await import('node:crypto');
+  const pin = (bytes: number[]) => ({
+    bytes: bytes.length,
+    sha256: createHash('sha256').update(Uint8Array.from(bytes)).digest('hex'),
+  });
+  return {
+    default: {
+      version: '4.3.0',
+      model: { ...pin([1, 2, 3]), url: 'https://weights.example/onnx' },
+      wasm: { ...pin([4, 5]), url: 'https://runtime.example/wasm' },
+      pack: pin([1, 2, 3, 4, 5]),
     },
   };
+});
+
+const MODEL = Uint8Array.of(1, 2, 3);
+const WASM = Uint8Array.of(4, 5);
+const PACK = Uint8Array.of(1, 2, 3, 4, 5);
+const INVALID = Uint8Array.of(1, 2, 3, 4, 6);
+const ROOT = '/profile/zotero-neo';
+const DIRECTORY = `${ROOT}/models`;
+const DESTINATION = `${DIRECTORY}/v4.3.0.bin`;
+const STAGE = `${DESTINATION}.part`;
+const DOWNLOAD = 'http://127.0.0.1:12000/model';
+const HTTPS_PACK = 'https://release.example/pack';
+const LOCAL_PACK = '/downloads/model.bin';
+const LOCAL_ONNX = '/downloads/model.onnx';
+const LOCAL_WASM = '/other/runtime.wasm';
+const LABELS = {
+  packTitle: 'Import',
+  packFilter: 'Pack or ONNX',
+  wasmTitle: 'Companion',
+  wasmFilter: 'WASM',
+};
+const NOT_FOUND = 1;
+const ABORTED = 2;
+const ANONYMOUS = 4;
+const noop = () => {};
+
+type Entry = 'directory' | 'link' | Uint8Array<ArrayBuffer>;
+interface Route {
+  chunks?: Uint8Array<ArrayBuffer>[];
+  redirect?: string;
+  status?: number;
+  hold?: Promise<void>;
+}
+
+function fakeHost() {
+  const files = new Map<string, Entry>([['/profile', 'directory']]);
+  const prefs = new Map<string, string>();
+  const routes = new Map<string, Route>();
+  const requests: string[] = [];
+  const picks: (string | null)[] = [];
+  const observers = new Map<string, Set<() => void>>();
+  const read = vi.fn(
+    async (path: string, { offset = 0, maxBytes }: { offset?: number; maxBytes: number }) =>
+      data(path).slice(offset, offset + maxBytes),
+  );
+  let corruptStage = false;
+
+  function data(path: string) {
+    const entry = files.get(path);
+    if (!entry || typeof entry === 'string') throw new DOMException('Not a file', 'NotFoundError');
+    return entry;
+  }
+
   class File {
-    constructor(public path: string) {}
-    initWithPath(path: string) {
-      if (!path.startsWith('/')) throw new Error('Not a Unix absolute path');
-      this.path = path;
-    }
+    constructor(readonly path: string) {}
     clone() {
       return new File(this.path);
     }
-    append(segment: string) {
-      this.path += `/${segment}`;
+    append(name: string) {
+      Object.assign(this, { path: `${this.path}/${name}` });
+    }
+    get leafName() {
+      return this.path.split('/').at(-1)!;
     }
     get parent() {
       return new File(this.path.slice(0, this.path.lastIndexOf('/')));
     }
     get fileSize() {
-      const entry = files.get(this.path);
-      return entry?.kind === 'file' ? entry.size : 0;
+      return data(this.path).length;
     }
     isSymlink() {
-      const entry = files.get(this.path);
-      if (!entry) throw { result: NOT_FOUND };
-      return entry.kind === 'link';
+      if (!this.exists()) throw { result: NOT_FOUND };
+      return files.get(this.path) === 'link';
     }
     exists() {
-      const entry = files.get(this.path);
-      return !!entry && entry.kind !== 'link';
+      return files.has(this.path);
     }
     isDirectory() {
-      return files.get(this.path)?.kind === 'directory';
+      return files.get(this.path) === 'directory';
     }
     isFile() {
-      return files.get(this.path)?.kind === 'file';
+      return files.get(this.path) instanceof Uint8Array;
     }
     isSpecial() {
       return false;
     }
-    create() {
-      if (files.has(this.path) || !this.parent.isDirectory())
-        throw new Error('Cannot create directory');
-      files.set(this.path, { kind: 'directory' });
+    create(type: number) {
+      if (this.exists() || !this.parent.isDirectory()) throw new Error('Cannot create file');
+      files.set(this.path, type === 1 ? 'directory' : new Uint8Array());
     }
     remove() {
       files.delete(this.path);
     }
   }
+
+  class Channel {
+    readonly URI: { spec: string; scheme: string };
+    loadFlags = 0;
+    status = 0;
+    responseStatus = 200;
+    notificationCallbacks!: {
+      asyncOnChannelRedirect(
+        oldChannel: Channel,
+        newChannel: Channel,
+        flags: number,
+        callback: { onRedirectVerifyCallback(code: number): void },
+      ): void;
+    };
+    suspended?: ReturnType<typeof Promise.withResolvers<void>>;
+    constructor(url: string) {
+      this.URI = { spec: url, scheme: new URL(url).protocol.slice(0, -1) };
+    }
+    QueryInterface() {
+      return this;
+    }
+    cancel(code: number) {
+      this.status = code;
+    }
+    suspend() {
+      this.suspended = Promise.withResolvers<void>();
+    }
+    resume() {
+      this.suspended?.resolve();
+    }
+    asyncOpen(listener: {
+      onStartRequest(request: Channel): void;
+      onDataAvailable(request: Channel, source: Uint8Array, offset: number, count: number): void;
+      onStopRequest(request: Channel, status: number): void;
+    }) {
+      void (async () => {
+        let channel: Channel = this;
+        requests.push(channel.URI.spec);
+        try {
+          if (!(channel.loadFlags & ANONYMOUS)) throw new Error('Credentialed model request');
+          let route = routes.get(channel.URI.spec);
+          if (route?.redirect) {
+            const redirected = new Channel(route.redirect);
+            const decision = Promise.withResolvers<number>();
+            channel.notificationCallbacks.asyncOnChannelRedirect(channel, redirected, 0, {
+              onRedirectVerifyCallback: decision.resolve,
+            });
+            channel.status = await decision.promise;
+            if (channel.status) return;
+            channel = redirected;
+            requests.push(channel.URI.spec);
+            route = routes.get(channel.URI.spec);
+          }
+          channel.responseStatus = route?.status ?? (route ? 200 : 404);
+          listener.onStartRequest(channel);
+          await route?.hold;
+          for (const chunk of route?.chunks ?? []) {
+            if (channel.status) break;
+            listener.onDataAvailable(channel, chunk, 0, chunk.length);
+            await channel.suspended?.promise;
+          }
+        } catch {
+          channel.status ||= ABORTED;
+        } finally {
+          listener.onStopRequest(channel, channel.status);
+        }
+      })();
+    }
+  }
+
   vi.stubGlobal('Components', {
     classes: {
-      '@mozilla.org/file/local;1': { createInstance: () => new File('') },
-      '@mozilla.org/filepicker;1': { createInstance: () => picker },
+      '@mozilla.org/filepicker;1': {
+        createInstance: () => ({
+          file: null as File | null,
+          init: noop,
+          appendFilter: noop,
+          open(callback: (result: number) => void) {
+            const path = picks.shift();
+            this.file = path ? new File(path) : null;
+            callback(path ? 0 : 1);
+          },
+        }),
+      },
+      '@mozilla.org/binaryinputstream;1': {
+        createInstance: () => ({
+          input: new Uint8Array(),
+          setInputStream(chunk: Uint8Array<ArrayBuffer>) {
+            this.input = chunk;
+          },
+          readArrayBuffer(count: number, output: ArrayBuffer) {
+            new Uint8Array(output).set(this.input.subarray(0, count));
+            return count;
+          },
+        }),
+      },
     },
-    interfaces: { nsIFile: {}, nsIFilePicker: pickerType },
-    results: { NS_ERROR_FILE_NOT_FOUND: NOT_FOUND },
+    interfaces: {
+      nsIFile: {},
+      nsIFilePicker: { returnOK: 0, modeOpen: 0 },
+      nsIBinaryInputStream: {},
+      nsILoadInfo: { SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1, SEC_COOKIES_OMIT: 2 },
+      nsIContentPolicy: { TYPE_OTHER: 4 },
+      nsIRequest: { LOAD_ANONYMOUS: ANONYMOUS, INHIBIT_CACHING: 8, LOAD_BYPASS_CACHE: 16 },
+      nsIHttpChannel: {},
+    },
+    results: {
+      NS_OK: 0,
+      NS_ERROR_FILE_NOT_FOUND: NOT_FOUND,
+      NS_BINDING_ABORTED: ABORTED,
+      NS_ERROR_ABORT: ABORTED,
+    },
+    isSuccessCode: (code: number) => code === 0,
   });
+  vi.stubGlobal('ChromeUtils', { generateQI: () => noop });
   vi.stubGlobal('Services', {
     dirsvc: { get: () => new File('/profile') },
     prefs: {
@@ -100,230 +245,298 @@ function fakeHost(bundled = false) {
       prefHasUserValue: (key: string) => prefs.has(key),
       clearUserPref: (key: string) => prefs.delete(key),
     },
+    obs: {
+      enumerateObservers: (topic: string) => ({
+        hasMoreElements: () => !!observers.get(topic)?.size,
+      }),
+      addObserver(observe: () => void, topic: string) {
+        const entries = observers.get(topic) ?? new Set();
+        entries.add(observe);
+        observers.set(topic, entries);
+      },
+      removeObserver(observe: () => void, topic: string) {
+        observers.get(topic)?.delete(observe);
+      },
+      notifyObservers(_subject: unknown, topic: string) {
+        for (const observe of observers.get(topic) ?? []) observe();
+      },
+    },
+    scriptSecurityManager: { getSystemPrincipal: () => ({}) },
+    io: {
+      newURI: (url: string) => url,
+      newChannelFromURI: (url: string) => new Channel(url),
+    },
   });
-  const fileBytes = (size: number, marker: number) => {
-    const bytes = new Uint8Array(size);
-    if (size) bytes[0] = marker;
-    return bytes;
-  };
-  const read = vi.fn(async (path: string, { maxBytes }: { maxBytes: number }) => {
-    const entry = files.get(path);
-    if (entry?.kind !== 'file') throw new DOMException('No file', 'NotFoundError');
-    return fileBytes(Math.min(maxBytes, entry.size), entry.marker);
-  });
-  let corruptWrite = false;
-  let stages = 0;
   vi.stubGlobal('IOUtils', {
     read,
-    async createUniqueFile(directory: string) {
-      const path = `${directory}/stage-${++stages}`;
-      files.set(path, { kind: 'file', size: 0, marker: 0 });
-      return path;
+    async stat(path: string) {
+      return { size: data(path).length };
     },
-    async write(path: string, bytes: Uint8Array) {
-      files.set(path, { kind: 'file', size: bytes.length, marker: corruptWrite ? 0 : bytes[0] });
+    async write(path: string, chunk: Uint8Array, { mode }: { mode?: string }) {
+      const current = mode === 'append' ? data(path) : undefined;
+      const bytes = new Uint8Array((current?.length ?? 0) + chunk.length);
+      if (current) bytes.set(current);
+      bytes.set(chunk, current?.length ?? 0);
+      if (corruptStage) bytes[0] = 0;
+      files.set(path, bytes);
     },
     async move(from: string, to: string) {
-      files.set(to, files.get(from)!);
+      files.set(to, data(from));
       files.delete(from);
     },
     async remove(path: string) {
       files.delete(path);
     },
   });
-  // The fake host supplies the digest at the WebCrypto boundary; real imports never trust metadata.
-  const digest = vi.fn(async (_algorithm: string, bytes: Uint8Array) =>
-    bytes[0] === 1
-      ? Uint8Array.from(HASH.match(/../gu)!, (pair) => Number.parseInt(pair, 16)).buffer
-      : new ArrayBuffer(32),
-  );
-  const fetch = vi.fn(async (url: string) => {
-    if (url === CONFIG) return new Response(JSON.stringify(manifest));
-    if (url === BUNDLED_MODEL && bundled) return new Response(fileBytes(BYTES, 1));
-    throw new Error(`Unexpected resource: ${url}`);
-  });
-  const owner = { fetch, crypto: { subtle: { digest } }, browsingContext: {} } as unknown as Window;
-  const put = (path: string, marker = 1, size = BYTES) => {
-    files.set(path, { kind: 'file', size, marker });
-  };
-  function putProfile(marker = 1) {
-    files.set(ROOT, { kind: 'directory' });
-    files.set(DIRECTORY, { kind: 'directory' });
-    put(PROFILE_MODEL, marker);
+  const digest = vi.fn(webcrypto.subtle.digest.bind(webcrypto.subtle));
+  const owner = { crypto: { subtle: { digest } }, browsingContext: {} } as unknown as Window;
+  function putPack(bytes = PACK) {
+    files.set(ROOT, 'directory');
+    files.set(DIRECTORY, 'directory');
+    files.set(DESTINATION, bytes);
   }
   return {
-    owner,
-    fetch,
-    digest,
-    read,
     files,
-    prefs,
-    manifest,
-    put,
-    putProfile,
-    picker,
-    pickerType,
-    corruptWrite: () => {
-      corruptWrite = true;
+    owner,
+    picks,
+    putPack,
+    requests,
+    routes,
+    read,
+    digest,
+    corruptStage: () => {
+      corruptStage = true;
     },
   };
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('Paper Workbench weights', () => {
-  it('reports where to import into a slim build without requesting a missing model resource', async () => {
+describe('Paper Workbench precision asset manager', () => {
+  it('shows requirements without making requests or hashing on a missing or installed profile', async () => {
     const host = fakeHost();
-    await expect(checkPaperModel(host.owner)).resolves.toEqual({
+    await expect(inspectPaperModel()).resolves.toMatchObject({
       state: 'missing',
-      path: PROFILE_MODEL,
+      path: DESTINATION,
+      version: '4.3.0',
+      bytes: PACK.length,
+      modelSha256: manifest.model.sha256,
+      wasmSha256: manifest.wasm.sha256,
     });
-    expect(host.fetch.mock.calls.map(([url]) => url)).toEqual([CONFIG]);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({ code: 'missing' });
-  });
-
-  it('checks the bundle manifest against the engine pin before reading weights', async () => {
-    const host = fakeHost(true);
-    host.manifest.sha256 = 'a'.repeat(64);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({
-      code: 'invalid',
-      path: CONFIG,
-    });
-    expect(host.fetch.mock.calls.map(([url]) => url)).toEqual([CONFIG]);
-  });
-
-  it('loads bundled weights only when the manifest advertises the pinned model', async () => {
-    const host = fakeHost(true);
-    await expect(checkPaperModel(host.owner)).resolves.toEqual({
-      state: 'ready',
-      path: BUNDLED_MODEL,
-    });
-  });
-
-  it('rejects a same-size corrupt override instead of using a valid installed or bundled model', async () => {
-    const host = fakeHost(true);
-    host.putProfile();
-    host.put(LOCAL_MODEL, 2);
-    host.prefs.set(PREF, LOCAL_MODEL);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({
-      code: 'invalid',
-      path: LOCAL_MODEL,
-    });
-    host.files.delete(LOCAL_MODEL);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({
-      code: 'missing',
-      path: LOCAL_MODEL,
-    });
-    expect(host.fetch).not.toHaveBeenCalled();
-  });
-
-  it('rejects a URL override without opening it', async () => {
-    const host = fakeHost(true);
-    const path = 'https://example.test/model.onnx';
-    host.prefs.set(PREF, path);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({ code: 'invalid', path });
-    expect(host.fetch).not.toHaveBeenCalled();
+    await expect(readPaperAssets(host.owner)).rejects.toMatchObject({ code: 'missing' });
+    host.putPack();
+    await expect(paperModelInstalled()).resolves.toBe(true);
+    expect(host.requests).toEqual([]);
     expect(host.read).not.toHaveBeenCalled();
+    expect(host.digest).not.toHaveBeenCalled();
   });
 
-  it('returns independent transfer buffers and rechecks a file that changes on disk', async () => {
+  it('only hands the engine verified model and wasm bytes', async () => {
     const host = fakeHost();
-    host.putProfile();
-    const first = await readPaperModel(host.owner);
-    const moved = structuredClone(first, { transfer: [first.buffer as ArrayBuffer] });
-    expect(moved[0]).toBe(1);
-    expect(first.byteLength).toBe(0);
-    const next = await readPaperModel(host.owner);
-    expect(next.byteLength).toBe(BYTES);
-    expect(next[0]).toBe(1);
-    host.put(PROFILE_MODEL, 1, BYTES + 1);
-    await expect(readPaperModel(host.owner)).rejects.toMatchObject({
-      code: 'invalid',
-      path: PROFILE_MODEL,
-    });
+    host.putPack();
+    const { model, wasm } = await readPaperAssets(host.owner);
+    expect(model).toEqual(MODEL);
+    expect(wasm).toEqual(WASM);
+    host.putPack(INVALID);
+    await expect(checkPaperModel(host.owner)).resolves.toMatchObject({ state: 'invalid' });
+    await expect(readPaperAssets(host.owner)).rejects.toMatchObject({ code: 'invalid' });
+    host.putPack(PACK.subarray(1));
+    await expect(paperModelInstalled()).resolves.toBe(false);
+    host.files.set(DESTINATION, 'link');
+    await expect(checkPaperModel(host.owner)).resolves.toMatchObject({ state: 'invalid' });
   });
 
-  it('preserves an explicit abort instead of returning a missing or invalid status', async () => {
+  it('creates a flat verified pack from the two default sources only on demand', async () => {
     const host = fakeHost();
-    host.putProfile();
+    const prefix = 'https://mirror.example/fetch';
+    const modelURL = `${prefix}/${manifest.model.url}`;
+    const wasmURL = `${prefix}/${manifest.wasm.url}`;
+    host.routes.set(modelURL, { chunks: [MODEL.subarray(0, 1), MODEL.subarray(1)] });
+    host.routes.set(wasmURL, { chunks: [WASM] });
+    const progress: number[] = [];
+    await expect(
+      downloadPaperModel(
+        host.owner,
+        { url: '', proxy: prefix },
+        (bytes) => {
+          progress.push(bytes);
+          expect(host.files.has(DESTINATION)).toBe(false);
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(progress).toEqual([0, 1, 3, 5]);
+    expect(host.requests).toEqual([modelURL, wasmURL]);
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+    expect(host.files.has(STAGE)).toBe(false);
+  });
+
+  it('preserves a verified install when the downloaded bytes are wrong or oversized', async () => {
+    const host = fakeHost();
+    host.putPack();
+    const install = () =>
+      downloadPaperModel(
+        host.owner,
+        { url: DOWNLOAD, proxy: '' },
+        noop,
+        new AbortController().signal,
+      );
+    for (const chunks of [[INVALID], [PACK, Uint8Array.of(9)], [MODEL]]) {
+      host.routes.set(DOWNLOAD, { chunks });
+      await expect(install()).rejects.toMatchObject({ code: 'invalid' });
+      expect(host.files.get(DESTINATION)).toEqual(PACK);
+      expect(host.files.has(STAGE)).toBe(false);
+    }
+  });
+
+  it('does not send a request to unsafe URLs or redirect destinations', async () => {
+    const host = fakeHost();
+    for (const url of [
+      'http://downloads.example/model',
+      'file:///tmp/weights',
+      'https://user:secret@example.org/model',
+    ]) {
+      await expect(
+        downloadPaperModel(host.owner, { url, proxy: '' }, noop, new AbortController().signal),
+      ).rejects.toThrow();
+    }
+    expect(host.requests).toEqual([]);
+    host.routes.set(HTTPS_PACK, { redirect: DOWNLOAD });
+    await expect(
+      downloadPaperModel(
+        host.owner,
+        { url: HTTPS_PACK, proxy: '' },
+        noop,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    expect(host.requests).toEqual([HTTPS_PACK]);
+    expect(host.files.has(STAGE)).toBe(false);
+    const cdn = 'https://cdn.example/model?token=temporary';
+    host.routes.set(HTTPS_PACK, { redirect: cdn });
+    host.routes.set(cdn, { chunks: [PACK] });
+    await expect(
+      downloadPaperModel(
+        host.owner,
+        { url: HTTPS_PACK, proxy: '' },
+        noop,
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+  });
+
+  it('rejects competing mutations and removes the staged download when cancelled', async () => {
+    const host = fakeHost();
     const controller = new AbortController();
-    const reason = new Error('Reader closed');
-    host.digest.mockImplementationOnce(async () => {
-      controller.abort(reason);
-      return new ArrayBuffer(32);
-    });
-    await expect(readPaperModel(host.owner, controller.signal)).rejects.toBe(reason);
-  });
-
-  it('imports into the profile, clears an override, and resets without deleting the selected file', async () => {
-    const host = fakeHost(true);
-    host.put(LOCAL_MODEL);
-    await expect(choosePaperModel(host.owner, 'path', 'Use local file', 'ONNX')).resolves.toEqual({
-      state: 'ready',
-      path: LOCAL_MODEL,
-    });
-    expect(host.prefs.get(PREF)).toBe(LOCAL_MODEL);
-    await expect(choosePaperModel(host.owner, 'import', 'Import', 'ONNX')).resolves.toEqual({
-      state: 'ready',
-      path: PROFILE_MODEL,
-    });
-    expect(host.prefs.has(PREF)).toBe(false);
-    await expect(checkPaperModel(host.owner)).resolves.toEqual({
-      state: 'ready',
-      path: PROFILE_MODEL,
-    });
-    resetPaperModel();
-    expect(host.files.has(PROFILE_MODEL)).toBe(false);
-    expect(host.files.has(LOCAL_MODEL)).toBe(true);
-    await expect(checkPaperModel(host.owner)).resolves.toEqual({
-      state: 'ready',
-      path: BUNDLED_MODEL,
-    });
-  });
-
-  it('does not replace installed weights or clear an override when the staged write is corrupt', async () => {
-    const host = fakeHost();
-    host.putProfile();
-    host.put(LOCAL_MODEL);
-    host.prefs.set(PREF, LOCAL_MODEL);
-    host.corruptWrite();
-    await expect(choosePaperModel(host.owner, 'import', 'Import', 'ONNX')).rejects.toBeInstanceOf(
-      PaperModelError,
+    // The Preferences script is independently evaluated in each window.
+    vi.resetModules();
+    const otherWindow = await import('../../src/platform/paper-model');
+    const release = Promise.withResolvers<void>();
+    const browser = host.owner;
+    host.routes.set(DOWNLOAD, { chunks: [MODEL, WASM], hold: release.promise });
+    const aborted = new DOMException('Cancelled', 'AbortError');
+    const pending = downloadPaperModel(
+      browser,
+      { url: DOWNLOAD, proxy: '' },
+      (bytes) => {
+        if (bytes === MODEL.length) {
+          expect(host.files.get(STAGE)).toEqual(MODEL);
+          controller.abort(aborted);
+        }
+      },
+      controller.signal,
     );
-    expect(host.files.get(PROFILE_MODEL)).toEqual({ kind: 'file', size: BYTES, marker: 1 });
-    expect(host.prefs.get(PREF)).toBe(LOCAL_MODEL);
-    expect([...host.files.keys()].filter((path) => path.startsWith(`${DIRECTORY}/`))).toEqual([
-      PROFILE_MODEL,
-    ]);
+    const rejected = expect(pending).rejects.toBe(aborted);
+    try {
+      await expect(
+        otherWindow.deletePaperModel((run) => run(), new AbortController().signal),
+      ).rejects.toBeInstanceOf(otherWindow.PaperModelBusyError);
+    } finally {
+      release.resolve();
+    }
+    await rejected;
+    expect(host.files.has(STAGE)).toBe(false);
+    expect(host.files.has(DESTINATION)).toBe(false);
+    await expect(
+      downloadPaperModel(browser, { url: DOWNLOAD, proxy: '' }, noop, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'ready' });
   });
 
-  it('never replaces a dangling profile link or follows a linked profile directory', async () => {
+  it('imports a pack or matching separately selected files without deleting the original', async () => {
     const host = fakeHost();
-    host.putProfile();
-    host.put(LOCAL_MODEL);
-    const link = { kind: 'link' } as const;
-    host.files.set(PROFILE_MODEL, link);
-    await expect(choosePaperModel(host.owner, 'import', 'Import', 'ONNX')).rejects.toMatchObject({
-      code: 'invalid',
-      path: PROFILE_MODEL,
-    });
-    expect(host.files.get(PROFILE_MODEL)).toBe(link);
-    host.files.set(DIRECTORY, link);
-    await expect(checkPaperModel(host.owner)).resolves.toEqual({
-      state: 'invalid',
-      path: DIRECTORY,
-    });
-    expect(host.fetch).not.toHaveBeenCalled();
+    host.files.set(LOCAL_PACK, PACK);
+    host.picks.push(LOCAL_PACK);
+    await expect(
+      importPaperModel(host.owner, LABELS, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(host.files.get(LOCAL_PACK)).toEqual(PACK);
+    host.files.delete(DESTINATION);
+    host.files.set(LOCAL_ONNX, MODEL);
+    host.files.set(LOCAL_WASM, WASM);
+    host.picks.push(LOCAL_ONNX, LOCAL_WASM);
+    await expect(
+      importPaperModel(host.owner, LABELS, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+    expect(host.files.get(LOCAL_ONNX)).toEqual(MODEL);
+    expect(host.files.get(LOCAL_WASM)).toEqual(WASM);
+    expect(host.requests).toEqual([]);
   });
 
-  it('leaves the current profile unchanged when the native picker is canceled', async () => {
+  it('reuses the verified installed WASM for a weight-only import', async () => {
     const host = fakeHost();
-    host.putProfile();
-    host.prefs.set(PREF, LOCAL_MODEL);
-    host.picker.result = host.pickerType.returnCancel;
-    await expect(choosePaperModel(host.owner, 'import', 'Import', 'ONNX')).resolves.toBeNull();
-    expect(host.prefs.get(PREF)).toBe(LOCAL_MODEL);
-    expect(host.files.has(PROFILE_MODEL)).toBe(true);
-    expect(host.read).not.toHaveBeenCalled();
+    host.putPack();
+    host.files.set(LOCAL_ONNX, MODEL);
+    host.picks.push(LOCAL_ONNX);
+    await expect(
+      importPaperModel(host.owner, LABELS, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+    expect(host.requests).toEqual([]);
+  });
+
+  it('verifies the bytes written to disk and never promotes a corrupt local import', async () => {
+    const host = fakeHost();
+    host.putPack();
+    host.files.set(LOCAL_PACK, PACK);
+    host.picks.push(LOCAL_PACK);
+    host.corruptStage();
+    await expect(
+      importPaperModel(host.owner, LABELS, new AbortController().signal),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+    expect(host.files.has(STAGE)).toBe(false);
+  });
+
+  it('keeps the runtime drain locked until deletion, leaving paper data and external originals untouched', async () => {
+    const host = fakeHost();
+    const index = `${ROOT}/paper-workbench/index.json`;
+    host.putPack();
+    host.files.set(index, Uint8Array.of(7));
+    host.files.set(LOCAL_PACK, PACK);
+    const drained = Promise.withResolvers<void>();
+    const deleted = deletePaperModel(async (operation) => {
+      await drained.promise;
+      await operation();
+      expect(host.files.has(DESTINATION)).toBe(false);
+    }, new AbortController().signal);
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
+    drained.resolve();
+    await expect(deleted).resolves.toMatchObject({ state: 'missing' });
+    expect(host.files.get(index)).toEqual(Uint8Array.of(7));
+    expect(host.files.get(LOCAL_PACK)).toEqual(PACK);
+  });
+
+  it('supports profile-local source configuration without persisting credentials', () => {
+    const host = fakeHost();
+    const sources = { url: DOWNLOAD, proxy: 'https://mirror.example/' };
+    savePaperModelSources(sources);
+    expect(readPaperModelSources()).toEqual(sources);
+    expect(() =>
+      savePaperModelSources({ ...sources, url: 'https://user:secret@example.org/model' }),
+    ).toThrow();
+    expect(readPaperModelSources()).toEqual(sources);
+    expect(host.requests).toEqual([]);
   });
 });

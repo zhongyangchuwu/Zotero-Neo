@@ -310,8 +310,14 @@ describe('Paper Workbench profile storage', () => {
       seed(data);
       expect(await storage.hasCurrentIndex()).toBe(false);
     }
+    const quick = { ...raw, engineVersion: 'quick-1', mode: 'quick' };
+    await storage.write(INDEX, quick);
+    await expect(storage.read(INDEX)).resolves.toEqual(quick);
+    expect(await storage.hasCurrentIndex('quick')).toBe(true);
+    expect(await storage.hasCurrentIndex('precise')).toBe(false);
     await storage.write(INDEX, raw);
     expect(await storage.hasCurrentIndex()).toBe(true);
+    expect(await storage.hasCurrentIndex('quick')).toBe(true);
     vi.spyOn(IOUtils, 'read').mockRejectedValueOnce(new Error('permission denied'));
     await expect(storage.hasCurrentIndex()).rejects.toThrow('permission denied');
   });
