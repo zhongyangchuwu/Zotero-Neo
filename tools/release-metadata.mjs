@@ -1,27 +1,65 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { validateRelease } from './check-release.mjs';
-import { listZipMembers, readZipMember } from './zip.mjs';
+import { openZip } from './zip.mjs';
 
 export const root = resolve(import.meta.dirname, '..');
 export const xpiName = 'zotero-neo.xpi';
-export const fullXpiName = 'zotero-neo-full.xpi';
-const stableVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+export const stableFeed = 'updates.json';
+export const betaFeed = 'updates-beta.json';
+const versionPattern =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(beta|rc)\.(0|[1-9][0-9]*))?$/;
 
-export function requireStableTag(tag) {
-  if (typeof tag !== 'string' || !tag.startsWith('v') || !stableVersion.test(tag.slice(1))) {
-    throw new Error('expected a stable vX.Y.Z tag (no prerelease or leading zeros)');
-  }
+function parseVersion(version) {
+  const match = typeof version === 'string' && version.match(versionPattern);
+  if (!match) throw new Error('expected X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N');
+  const [, major, minor, patch, stage, sequence] = match;
+  return [
+    BigInt(major),
+    BigInt(minor),
+    BigInt(patch),
+    stage === 'beta' ? 0n : stage === 'rc' ? 1n : 2n,
+    BigInt(sequence ?? '0'),
+  ];
 }
 
-export function command(program, args, binary = false) {
+function homepageRepository(homepage) {
+  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(homepage || '');
+  if (!match) throw new Error('manifest repository identity is missing or inconsistent');
+  return match[1];
+}
+
+function channel(version) {
+  return parseVersion(version)[3] === 2n ? stableFeed : betaFeed;
+}
+
+function feedUrl(repository, feed) {
+  return `https://raw.githubusercontent.com/${repository}/main/${feed}`;
+}
+
+export function buildManifest(source) {
+  const url = feedUrl(homepageRepository(source.homepage_url), channel(source.version));
+  return {
+    ...source,
+    browser_specific_settings: {
+      ...source.browser_specific_settings,
+      gecko: { ...source.browser_specific_settings.gecko, update_url: url },
+    },
+    applications: {
+      ...source.applications,
+      zotero: { ...source.applications.zotero, update_url: url },
+    },
+  };
+}
+
+export function command(program, args, { binary = false, input, env } = {}) {
   const result = spawnSync(program, args, {
     cwd: root,
     encoding: binary ? null : 'utf8',
+    input,
+    env,
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
   });
@@ -36,36 +74,42 @@ export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export function manifestIdentity(tag, manifest, repository) {
-  requireStableTag(tag);
-  const homepage = manifest.homepage_url;
-  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(homepage || '');
-  if (!match || (repository && repository !== match[1])) {
+function hasCompatibility(app) {
+  return (
+    typeof app?.strict_min_version === 'string' &&
+    app.strict_min_version.length > 0 &&
+    typeof app.strict_max_version === 'string' &&
+    app.strict_max_version.length > 0
+  );
+}
+
+export function manifestIdentity(tag, source, expectedRepository) {
+  const version = source.version;
+  const feed = channel(version);
+  if (tag !== `v${version}`)
+    throw new Error(`tag ${tag} does not match manifest version ${version}`);
+  const repository = homepageRepository(source.homepage_url);
+  if (expectedRepository && repository !== expectedRepository) {
     throw new Error('manifest repository identity is missing or inconsistent');
   }
-  const gecko = manifest.browser_specific_settings?.gecko;
-  const zotero = manifest.applications?.zotero;
-  const updateUrl = `https://raw.githubusercontent.com/${match[1]}/main/updates.json`;
+  const gecko = source.browser_specific_settings?.gecko;
+  const zotero = source.applications?.zotero;
   if (
-    manifest.version !== tag.slice(1) ||
-    !gecko?.id ||
+    typeof gecko?.id !== 'string' ||
+    !gecko.id ||
     gecko.id !== zotero?.id ||
-    gecko.update_url !== updateUrl ||
-    zotero.update_url !== updateUrl ||
-    typeof zotero.strict_min_version !== 'string' ||
-    !zotero.strict_min_version ||
-    typeof zotero.strict_max_version !== 'string' ||
-    !zotero.strict_max_version
+    !hasCompatibility(zotero)
   ) {
-    throw new Error(
-      'manifest version, extension IDs, update URLs or compatibility are inconsistent',
-    );
+    throw new Error('manifest extension IDs or Zotero compatibility are missing or inconsistent');
   }
   return {
-    version: manifest.version,
+    tag,
+    version,
+    feed,
+    repository,
     addonId: gecko.id,
-    homepage,
-    updateUrl,
+    homepage: source.homepage_url,
+    updateUrl: feedUrl(repository, feed),
     compatibility: {
       strict_min_version: zotero.strict_min_version,
       strict_max_version: zotero.strict_max_version,
@@ -73,116 +117,79 @@ export function manifestIdentity(tag, manifest, repository) {
   };
 }
 
-export function readPackagedManifest(archive) {
-  if (listZipMembers(archive).filter((name) => name === 'manifest.json').length !== 1) {
-    throw new Error('XPI must contain exactly one manifest.json');
+export function requireManifestIdentity(identity, packaged) {
+  if (
+    !isDeepStrictEqual(identity, manifestIdentity(identity.tag, packaged, identity.repository)) ||
+    packaged.browser_specific_settings.gecko.update_url !== identity.updateUrl ||
+    packaged.applications.zotero.update_url !== identity.updateUrl
+  ) {
+    throw new Error(
+      'packaged manifest identity, compatibility or update URLs differ from tagged source',
+    );
   }
-  command('unzip', ['-t', archive]);
-  return JSON.parse(readZipMember(archive, 'manifest.json').toString('utf8'));
 }
 
-export function requirePackagedIdentity(tag, source, archive, repository) {
-  const identity = manifestIdentity(tag, source, repository);
-  if (
-    !isDeepStrictEqual(identity, manifestIdentity(tag, readPackagedManifest(archive), repository))
-  ) {
-    throw new Error('packaged manifest identity or compatibility differs from source');
-  }
-  return identity;
+export function readPackagedManifest(archive) {
+  command('unzip', ['-t', archive]);
+  return JSON.parse(openZip(archive).read('manifest.json').toString('utf8'));
+}
+
+function releaseLink(homepage, version) {
+  return `${homepage}/releases/download/v${version}/${xpiName}`;
 }
 
 export function releaseEntry(identity, digest) {
   return {
     version: identity.version,
-    update_link: `${identity.homepage}/releases/download/v${identity.version}/${xpiName}`,
+    update_link: releaseLink(identity.homepage, identity.version),
     update_hash: `sha256:${digest}`,
     applications: { zotero: identity.compatibility },
   };
 }
 
-export function feedEntries(feed, identity) {
-  if (
-    !feed?.addons ||
-    Object.keys(feed.addons).length !== 1 ||
-    !Object.hasOwn(feed.addons, identity.addonId) ||
-    !Array.isArray(feed.addons[identity.addonId]?.updates)
-  ) {
-    throw new Error('feed extension identity is unknown or inconsistent');
+function compareVersions(left, right) {
+  const different = left.findIndex((value, index) => value !== right[index]);
+  return different < 0 ? 0 : left[different] < right[different] ? -1 : 1;
+}
+
+export function mergeRelease(feed, path, identity, entry) {
+  const entries = feed?.addons?.[identity.addonId]?.updates;
+  if (!Array.isArray(entries) || Object.keys(feed.addons).length !== 1) {
+    throw new Error(`${path} extension identity is unknown or inconsistent`);
   }
-  const entries = feed.addons[identity.addonId].updates;
-  const versions = new Set();
-  for (const entry of entries) {
-    const compatibility = entry?.applications?.zotero;
+  const next = parseVersion(entry.version);
+  let previousVersion;
+  let insertAt = entries.length;
+  let found = false;
+  for (const [index, existing] of entries.entries()) {
+    const version = parseVersion(existing?.version);
     if (
-      !stableVersion.test(entry?.version || '') ||
-      versions.has(entry.version) ||
-      entry.update_link !== `${identity.homepage}/releases/download/v${entry.version}/${xpiName}` ||
-      typeof compatibility?.strict_min_version !== 'string' ||
-      !compatibility.strict_min_version ||
-      typeof compatibility?.strict_max_version !== 'string' ||
-      !compatibility.strict_max_version ||
-      (entry.update_hash !== undefined && !/^sha256:[0-9a-f]{64}$/.test(entry.update_hash))
+      (path === stableFeed && version[3] !== 2n) ||
+      (previousVersion && compareVersions(previousVersion, version) <= 0) ||
+      existing.update_link !== releaseLink(identity.homepage, existing.version) ||
+      !hasCompatibility(existing.applications?.zotero) ||
+      (existing.update_hash !== undefined && !/^sha256:[0-9a-f]{64}$/.test(existing.update_hash))
     ) {
-      throw new Error('feed history has conflicting versions, identity, compatibility or hash');
+      throw new Error(`${path} history has conflicting versions, identity, compatibility or hash`);
     }
-    // Historical feeds (including 0.1.0) predate hashes; preserve them unchanged.
-    versions.add(entry.version);
-  }
-  return entries;
-}
-
-export function admittedEntry(tag, manifest, candidate, digest, repository) {
-  const identity = manifestIdentity(tag, manifest, repository);
-  const entries = feedEntries(candidate, identity);
-  validateRelease(tag, manifest, candidate);
-  const entry = entries.find((value) => value.version === identity.version);
-  if (entry.update_hash !== `sha256:${digest}`) {
-    throw new Error('candidate update_hash does not match downloaded XPI SHA256');
-  }
-  return { identity, entry };
-}
-
-export function mergePromotion(feed, identity, entry) {
-  const entries = feedEntries(feed, identity);
-  for (const previous of entries) {
-    const left = previous.version.split('.').map(BigInt);
-    const right = identity.version.split('.').map(BigInt);
-    const different = left.findIndex((value, index) => value !== right[index]);
-    if (different >= 0 && left[different] > right[different]) {
-      throw new Error('refusing feed downgrade');
+    const order = compareVersions(next, version);
+    if (order === 0) {
+      if (!isDeepStrictEqual(existing, entry))
+        throw new Error(`same version conflicts with ${path}`);
+      found = true;
+    } else if (order > 0 && insertAt === entries.length) {
+      insertAt = index;
     }
-    if (previous.version === identity.version && !isDeepStrictEqual(previous, entry)) {
-      throw new Error('same version conflicts with official feed');
-    }
+    previousVersion = version;
   }
-  if (!entries.some((value) => value.version === identity.version)) entries.unshift(entry);
-  return feed;
-}
-
-export function outputJson(value, output, protectedPaths = []) {
-  const json = `${JSON.stringify(value, null, 2)}\n`;
-  if (!output) process.stdout.write(json);
-  else {
-    const path = resolve(root, output);
-    const outputStat = existsSync(path) ? statSync(path, { bigint: true }) : undefined;
-    if (
-      protectedPaths.some((input) => {
-        const protectedPath = resolve(root, input);
-        if (path === protectedPath) return true;
-        if (!outputStat || !existsSync(protectedPath)) return false;
-        const inputStat = statSync(protectedPath, { bigint: true });
-        return outputStat.dev === inputStat.dev && outputStat.ino === inputStat.ino;
-      })
-    ) {
-      throw new Error('output must not overwrite a source, asset or official feed input');
-    }
-    writeFileSync(path, json);
-  }
+  if (found) return false;
+  // A late publication can fill a gap without moving the channel head backwards.
+  entries.splice(insertAt, 0, entry);
+  return true;
 }
 
 export function publicDownload(url) {
-  // gh api authenticates by default; a successful API download does not prove
-  // Zotero can reach the public URL. curl runs without config, cookies or auth.
+  // An authenticated API response does not prove Zotero can download the asset.
   return command(
     'curl',
     [
@@ -199,6 +206,6 @@ export function publicDownload(url) {
       '60',
       url,
     ],
-    true,
+    { binary: true },
   );
 }

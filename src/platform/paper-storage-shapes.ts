@@ -1,4 +1,4 @@
-import { PAPER_ANALYSIS_VERSION } from '../core/paper-port';
+import { PAPER_ANALYSIS_VERSION, QUICK_ENGINE_VERSION } from '../core/paper-port';
 import release from '../core/paper-engine-release.json';
 
 export const SHA256 = /^[0-9a-f]{64}$/;
@@ -104,19 +104,23 @@ function validEngineIndex(
   hash: string,
   allowPrevious: boolean,
 ): boolean {
+  const quick = row.mode === 'quick';
   const current = row.engineVersion === release.engineVersion;
   if (
     row.schemaVersion !== '1.0' ||
-    (!current &&
-      !(
-        allowPrevious &&
-        text(row.engineVersion) &&
-        (row.engineVersion === 'v4.1' ||
-          row.engineVersion === 'v4.2' ||
-          /^4\.\d+\.\d+$/u.test(row.engineVersion))
-      )) ||
+    (quick
+      ? row.engineVersion !== QUICK_ENGINE_VERSION
+      : (row.mode !== undefined && row.mode !== 'precise') ||
+        (!current &&
+          !(
+            allowPrevious &&
+            text(row.engineVersion) &&
+            (row.engineVersion === 'v4.1' ||
+              row.engineVersion === 'v4.2' ||
+              /^4\.\d+\.\d+$/u.test(row.engineVersion))
+          ))) ||
     row.docHash !== hash ||
-    !onlyKeys(row, ['schemaVersion', 'engineVersion', 'docHash', 'pages', 'items']) ||
+    !onlyKeys(row, ['schemaVersion', 'mode', 'engineVersion', 'docHash', 'pages', 'items']) ||
     !Array.isArray(row.pages) ||
     !row.pages.length
   )
@@ -161,7 +165,7 @@ function validEngineIndex(
       pageNumber(item.page) &&
       kind(item.kind) &&
       (item.label === null || text(item.label)) &&
-      box(item.subjectBox) &&
+      (quick ? item.kind !== 'equation' && nullableBox(item.subjectBox) : box(item.subjectBox)) &&
       nullableBox(item.captionBox) &&
       text(item.captionText) &&
       list(item.footnoteBoxes, box) &&
@@ -178,7 +182,7 @@ function validEngineIndex(
           text(panel.captionText)
         );
       }) &&
-      ((!current && item.kind === 'equation' && item.mentions === undefined) ||
+      ((!quick && !current && item.kind === 'equation' && item.mentions === undefined) ||
         list(item.mentions, (value) => {
           const mention = record(value);
           return (

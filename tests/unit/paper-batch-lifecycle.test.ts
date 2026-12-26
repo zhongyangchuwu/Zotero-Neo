@@ -4,6 +4,7 @@ import { PaperBatch } from '../../src/platform/paper-batch';
 import { withPaperBatch } from '../../src/platform/paper-engine';
 
 vi.mock('../../src/platform/paper-engine', () => ({ withPaperBatch: vi.fn() }));
+vi.mock('../../src/platform/paper-model', () => ({ paperModelInstalled: async () => true }));
 
 it('removes the closed owner’s footer and does not admit another batch while local IO drains', async () => {
   const waitingForPath = Promise.withResolvers<void>();
@@ -89,10 +90,19 @@ it('removes the closed owner’s footer and does not admit another batch while l
     expect(queueTab.lastFocusedElement).toBeNull();
     expect(previousTab.lastFocusedElement).toBe(body);
     await engineReleased.promise;
+    const deleting = vi.fn(async () => {});
+    const removal = batch.withAdmissionStopped(deleting);
+    expect(deleting).not.toHaveBeenCalled();
+    await expect(batch.enqueue(window, [2], true, () => {})).resolves.toEqual({
+      queued: 0,
+      skipped: 1,
+    });
     open();
     expect(footer()).toBeNull();
 
     path.resolve(false);
+    await removal;
+    expect(deleting).toHaveBeenCalledOnce();
     await vi.waitFor(() => {
       open();
       expect(footer()?.dataset.state).toBe('confirm');

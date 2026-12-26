@@ -93,6 +93,29 @@ describe('reader UI detector geometry', () => {
     ]);
   });
 
+  it('translates a legacy native edit by caption identity when the raw index has a new ID', async () => {
+    const { index, mode } = adaptDetection({ ...engineIndex, engineVersion: '4.3.0' }, hash, pages);
+    expect(mode).toBe('precise');
+    const legacy = 'figure:0:2:0';
+    const subjectBox = [3, 131, 53, 191];
+    const overrideFile = {
+      version: 1,
+      docHash: hash,
+      entries: [{ id: legacy, history: [{ ...index.items[0], id: legacy, subjectBox }] }],
+    };
+    const json = {
+      read: async () => overrideFile,
+      write: async () => {
+        throw new Error('An upgrade must not write override history');
+      },
+    };
+    const overrides = new Overrides(index, json);
+    await overrides.load();
+    expect(overrides.items.map(({ id, subjectBox }) => ({ id, subjectBox }))).toEqual([
+      { id: 'fig-2', subjectBox },
+    ]);
+  });
+
   it('recovers references only when a legacy visual omitted the mention list', () => {
     const { mentions: _mentions, ...raw } = figure;
     const data = {
@@ -246,9 +269,9 @@ describe('reader UI native detection transport', () => {
     const attempt = new AbortController();
     const port = documentPort((...command) => commands.push(command), reader.signal);
     const progress = { phase: 'indexing', page: 1, totalPages: 2, partialItems: [] };
-    const first = port.detect('wasm', attempt.signal, (update) => updates.push(update));
+    const first = port.detect('precise', attempt.signal, (update) => updates.push(update));
     const id = commands[0][0];
-    expect(commands[0]).toEqual([id, 'detect', 'wasm', '']);
+    expect(commands[0]).toEqual([id, 'detect', 'precise', '']);
     port.receive(id, 'chunk', JSON.stringify(progress));
     attempt.abort();
     port.receive(id, 'chunk', JSON.stringify({ ...progress, page: 2 }));
@@ -257,12 +280,13 @@ describe('reader UI native detection transport', () => {
     expect(updates).toEqual([progress]);
     expect(commands[1]).toEqual([id, 'cancel', '', '']);
 
-    const fallback = port.detect('local', reader.signal, (update) => updates.push(update));
+    const fallback = port.detect('quick', reader.signal, (update) => updates.push(update));
     const fresh = commands[2][0];
     expect(fresh).not.toBe(id);
-    expect(commands[2]).toEqual([fresh, 'detect', 'local', '']);
-    port.receive(fresh, 'ok', '[]');
-    await expect(fallback).resolves.toEqual([]);
+    expect(commands[2]).toEqual([fresh, 'detect', 'quick', '']);
+    const quick = { ...engineIndex, mode: 'quick', engineVersion: 'quick-1', items: [] };
+    port.receive(fresh, 'ok', JSON.stringify(quick));
+    await expect(fallback).resolves.toEqual(quick);
   });
 
   it('sends cancellation for a request still running when the reader closes', async () => {
@@ -270,7 +294,7 @@ describe('reader UI native detection transport', () => {
     const reader = new AbortController();
     const port = documentPort((...command) => commands.push(command), reader.signal);
     const updates: PaperProgress[] = [];
-    const task = port.detect('wasm', new AbortController().signal, (update) =>
+    const task = port.detect('precise', new AbortController().signal, (update) =>
       updates.push(update),
     );
     reader.abort();
@@ -279,5 +303,34 @@ describe('reader UI native detection transport', () => {
     await expect(task).rejects.toMatchObject({ name: 'AbortError' });
     expect(commands[1]).toEqual([id, 'cancel', '', '']);
     expect(updates).toEqual([]);
+  });
+
+  it('requests fresh model status and exposes a typed invalid-asset error for the download choice', async () => {
+    let installed = false;
+    let openedSettings = false;
+    const port = documentPort((id, operation) => {
+      switch (operation) {
+        case 'model-status':
+          port.receive(id, 'ok', String(installed));
+          break;
+        case 'model-preferences':
+          openedSettings = true;
+          port.receive(id, 'ok', 'null');
+          break;
+        case 'detect':
+          port.receive(id, 'error', 'invalid');
+          break;
+      }
+    }, new AbortController().signal);
+    await expect(port.modelInstalled()).resolves.toBe(false);
+    await port.openModelPreferences();
+    expect(openedSettings).toBe(true);
+    installed = true;
+    await expect(port.modelInstalled()).resolves.toBe(true);
+    await expect(
+      port.detect('precise', new AbortController().signal, () => {}),
+    ).rejects.toMatchObject({
+      code: 'invalid',
+    });
   });
 });

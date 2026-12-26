@@ -1,67 +1,30 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const root = resolve(import.meta.dirname, '..');
+import {
+  command,
+  manifestIdentity,
+  readPackagedManifest,
+  requireManifestIdentity,
+  root,
+} from './release-metadata.mjs';
 
-function readJson(relativePath) {
-  return JSON.parse(readFileSync(resolve(root, relativePath), 'utf8'));
-}
-
-export function validateRelease(tag, manifest, updates) {
-  if (!tag) throw new Error('expected a version tag argument such as v0.1.0');
-
-  const expectedTag = `v${manifest.version}`;
-  if (tag !== expectedTag) {
-    throw new Error(`tag ${tag} does not match manifest version ${manifest.version}`);
-  }
-
-  const geckoId = manifest.browser_specific_settings?.gecko?.id;
-  const zoteroId = manifest.applications?.zotero?.id;
-  if (!geckoId || geckoId !== zoteroId) {
-    throw new Error('manifest extension IDs are missing or inconsistent');
-  }
-
-  const updatesForAddon = updates.addons?.[geckoId]?.updates;
-  if (!Array.isArray(updatesForAddon)) {
-    throw new Error(`candidate metadata has no updates array for ${geckoId}`);
-  }
-
-  const matching = updatesForAddon.filter((entry) => entry?.version === manifest.version);
-  if (matching.length !== 1) {
-    throw new Error(
-      `candidate metadata must contain exactly one entry for version ${manifest.version}`,
-    );
-  }
-
-  const homepage = String(manifest.homepage_url || '').replace(/\/+$/, '');
-  const expectedLink = `${homepage}/releases/download/${expectedTag}/zotero-neo.xpi`;
-  if (matching[0].update_link !== expectedLink) {
-    throw new Error(`release link must be ${expectedLink}`);
-  }
-
-  const manifestApp = manifest.applications?.zotero;
-  const updateApp = matching[0].applications?.zotero;
-  if (
-    !updateApp ||
-    updateApp.strict_min_version !== manifestApp?.strict_min_version ||
-    updateApp.strict_max_version !== manifestApp?.strict_max_version
-  ) {
-    throw new Error('update compatibility must match manifest Zotero compatibility');
-  }
-
-  return geckoId;
+export function validateRelease(tag, manifest, packaged) {
+  const identity = manifestIdentity(tag, manifest);
+  requireManifestIdentity(identity, packaged);
+  return identity.addonId;
 }
 
 function runCli() {
   try {
-    const tag = process.argv[2] || process.env.GITHUB_REF_NAME;
-    const addonId = validateRelease(
-      tag,
-      readJson('manifest.json'),
-      readJson('updates.candidate.json'),
-    );
+    const [tag, archive, ...extra] = process.argv.slice(2);
+    if (!tag || !archive || extra.length) {
+      throw new Error('usage: node tools/check-release.mjs <tag> <zotero-neo.xpi>');
+    }
+    const source = JSON.parse(command('git', ['show', 'HEAD:manifest.json']));
+    const packaged = readPackagedManifest(resolve(root, archive));
+    const addonId = validateRelease(tag, source, packaged);
     console.log(`[release] validated ${tag} for ${addonId}`);
   } catch (error) {
     console.error(`[release] ${error instanceof Error ? error.message : String(error)}`);

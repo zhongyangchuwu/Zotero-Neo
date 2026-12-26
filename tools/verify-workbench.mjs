@@ -3,8 +3,19 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { createReadStream } from 'node:fs';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,13 +28,15 @@ import { compareWithCpu } from './workbench-parity.mjs';
 import { openZip, zipDirectory } from './zip.mjs';
 import { writeAudit } from '../packages/reader-ui/e2e/audit.mjs';
 import release from '../src/core/paper-engine-release.json' with { type: 'json' };
+import assets from '../src/core/paper-model-assets.json' with { type: 'json' };
 import { exerciseBatch } from './batch-probe.mjs';
 import { exerciseEquations } from './equation-probe.mjs';
 import { prepareTrackH, equationRequest, verifyEquationFiles } from './track-h-fixtures.mjs';
 import { writeReleaseAudit } from './release-audit.mjs';
 import { exerciseUpgrade } from './upgrade-probe.mjs';
 import { verifyTables } from './table-probe.mjs';
-import { archivePath, verifyEngine } from './paper-engine.mjs';
+import { exerciseModelManager } from './model-probe.mjs';
+import { archivePath, verifyEngine, writePaperModelPack } from './paper-engine.mjs';
 
 const executable = process.env.ZOTERO_NEO_ZOTERO_EXE;
 if (!executable) throw new Error('Set ZOTERO_NEO_ZOTERO_EXE to the Zotero 11 executable.');
@@ -32,25 +45,43 @@ const { version } = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8
 const releaseRun = process.argv.includes('--release');
 const upgrade = process.argv.includes('--upgrade');
 const threadProbe = process.argv.includes('--thread-probe');
+const modelManager = process.argv.includes('--model-manager');
 const visual = releaseRun || upgrade || process.argv.includes('--track-e');
 const wasmFault = process.argv.includes('--wasm-fault');
-const light = wasmFault || process.argv.includes('--light');
-if (visual && (light || process.platform !== 'linux'))
-  throw new Error('Native visual verification requires Linux and the full XPI.');
+const quickOnly = process.argv.includes('--quick');
+const modelProbe = modelManager || wasmFault || quickOnly;
+const withFigure = process.argv.includes('--with-figure');
+const preciseSuite = !modelProbe && !threadProbe && !upgrade;
+if (visual && process.platform !== 'linux')
+  throw new Error('Native visual verification requires Linux.');
+if ([modelManager, wasmFault, quickOnly, threadProbe, visual].filter(Boolean).length > 1)
+  throw new Error('Select one native acceptance scenario per run.');
+if (withFigure && (modelProbe || threadProbe || visual))
+  throw new Error(
+    '--with-figure runs the native Reader regression probe, without a second scenario.',
+  );
 const audit = join(
   root,
-  releaseRun || upgrade || light || threadProbe
+  releaseRun || upgrade || modelProbe || threadProbe
     ? `build/ui-audit-v${version}`
     : visual
       ? 'build/ui-audit-e'
-      : 'build/ui-audit',
+      : withFigure
+        ? 'build/ui-audit-dual'
+        : 'build/ui-audit',
 );
-const xpi = join(root, `build/zotero-neo-${version}${light ? '' : '-full'}.xpi`);
+const xpi = join(root, 'build/zotero-neo.xpi');
 const previousXpi = resolve(
   process.env.WORKBENCH_PREVIOUS_XPI ?? join(root, 'build/track-g/zotero-neo-full.xpi'),
 );
 const vault = resolve(process.env.WORKBENCH_VAULT ?? join(root, '../figure-lab/Vault/dev'));
 const detectorRoot = resolve(process.env.WORKBENCH_ENGINE_ROOT ?? join(root, '../pdf-figures'));
+const figureXpi = withFigure
+  ? resolve(
+      process.env.BASELINE_FIGURE_XPI ??
+        join(detectorRoot, 'build/zotero-figure/run/assets/zotero-figure-v1.0.9.xpi'),
+    )
+  : undefined;
 const modelPath = resolve(
   process.env.WORKBENCH_MODEL ?? join(detectorRoot, 'build/v4/vision/model.onnx'),
 );
@@ -65,9 +96,7 @@ async function sha256(path) {
 }
 
 // Do not silently measure parity against a different engine checkout.
-async function cpuReference() {
-  const zip = openZip(xpi);
-  verifyEngine(zip, true);
+async function cpuReference(zip) {
   const manifest = zip.read('content/engine/manifest.json');
   const { files, engineVersion } = JSON.parse(manifest);
   assert.equal(engineVersion, release.engineVersion);
@@ -82,42 +111,103 @@ async function cpuReference() {
 
 assert.equal(await sha256(file), hash);
 assert.equal(await sha256(second), secondHash);
+const shipping = openZip(xpi);
+verifyEngine(shipping);
+assert.ok(
+  !shipping.names.some((name) => /\.(?:onnx|wasm|bin)$/iu.test(name)),
+  'The only shipped XPI must contain no model binary or WASM',
+);
+const { size: archiveBytes } = await stat(xpi);
+assert.ok(archiveBytes < 2 * 1024 * 1024, 'Single XPI exceeded 2 MiB');
 const archiveHash = await sha256(xpi);
-const reference = light || threadProbe || upgrade ? undefined : await cpuReference();
+const reference = preciseSuite ? await cpuReference(shipping) : undefined;
 const home = await mkdtemp(join(tmpdir(), 'neo-reader-test-'));
 const profile = join(home, 'profile');
 const data = join(home, 'data');
 const fixtures = join(home, 'fixtures');
 const cache = join(profile, 'zotero-neo', 'paper-workbench', hash);
-const results = { version, archiveHash, light, runs: [], requests: 0, cancelled: 0, parity: {} };
+const pack = {
+  path: join(home, `v${assets.version}.bin`),
+  name: `v${assets.version}.bin`,
+  ...assets.pack,
+  modelBytes: assets.model.bytes,
+  modelSha256: assets.model.sha256,
+  wasmSha256: assets.wasm.sha256,
+};
+const modelFile = (profilePath) => join(profilePath, 'zotero-neo', 'models', pack.name);
+const results = {
+  version,
+  archiveHash,
+  archiveBytes,
+  runs: [],
+  requests: 0,
+  cancelled: 0,
+  parity: {},
+};
 const equationProfile = join(home, 'equation-profile');
 const equationData = join(home, 'equation-data');
 let sources;
-// The fault and capability experiments use disposable copies, never a shipping XPI.
-const installPath = wasmFault || threadProbe ? join(home, 'experiment.xpi') : xpi;
+// Only the ORT capability experiment adds a test worker to a disposable XPI.
+const installPath = threadProbe ? join(home, 'thread-experiment.xpi') : xpi;
 async function prepareExperiment() {
-  const zip = openZip(xpi);
-  verifyEngine(zip, !wasmFault);
   const directory = join(home, 'experiment');
-  const wasm = 'content/engine/ort/ort-wasm-simd-threaded.wasm';
-  assert.ok(zip.names.includes(wasm));
-  for (const name of zip.names) {
+  for (const name of shipping.names) {
     const path = resolve(directory, name);
     assert.ok(path.startsWith(join(directory, '/')));
     await mkdir(dirname(path), { recursive: true });
-    const bytes = zip.read(name);
-    await writeFile(path, wasmFault && name === wasm ? bytes.subarray(0, 4) : bytes);
+    await writeFile(path, shipping.read(name));
   }
-  if (threadProbe) {
-    await writeFile(
-      join(directory, 'content/engine/thread-probe.mjs'),
-      await readFile(join(import.meta.dirname, 'thread-probe.mjs')),
-    );
-  }
+  await writeFile(
+    join(directory, 'content/engine/thread-probe.mjs'),
+    await readFile(join(import.meta.dirname, 'thread-probe.mjs')),
+  );
   zipDirectory(directory, installPath);
-  results[wasmFault ? 'faultArchiveHash' : 'probeArchiveHash'] = await sha256(installPath);
+  results.probeArchiveHash = await sha256(installPath);
 }
+
+async function installPack(profilePath) {
+  const destination = modelFile(profilePath);
+  await mkdir(dirname(destination), { recursive: true });
+  await copyFile(pack.path, destination);
+  return destination;
+}
+
+function respondWithPack(req, res) {
+  const scenario = req.url?.slice('/model/'.length);
+  if (req.method !== 'GET' || !['corrupt', 'valid', 'slow'].includes(scenario)) {
+    results.modelHTTP.unexpected++;
+    res.writeHead(404).end();
+    return;
+  }
+  const trace = { scenario, completed: false };
+  results.modelHTTP.requests.push(trace);
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': pack.bytes,
+    'Cache-Control': 'no-store',
+  });
+  res.on('finish', () => {
+    trace.completed = true;
+  });
+  res.on('close', () => {
+    trace.closed = true;
+  });
+  // The slow response delivers a real prefix, then stays open until the UI cancels it.
+  // Corruption has the exact published length so truncation cannot satisfy the hash test.
+  const start = scenario === 'corrupt' ? 1 : 0;
+  if (start) res.write(Buffer.of(corruptedFirstByte));
+  const source = createReadStream(pack.path, {
+    start,
+    end: scenario === 'slow' ? 512 * 1024 - 1 : pack.bytes - 1,
+  });
+  res.on('close', () => source.destroy());
+  source.on('error', (error) => res.destroy(error));
+  source.pipe(res, { end: scenario !== 'slow' });
+}
+
+let corruptedFirstByte;
 const local = createServer(async (req, res) => {
+  if (modelManager) return respondWithPack(req, res);
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks).toString();
@@ -171,13 +261,15 @@ async function run(restart, attachment, stage) {
   const equations = stage === 'equations';
   const currentProfile = equations ? equationProfile : profile;
   const currentData = equations ? equationData : data;
-  const trackProbe = upgrade
-    ? exerciseUpgrade
-    : equations
-      ? `(h) => { h.verifyTables = () => (${verifyTables})(h); return (${exerciseEquations})(h); }`
-      : releaseRun
-        ? exerciseBatch
-        : 'null';
+  const trackProbe = modelProbe
+    ? exerciseModelManager
+    : upgrade
+      ? exerciseUpgrade
+      : equations
+        ? `(h) => { h.verifyTables = () => (${verifyTables})(h); return (${exerciseEquations})(h); }`
+        : releaseRun
+          ? exerciseBatch
+          : 'null';
   const legacy = stage === 'legacy';
   const port = await freePort();
   const args = [
@@ -226,16 +318,20 @@ async function run(restart, attachment, stage) {
       sources,
       engineVersion: legacy ? '4.2.0' : release.engineVersion,
       manifestHash: reference?.manifest,
+      modelFile: modelFile(currentProfile),
+      pack,
+      quickOnly,
       fixtures,
       cache,
       hash,
       audit,
-      light,
+      modelProbe,
       version: legacy ? '1.0.0-rc.1' : version,
-      modelPath,
+      modelEndpoint: `http://127.0.0.1:${local.address().port}/model`,
       xpi: legacy ? previousXpi : installPath,
       threadProbe,
       wasmFault,
+      figureXpi,
       file,
       second,
       secondHash,
@@ -245,7 +341,7 @@ async function run(restart, attachment, stage) {
     };
     const response = await client.evaluate(
       actor,
-      `(${exercise})(${sendProbeMouse},${JSON.stringify(options)},${createMeter},${visual ? exerciseVisuals : 'null'},${trackProbe}).then(JSON.stringify, e=>JSON.stringify({failure:String(e), location:e.stack?.split('\\n').slice(0,8)}))`,
+      `(${exercise})(${sendProbeMouse},${JSON.stringify(options)},${createMeter},${visual || modelProbe ? exerciseVisuals : 'null'},${trackProbe}).then(JSON.stringify, e=>JSON.stringify({failure:String(e), location:e.stack?.split('\\n').slice(0,8)}))`,
       stage === 'batch' ? 720000 : 360000,
     );
     const result = JSON.parse(response);
@@ -289,7 +385,34 @@ async function run(restart, attachment, stage) {
 }
 
 try {
-  if (wasmFault || threadProbe) await prepareExperiment();
+  if (threadProbe) await prepareExperiment();
+  if (!quickOnly) {
+    writePaperModelPack(modelPath, pack.path);
+    assert.equal(await sha256(pack.path), pack.sha256);
+  }
+  if (modelManager) {
+    const stream = createReadStream(pack.path, { start: 0, end: 0 });
+    for await (const piece of stream) corruptedFirstByte = piece[0] ^ 1;
+    results.modelHTTP = { requests: [], unexpected: 0 };
+    sources = await prepareTrackH(detectorRoot, profile, sha256);
+  } else if (wasmFault) {
+    const file = await open(await installPack(profile), 'r+');
+    try {
+      // Break the WASM header inside an otherwise exact-length external pack.
+      await file.write(Buffer.of(0xff), 0, 1, pack.modelBytes);
+    } finally {
+      await file.close();
+    }
+  } else if (!quickOnly && !upgrade) {
+    await installPack(profile);
+  }
+  if (figureXpi) {
+    results.figureXpiHash = await sha256(figureXpi);
+    assert.equal(
+      results.figureXpiHash,
+      '14a1f9b2bc6ac9aae6038b3707b3c51fdea08e757ce91f2160fd26cce68f58f9',
+    );
+  }
   if (upgrade) {
     results.previousHash = await sha256(previousXpi);
     assert.equal(
@@ -351,7 +474,8 @@ try {
     );
     sources = await prepareTrackH(detectorRoot, equationProfile, sha256);
     results.protocol = [];
-    results.release = { ...release, manifest: reference.manifest };
+    results.release = { ...release, manifest: reference.manifest, packSha256: pack.sha256 };
+    await installPack(equationProfile);
     assert.equal(await sha256(archivePath), release.sha256);
   }
   local.listen(0, '127.0.0.1');
@@ -367,9 +491,10 @@ try {
   const initial = await run(
     false,
     undefined,
-    upgrade ? 'legacy' : releaseRun ? 'controls' : undefined,
+    upgrade ? 'legacy' : releaseRun ? 'controls' : modelProbe ? 'model' : undefined,
   );
   if (upgrade) {
+    await installPack(profile);
     const updated = await run(true, initial.attachment, 'upgrade');
     assert.equal(updated.override.before, initial.override.before);
     assert.equal(updated.override.after, initial.override.before);
@@ -379,11 +504,31 @@ try {
     const batch = await run(true, initial.attachment, 'batch');
     assert.equal(batch.override.before, reader.override.before);
   }
-  if (!light && !threadProbe && !upgrade) {
+  if (modelManager) {
+    const { requests, unexpected } = results.modelHTTP;
+    assert.equal(unexpected, 0);
+    assert.deepEqual(
+      requests.map(({ scenario, completed, closed }) => [scenario, completed, closed]),
+      [
+        ['corrupt', true, true],
+        ['valid', true, true],
+        ['slow', false, true],
+        ['slow', false, true],
+      ],
+    );
+    assert.equal(initial.model.download.sha256, pack.sha256);
+    assert.equal(initial.model.import.sha256, pack.sha256);
+    assert.ok(initial.collection.observed > 0 && initial.collection.retained === 0);
+    assert.equal(initial.memory.remainingWorkers, 0);
+    assert.deepEqual(initial.errors, []);
+    assert.deepEqual(await readdir(dirname(modelFile(profile))), []);
+  }
+  if (preciseSuite) {
     const edits = join(cache, `overrides.${hash}.json`);
     const indexFile = join(cache, `index.${hash}.json`);
     const index = JSON.parse(await readFile(indexFile, 'utf8'));
     assert.equal(index.schemaVersion, '1.0');
+    assert.equal(index.mode, 'precise');
     assert.equal(index.engineVersion, release.engineVersion);
     assert.equal(index.docHash, hash);
     assert.ok(index.items.some((item) => item.mentions.length));
@@ -405,6 +550,7 @@ try {
         const h = sources[id].hash;
         const path = join(profile, 'zotero-neo/paper-workbench', h, `index.${h}.json`);
         const raw = JSON.parse(await readFile(path));
+        assert.equal(raw.mode, 'precise');
         assert.equal(raw.engineVersion, release.engineVersion);
         assert.equal(raw.docHash, h);
         await writeFile(join(audit, `${id}.gecko.json`), JSON.stringify(raw, null, 2) + '\n', {
@@ -463,26 +609,26 @@ try {
   } else assert.equal(results.requests, 0);
   if (releaseRun) await writeReleaseAudit(audit, results);
   else if (visual && !upgrade) await writeVisualAudit(audit, results);
-  else if (!light && !threadProbe && !upgrade) await writeAudit();
-  await writeFile(
-    join(
-      audit,
-      threadProbe
-        ? 'gecko-threads.json'
-        : upgrade
-          ? 'zotero-upgrade.json'
-          : wasmFault
-            ? 'zotero-wasm-fault.json'
-            : light
-              ? 'zotero-light.json'
-              : 'zotero-acceptance.json',
-    ),
-    JSON.stringify(results, null, 2) + '\n',
-  );
+  else if (preciseSuite) await writeAudit();
+  const report = threadProbe
+    ? 'gecko-threads.json'
+    : upgrade
+      ? 'zotero-upgrade.json'
+      : wasmFault
+        ? 'zotero-wasm-fault.json'
+        : modelManager
+          ? 'zotero-model-manager.json'
+          : quickOnly
+            ? 'zotero-quick.json'
+            : withFigure
+              ? 'zotero-dual-plugin.json'
+              : 'zotero-acceptance.json';
+  await writeFile(join(audit, report), JSON.stringify(results, null, 2) + '\n');
   for (const [name, comparison] of Object.entries(results.parity))
     assert.ok(comparison.pass, `${name} drifted from Node CPU: ${comparison.detailsPath}`);
+  const modelRequests = results.modelHTTP?.requests.length ?? 0;
   console.log(
-    `Zotero ${initial.version}: ${results.runs.flatMap((r) => r.checks).length} host checks; ${results.requests} local requests, ${results.cancelled} cancelled, 0 paid.`,
+    `Zotero ${initial.version}: ${results.runs.flatMap((r) => r.checks).length} host checks; ${modelRequests} local model requests, ${results.requests} local BYOK requests, ${results.cancelled} cancelled BYOK streams, 0 paid.`,
   );
 } finally {
   local.closeAllConnections();

@@ -3,9 +3,8 @@ import release from '../core/paper-engine-release.json';
 import type { PaperProgress } from '../core/paper-port';
 import { PaperQueue } from '../core/paper-queue';
 import { createAbortController } from './abort-controller';
-import { scheduleAfterPaint } from './after-paint';
 import { isDeadObject } from './cross-compartment';
-import { readPaperModel, warmBundledPaperModel } from './paper-model';
+import { readPaperAssets } from './paper-model';
 import { withIndexPdf } from './paper-pdf-lease';
 
 const ENTRY = 'chrome://zotero-neo-ui/content/engine/worker.mjs';
@@ -13,53 +12,43 @@ const SESSION = 'chrome://zotero-neo-ui/content/engine/inference-session.mjs';
 const PAGE_TIMEOUT = 120_000;
 const CLEANUP_TIMEOUT = 2_000;
 const scans = new PaperQueue();
-let scanning = false;
+const operations = new Map<AbortController, Promise<unknown>>();
+let removingAssets = false;
 
-interface Warmup {
-  bytes?: Promise<Uint8Array | undefined>;
-  cancel(): void;
-}
-
-let warmup: Warmup | undefined;
-
-/** At most one short-lived bundled read ahead. Never spin up either engine worker here. */
-export function prewarmPaper(owner: Window): () => void {
-  if (scanning || warmup || isDeadObject(owner)) return () => {};
-  const controller = createAbortController();
-  const entry: Warmup = {
-    cancel() {
-      if (controller.signal.aborted) return;
-      if (warmup === entry) warmup = undefined;
-      entry.bytes = undefined;
-      controller.abort();
-      cancelIdle?.();
-      if (!isDeadObject(owner)) owner.clearTimeout(expiry);
-    },
-  };
-  const cancelIdle = scheduleAfterPaint(owner, () => {
-    entry.bytes = warmBundledPaperModel(owner, controller.signal).catch(() => undefined);
-    void entry.bytes.then((bytes) => {
-      if (!bytes) entry.cancel();
-    });
-  });
-  const expiry = owner.setTimeout(entry.cancel, 30_000);
-  warmup = entry;
-  return entry.cancel;
-}
-
-async function acquireModel(owner: Window, signal: AbortSignal): Promise<Uint8Array> {
-  const entry = warmup;
-  if (!entry?.bytes) {
-    entry?.cancel();
-    return readPaperModel(owner, signal);
+/** Worker.terminate() requests shutdown; Gecko unregisters the worker later. */
+function workerRetirement(url: string): Promise<void> | undefined {
+  const { classes, interfaces } = Components;
+  const manager = classes['@mozilla.org/dom/workers/workerdebuggermanager;1'].getService(
+    interfaces.nsIWorkerDebuggerManager,
+  );
+  const workers = manager.getWorkerDebuggerEnumerator();
+  while (workers.hasMoreElements()) {
+    const worker = workers.getNext().QueryInterface(interfaces.nsIWorkerDebugger);
+    if (worker.url !== url) continue;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const listener = {
+      onRegister() {},
+      onUnregister(closed: nsIWorkerDebugger) {
+        if (closed !== worker) return;
+        manager.removeListener(listener);
+        resolve();
+      },
+    };
+    manager.addListener(listener);
+    return promise;
   }
-  const { bytes } = entry;
-  signal.addEventListener('abort', entry.cancel, { once: true });
+}
+
+/** Retire queued and active precise scans before the managed asset path can change. */
+export async function withPaperIndexingStopped(run: () => Promise<void>): Promise<void> {
+  if (removingAssets) throw new Error('Model removal is already running');
+  removingAssets = true;
   try {
-    return await readPaperModel(owner, signal, { bytes, cancel: entry.cancel });
+    for (const controller of operations.keys()) controller.abort();
+    await Promise.allSettled(operations.values());
+    await run();
   } finally {
-    signal.removeEventListener('abort', entry.cancel);
-    entry.cancel();
+    removingAssets = false;
   }
 }
 
@@ -105,6 +94,7 @@ interface Scan extends ScanJob {
 }
 
 interface BatchJob extends ScanJob {
+  read(): Promise<Uint8Array<ArrayBuffer>>;
   checkpoint(): Promise<void>;
 }
 
@@ -158,13 +148,15 @@ export function withPaperBatch(
 
 function withEngine<T>(
   owner: Window,
-  signal: AbortSignal,
+  caller: AbortSignal,
   queued: () => void,
   run: (engine: PaperEngine) => Promise<T>,
 ): Promise<T> {
-  return scans.run(signal, queued, async () => {
+  if (removingAssets) return Promise.reject(new Error('Model removal is in progress'));
+  const cancellation = createAbortController();
+  const signal = (owner as EngineWindow).AbortSignal.any([caller, cancellation.signal]);
+  const task = scans.run(signal, queued, async () => {
     const engine = new PaperEngine(owner as EngineWindow);
-    scanning = true;
     try {
       return await untilAbort(signal, () => run(engine));
     } finally {
@@ -173,11 +165,14 @@ function withEngine<T>(
       try {
         await engine.close(signal.reason);
       } finally {
-        scanning = false;
         signal.throwIfAborted();
       }
     }
   });
+  operations.set(cancellation, task);
+  const release = () => operations.delete(cancellation);
+  void task.then(release, release);
+  return task;
 }
 
 class PaperEngine {
@@ -208,10 +203,16 @@ class PaperEngine {
     if (job.checkpoint) await untilAbort(signal, () => job.checkpoint!());
     job.progress({ phase: 'loading', page: 0, totalPages: expectedPages ?? 0, partialItems: [] });
     signal.throwIfAborted();
-    const model = this.#session ? undefined : await acquireModel(this.win, signal);
+    const assets = this.#session ? undefined : await readPaperAssets(this.win, signal);
     return withIndexPdf(signal, async () => {
       signal.throwIfAborted();
-      const session = (this.#session ??= new Inference(this.win, model!));
+      if (!this.#session) {
+        // A skip can forcibly terminate the previous session before Gecko unregisters it.
+        await workerRetirement(SESSION);
+        signal.throwIfAborted();
+        this.#session = new Inference(this.win, assets!);
+      }
+      const session = this.#session;
       // A failed WASM bootstrap must not strand a still-loading raster module
       // or open a PDF. A skipped document can leave the shared session warming.
       await session.ready(signal);
@@ -390,7 +391,7 @@ class PaperEngine {
           })}`,
         );
         this.#loggedSession = stats.sessionId;
-        result.resolve({ index, pages });
+        result.resolve({ index: { ...index, mode: 'precise' }, pages });
       } else invalid();
     };
     scanner.addEventListener('abort', abort, { once: true });
@@ -415,6 +416,7 @@ class PaperEngine {
         worker.onmessage = worker.onmessageerror = worker.onerror = null;
         worker.terminate();
       }
+      await workerRetirement(ENTRY);
       if (!this.#session) this.#loggedSession = undefined;
     }
   }
@@ -424,7 +426,11 @@ class PaperEngine {
       this.#lifetime.abort(reason);
       this.#closing = (async () => {
         await this.#active?.catch(() => {});
-        await this.#session?.close();
+        try {
+          await this.#session?.close();
+        } finally {
+          await workerRetirement(SESSION);
+        }
       })();
     }
     return this.#closing;
@@ -440,7 +446,7 @@ class Inference {
 
   constructor(
     private readonly win: EngineWindow,
-    model: Uint8Array,
+    { model, wasm }: Awaited<ReturnType<typeof readPaperAssets>>,
   ) {
     const worker = (this.#worker = new win.Worker(SESSION, {
       type: 'module',
@@ -465,7 +471,8 @@ class Inference {
       else fail();
     };
     try {
-      worker.postMessage({ type: 'open', model }, [model.buffer]);
+      const transfer = model.buffer === wasm.buffer ? [model.buffer] : [model.buffer, wasm.buffer];
+      worker.postMessage({ type: 'open', model, wasm }, transfer);
     } catch (error) {
       this.terminate();
       throw error;

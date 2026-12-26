@@ -1,16 +1,16 @@
 # 在 Zotero 11 的 Neo 插件中挂载图表工作台
 
-在仓库根目录运行 `npm run build:xpi:full`。从 Zotero 11 的「工具 → 插件 → 齿轮 → 从文件安装插件」选择 `build/zotero-neo-full.xpi`。打开 PDF 附件，点右上角 **Index figures**。图表会逐页进入目录和 **Gallery**；切回 **Reader** 可边读边看已识别图表的引用。其他附件排队等待。点击 **Cancel** 或关闭对应标签会停止检测，不保存半成品。
+在仓库根目录运行 `npm run build:xpi`，从 Zotero 11 的「工具 → 插件 → 齿轮 → 从文件安装插件」选择 `build/zotero-neo.xpi`。打开 PDF，点 **Index figures**。如果还未安装精准模型，可下载，也可立即用快速模式。点击 **Cancel** 或关闭相应标签会停止索引，不保存半成品。
 
-旧索引可继续使用，点 **Upgrade index** 可按需升级。**Figures → Re-index figures** 会强制重新检测。新索引整篇成功后才替换旧索引，人工修改单独保留。文档内容改变会得到新的 `docHash`，不会套用其他版本的改框。
+快速模式依据 PDF.js 提取的题注与绘制几何定位图表，不需要模型、不推理。精准模式使用本地 v4.3.0，支持公式、复杂表、多联图和表注。旧索引仍可读，安装模型后可一键升级。整篇成功后才替换索引，手工改框独立保存。文档内容改变会得到新的 `docHash`，不会套用其他版本的改框。
 
 也可以直接右键文献或 PDF 附件，选择「Neo：批量索引图表」，或右键集合，选择「Neo：索引当前集合论文图表」。在窗口底部确认开始。默认跳过内容摘要和引擎版本都匹配的有效索引。勾选「强制重新索引」不会清除人工改框。可暂停、继续、跳过当前或取消全部；每篇完成后即可在图表库查看，失败的附件列在进度条下方。
 
 ## 本地模型
 
-- 完整版默认读取 `../pdf-figures/build/v4/vision/model.onnx` 打包，也可以指定 `WORKBENCH_MODEL`。固定 DocLayout-YOLO Q8 的 SHA-256 为 `6c25a56caf796a074e26def15eea9018686836155fd9e15e5e0950e9c08a4cac`。
-- `npm run build:xpi` 生成不含权重的 `build/zotero-neo.xpi`。在「设置 → Zotero Neo」导入本地权重，或选择文件原地使用。插件先使用指定路径，其次检查配置目录的 `zotero-neo/paper-workbench/model.onnx`，最后使用内置权重。指定的文件丢失或校验失败时请重新选择；重置只删除导入副本并清除路径，不删除外部原件。
-- 读取或推理失败时，修正配置后点 **Retry**，或点 **Use native detector**，根据可提取的文字和版面在本机查找图表。两种方式都不需要服务器，也不调用 BYOK。
+- 在「设置 → Zotero Neo → 本地精准模型管理」检查状态、所占空间和 SHA-256。只在点击「下载」后请求固定的二进制，不上传 PDF。可配置一个完整模型包地址，或填写镜像／代理前缀。
+- 下载先写入 `.part`；校验完整后以原子移动提交。取消或校验失败会删除暂存文件。离线可导入固定的 `.bin`，或选择匹配的 ONNX 权重和 ORT WASM。
+- 「删除本地模型」先停止正在推理的 Worker 和批量任务，再清理配置目录 `zotero-neo/models/` 下的该版本资产。这个操作只释放模型空间，不删除外部原件、论文索引或改框。
 
 鼠标停在正文引用上看预览，单击钉图，Ctrl / Cmd 加单击跳到原图。在 **Gallery** 里按 `J`、`K` 选择图表，空格打开或关闭详情，`P` 钉图，`G` 定位，`/` 搜索。按 `E` 编辑当前图表的位置，拖动控制点后等待 **Saved locally**。**Undo item** 撤回当前项的修改，**Reset all edits** 恢复原始检测结果。焦点回到正文或输入框后，这些工作台快捷键不再生效。
 
@@ -20,11 +20,11 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `index.<docHash>.json` | 保留 `schemaVersion: "1.0"`、引擎原始 `engineVersion`（当前为 `"4.3.0"`）和检测结果。页码从 1 开始，框为未旋转 CropBox 左上角起算的点 `[left,top,right,bottom]`，已计入 `UserUnit`。 |
+| `index.<docHash>.json` | `schemaVersion: "1.0"`。`mode: "quick"` 对应 `engineVersion: "quick-1"`；`mode: "precise"` 对应 `"4.3.0"`。页码从 1 开始，框为未旋转 CropBox 左上角起算的点 `[left,top,right,bottom]`，已计入 `UserUnit`。 |
 | `overrides.<docHash>.json` | 按图表 ID 保存的人工修改历史，不覆盖检测结果。 |
 | `vlm-cache.<docHash>.json` | 精读结果和用量按端点、模型和请求内容缓存。公式转写按文档、公式 ID、页码和裁图框缓存，改框后需重新确认识别。 |
 
-原生降级与旧版 V1 保留从 0 开始的物理页和 PDF 坐标 `[left,bottom,right,top]`。也可读取 v3/v3.1 数组或 `items`、`figures`、`records` 封装，首次读取时补齐引用。改框使用原生 PDF 坐标，按稳定图表 ID 关联。导出单页回归用例时，**Export regression fixture** 默认询问位置；在配置编辑器中把字符串首选项 `extensions.zotero-neo.paper-workbench.exportDirectory` 设为已存在的目录，即可直接保存到该目录。
+旧版 V1 保留从 0 开始的物理页和 PDF 坐标 `[left,bottom,right,top]`。也可读取 v3/v3.1 数组或 `items`、`figures`、`records` 封装。改框使用原生 PDF 坐标，按稳定图表 ID 关联。导出单页回归用例时，**Export regression fixture** 默认询问位置；如需固定目录，在配置编辑器中设置 `extensions.zotero-neo.paper-workbench.exportDirectory`。
 
 ## BYOK
 
@@ -36,15 +36,11 @@ v4.3.0 在本地识别公式，不需要额外权重。可在目录、回廊、�
 
 ## 宿主边界
 
-`ReaderViewLifecycle` 管理原生视图。正文、可见页面的引用层、矢量裁图和改框都复用 Zotero 已打开的 PDF。单篇索引和批量索引共用队列。批量任务串行复用一个 ONNX 会话，每篇完成后释放该篇的 PDF 和画布。关闭视图不会销毁 Zotero 的文档。插件包不包含独立 Web 阅读器或开发服务器。
+正文、引用层、矢量裁图和改框复用 Zotero 已打开的 PDF。精准索引共用串行队列与单个 ONNX 会话，每篇完成后释放该篇的 PDF 与画布。关闭视图不会销毁 Zotero 借出的文档。安装包不含独立 Web 阅读器或开发服务器。
 
 ## 本地验证
 
-用 `ZOTERO_NEO_ZOTERO_EXE=/path/to/zotero npm run test:zotero` 在图形桌面或 Xvfb 下安装完整版，运行两次 Zotero 11。测试使用全新配置和数据目录，不预置检测结果。需要下述开发集、同级 `pdf-figures` 已构建的 Node CPU 入口和权重；可用 `WORKBENCH_ENGINE_ROOT` 和 `WORKBENCH_MODEL` 改路径。CPU 仅在宿主测试退出后运行，逐项对照两篇论文。SSE 只连接回环测试服务，不使用个人密钥。退出后删除临时配置，`build/ui-audit/` 保留真机截图、开发集索引和对照结果。
-
-加 `-- --light` 验证轻量版的缺权重提示、原生降级和外部模型。加 `-- --wasm-fault` 则只在临时副本中截断 ORT 的 WASM 文件，验证引擎无法运行时仍能改用原生检测；原安装包不变。
-
-`npm run test:zotero:release` 需要 Linux 图形桌面或 Xvfb、上述两篇论文和 `pdf-figures/build/v42/modern/source` 下的三篇 PDF。它先用临时包实测 Worker 能否传递共享内存和 ORT 实际线程数，再验证轻量包、WASM 损坏降级、正式完整包的冷索引、跨插件 API、批量队列和本机 SSE。检测结果均来自 PDF；截图和记录位于 `build/ui-audit-v1.0.0/`。`npm run verify:release` 还会先做类型检查、lint、单测、浏览器测试和双包构建。
+用 `ZOTERO_NEO_ZOTERO_EXE=/path/to/zotero npm run test:zotero:release` 在 Linux 图形桌面或 Xvfb 下安装单一 XPI。测试用隔离配置和真实 PDF，先复验模型下载、拒绝篡改、取消、导入、快速升级和删除，再测试完整冷索引、跨插件 API、批量队列与本机 SSE。所需输入包括开发集、同级 `pdf-figures` 已构建的 v4.3 CPU 入口和权重；可用 `WORKBENCH_ENGINE_ROOT`、`WORKBENCH_MODEL` 改路径。`npm run verify:release` 还运行类型检查、lint、单测、Playwright 和打包。
 
 升级复验使用 `npm run test:zotero:upgrade`，用 `WORKBENCH_PREVIOUS_XPI` 指定原 v4.2.0 引擎完整包（默认 `build/track-g/zotero-neo-full.xpi`）。测试先用旧版实际索引并改框，再安装新包，检查升级前后的改框文件摘要。`npm run bench:zotero` 单独复测 Zotero Figure 1.0.9 与旧版 Neo，测速时请勿并行跑其他任务。
 

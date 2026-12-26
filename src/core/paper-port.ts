@@ -1,6 +1,9 @@
 // Version of a single analysis, independent of the profile container and PDF index.
 export const PAPER_ANALYSIS_VERSION = 2;
 
+export const QUICK_ENGINE_VERSION = 'quick-1';
+export type PaperDetectionMode = 'quick' | 'precise';
+
 export interface PaperProgress {
   readonly phase: 'queued' | 'loading' | 'indexing';
   readonly page: number;
@@ -17,6 +20,8 @@ export type PaperOperation =
   | 'export'
   | 'output'
   | 'copy'
+  | 'model-status'
+  | 'model-preferences'
   | 'detect'
   | 'stream'
   | 'cancel';

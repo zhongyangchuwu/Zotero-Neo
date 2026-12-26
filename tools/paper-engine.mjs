@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import assets from '../src/core/paper-model-assets.json' with { type: 'json' };
 import { openZip } from './zip.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const engine = 'content/engine/';
 export const archivePath = resolve(root, 'vendor/pdf-figures/engine-browser.zip');
 export const releasePath = resolve(root, 'src/core/paper-engine-release.json');
-const model = {
-  sha256: '6c25a56caf796a074e26def15eea9018686836155fd9e15e5e0950e9c08a4cac',
-  bytes: 19505323,
-};
+const wasm = 'ort/ort-wasm-simd-threaded.wasm';
+// These entry points create their own browser/Node sessions; Zotero has one native owner.
+const alternateEntries = new Set(['v4/browser.js', 'v4/inference.js', 'v4/inference-worker.js']);
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /** Inspect the local archive without executing any of its JavaScript. */
@@ -54,7 +54,7 @@ export function browserRelease(bytes) {
   const detector = read('v4/detector.js').toString();
   if (
     detector.match(/export const engineVersion = ['"]([^'"]+)['"]/)?.[1] !== engineVersion ||
-    detector.match(/export const modelSha256 = ['"]([^'"]+)['"]/)?.[1] !== model.sha256
+    detector.match(/export const modelSha256 = ['"]([^'"]+)['"]/)?.[1] !== assets.model.sha256
   )
     throw new Error('Engine version or ONNX model does not match the browser manifest and host');
   const checked = (name) => check(name, read(name), files[name]);
@@ -75,7 +75,14 @@ function check(name, bytes, expected) {
   return bytes;
 }
 
-export function stageEngine(directory, bundled) {
+// Reuse the host's PDF.js and ship only frozen reachable engine code and its licences.
+function shippedFiles(files) {
+  return Object.keys(files).filter(
+    (name) => name !== wasm && !name.startsWith('pdfjs/') && !alternateEntries.has(name),
+  );
+}
+
+export function stageEngine(directory) {
   const { read, files, manifest } = frozenRelease();
   const put = (name, bytes) => {
     const path = join(directory, engine, name);
@@ -83,24 +90,24 @@ export function stageEngine(directory, bundled) {
     writeFileSync(path, bytes);
   };
   put('manifest.json', manifest);
-  for (const name of Object.keys(files)) put(name, read(name));
-  put('config.json', JSON.stringify({ bundled, ...model }));
-  if (bundled) {
-    const path =
-      process.env.WORKBENCH_MODEL ?? resolve(root, '../pdf-figures/build/v4/vision/model.onnx');
-    put('model.onnx', check('model.onnx', readFileSync(path), model));
-  }
+  for (const name of shippedFiles(files)) put(name, read(name));
 }
 
-export function verifyEngine(zip, bundled) {
+export function verifyEngine(zip) {
   const { files, manifest } = frozenRelease();
   const read = (name) => zip.read(engine + name);
-  if (
-    !read('manifest.json').equals(manifest) ||
-    read('config.json').toString() !== JSON.stringify({ bundled, ...model })
-  )
-    throw new Error('Packaged engine manifest or weight strategy does not match the build');
-  if (bundled) files['model.onnx'] = model;
-  for (const [name, expected] of Object.entries(files)) check(name, read(name), expected);
-  return ['manifest.json', 'config.json', ...Object.keys(files)].map((name) => engine + name);
+  if (!read('manifest.json').equals(manifest)) throw new Error('Unexpected engine manifest');
+  const names = shippedFiles(files);
+  for (const name of names) check(name, read(name), files[name]);
+  return ['manifest.json', ...names].map((name) => engine + name);
+}
+
+export function writePaperModelPack(modelPath, outputPath) {
+  const release = frozenRelease();
+  if (release.pin.engineVersion !== assets.version) throw new Error('Model asset pin is stale');
+  const model = check('model.onnx', readFileSync(modelPath), assets.model);
+  const binary = check(wasm, release.read(wasm), assets.wasm);
+  const packed = check('model asset pack', Buffer.concat([model, binary]), assets.pack);
+  writeFileSync(outputPath, packed, { flag: 'wx' });
+  return assets.pack;
 }

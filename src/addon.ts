@@ -24,6 +24,8 @@ import { mountNeoApi } from './platform/neo-api';
 import { ZoteroLogger } from './platform/zotero-logger';
 import { ZoteroPreferenceStore } from './platform/zotero-preference-store';
 import { PaperBatch } from './platform/paper-batch';
+import { withPaperIndexingStopped } from './platform/paper-engine';
+import { initializePreferencesPane } from './preferences/pane';
 import { VisualLibrary } from './platform/visual-library';
 
 interface AddonContext {
@@ -36,6 +38,8 @@ interface AddonContext {
 export interface ZoteroNeoPublicApi {
   readonly reader: ReaderSelectionApi;
   openSettings(owner?: Window | null): boolean;
+  initializePreferencesPane(doc: Document): void;
+  withPaperIndexingStopped(run: () => Promise<void>): Promise<void>;
 }
 
 export interface ZoteroNeoController {
@@ -106,6 +110,9 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#main = main;
     this.api = {
       openSettings: (owner) => this.#main.openSettings(owner),
+      initializePreferencesPane,
+      withPaperIndexingStopped: (run) =>
+        this.#batch.withAdmissionStopped(() => withPaperIndexingStopped(run)),
       reader: {
         getSelection: () => this.#reader.getSelection(),
         registerSelectionAction: (action) => this.#reader.registerSelectionAction(action),
@@ -149,8 +156,8 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     }
     const host = Zotero as ZoteroWithNeo;
     this.#releaseNeoApi ??= mountNeoApi(host, {
-      enqueue: (owner, ids, force, assertOpen) =>
-        this.#batch.enqueue(owner, ids, force, assertOpen),
+      enqueue: (owner, ids, force, assertOpen, showProgress) =>
+        this.#batch.enqueue(owner, ids, force, assertOpen, showProgress),
       openComparison: (owner, ids, groupName) =>
         this.#visuals.openComparison(owner, ids, groupName),
     });

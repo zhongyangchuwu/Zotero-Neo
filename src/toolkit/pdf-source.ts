@@ -11,6 +11,8 @@ import { pdfFigureGeometry } from '@zotero-neo/pdf-figures/source/pdf-figure-geo
 
 export interface GeometryPage {
   readonly view: readonly number[];
+  readonly rotate?: number;
+  readonly userUnit?: number;
   getTextContent(): Promise<unknown>;
   getOperatorList(): Promise<object>;
 }
@@ -34,11 +36,27 @@ interface HostPDFModule {
     disableFontFace: boolean;
     isEvalSupported: boolean;
     wasmUrl: string;
+    useWasm?: boolean;
   }): PDFTask;
 }
 
-export interface PdfExtractionSource {
+export interface QuickPageInfo {
+  readonly box: LocalFigurePage['viewBox'];
+  readonly rotation: number;
+  readonly userUnit: number;
+}
+
+/** A native page whose paint operators are only loaded after text admits a caption. */
+export interface QuickPdfSource {
   readonly pageCount: number;
+  readQuickPage(
+    index: number,
+    check: () => void,
+    needPainting: (text: LocalFigurePage['text'], info: QuickPageInfo) => boolean,
+  ): Promise<{ info: QuickPageInfo; graphics: LocalFigurePage['graphics'] }>;
+}
+
+export interface PdfExtractionSource extends QuickPdfSource {
   readPage(
     index: number,
     needGeometry: (hasCaption: () => boolean) => boolean,
@@ -84,11 +102,35 @@ export async function readGeometryPage(
   return { pageIndex: index, viewBox, ...pdfFigureGeometry(textContent, operators, ops) };
 }
 
+const noPainting = { fnArray: [], argsArray: [] };
+const noText = { items: [] };
+
+export async function readQuickGeometry(
+  page: GeometryPage,
+  ops: Readonly<Record<string, number>>,
+  check: () => void,
+  needPainting: Parameters<QuickPdfSource['readQuickPage']>[2],
+) {
+  check();
+  const box = documentRect(page.view);
+  if (!box) throw new Error('PDF page bounds unavailable');
+  const info = { box, rotation: page.rotate ?? 0, userUnit: page.userUnit ?? 1 };
+  const content = await page.getTextContent();
+  check();
+  if (!mayContainDocumentCaption(pdfTextChunks(content))) return { info, graphics: [] };
+  const { text } = pdfFigureGeometry(content, noPainting, ops);
+  if (!needPainting(text, info)) return { info, graphics: [] };
+  const operators = nativeObjectIdentity(await page.getOperatorList());
+  check();
+  return { info, graphics: pdfFigureGeometry(noText, operators, ops).graphics };
+}
+
 /** Open one in-memory host PDF.js document, owned by the caller's abort signal. */
 export async function openPdfSource(
   read: () => Promise<Uint8Array>,
   signal: AbortSignal,
   window?: Window,
+  options?: { useWasm?: boolean },
 ): Promise<PdfExtractionSource> {
   checkParseCurrent(signal);
   const host = window ?? zoteroMainWindow();
@@ -111,6 +153,7 @@ export async function openPdfSource(
         disableFontFace: true,
         isEvalSupported: false,
         wasmUrl: 'resource://zotero/reader/pdf/web/wasm/',
+        ...options,
       },
       host,
     ),
@@ -147,6 +190,19 @@ export async function openPdfSource(
     return {
       pageCount: pdf.numPages,
       destroy,
+      async readQuickPage(index, current, needPainting) {
+        const checkQuick = () => {
+          check();
+          current();
+        };
+        checkQuick();
+        const page = nativeObjectIdentity(await pdf.getPage(index + 1));
+        try {
+          return await readQuickGeometry(page, module.OPS, checkQuick, needPainting);
+        } finally {
+          if (!disposal) page.cleanup();
+        }
+      },
       async readPage(index, needGeometry, beforeGeometry) {
         check();
         const page = await pdf.getPage(index + 1);

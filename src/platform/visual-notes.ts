@@ -89,6 +89,9 @@ export async function createVisualNote(
           const itemData: Record<string, unknown> = Zotero.Utilities.Item.itemToCSLJSON(source);
           citation = { uris: [uri], title, itemData };
           citations.set(source.id, citation);
+          // Keep a single standalone review. Link from the note only: never
+          // modify the original papers or relate items across libraries.
+          if (review && source.libraryID === note.libraryID) note.addRelatedItem(source);
         }
         const blob = await render(entry);
         checkOwner(owner, signal);

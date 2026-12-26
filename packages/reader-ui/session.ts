@@ -1,3 +1,4 @@
+import type { PaperDetectionMode } from '../../src/core/paper-port';
 import { createByok } from './byok.ts';
 import { mountEditor } from './editor.ts';
 import { footnoteDetails, Gallery, Inspector } from './gallery.ts';
@@ -36,7 +37,7 @@ export interface PageSurface {
 interface NativeSessionOptions {
   ready: boolean;
   needsUpgrade: boolean;
-  reindex(): void;
+  reindex(mode?: PaperDetectionMode): void;
   detectionControls: HTMLElement;
   onIndexed(): void;
 }
@@ -45,6 +46,7 @@ export interface IndexResult {
   index: PaperVisualIndexV1;
   overrides: Overrides;
   missingMentions: Set<string>;
+  mode: PaperDetectionMode | 'legacy';
   needsUpgrade: boolean;
 }
 
@@ -256,7 +258,7 @@ export function startSession(
   );
   launcher.setAttribute('aria-expanded', 'false');
   const upgradeControl = native
-    ? button('Upgrade index', native.reindex, undefined, 'paper-upgrade')
+    ? button('Upgrade index', () => native.reindex('precise'), undefined, 'paper-upgrade')
     : undefined;
   if (native && upgradeControl) {
     nav.hidden = true;
@@ -309,11 +311,19 @@ export function startSession(
       mode === 'gallery' ? (current()?.pageIndex ?? reader.pageIndex) : reader.pageIndex,
     ),
   );
-  const reindexControl = native ? button('Re-index figures', native.reindex) : undefined;
+  const reindexControl = native ? button('Re-index figures', () => native.reindex()) : undefined;
+  const quickControl = native
+    ? button('Quick', () => native.reindex('quick'), undefined, 'detector-choice')
+    : undefined;
+  const preciseControl = native
+    ? button('Precise', () => native.reindex('precise'), undefined, 'detector-choice')
+    : undefined;
   if (reindexControl) reindexControl.dataset.reindex = '';
   function updateIndexControls() {
     editControl.disabled = vlmControl.disabled = detecting || !hasIndex;
     if (reindexControl) reindexControl.hidden = detecting || !hasIndex;
+    if (quickControl) quickControl.hidden = detecting || !hasIndex;
+    if (preciseControl) preciseControl.hidden = detecting || !hasIndex;
     if (upgradeControl) upgradeControl.hidden = detecting || !needsUpgrade;
   }
   const themeControl = button(
@@ -350,6 +360,7 @@ export function startSession(
       : themeControl,
     button('?', () => shortcutsDialog.showModal(), 'Keyboard shortcuts', 'icon-button'),
   );
+  if (quickControl && preciseControl) toolbar.append(quickControl, preciseControl);
   const title = el('span', 'paper-title', paper.title);
   title.title = paper.title;
   footer.append(title, el('span', 'spacer'), scanStatus, storageStatus);

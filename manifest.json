@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Neo",
-  "version": "1.0.0",
+  "version": "1.1.0-beta.1",
   "description": "Index figures, tables and equations locally, compare PDFs, and export linked notes with keyboard-first Zotero controls.",
   "author": "ZorroStardust, Alex Fink (original author)",
   "homepage_url": "https://github.com/zhongyangchuwu/Zotero-Neo",
@@ -17,13 +17,13 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "zotero-neo@zotero-neo",
-      "update_url": "https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates.json"
+      "update_url": "https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates-beta.json"
     }
   },
   "applications": {
     "zotero": {
       "id": "zotero-neo@zotero-neo",
-      "update_url": "https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates.json",
+      "update_url": "https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates-beta.json",
       "strict_min_version": "11.0",
       "strict_max_version": "11.*"
     }

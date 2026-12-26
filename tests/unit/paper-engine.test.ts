@@ -1,23 +1,49 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import release from '../../src/core/paper-engine-release.json';
 import type { PaperProgress } from '../../src/core/paper-port';
-import { indexPaper, withPaperBatch } from '../../src/platform/paper-engine';
-import { readPaperModel } from '../../src/platform/paper-model';
+import {
+  indexPaper,
+  withPaperBatch,
+  withPaperIndexingStopped,
+} from '../../src/platform/paper-engine';
+import { readPaperAssets } from '../../src/platform/paper-model';
 
 vi.mock('../../src/platform/paper-model', () => ({
-  readPaperModel: vi.fn(async () => Uint8Array.of(1)),
-  warmBundledPaperModel: vi.fn(),
+  readPaperAssets: vi.fn(async () => ({ model: Uint8Array.of(1), wasm: Uint8Array.of(2) })),
 }));
 
+interface DebuggerStub {
+  url: string;
+  QueryInterface(): DebuggerStub;
+}
+
+let debuggers: Set<DebuggerStub>;
+let debuggerListeners: Set<{ onUnregister(worker: DebuggerStub): void }>;
+
 beforeEach(() => {
-  vi.mocked(readPaperModel).mockClear();
+  vi.mocked(readPaperAssets).mockClear();
   vi.stubGlobal('Zotero', { debug: vi.fn() });
+  debuggers = new Set();
+  debuggerListeners = new Set();
+  const manager = {
+    getWorkerDebuggerEnumerator() {
+      const entries = [...debuggers];
+      let i = 0;
+      return { hasMoreElements: () => i < entries.length, getNext: () => entries[i++] };
+    },
+    addListener: debuggerListeners.add.bind(debuggerListeners),
+    removeListener: debuggerListeners.delete.bind(debuggerListeners),
+  };
+  vi.stubGlobal('Components', {
+    classes: { '@mozilla.org/dom/workers/workerdebuggermanager;1': { getService: () => manager } },
+    interfaces: {},
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 
 const hash = (n: number) => n.toString(16).padStart(64, '0');
 
-function harness(init: 'ready' | 'failed' = 'ready') {
+function harness(init: 'ready' | 'failed' = 'ready', deferUnregister = false) {
   const rasters: NativeWorker[] = [];
   const waiters = new Map<number, (worker: NativeWorker) => void>();
   const timers = new Map<number, { callback: () => void; time: number }>();
@@ -37,9 +63,18 @@ function harness(init: 'ready' | 'failed' = 'ready') {
     hash = '';
     pages = 0;
     terminated = false;
+    termination = Promise.withResolvers<void>();
     abortRequested = Promise.withResolvers<void>();
     continued = new Map<number, () => void>();
     onmessage?: (event: { data: object }) => void;
+
+    constructor(readonly url: string) {
+      debuggers.add(this);
+    }
+
+    QueryInterface() {
+      return this;
+    }
 
     postMessage(data: { type: string; port?: Port; hash?: string; page?: number }) {
       switch (data.type) {
@@ -74,6 +109,13 @@ function harness(init: 'ready' | 'failed' = 'ready') {
 
     terminate() {
       this.terminated = true;
+      this.termination.resolve();
+      if (!deferUnregister) this.unregister();
+    }
+
+    unregister() {
+      if (debuggers.delete(this))
+        for (const listener of debuggerListeners) listener.onUnregister(this);
     }
 
     reply(data: object) {
@@ -217,7 +259,7 @@ describe('paper engine batch admission', () => {
       }
     });
     await admitted.promise;
-    expect(readPaperModel).not.toHaveBeenCalled();
+    expect(readPaperAssets).not.toHaveBeenCalled();
     const readerRead = vi.fn(bytes);
     const interactive = indexPaper({
       owner: fixture.owner,
@@ -305,6 +347,41 @@ describe('paper engine batch admission', () => {
     reader.done();
     await expect(interactive).resolves.toMatchObject({ docHash: hash(2) });
     parked.resolve();
+  });
+
+  it('does not remove model files until the live scanner and inference worker have stopped', async () => {
+    const fixture = harness('ready', true);
+    const job = {
+      owner: fixture.owner,
+      hash: hash(1),
+      pageCount: 1,
+      signal: new AbortController().signal,
+      read: bytes,
+      progress: vi.fn(),
+    };
+    const active = indexPaper(job).catch((error) => error);
+    const raster = await fixture.raster(0);
+    const waiting = indexPaper(job).catch((error) => error);
+    const remove = vi.fn(async () => {
+      expect(debuggers.has(raster)).toBe(false);
+      expect(debuggers.has(raster.session!)).toBe(false);
+    });
+    const deletion = withPaperIndexingStopped(remove);
+    await raster.abortRequested.promise;
+    expect(remove).not.toHaveBeenCalled();
+    await expect(indexPaper(job)).rejects.toThrow('Model removal');
+    raster.reply({ type: 'cancelled', interruptedRun: true });
+    await raster.termination.promise;
+    await raster.session!.termination.promise;
+    expect(remove).not.toHaveBeenCalled();
+    raster.unregister();
+    expect(remove).not.toHaveBeenCalled();
+    raster.session!.unregister();
+    await deletion;
+    expect(await active).toMatchObject({ name: 'AbortError' });
+    expect(await waiting).toMatchObject({ name: 'AbortError' });
+    expect(remove).toHaveBeenCalledOnce();
+    expect(fixture.rasters).toEqual([raster]);
   });
 
   it('does not replace ONNX on a safe skip but does after an interrupted Run', async () => {

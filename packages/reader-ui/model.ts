@@ -1,3 +1,5 @@
+import { paperCaptionKey } from '../../src/core/paper-caption-key';
+import { QUICK_ENGINE_VERSION, type PaperDetectionMode } from '../../src/core/paper-port';
 import type { VisualOutput } from '../../src/core/visual-library';
 
 export type Box = [number, number, number, number];
@@ -206,7 +208,12 @@ function engineBox(value: unknown, page: PageInfo): Box {
   ];
 }
 
-function engineItem(row: Record<string, unknown>, page: PageInfo, pages?: PageInfo[]): VisualItem {
+function engineItem(
+  row: Record<string, unknown>,
+  page: PageInfo,
+  pages?: PageInfo[],
+  quick = false,
+): VisualItem {
   const id = text(row.id);
   const { kind } = row;
   if (
@@ -243,7 +250,7 @@ function engineItem(row: Record<string, unknown>, page: PageInfo, pages?: PageIn
     kind,
     label: text(row.label) || 'Unlabeled',
     pageIndex: page.pageIndex,
-    subjectBox: unitBox(row.subjectBox),
+    subjectBox: quick && row.subjectBox === null ? null : unitBox(row.subjectBox),
     captionBox: row.captionBox === null ? null : unitBox(row.captionBox),
     caption: text(row.captionText),
     footnoteBoxes,
@@ -282,6 +289,19 @@ export function adaptDetection(input: unknown, docHash: string, pages: PageInfo[
     throw new Error('Unsupported visual index schema.');
   const format =
     source.schemaVersion === '1.0' ? 'engine' : source.version === 1 ? 'v1' : 'records';
+  const engineVersion = format === 'engine' ? text(source.engineVersion) : undefined;
+  const mode: PaperDetectionMode | 'legacy' =
+    format !== 'engine'
+      ? 'legacy'
+      : source.mode === 'quick' && engineVersion === QUICK_ENGINE_VERSION
+        ? 'quick'
+        : 'precise';
+  if (
+    format === 'engine' &&
+    ((source.mode === 'quick') !== (engineVersion === QUICK_ENGINE_VERSION) ||
+      (source.mode !== undefined && source.mode !== 'quick' && source.mode !== 'precise'))
+  )
+    throw new Error('Unsupported visual index detection mode.');
   const entries = Array.isArray(input) ? input : (source.items ?? source.figures ?? source.records);
   if (!Array.isArray(entries))
     throw new Error('Expected a visual index or native detection records.');
@@ -331,12 +351,12 @@ export function adaptDetection(input: unknown, docHash: string, pages: PageInfo[
     if (format === 'engine' && !page) throw new Error('Invalid engine visual page.');
     const item =
       format === 'engine' && page
-        ? engineItem(raw, page, pages)
+        ? engineItem(raw, page, pages, mode === 'quick')
         : normalizeItem(entry, i, pages.length, format === 'v1' || 'subjectBox' in raw);
     if (ids.has(item.id)) throw new Error(`Duplicate visual item ID: ${item.id}`);
     ids.add(item.id);
-    // An empty list is a result, not a request for the legacy PDF text scanner.
-    if (!Array.isArray(raw.mentions)) missingMentions.add(item.id);
+    // Quick leaves references to the native text scanner. A precise empty list is authoritative.
+    if (mode === 'quick' || !Array.isArray(raw.mentions)) missingMentions.add(item.id);
     return item;
   });
   const index: PaperVisualIndexV1 = { version: 1, docHash, pages, items };
@@ -344,7 +364,8 @@ export function adaptDetection(input: unknown, docHash: string, pages: PageInfo[
     index,
     missingMentions,
     format,
-    engineVersion: format === 'engine' ? text(source.engineVersion) : undefined,
+    mode,
+    engineVersion,
   };
 }
 
@@ -357,6 +378,7 @@ interface OverrideFile {
 export class Overrides {
   readonly key: string;
   #history = new Map<string, (VisualItem | null)[]>();
+  #legacyIds = new Map<string, string>();
   constructor(
     readonly index: PaperVisualIndexV1,
     readonly json: WorkbenchHost['json'],
@@ -370,18 +392,41 @@ export class Overrides {
     if (data.version !== 1 || data.docHash !== this.index.docHash || !Array.isArray(data.entries)) {
       throw new Error('The local override file does not match this PDF.');
     }
+    const originals = new Set(this.index.items.map(({ id }) => id));
+    const storedIds = new Set(data.entries.map((value) => object(value).id));
     for (const entry of data.entries.map(object)) {
       if (typeof entry.id !== 'string' || !Array.isArray(entry.history) || !entry.history.length) {
         throw new Error('Invalid local override history.');
       }
-      const id = entry.id;
+      const storedId = entry.id;
+      let id = storedId;
+      // Old native records generated IDs from the caption, page and list ordinal.
+      // Resolve only an unambiguous same-page match; leave the override file untouched.
+      const legacy = !originals.has(storedId) && /^(figure|table):(\d+):(.+):\d+$/u.exec(storedId);
+      if (legacy) {
+        const key = paperCaptionKey(legacy[3]);
+        const matches = this.index.items.filter(
+          (item) =>
+            item.kind === legacy[1] &&
+            item.pageIndex === Number(legacy[2]) &&
+            paperCaptionKey(item.label) === key,
+        );
+        if (
+          matches.length === 1 &&
+          !storedIds.has(matches[0].id) &&
+          !this.#history.has(matches[0].id)
+        ) {
+          id = matches[0].id;
+          this.#legacyIds.set(id, storedId);
+        }
+      }
       this.#history.set(
         id,
         entry.history.map((item, i) => {
           if (item === null) return null;
           const visual = normalizeItem(item, i, this.index.pages.length, true);
-          if (visual.id !== id) throw new Error('Invalid local override item ID.');
-          return visual;
+          if (visual.id !== storedId) throw new Error('Invalid local override item ID.');
+          return id === storedId ? visual : { ...visual, id };
         }),
       );
     }
@@ -430,7 +475,12 @@ export class Overrides {
     const file: OverrideFile = {
       version: 1,
       docHash: this.index.docHash,
-      entries: [...next].map(([id, history]) => ({ id, history })),
+      entries: [...next].map(([id, history]) => {
+        const storedId = this.#legacyIds.get(id);
+        return storedId
+          ? { id: storedId, history: history.map((item) => item && { ...item, id: storedId }) }
+          : { id, history };
+      }),
     };
     await this.json.write(this.key, file);
     this.#history = next;

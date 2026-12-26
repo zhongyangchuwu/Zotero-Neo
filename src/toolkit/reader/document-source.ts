@@ -1,5 +1,5 @@
 import { isDeadObject, nativeObjectIdentity } from '../../platform/cross-compartment';
-import { readGeometryPage, type PdfExtractionSource } from '../pdf-source';
+import { readGeometryPage, readQuickGeometry, type PdfExtractionSource } from '../pdf-source';
 import type { ReaderRuntime } from './contracts';
 import { readerIsClosed, readerOwnerWindow } from './host';
 import { currentReaderPresentation, readerPresentationView } from './presentation';
@@ -42,7 +42,7 @@ export interface ReaderPdfViewport {
   readonly pages: readonly number[];
 }
 
-export interface LoadedPaper extends Pick<PdfExtractionSource, 'readPage'> {
+export interface LoadedPaper extends Pick<PdfExtractionSource, 'readPage' | 'readQuickPage'> {
   readonly identity: object;
   readonly pageCount: number;
   read(): Promise<Uint8Array>;
@@ -90,6 +90,15 @@ export function loadedPaper(window: NativePdfWindow): LoadedPaper | null {
       // PDFPageProxy prototype methods even when the original viewer was unwrapped.
       const page = nativeObjectIdentity(await getPage.call(pdf, index + 1));
       return readGeometryPage(page, index, ops, check, needGeometry, beforeGeometry);
+    },
+    async readQuickPage(index, current, needPainting) {
+      const checkQuick = () => {
+        check();
+        current();
+      };
+      checkQuick();
+      const page = nativeObjectIdentity(await getPage.call(pdf, index + 1));
+      return readQuickGeometry(page, ops, checkQuick, needPainting);
     },
   };
 }

@@ -1,0 +1,17 @@
+{
+  "version": "4.3.0",
+  "model": {
+    "bytes": 19505323,
+    "sha256": "6c25a56caf796a074e26def15eea9018686836155fd9e15e5e0950e9c08a4cac",
+    "url": "https://raw.githubusercontent.com/MuiseDestiny/zotero-figure/fbe584191491ee6a79e753312d31e1a0d1b7af2a/addon/chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/doclayout-yolo-docstructbench-q8-6c25a56c.onnx"
+  },
+  "wasm": {
+    "bytes": 13022405,
+    "sha256": "040d52ce5066707a10d45cb9500c35e70a9c2fb33c4fb63428da9ae45b956b97",
+    "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort-wasm-simd-threaded.wasm"
+  },
+  "pack": {
+    "bytes": 32527728,
+    "sha256": "663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7"
+  }
+}

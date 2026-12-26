@@ -5,6 +5,7 @@
   style="padding: 16px; min-width: 420px;"
 >
   <html:style>
+    @namespace html url("http://www.w3.org/1999/xhtml");
     #zotero-neo-prefs {
       color: var(--zotero-neo-text, inherit);
       background: var(--zotero-neo-surface, transparent);
@@ -17,10 +18,20 @@
       flex-wrap: wrap;
       gap: 6px;
     }
-    #zv-paper-model-path {
+    #zv-paper-model-path,
+    #zv-paper-model-model-sha256,
+    #zv-paper-model-wasm-sha256 {
       margin-inline-start: 0.35em;
       overflow-wrap: anywhere;
       user-select: text;
+    }
+    .zv-paper-model-source {
+      display: block;
+      margin-block: 6px;
+    }
+    .zv-paper-model-source html|input {
+      box-sizing: border-box;
+      width: 100%;
     }
   </html:style>
 
@@ -38,21 +49,47 @@
   </hbox>
 
   <html:section aria-labelledby="zv-paper-model-title" style="margin-top: 18px;">
-    <html:h2 id="zv-paper-model-title">Paper Workbench model</html:h2>
+    <html:h2 id="zv-paper-model-title">Local precision model</html:h2>
     <html:p id="zv-paper-model-hint">
-      The layout engine uses verified model weights stored locally.
+      Install the ONNX model and WebAssembly runtime to enable Precise mode.
     </html:p>
-    <html:p id="zv-paper-model-status" role="status">Checking WASM model…</html:p>
+    <html:p id="zv-paper-model-status" role="status">Checking local installation…</html:p>
     <html:p>
-      <html:span id="zv-paper-model-path-label">Model path:</html:span>
+      <html:span id="zv-paper-model-path-label">Profile path:</html:span>
       <html:span id="zv-paper-model-path"></html:span>
     </html:p>
+    <html:p>
+      <html:span id="zv-paper-model-footprint-label">Disk space:</html:span>
+      <html:span id="zv-paper-model-footprint"></html:span>
+    </html:p>
+    <html:p>
+      <html:span id="zv-paper-model-model-sha256-label">ONNX SHA-256:</html:span>
+      <html:code id="zv-paper-model-model-sha256"></html:code>
+      <html:br />
+      <html:span id="zv-paper-model-wasm-sha256-label">WASM SHA-256:</html:span>
+      <html:code id="zv-paper-model-wasm-sha256"></html:code>
+    </html:p>
+    <html:label class="zv-paper-model-source">
+      <html:span id="zv-paper-model-download-url-label">Model pack URL (optional)</html:span>
+      <html:input id="zv-paper-model-download-url" type="url" spellcheck="false"
+        aria-describedby="zv-paper-model-source-hint" />
+    </html:label>
+    <html:label class="zv-paper-model-source">
+      <html:span id="zv-paper-model-proxy-label">Mirror / proxy prefix (optional)</html:span>
+      <html:input id="zv-paper-model-proxy" type="url" spellcheck="false"
+        aria-describedby="zv-paper-model-source-hint" />
+    </html:label>
+    <html:p id="zv-paper-model-source-hint">Leave both blank to install from the default sources.</html:p>
     <html:div id="zv-paper-model-actions">
-      <html:button id="zv-paper-model-import" type="button">Import into profile…</html:button>
-      <html:button id="zv-paper-model-choose-path" type="button">Use local file…</html:button>
-      <html:button id="zv-paper-model-recheck" type="button">Recheck</html:button>
-      <html:button id="zv-paper-model-reset" type="button">Reset model…</html:button>
+      <html:button id="zv-paper-model-download" type="button">Download and install</html:button>
+      <html:button id="zv-paper-model-import" type="button">Import local files…</html:button>
+      <html:button id="zv-paper-model-recheck" type="button">Verify installation</html:button>
+      <html:button id="zv-paper-model-delete" type="button">Delete local model…</html:button>
+      <html:button id="zv-paper-model-cancel" type="button" hidden="hidden">Cancel download</html:button>
     </html:div>
+    <html:progress id="zv-paper-model-progress" value="0" max="1" hidden="hidden"
+      aria-label="Model download progress"></html:progress>
+    <html:p id="zv-paper-model-delete-hint">Deleting only frees model space. Saved indexes and manual corrections are kept.</html:p>
     <html:p id="zv-paper-model-feedback" role="status"></html:p>
   </html:section>
 </vbox>

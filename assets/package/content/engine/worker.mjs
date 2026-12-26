@@ -1,29 +1,15 @@
-import { getDocument, OPS, PDFWorker, VerbosityLevel } from './pdfjs/legacy/build/pdf.mjs';
+import { OPS } from 'resource://zotero/reader/pdf/build/pdf.mjs';
+import { openPaperPdf } from './pdf-host.mjs';
 import { analyzeDocument, engineVersion } from './v4/index.js';
 import { renderInput } from './v4/raster.js';
 import { decodeOutput } from './v4/decode.js';
 import { INPUT_SIZE } from './v4/preprocess.js';
 import { bitmapPanels } from './v4/raster-panels.js';
 import { prepareRasterPdf } from './v4/raster-budget.js';
-import { abortable, fetchBytes, sha256 } from './v4/wasm.js';
+import { abortable, sha256 } from './v4/wasm.js';
 
-const pdfAssets = {
-  cMapUrl: new URL('./pdfjs/cmaps/', import.meta.url).href,
-  standardFontDataUrl: new URL('./pdfjs/standard_fonts/', import.meta.url).href,
-  wasmUrl: new URL('./pdfjs/wasm/', import.meta.url).href,
-};
 const controller = new AbortController();
 const { signal } = controller;
-
-// PDF.js's local canvas factory. Font faces stay disabled as in the frozen browser entry.
-self.document = {
-  baseURI: self.location.href,
-  fonts: self.fonts,
-  createElement(tag) {
-    if (tag !== 'canvas') throw new Error('Unsupported PDF rendering surface');
-    return new OffscreenCanvas(1, 1);
-  },
-};
 
 let started = false;
 let drain = false;
@@ -154,47 +140,11 @@ function inferenceConnection(port) {
 }
 
 async function withPdf(data, use) {
-  const port = new Worker(new URL('./pdfjs/legacy/build/pdf.worker.mjs', import.meta.url), {
-    type: 'module',
-  });
-  const failure = new AbortController();
-  const pdfSignal = AbortSignal.any([signal, failure.signal]);
-  const fail = (event) => {
-    if (event instanceof ErrorEvent) event.preventDefault();
-    failure.abort(new Error('Packaged PDF worker failed'));
-  };
-  port.addEventListener('error', fail);
-  port.addEventListener('messageerror', fail);
-  let worker;
-  let task;
+  const opened = await openPaperPdf(data, signal);
   try {
-    worker = PDFWorker.create({ port, verbosity: VerbosityLevel.ERRORS });
-    // The sender has transferred ownership; PDF.js may transfer this same buffer again.
-    task = getDocument({
-      data, worker, ...pdfAssets, cMapPacked: true, disableFontFace: true,
-      verbosity: VerbosityLevel.ERRORS, isOffscreenCanvasSupported: false,
-      isImageDecoderSupported: false, useWorkerFetch: false,
-      BinaryDataFactory: class {
-        fetch({ kind, filename }) {
-          if (!/^[\w.-]+$/u.test(filename) || filename === '.' || filename === '..')
-            throw new Error('Invalid PDF resource filename');
-          return fetchBytes(new URL(filename, pdfAssets[kind]), pdfSignal);
-        }
-      },
-    });
-    const pdf = await abortable(task.promise, pdfSignal);
-    pdfSignal.throwIfAborted();
-    return await use(pdf, pdfSignal);
+    return await use(opened.pdf, opened.signal);
   } finally {
-    try {
-      if (task) await abortable(task.destroy(), failure.signal);
-    } finally {
-      try {
-        worker?.destroy();
-      } finally {
-        port.terminate();
-      }
-    }
+    await opened.close();
   }
 }
 

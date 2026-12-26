@@ -923,6 +923,13 @@ class MainWindowController implements MainWindowControllerApi {
         ? (active as HTMLIFrameElement).contentWindow
         : null;
     const activeSurface = resolveActiveSurface(window);
+    // A third-party tab is not the library. Its input and Escape belong to
+    // that tab, even if the library tree is still mounted behind it.
+    const tabType = selectedMainTabType(window);
+    if (activeSurface.kind === 'main' && tabType && !tabType.startsWith('library')) {
+      session.input.reset();
+      return;
+    }
     if ((activeFrame && editors.owns(activeFrame)) || activeSurface.kind === 'note') {
       // Leave the note in charge of editing, including Escape. The iframe
       // listener handles commands dispatched inside that separate document.

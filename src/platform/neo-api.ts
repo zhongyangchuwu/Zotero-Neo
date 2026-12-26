@@ -18,6 +18,7 @@ interface NeoApiActions {
     attachmentIDs: readonly number[],
     force: boolean,
     assertOpen: () => void,
+    showProgress: boolean,
   ): Promise<NeoBatchAdmission>;
   openComparison(
     owner: Window,
@@ -179,14 +180,20 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
       assertOpen();
       return output;
     },
-    async enqueueBatchIndex({ keys, force = false, window }) {
+    async enqueueBatchIndex({ keys, force = false, window, showProgress = false }) {
       const { owner, libraryID, assertOpen } = scope(window);
       const requested = keys.length;
       const resolved = await resolveKeys(keys, libraryID, assertOpen);
       const { unique, skipped } = uniqueAttachments(resolved, requested);
       assertOpen();
       if (!unique.size) return { queued: 0, skipped };
-      const admitted = await requireActive().enqueue(owner, [...unique.keys()], force, assertOpen);
+      const admitted = await requireActive().enqueue(
+        owner,
+        [...unique.keys()],
+        force,
+        assertOpen,
+        showProgress,
+      );
       assertOpen();
       return { queued: admitted.queued, skipped: admitted.skipped + skipped };
     },
@@ -214,7 +221,7 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
       await requireActive().openComparison(owner, [...unique.keys()], groupName);
       assertOpen();
     },
-    indexFigures: (keys) => api.enqueueBatchIndex({ keys }),
+    indexFigures: (keys) => api.enqueueBatchIndex({ keys, showProgress: true }),
     compareFigures: (keys) => api.openComparison({ keys }),
   };
   const namespace: NeoApiNamespace = { api };

@@ -63,6 +63,9 @@
   flex-wrap: wrap;
   height: auto;
 }
+#neo-paper-workbench:is([data-detection='choice'], [data-detection='error']) .detector-choice {
+  display: none;
+}
 #neo-paper-workbench .native-detection {
   display: flex;
   align-items: center;

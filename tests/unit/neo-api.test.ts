@@ -13,8 +13,9 @@ vi.mock('../../src/platform/native-ui', () => ({
 vi.mock('../../src/platform/paper-engine', () => ({
   withPaperBatch: vi.fn(),
   indexPaper: vi.fn(),
-  prewarmPaper: vi.fn(),
+  withPaperIndexingStopped: vi.fn(),
 }));
+vi.mock('../../src/platform/paper-model', () => ({ paperModelInstalled: async () => true }));
 vi.mock('../../src/platform/paper-profile-files', () => ({
   paperProfileFiles: vi.fn(),
   indexedPaperHashes: vi.fn(),

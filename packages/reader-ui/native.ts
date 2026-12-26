@@ -1,19 +1,17 @@
 import release from '../../src/core/paper-engine-release.json';
-import type { PaperProgress, PaperWindow } from '../../src/core/paper-port.ts';
+import type { PaperDetectionMode, PaperProgress, PaperWindow } from '../../src/core/paper-port.ts';
 import { borrowPdf } from './borrow-pdf.ts';
 import { DetectionPreview } from './detection-preview.ts';
 import { scanMentions } from './mentions.ts';
 import { adaptDetection, Overrides, type PageInfo, type PaperVisualIndexV1 } from './model.ts';
 import { NativePage, type NativeApplication } from './native-page.ts';
-import { documentPort } from './native-port.ts';
+import { documentPort, PaperDetectionError } from './native-port.ts';
 import { startSession, type IndexResult, type WorkbenchSession } from './session.ts';
 import { button, el, errorText } from './view.ts';
 import workbenchStyle from './workbench.css?inline';
 import editorStyle from './editor.css?inline';
 import byokStyle from './byok.css?inline';
 import nativeStyle from './native.css?inline';
-
-type Detector = 'wasm' | 'local';
 
 function counts(items: PaperVisualIndexV1['items']) {
   const result = { figure: 0, table: 0, equation: 0 };
@@ -26,12 +24,17 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
   let surface: NativePage | undefined;
   let session: WorkbenchSession | undefined;
   let mode: 'pin' | 'jump' = 'pin';
-  let active: { controller: AbortController; preview: DetectionPreview } | undefined;
+  let active: { controller: AbortController; preview?: DetectionPreview } | undefined;
+  let checkingModel = false;
+  let retryMode: PaperDetectionMode = 'precise';
   const app = frame.PDFViewerApplication;
   const controller = new AbortController();
   const { signal } = controller;
   const pdf = borrowPdf(app.pdfDocument, signal);
-  const { host, receive, detect } = documentPort(dispatch, signal);
+  const { host, receive, detect, modelInstalled, openModelPreferences } = documentPort(
+    dispatch,
+    signal,
+  );
   const pages = new Array<PageInfo>(pdf.numPages);
   const root = el('section', 'pvi-workbench pvi-native');
   root.id = 'neo-paper-workbench';
@@ -50,7 +53,7 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
   const key = `index.${hash}.json`;
   const launcher = button(
     'Opening figures…',
-    () => void runDetection('wasm'),
+    () => void requestDetection('precise'),
     'Index figures',
     'paper-launcher',
   );
@@ -67,11 +70,28 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
   message.setAttribute('role', 'alert');
   const cancel = button('Cancel', () => active?.controller.abort());
   cancel.dataset.cancelIndex = '';
-  const retry = button('Retry', () => void runDetection('wasm'));
+  const retry = button('Retry', () => void requestDetection(retryMode));
   retry.dataset.retryIndex = '';
-  const fallback = button('Use native detector', () => void runDetection('local'));
-  fallback.dataset.nativeDetector = '';
-  controls.append(progress, track, message, cancel, retry, fallback);
+  const quick = button('Quick', () => void requestDetection('quick'));
+  quick.dataset.quickIndex = '';
+  const download = button('Download model', () => {
+    download.disabled = true;
+    void openModelPreferences()
+      .then(() => {
+        if (signal.aborted || active) return;
+        controls.hidden = true;
+        delete root.dataset.detection;
+        session?.showTools(false);
+      })
+      .catch((error) => {
+        if (!signal.aborted) message.textContent = errorText(error);
+      })
+      .finally(() => {
+        download.disabled = false;
+      });
+  });
+  controls.append(progress, track, message, cancel, retry, download, quick);
+  root.append(controls);
   // A resource://zotero Reader cannot load chrome:// add-on stylesheets.
   const style = document.createElement('style');
   style.id = 'neo-paper-style';
@@ -98,12 +118,12 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
       signal,
       (actions) =>
         (surface = new NativePage(root, app, pages, pdf, actions, allowPointer, (visible) => {
-          active?.preview.prioritize(visible.map(({ id }) => id - 1));
+          active?.preview?.prioritize(visible.map(({ id }) => id - 1));
         })),
       {
         ready: Boolean(cached),
         needsUpgrade: cached?.needsUpgrade ?? false,
-        reindex: () => void runDetection('wasm'),
+        reindex: (mode = 'precise') => void requestDetection(mode),
         detectionControls: controls,
         onIndexed() {
           if (
@@ -119,7 +139,7 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
 
   async function loadIndex(
     data: unknown,
-    engine: Detector | 'profile',
+    engine: PaperDetectionMode | 'profile',
     attempt: AbortSignal,
     onReferences?: (page: number, totals: Record<'figure' | 'table' | 'equation', number>) => void,
   ): Promise<IndexResult> {
@@ -127,11 +147,15 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
       attempt.throwIfAborted();
       pages[i] ??= await pdf.info(i);
     }
-    const { index, missingMentions, format, engineVersion } = adaptDetection(data, hash, pages);
-    const materialize = format !== 'engine' && (format === 'records' || missingMentions.size > 0);
-    if ((engine === 'wasm' && format !== 'engine') || (engine === 'local' && !Array.isArray(data)))
+    const { index, missingMentions, format, engineVersion, mode } = adaptDetection(
+      data,
+      hash,
+      pages,
+    );
+    const materialize = format === 'records' || (format === 'v1' && missingMentions.size > 0);
+    if (engine !== 'profile' && (format !== 'engine' || mode !== engine))
       throw new Error('Zotero returned an unexpected figure index.');
-    if (missingMentions.size) {
+    if (mode !== 'quick' && missingMentions.size) {
       const totals = counts(index.items);
       for (const { pageIndex } of pages) {
         attempt.throwIfAborted();
@@ -158,15 +182,53 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
       index,
       overrides,
       missingMentions,
-      needsUpgrade: engineVersion !== release.engineVersion,
+      mode,
+      needsUpgrade: mode !== 'precise' || engineVersion !== release.engineVersion,
     };
   }
 
-  function showError(error: unknown) {
+  function showChoice(text: string) {
+    root.dataset.detection = 'choice';
+    controls.hidden = message.hidden = download.hidden = quick.hidden = false;
+    progress.hidden = track.hidden = cancel.hidden = retry.hidden = true;
+    message.textContent = text;
+  }
+
+  function showError(error: unknown, engine: PaperDetectionMode) {
+    if (
+      error instanceof PaperDetectionError &&
+      (error.code === 'missing' || error.code === 'invalid')
+    ) {
+      showChoice(error.message);
+      return;
+    }
+    retryMode = engine;
     root.dataset.detection = 'error';
-    controls.hidden = message.hidden = retry.hidden = fallback.hidden = false;
-    progress.hidden = track.hidden = cancel.hidden = true;
+    controls.hidden = message.hidden = retry.hidden = false;
+    progress.hidden = track.hidden = cancel.hidden = download.hidden = true;
+    quick.hidden = engine !== 'precise';
     message.textContent = errorText(error);
+  }
+
+  async function requestDetection(engine: PaperDetectionMode) {
+    if (active || checkingModel || signal.aborted) return;
+    if (engine === 'precise') {
+      checkingModel = true;
+      try {
+        const installed = await modelInstalled();
+        if (signal.aborted) return;
+        if (!installed) {
+          showChoice('The layout model is not installed or is invalid.');
+          return;
+        }
+      } catch (error) {
+        if (!signal.aborted) showError(error, engine);
+        return;
+      } finally {
+        checkingModel = false;
+      }
+    }
+    await runDetection(engine);
   }
 
   function updateProgress(
@@ -195,16 +257,16 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
       (equations ? ` · ${equations} equation${equations === 1 ? '' : 's'}` : '');
   }
 
-  async function runDetection(engine: Detector) {
-    if (active || signal.aborted) return;
+  async function runDetection(engine: PaperDetectionMode) {
     const view = session ?? mount();
     const controller = new AbortController();
     const attempt = controller.signal;
-    const preview = new DetectionPreview(pdf, view.refreshDetectedMentions);
+    const preview =
+      engine === 'precise' ? new DetectionPreview(pdf, view.refreshDetectedMentions) : undefined;
     active = { controller, preview };
     controls.hidden = progress.hidden = track.hidden = cancel.hidden = cancel.disabled = false;
-    message.hidden = retry.hidden = fallback.hidden = true;
-    let phase: PaperProgress['phase'] = engine === 'local' ? 'loading' : 'queued';
+    message.hidden = retry.hidden = quick.hidden = download.hidden = true;
+    let phase: PaperProgress['phase'] = engine === 'quick' ? 'loading' : 'queued';
     let page = 0;
     let totals = counts([]);
     let deltas = Promise.resolve();
@@ -217,6 +279,14 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
         ({ phase, page } = current);
         updateProgress(phase, page, totals);
         if (current.phase !== 'indexing') return;
+        if (!preview) {
+          for (const item of current.partialItems) {
+            const kind = (item as { kind?: unknown } | null)?.kind;
+            if (kind === 'figure' || kind === 'table') totals[kind]++;
+          }
+          updateProgress(phase, page, totals);
+          return;
+        }
         const index = current.page - 1;
         deltas = deltas
           .then(async () => {
@@ -234,16 +304,17 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
             if (!attempt.aborted) controller.abort(error);
           });
       });
-      if (engine === 'wasm') cancel.disabled = true;
+      cancel.disabled = true;
       await deltas;
       attempt.throwIfAborted();
-      preview.close();
+      preview?.close();
       const result = await loadIndex(raw, engine, attempt, (i, totals) =>
         updateProgress('indexing', i, totals),
       );
       attempt.throwIfAborted();
       signal.throwIfAborted();
-      root.dataset.source = engine;
+      root.dataset.source = engine === 'precise' ? 'wasm' : 'quick';
+      root.dataset.indexMode = result.mode;
       delete root.dataset.cacheMs;
       delete root.dataset.detection;
       controls.hidden = true;
@@ -256,11 +327,11 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
         controls.hidden = true;
         view.endDetection(undefined, true);
       } else {
-        showError(error);
+        showError(error, engine);
         view.endDetection();
       }
     } finally {
-      preview.close();
+      preview?.close();
       active = undefined;
     }
   }
@@ -281,11 +352,12 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
         const cache = await loadIndex(data, 'profile', signal);
         signal.throwIfAborted();
         root.dataset.source = 'profile';
+        root.dataset.indexMode = cache.mode;
         mount(cache, cacheStart);
       }
     } catch (error) {
       if (signal.aborted) return;
-      showError(error);
+      showError(error, 'precise');
       (session ?? mount()).showTools(true);
     }
   }
@@ -293,7 +365,7 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
   function destroy() {
     if (signal.aborted) return;
     active?.controller.abort();
-    active?.preview.close();
+    active?.preview?.close();
     active = undefined;
     for (const canvas of root.querySelectorAll('canvas')) canvas.width = canvas.height = 0;
     // Disabling a focused output button leaves body active, but Gecko still
