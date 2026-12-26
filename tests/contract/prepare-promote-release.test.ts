@@ -24,6 +24,7 @@ const tag = 'v1.2.3';
 const addonId = 'neo@example.test';
 const xpiName = 'zotero-neo.xpi';
 const checksumName = `${xpiName}.sha256`;
+const fullName = 'zotero-neo-full.xpi';
 const homepage = 'https://github.com/example/neo';
 const updateUrl = 'https://raw.githubusercontent.com/example/neo/main/updates.json';
 
@@ -64,6 +65,7 @@ interface Entry {
   applications: { zotero: { strict_min_version: string; strict_max_version: string } };
 }
 interface Feed {
+  full_hash?: string;
   addons: Record<string, { updates: Entry[] }>;
 }
 interface State {
@@ -92,6 +94,7 @@ interface State {
   precedingReleases?: NonNullable<State['release']>[];
 }
 interface Options {
+  dual?: boolean;
   packageChange?: (manifest: Manifest) => void;
   sourceChange?: (manifest: Manifest) => void;
   candidateChange?: (candidate: Feed) => void;
@@ -193,6 +196,20 @@ function withFixture(
       historicalEntry('0.2.0'),
       ...official.addons[addonId].updates,
     ]);
+    const offlineAssets: Record<string, string> = {};
+    if (options.dual) {
+      mkdirSync(join(addon, 'content/engine'), { recursive: true });
+      writeFileSync(join(addon, 'content/engine/model.onnx'), 'offline weights');
+      const full = join(directory, fullName);
+      zipDirectory(addon, full);
+      const offline = readFileSync(full);
+      const hash = createHash('sha256').update(offline).digest('hex');
+      candidate.full_hash = `sha256:${hash}`;
+      offlineAssets[fullName] = offline.toString('base64');
+      offlineAssets[`${fullName}.sha256`] = Buffer.from(`${hash}  ${fullName}\n`).toString(
+        'base64',
+      );
+    }
     options.candidateChange?.(candidate);
     writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest));
     writeFileSync(join(directory, 'updates.candidate.json'), JSON.stringify(candidate));
@@ -214,6 +231,7 @@ function withFixture(
       assets: {
         [xpiName]: bytes.toString('base64'),
         [checksumName]: Buffer.from(`${digest}  ${xpiName}\n`).toString('base64'),
+        ...offlineAssets,
       },
       mutations: [],
       publicSnapshots: [],
@@ -276,6 +294,24 @@ describe.skipIf(process.platform === 'win32')('candidate preparation CLI', () =>
       expect(state.calls).toEqual([]);
       expect(readFileSync(join(directory, 'updates.candidate.json'), 'utf8')).toBe(before);
       expect(JSON.parse(readFileSync(join(directory, 'updates.json'), 'utf8'))).toEqual(official);
+    });
+  });
+
+  it('pins the offline package separately and rejects swapped package roles', () => {
+    withFixture({ dual: true }, ({ cli, candidate }) => {
+      const result = cli('prepare', [tag, xpiName, '--full', fullName]);
+      expect(result.status, result.stderr).toBe(0);
+      const prepared = JSON.parse(result.stdout) as Feed;
+      expect(prepared.full_hash).toBe(candidate.full_hash);
+      expect(prepared.addons[addonId].updates[0]).toEqual(candidate.addons[addonId].updates[0]);
+      for (const [light, full] of [
+        [fullName, xpiName],
+        [xpiName, xpiName],
+      ]) {
+        const rejected = cli('prepare', [tag, light, '--full', full]);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain('bundle the model');
+      }
     });
   });
 
@@ -398,6 +434,21 @@ describe.skipIf(process.platform === 'win32')('public release promotion CLI', ()
             (call[1] === 'api' && !call.includes('--method') && !call.includes('--input')),
         ),
       ).toBe(true);
+    });
+  }, 30_000);
+
+  it('verifies both public downloads without copying the offline pin to the feed', () => {
+    withFixture({ dual: true }, ({ cli, state, candidate, official }) => {
+      const result = cli('promote');
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual(
+        feed([candidate.addons[addonId].updates[0], ...official.addons[addonId].updates]),
+      );
+      state.publicAssets = { [fullName]: state.assets[xpiName] };
+      const changed = cli('promote');
+      expect(changed.status).toBe(1);
+      expect(changed.stderr).toContain('public asset bytes');
+      expect(changed.stdout).toBe('');
     });
   }, 30_000);
 
@@ -564,6 +615,16 @@ describe.skipIf(process.platform === 'win32')('public release promotion CLI', ()
         },
       },
       /candidate update_hash/,
+    ],
+    [
+      'offline candidate hash',
+      {
+        dual: true,
+        candidateChange: (candidate: Feed) => {
+          candidate.full_hash = `sha256:${'0'.repeat(64)}`;
+        },
+      },
+      /candidate full_hash/,
     ],
     [
       'candidate identity',

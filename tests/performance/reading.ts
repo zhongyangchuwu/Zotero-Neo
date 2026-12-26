@@ -71,7 +71,7 @@ function pdfItem(str: string, x: number, bottom: number, width: number, size = 1
 }
 
 function makePdfFixture(window: Window) {
-  const counts = { text: 0, operators: 0, opened: 0, destroyed: 0 };
+  const counts = { text: 0, operators: 0 };
   const pages = Array.from({ length: 16 }, (_, index) => {
     const items = Array.from({ length: 14 }, (__, line) =>
       pdfItem(
@@ -108,42 +108,23 @@ function makePdfFixture(window: Window) {
       cleanup: () => true,
     };
   });
-  const module = {
-    OPS: { constructPath: 1, fill: 2 },
-    GlobalWorkerOptions: { workerSrc: '' },
-    getDocument: () => {
-      counts.opened++;
-      return {
-        promise: Promise.resolve({
-          numPages: pages.length,
-          getPage: async (number: number) => {
-            const page = pages[number - 1];
-            if (!page) throw new Error(`Unexpected PDF page ${number}`);
-            return page;
-          },
-        }),
-        destroy: async () => {
-          counts.destroyed++;
-        },
-      };
-    },
-  };
-  const owner = {
-    Function: function () {
-      return () => module;
-    },
-  };
+  Reflect.set(window, 'pdfjsLib', { OPS: { constructPath: 1, fill: 2 } });
   const pdf = {
     numPages: pages.length,
     fingerprints: ['performance-pdf', null],
     getData: async () => new Uint8Array([12, 34]),
+    getPage: async (number: number) => {
+      const page = pages[number - 1];
+      if (!page) throw new Error(`Unexpected PDF page ${number}`);
+      return page;
+    },
   };
   Reflect.set(window, 'PDFViewerApplication', {
     pdfDocument: pdf,
     pdfViewer: { _getVisiblePages: () => ({ views: [{ id: 1 }, { id: 2 }] }) },
   });
   const reader = {
-    _window: owner,
+    _window: window,
     _internalReader: { _primaryView: { _iframeWindow: window } },
     itemID: 21,
   } as unknown as ReaderRuntime;

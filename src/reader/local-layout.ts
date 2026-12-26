@@ -3,7 +3,6 @@ import { localVisibleRegions } from '@zotero-neo/pdf-figures/source/local-rules/
 import { createAbortController } from '../platform/abort-controller';
 import { scheduleAfterPaint } from '../platform/after-paint';
 import { zoteroMainWindow } from '../platform/zotero-app';
-import { openPdfSource, type PdfExtractionSource } from '../toolkit/pdf-source';
 import {
   readerPdfSource,
   type ReaderPdfSource,
@@ -51,7 +50,6 @@ export class ReaderLocalLayout {
     { readonly viewport: ReaderPdfViewport; readonly snapshot: ReaderVisibleLayout }
   >();
   #source: ReaderPdfSource | null = null;
-  #pdf: Promise<PdfExtractionSource> | null = null;
   #figures: PromiseWithResolvers<Regions> | null = null;
 
   constructor(reader: ReaderRuntime) {
@@ -172,7 +170,6 @@ export class ReaderLocalLayout {
     this.#admissionViews = new WeakMap();
     this.#views = new WeakMap();
     this.#source = null;
-    this.#pdf = null;
     this.#figures = null;
   }
 
@@ -253,17 +250,7 @@ export class ReaderLocalLayout {
       return false;
     };
     if (!source || !this.isCurrent() || (!work.scan && !visible())) return null;
-    const pdf = await (this.#pdf ??= openPdfSource(
-      source.read,
-      this.#abort.signal,
-      source.realm,
-    ).catch((error) => {
-      this.#pdf = null;
-      throw error;
-    }));
-    if (!this.isCurrent() || (!work.scan && !visible())) return null;
-    if (pdf.pageCount !== source.pageCount) throw new Error('Loaded PDF page count changed');
-    const page = await pdf.readPage(
+    const page = await source.readPage(
       index,
       (hasCaption) => {
         if (!this.isCurrent()) return false;

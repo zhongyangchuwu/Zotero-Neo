@@ -113,7 +113,7 @@ export const COMMAND_GROUPS = {
       ['lastPage', 'G'],
       ['halfPageDown', '<C-d>'],
       ['halfPageUp', '<C-u>'],
-      ['fullPageDown', '<C-f>'],
+      ['fullPageDown', 'zf'],
       ['fullPageUp', '<C-b>'],
       ['toggleReadingMode', '<Space>rr'],
       ['zoomIn', '+', 'zI'],

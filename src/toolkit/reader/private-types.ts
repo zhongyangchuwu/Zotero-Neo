@@ -1,4 +1,5 @@
 import type { MainWindow } from '../../core/contracts';
+import type { GeometryPage } from '../pdf-source';
 import type {
   ReaderLinkOverlay,
   ReaderLinkPosition,
@@ -140,6 +141,8 @@ export interface NativeReaderViewRuntime {
         querySelector?(selectors: string): Element | null;
       };
   _onKeyDown?: (event: KeyboardEvent) => unknown;
+  readonly _tool?: { readonly type: string };
+  _getSelectableOverlay?(position: ReaderLinkPosition | null): ReaderLinkOverlay | undefined;
   _openAnnotationPopup?(): void;
   _onOpenLink?: (url: string) => void | Promise<void>;
   _textAnnotationFocused?: () => boolean;
@@ -220,9 +223,11 @@ interface PdfDocumentRuntime {
   getData?(): Promise<Uint8Array>;
   getDestination?(destination: string): Promise<unknown>;
   getPageIndex?(reference: unknown): Promise<number>;
-  getPage?(page: number): Promise<{
-    getViewport(options: { readonly scale: number }): { readonly height: number };
-  }>;
+  getPage?(page: number): Promise<
+    GeometryPage & {
+      getViewport(options: { readonly scale: number }): { readonly height: number };
+    }
+  >;
 }
 
 interface PdfApplicationRuntime {
@@ -237,5 +242,6 @@ interface PdfApplicationRuntime {
 }
 
 export interface NativePdfWindow extends Window {
+  readonly pdfjsLib?: { readonly OPS: Readonly<Record<string, number>> };
   readonly PDFViewerApplication?: PdfApplicationRuntime;
 }

@@ -1,0 +1,288 @@
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok {
+  position: fixed;
+  inset: 0;
+  width: min(48rem, calc(100% - 2rem));
+  max-width: none;
+  max-height: min(52rem, calc(100% - 2rem));
+  margin: auto;
+  box-sizing: border-box;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--neo-radius, 5px);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font: inherit;
+}
+
+#neo-visual-library .pvi-byok {
+  --ink: var(--fg);
+  --line: var(--border);
+  --input: var(--bg);
+  --backdrop: #10131880;
+  --danger: var(--error);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok::backdrop {
+  background: var(--backdrop);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-header,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--surface);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-footer {
+  position: sticky;
+  bottom: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-footer:empty,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-status:empty,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-metered:empty {
+  display: none;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok h2,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok h3,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok figure,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok p {
+  margin: 0;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok h2 {
+  font-size: 1.13rem;
+}
+.pvi-workbench .pvi-byok h3 {
+  font-size: 0.97rem;
+}
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok h2:focus {
+  outline: none;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-body,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-status {
+  padding: 0.85rem 1.1rem;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-body,
+.pvi-workbench .pvi-byok-results {
+  display: grid;
+  gap: 0.82rem;
+  min-width: 0;
+}
+
+.pvi-workbench .pvi-byok-results[hidden] {
+  display: none;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok p,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok pre,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok li {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-muted,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-status,
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-destination code {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok p[data-error] {
+  color: var(--danger);
+}
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-destination code {
+  display: block;
+}
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-metered {
+  color: var(--muted);
+}
+
+.pvi-workbench .pvi-byok-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.pvi-workbench .pvi-byok-settings label {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.pvi-workbench .pvi-byok-settings .pvi-byok-wide,
+.pvi-workbench .pvi-byok-settings .pvi-byok-muted {
+  grid-column: 1 / -1;
+}
+
+.pvi-workbench .pvi-byok-coordinates {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.pvi-workbench .pvi-byok-settings input,
+.pvi-workbench .pvi-byok-settings select,
+.pvi-workbench .pvi-byok-coordinates select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: var(--neo-radius-small, 4px);
+  background: var(--input);
+  color: var(--ink);
+  font: inherit;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok button {
+  padding: 0.38rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--neo-radius-small, 4px);
+  background: var(--input);
+  color: var(--ink);
+  font: inherit;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok button.pvi-byok-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok button.pvi-byok-primary:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 92%, var(--ink));
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok button:disabled {
+  opacity: 0.55;
+}
+.pvi-workbench .pvi-byok-settings button {
+  justify-self: start;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-payload {
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-payload img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 14rem;
+  margin: 0.55rem 0;
+  object-fit: contain;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-payload pre {
+  max-height: 14rem;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
+
+:is(.pvi-workbench, #neo-visual-library) .pvi-byok-equation-output {
+  max-height: 16rem;
+  margin: 0;
+  padding: 0.7rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--neo-radius-small, 4px);
+  background: var(--bg);
+  white-space: pre-wrap;
+}
+
+.pvi-workbench .pvi-byok-results section {
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+}
+
+.pvi-workbench .pvi-byok-results section p {
+  padding-top: 0.35rem;
+  white-space: pre-wrap;
+}
+
+.pvi-workbench .pvi-byok-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.pvi-workbench .pvi-byok-diff-pane {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.pvi-workbench .pvi-byok-diff-pane figcaption {
+  padding: 0.38rem 0.55rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  font-weight: 550;
+}
+
+.pvi-workbench .pvi-byok-diff-image {
+  position: relative;
+}
+
+.pvi-workbench .pvi-byok-diff-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pvi-workbench .pvi-byok-diff-image svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pvi-workbench .pvi-byok-diff-image rect {
+  fill: none;
+  stroke-width: 2px;
+  paint-order: stroke;
+}
+
+.pvi-workbench [data-byok-diff='existing'] rect {
+  stroke: #b52232;
+  stroke-dasharray: 5 4;
+}
+.pvi-workbench [data-byok-diff='proposed'] rect {
+  stroke: #0b64d2;
+}
+
+@media (max-width: 34rem) {
+  .pvi-workbench .pvi-byok-settings {
+    grid-template-columns: 1fr;
+  }
+  .pvi-workbench .pvi-byok-diff-pane figcaption {
+    font-size: 0.78rem;
+  }
+}

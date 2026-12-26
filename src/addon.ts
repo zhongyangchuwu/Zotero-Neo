@@ -1,5 +1,6 @@
 import type { MainWindow, MainWindowControllerApi, ReaderSelectionApi } from './core/contracts';
 import { NEO_READER_API_CHANGED } from './core/contracts';
+import type { NeoApiNamespace } from './core/neo-api';
 import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
 import { reportDiagnosticError } from './core/logging';
@@ -19,8 +20,11 @@ import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
 import { nativeObjectIdentity } from './platform/cross-compartment';
+import { mountNeoApi } from './platform/neo-api';
 import { ZoteroLogger } from './platform/zotero-logger';
 import { ZoteroPreferenceStore } from './platform/zotero-preference-store';
+import { PaperBatch } from './platform/paper-batch';
+import { VisualLibrary } from './platform/visual-library';
 
 interface AddonContext {
   readonly id: string;
@@ -45,6 +49,7 @@ export interface ZoteroNeoController {
 
 type ZoteroWithNeo = typeof Zotero & {
   Neo?: ZoteroNeoPublicApi;
+  ZoteroNeo?: NeoApiNamespace;
 };
 
 class ZoteroNeoAddon implements ZoteroNeoController {
@@ -55,10 +60,17 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #tutor: Tutor;
   #offerTutor = false;
   #tutorMenu: string | false = false;
+  readonly #visuals = new VisualLibrary(() =>
+    t('visuals.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
+  );
+  readonly #batch = new PaperBatch((key) =>
+    t(key, neoCommandLanguage(this.#preferences, zoteroLocale())),
+  );
   readonly #main: MainWindowControllerApi;
   readonly api: ZoteroNeoPublicApi;
   #context: AddonContext | null = null;
   #preferencesRegistered = false;
+  #releaseNeoApi: (() => void) | null = null;
   #releaseNativeUI: (() => void) | null = null;
 
   constructor(preferences: ZoteroPreferenceStore) {
@@ -111,6 +123,8 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     migrateReaderPreferences(this.#preferences);
     this.#registerPreferences();
     this.#reader.start(context.id);
+    this.#visuals.register(context.id);
+    this.#batch.register(context.id);
     if (!this.#tutorMenu && Zotero.MenuManager) {
       this.#tutorMenu = Zotero.MenuManager.registerMenu({
         menuID: 'neo-tutor',
@@ -134,6 +148,12 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       });
     }
     const host = Zotero as ZoteroWithNeo;
+    this.#releaseNeoApi ??= mountNeoApi(host, {
+      enqueue: (owner, ids, force, assertOpen) =>
+        this.#batch.enqueue(owner, ids, force, assertOpen),
+      openComparison: (owner, ids, groupName) =>
+        this.#visuals.openComparison(owner, ids, groupName),
+    });
     if (host.Neo !== this.api) {
       host.Neo = this.api;
       Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
@@ -157,16 +177,22 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   shutdown(): void {
     const host = Zotero as ZoteroWithNeo;
-    if (host.Neo === this.api) {
-      delete host.Neo;
-      Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
-    }
+    const failure = new CleanupFailure();
+    const releaseNeoApi = this.#releaseNeoApi;
+    this.#releaseNeoApi = null;
     this.#context = null;
     this.#offerTutor = false;
-    const failure = new CleanupFailure();
+    failure.run(() => releaseNeoApi?.());
+    failure.run(() => {
+      if (host.Neo !== this.api) return;
+      delete host.Neo;
+      Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
+    });
     const menu = this.#tutorMenu;
     this.#tutorMenu = false;
     if (menu) failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
+    failure.run(() => this.#batch.destroy());
+    failure.run(() => this.#visuals.destroy());
     failure.run(() => this.#tutor.close());
     failure.run(() => this.#reader.shutdown());
     failure.run(() => this.#main.shutdown());
@@ -200,6 +226,8 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     try {
       this.#main.removeWindow(window);
     } finally {
+      this.#batch.close(window);
+      this.#visuals.close(window);
       this.#tutor.close(window);
     }
   }

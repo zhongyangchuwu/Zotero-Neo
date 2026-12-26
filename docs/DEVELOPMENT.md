@@ -8,6 +8,7 @@
 
 ```bash
 npm ci
+npm ci --prefix packages/reader-ui
 ```
 
 如果 npm 12 报 `EALLOWGIT` 或 `EALLOWREMOTE`，在同一根目录改用 `npm ci --allow-git=all --allow-remote=all --ignore-scripts`。这只为本次安装启用锁定的 Git 和远程归档依赖，不修改全局 npm 策略。
@@ -30,17 +31,19 @@ Windows 可使用：
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
-构建产出单个 `zotero-neo.xpi`，CI 上传该主包。
+以上脚本产出轻量版 `zotero-neo.xpi`。只打包插件可运行 `npm run build:xpi`（不含权重）或 `npm run build:xpi:full`（离线版）；安装包分别是 `build/zotero-neo.xpi` 和 `build/zotero-neo-full.xpi`。权重路径、安装与真机验证见[图表工作台](../packages/reader-ui/ZOTERO_NEO_BRIDGE.md)。
 
 ### 获取开发构建
 
-在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压取得 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
+在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压后按需选用轻量版或离线版。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
 
 ### 独立提取 PDF 图表
 
 图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
-Neo 的 `package.json` 固定图表库的 GitHub 提交，`package-lock.json` 锁定归档校验值。更新识别规则时，在独立仓库验证后，再更新这里的提交和锁文件。插件仍使用 Zotero 内置的 PDF.js；命令行专用的 PDF.js 不进入 XPI。
+无模型检测复用 Zotero 内置的 PDF.js。WASM 检测使用 `vendor/pdf-figures/engine-browser.zip`，包含浏览器引擎、PDF.js、ONNX Runtime 和许可证，不包含 Node CPU 入口。
+
+在独立仓库验证新引擎后，运行 `npm run engine:replace -- ../pdf-figures/build/v43/engine-browser.zip 12b5d57841ee022a24a763fbce2ec7a4870453d9af838c73f2dea4940512b555`。更换引擎时一并替换路径和官方摘要。命令会校验版本、模型兼容性和各文件摘要，再更新归档与版本记录。运行 `npm run build:release` 打包并校验 `build/zotero-neo-<版本>.xpi` 和 `build/zotero-neo-<版本>-full.xpi`。模型路径和真机验证见[图表工作台](../packages/reader-ui/ZOTERO_NEO_BRIDGE.md)。
 
 ### 发布小版本
 
@@ -53,23 +56,23 @@ Neo 的 `package.json` 固定图表库的 GitHub 提交，`package-lock.json` �
 3. 从该包准备候选清单，例如：
 
    ```bash
-   node tools/prepare-release.mjs v0.3.0 zotero-neo.xpi --output updates.candidate.json
-   node tools/check-release.mjs v0.3.0
+   node tools/prepare-release.mjs v1.0.0 build/zotero-neo.xpi --full build/zotero-neo-full.xpi --output updates.candidate.json
+   node tools/check-release.mjs v1.0.0
    ```
 
-   准备工具保留正式 `updates.json` 的历史，不继承未发布的旧候选，也不修改正式更新清单。代码或包版本变化后必须重新准备哈希；文档与候选清单本身不进入 XPI。
+   准备工具保留正式 `updates.json` 的历史，不继承未发布的旧候选，也不修改正式更新清单。候选中的 `full_hash` 只校验离线版，不写入自动更新清单。代码或包版本变化后必须重新准备哈希；文档与候选清单本身不进入 XPI。
 4. 通过 PR 合并候选，要求最新 HEAD 的 CI 通过。取得同一源码的 CI 包并核对已验收哈希；不把相同版本号当作相同包的证据。
 
 #### 发布与推广
 
-获得发布授权后，从已验收的 `main` 运行 **Build and release**，填写 `release_tag`。工作流固定本轮源码 SHA，验证候选与规范包；只在标签不存在时创建标签，不重定向旧标签。发布器先创建草稿、上传 XPI 与 SHA-256 文件、下载回验，再公开 Release。已存在的同字节资产可幂等复用，冲突或不完整的资产拒绝覆盖。
+获得发布授权后，从已验收的 `main` 运行 **Build and release**，填写 `release_tag`。工作流固定本轮源码 SHA，验证候选与两个安装包；只在标签不存在时创建标签，不重定向旧标签。发布器先创建草稿、上传双包及各自的 `.sha256` 文件、下载回验，再公开 Release。已存在的同字节资产可幂等复用，冲突或不完整的资产拒绝覆盖。
 
-为 Release 填写中文用户说明：主要改进、影响现有设置的变化、宿主兼容范围、已知限制与是否需要重启。GitHub 自动提交清单不能代替这些说明。
+在 `CHANGELOG.md` 的对应版本下填写中文用户说明：主要改进、影响现有设置的变化、宿主兼容范围、已知限制与是否需要重启。发布器会将该段说明和两个包的 SHA-256 写入 Release。
 
 公开 Release 不等于已向用户推送。取得该标签的完整源码 SHA 后，执行：
 
 ```bash
-GITHUB_REPOSITORY=zhongyangchuwu/Zotero-Neo node tools/promote-release.mjs v0.3.0 <完整源码SHA> --output /tmp/neo-updates.json
+GITHUB_REPOSITORY=zhongyangchuwu/Zotero-Neo node tools/promote-release.mjs v1.0.0 <完整源码SHA> --output /tmp/neo-updates.json
 ```
 
 该命令只读取远端，核对稳定版标签、公开 Release、包身份、哈希、下载可达性及正式清单，输出待审查的新清单；不会直接推送或更改 `main`。将输出作为独立 PR 的 `updates.json` 变更，在合并前再次核对 Release 与版本单调递增。正式清单只接纳稳定版，不把候选或预发布自动推给普通用户。

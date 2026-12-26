@@ -1,15 +1,29 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { listZipMembers, readZipMember } from './zip.mjs';
+import { openZip } from './zip.mjs';
+import { verifyEngine } from './paper-engine.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const archive = resolve(root, 'zotero-neo.xpi');
-const members = listZipMembers(archive);
+const full = process.argv.includes('--full');
+const archive = resolve(root, full ? 'build/zotero-neo-full.xpi' : 'zotero-neo.xpi');
+const bytes = readFileSync(archive);
+const zip = openZip(bytes);
+const members = zip.names;
+if (!full && !bytes.equals(readFileSync(resolve(root, 'build/zotero-neo.xpi'))))
+  throw new Error('The installable XPI differs from the release archive');
 const expected = [
   'LICENSE',
   'bootstrap.js',
   'content/native-ui.js',
+  'content/paper-workbench.js',
+  'content/visual-library.js',
+  'content/visual-library.html',
+  'content/engine/visual-worker.mjs',
+  'content/engine/visual-layout.mjs',
+  'content/engine/inference-session.mjs',
+  'content/engine/worker.mjs',
+  ...verifyEngine(zip, full),
   'content/react-runtime.js',
   'content/preferences/pane.js',
   'content/preferences/pane.xhtml',
@@ -48,23 +62,26 @@ for (const [member, source] of [
   ['licenses/react-NOTICE', resolve(root, 'vendor/react/NOTICE')],
   ['licenses/react-provenance.json', resolve(root, 'vendor/react/provenance.json')],
 ]) {
-  if (!readZipMember(archive, member).equals(readFileSync(source))) {
+  if (!zip.read(member).equals(readFileSync(source))) {
     throw new Error(`Packaged license notice differs from authoritative source: ${member}`);
   }
 }
 
 for (const member of ['content/tutor.pdf', 'content/tutor.xhtml']) {
-  if (
-    !readZipMember(archive, member).equals(readFileSync(resolve(root, 'assets/package', member)))
-  ) {
+  if (!zip.read(member).equals(readFileSync(resolve(root, 'assets/package', member)))) {
     throw new Error(`Packaged tutor resource differs from source: ${member}`);
   }
 }
-if (!readZipMember(archive, 'content/tutor.pdf').subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+if (!zip.read('content/tutor.pdf').subarray(0, 5).equals(Buffer.from('%PDF-'))) {
   throw new Error('Packaged tutor document is not a PDF');
 }
 
-const manifest = JSON.parse(readFileSync(resolve(root, 'build/addon/manifest.json'), 'utf8'));
+const manifest = JSON.parse(zip.read('manifest.json').toString('utf8'));
+if (manifest.version !== JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version)
+  throw new Error('The package and manifest versions differ');
+const versioned = resolve(root, `build/zotero-neo-${manifest.version}${full ? '-full' : ''}.xpi`);
+if (!bytes.equals(readFileSync(versioned)))
+  throw new Error(`Versioned package differs from the verified XPI: ${versioned}`);
 if (manifest.applications?.zotero?.id !== 'zotero-neo@zotero-neo') {
   throw new Error('Packaged manifest has the wrong extension ID');
 }
@@ -74,9 +91,11 @@ for (const script of [
   'content/zotero-neo.js',
   'content/preferences/pane.js',
   'content/native-ui.js',
+  'content/paper-workbench.js',
+  'content/visual-library.js',
   'content/react-runtime.js',
 ]) {
-  const source = readFileSync(resolve(root, 'build/addon', script), 'utf8');
+  const source = zip.read(script).toString('utf8');
   if (/^\s*(?:import|export)\s/m.test(source)) {
     throw new Error(`Unbundled module syntax in ${script}`);
   }

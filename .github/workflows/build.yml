@@ -37,14 +37,30 @@ jobs:
           node-version: '24'
           cache: npm
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix packages/reader-ui
       - name: Build XPI
         run: ./tools/build.sh
-      - name: Upload Linux XPI
+      - name: Build offline XPI with pinned DocLayout-YOLO Q8 weights
+        env:
+          WORKBENCH_MODEL: ${{ runner.temp }}/model.onnx
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 90 --output "$RUNNER_TEMP/figure.xpi" \
+            https://github.com/MuiseDestiny/zotero-figure/releases/download/v1.0.9/zotero-figure.xpi
+          echo "14a1f9b2bc6ac9aae6038b3707b3c51fdea08e757ce91f2160fd26cce68f58f9  $RUNNER_TEMP/figure.xpi" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/figure.xpi" \
+            chrome/content/models/darknoah99/DocLayout-YOLO-DocStructBench-onnx/doclayout-yolo-docstructbench-q8-6c25a56c.onnx > "$WORKBENCH_MODEL"
+          npm run build:xpi:full
+          sha256sum build/zotero-neo{,-full}.xpi
+      - name: Upload Linux XPIs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7; https://api.github.com/repos/actions/upload-artifact/git/ref/tags/v7
         with:
           name: zotero-neo-linux
-          path: zotero-neo.xpi
+          path: |
+            build/zotero-neo.xpi
+            build/zotero-neo-full.xpi
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -87,7 +103,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Validate release metadata
         run: node tools/check-release.mjs "${{ steps.release.outputs.tag }}"
-      - name: Download canonical XPI
+      - name: Download verified XPIs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8; https://api.github.com/repos/actions/download-artifact/git/ref/tags/v8
         with:
           name: zotero-neo-linux
@@ -96,4 +112,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
-        run: node tools/publish-release.mjs "$RELEASE_TAG" "$GITHUB_SHA" release/zotero-neo.xpi
+        run: node tools/publish-release.mjs "$RELEASE_TAG" "$GITHUB_SHA" release/zotero-neo.xpi release/zotero-neo-full.xpi

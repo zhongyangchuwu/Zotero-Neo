@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { inflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = new Uint32Array(256);
 for (let index = 0; index < CRC_TABLE.length; index += 1) {
@@ -34,6 +35,8 @@ function filesUnder(root) {
 }
 
 export function zipDirectory(sourceDirectory, outputFile) {
+  // Only the build installs devDependencies. Release verification can read XPIs without them.
+  const { deflateRaw } = createRequire(import.meta.url)('pako');
   const localParts = [];
   const centralParts = [];
   let localOffset = 0;
@@ -45,7 +48,8 @@ export function zipDirectory(sourceDirectory, outputFile) {
 
     const nameBytes = Buffer.from(name, 'utf8');
     const data = readFileSync(absolute);
-    const compressed = deflateRawSync(data, { level: 9 });
+    // Node's bundled Chromium zlib and system zlib produce different bytes at the same level.
+    const compressed = deflateRaw(data, { level: 9, legacyHash: true });
     const checksum = crc32(data);
 
     const localHeader = Buffer.alloc(30);
@@ -101,10 +105,10 @@ export function zipDirectory(sourceDirectory, outputFile) {
 }
 
 function readZipEntries(archive) {
-  const data = readFileSync(archive);
+  const data = Buffer.isBuffer(archive) ? archive : readFileSync(archive);
   let endOffset = data.length - 22;
   while (endOffset >= 0 && data.readUInt32LE(endOffset) !== 0x06054b50) endOffset -= 1;
-  if (endOffset < 0) throw new Error(`ZIP end record not found: ${archive}`);
+  if (endOffset < 0) throw new Error('ZIP end record not found');
 
   const fileCount = data.readUInt16LE(endOffset + 10);
   let offset = data.readUInt32LE(endOffset + 16);
@@ -130,6 +134,17 @@ function readZipEntries(archive) {
   return { data, entries };
 }
 
+/** Keep the compressed bytes and directory once for multi-file verification and extraction. */
+export function openZip(archive) {
+  const { data, entries } = readZipEntries(archive);
+  const directory = new Map(entries.map((entry) => [entry.name, entry]));
+  if (directory.size !== entries.length) throw new Error('Duplicate ZIP member');
+  return {
+    names: [...directory.keys()],
+    read: (name) => readEntry(data, directory.get(name), name),
+  };
+}
+
 export function listZipMembers(archive) {
   return readZipEntries(archive).entries.map(({ name }) => name);
 }
@@ -137,6 +152,10 @@ export function listZipMembers(archive) {
 export function readZipMember(archive, member) {
   const { data, entries } = readZipEntries(archive);
   const entry = entries.find(({ name }) => name === member);
+  return readEntry(data, entry, member);
+}
+
+function readEntry(data, entry, member) {
   if (!entry) throw new Error(`ZIP member not found: ${member}`);
   if (entry.flags & 1) throw new Error(`Encrypted ZIP member is unsupported: ${member}`);
 

@@ -9,7 +9,7 @@ import { listZipMembers, readZipMember } from './zip.mjs';
 
 export const root = resolve(import.meta.dirname, '..');
 export const xpiName = 'zotero-neo.xpi';
-export const checksumName = `${xpiName}.sha256`;
+export const fullXpiName = 'zotero-neo-full.xpi';
 const stableVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
 export function requireStableTag(tag) {

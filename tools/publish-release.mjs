@@ -1,37 +1,20 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { validateRelease } from './check-release.mjs';
-import { listZipMembers, readZipMember } from './zip.mjs';
-
-const root = resolve(import.meta.dirname, '..');
-const xpiName = 'zotero-neo.xpi';
-const checksumName = `${xpiName}.sha256`;
-
-function command(program, args, binary = false) {
-  const result = spawnSync(program, args, {
-    cwd: root,
-    encoding: binary ? null : 'utf8',
-    timeout: 60_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`${program} ${args[0]} failed: ${result.stderr.toString().trim()}`);
-  }
-  return result.stdout;
-}
+import {
+  command,
+  fullXpiName,
+  readPackagedManifest,
+  root,
+  sha256,
+  xpiName,
+} from './release-metadata.mjs';
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
-}
-
-function sha256(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 function remoteCommit(tag) {
@@ -55,21 +38,13 @@ function requireCommit(tag, expected) {
   }
 }
 
-function packagedManifest(archive) {
-  if (listZipMembers(archive).filter((name) => name === 'manifest.json').length !== 1) {
-    throw new Error('XPI must contain exactly one manifest.json');
-  }
-  command('unzip', ['-t', archive]);
-  return JSON.parse(readZipMember(archive, 'manifest.json').toString('utf8'));
-}
-
 function publish() {
-  const [tag, expectedCommit, inputXpi] = process.argv.slice(2);
+  const [tag, expectedCommit, inputXpi, inputFull] = process.argv.slice(2);
   if (!/^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/.test(tag || '')) {
     throw new Error('expected a version tag');
   }
-  if (!/^[0-9a-f]{40}$/.test(expectedCommit || '') || !inputXpi) {
-    throw new Error('expected source commit SHA and canonical XPI path');
+  if (!/^[0-9a-f]{40}$/.test(expectedCommit || '') || !inputXpi || !inputFull) {
+    throw new Error('expected source commit SHA and both light and offline XPI paths');
   }
   const repository = process.env.GITHUB_REPOSITORY;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository || '')) {
@@ -84,24 +59,36 @@ function publish() {
   const addonId = validateRelease(tag, manifest, updates);
   const directory = mkdtempSync(join(tmpdir(), 'zotero-neo-release-'));
   try {
-    // Upload the exact snapshot whose digest was admitted by the prepared feed.
-    const archive = join(directory, xpiName);
-    const bytes = readFileSync(resolve(root, inputXpi));
-    const digest = sha256(bytes);
-    writeFileSync(archive, bytes);
-    const packaged = packagedManifest(archive);
-    if (validateRelease(tag, packaged, updates) !== addonId) {
-      throw new Error('packaged extension identity differs from source manifest');
-    }
+    // Snapshot both inputs before the first remote mutation. The feed admits only the light XPI.
     const entry = updates.addons[addonId].updates.find(
       (update) => update.version === manifest.version,
     );
-    if (entry.update_hash !== `sha256:${digest}`) {
-      throw new Error('prepared update_hash does not match canonical XPI SHA256');
+    const files = new Map();
+    const checksums = [];
+    for (const [name, input, pin, field] of [
+      [xpiName, inputXpi, entry.update_hash, 'update_hash'],
+      [fullXpiName, inputFull, updates.full_hash, 'full_hash'],
+    ]) {
+      const bytes = readFileSync(resolve(root, input));
+      const digest = sha256(bytes);
+      if (pin !== `sha256:${digest}`)
+        throw new Error(`prepared ${field} does not match ${name} SHA256`);
+      const archive = join(directory, name);
+      writeFileSync(archive, bytes);
+      if (validateRelease(tag, readPackagedManifest(archive), updates) !== addonId)
+        throw new Error(`packaged extension identity differs from source manifest: ${name}`);
+      const checksum = `${digest}  ${name}\n`;
+      checksums.push(checksum);
+      files.set(name, bytes);
+      files.set(`${name}.sha256`, Buffer.from(checksum));
+      writeFileSync(`${archive}.sha256`, checksum);
     }
-    const checksum = `${digest}  ${xpiName}\n`;
-    const checksumPath = join(directory, checksumName);
-    writeFileSync(checksumPath, checksum);
+    const section = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
+      .split(/^## /m)
+      .find((part) => part.startsWith(`[${manifest.version}] `));
+    const notes = section?.slice(section.indexOf('\n') + 1).trim();
+    if (!notes) throw new Error(`missing release notes for ${tag}`);
+    const body = `${notes}\n\n### SHA-256\n\n\`\`\`text\n${checksums.join('')}\`\`\`\n`;
 
     const api = `repos/${repository}`;
     // The tag endpoint only finds published releases. Listing includes drafts
@@ -158,15 +145,15 @@ function publish() {
       checkRelease(release);
       const assets = getAssets(release);
       if (
-        assets.length !== 2 ||
-        ![xpiName, checksumName].every(
+        assets.length !== files.size ||
+        ![...files.keys()].every(
           (name) =>
             assets.filter((asset) => asset.name === name && asset.state === 'uploaded').length ===
             1,
         )
       ) {
         throw new Error(
-          'existing release must contain exactly the canonical XPI and checksum; refusing repair',
+          'existing release must contain both packages and their checksums; refusing repair',
         );
       }
       const download = (name) => {
@@ -180,13 +167,9 @@ function publish() {
           true,
         );
       };
-      const published = download(xpiName);
-      if (
-        sha256(published) !== digest ||
-        !published.equals(bytes) ||
-        download(checksumName).toString('utf8') !== checksum
-      ) {
-        throw new Error('existing release bytes or checksum differ; refusing overwrite');
+      for (const [name, bytes] of files) {
+        if (!download(name).equals(bytes))
+          throw new Error(`existing release bytes differ for ${name}; refusing overwrite`);
       }
       refresh(release, assets);
       return assets;
@@ -226,6 +209,8 @@ function publish() {
           `target_commitish=${expectedCommit}`,
           '-f',
           `name=Zotero Neo ${tag}`,
+          '-f',
+          `body=${body}`,
           '-F',
           'draft=true',
           '-F',
@@ -243,10 +228,10 @@ function publish() {
       // ID and complete admitted asset state immediately before each mutation;
       // never resolve a tag again or claim protection from an external writer
       // publishing between this read and the server accepting the upload.
-      for (const [name, file, mediaType, size] of [
-        [xpiName, archive, 'application/zip', bytes.length],
-        [checksumName, checksumPath, 'text/plain; charset=utf-8', Buffer.byteLength(checksum)],
-      ]) {
+      for (const [name, bytes] of files) {
+        const file = join(directory, name);
+        const mediaType = name.endsWith('.xpi') ? 'application/zip' : 'text/plain; charset=utf-8';
+        const size = bytes.length;
         refresh(release, admittedAssets);
         const asset = JSON.parse(
           command('gh', [
@@ -285,7 +270,7 @@ function publish() {
         '-F',
         'draft=false',
       ]);
-      console.log(`[release] published ${tag} at ${expectedCommit} (${digest})`);
+      console.log(`[release] published ${tag} at ${expectedCommit}\n${checksums.join('')}`);
     } else {
       console.log(`[release] ${tag} already contains identical verified assets; no changes`);
     }

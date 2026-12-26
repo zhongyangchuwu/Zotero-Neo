@@ -4,15 +4,18 @@ import {
   record,
 } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { mayContainDocumentCaption } from '@zotero-neo/pdf-figures/source/local-rules/caption-identity.js';
-import { cloneInto } from '../platform/cross-compartment';
+import { cloneInto, nativeObjectIdentity } from '../platform/cross-compartment';
 import { zoteroMainWindow } from '../platform/zotero-app';
 import type { LocalFigurePage } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import { pdfFigureGeometry } from '@zotero-neo/pdf-figures/source/pdf-figure-geometry.js';
 
-interface PdfPage {
+export interface GeometryPage {
   readonly view: readonly number[];
   getTextContent(): Promise<unknown>;
-  getOperatorList(): Promise<unknown>;
+  getOperatorList(): Promise<object>;
+}
+
+interface PdfPage extends GeometryPage {
   cleanup(): boolean;
 }
 
@@ -51,6 +54,34 @@ function* pdfTextChunks(content: unknown): Iterable<string> {
     const text = record(item)?.str;
     if (typeof text === 'string') yield text;
   }
+}
+
+/** Extract geometry without taking ownership of the page or its worker. */
+export async function readGeometryPage(
+  page: GeometryPage,
+  index: number,
+  ops: Readonly<Record<string, number>>,
+  check: () => void,
+  needGeometry: (hasCaption: () => boolean) => boolean,
+  beforeGeometry?: () => boolean | Promise<boolean>,
+): Promise<LocalFigurePage | null> {
+  check();
+  const textContent = await page.getTextContent();
+  check();
+  if (!needGeometry(() => mayContainDocumentCaption(pdfTextChunks(textContent)))) return null;
+  check();
+  // Path operators contain typed arrays. Firefox forbids indexing them through
+  // an Xray; borrow the trusted PDF.js result without copying page graphics.
+  const operators = nativeObjectIdentity(await page.getOperatorList());
+  check();
+  if (beforeGeometry) {
+    const ready = beforeGeometry();
+    if (typeof ready === 'boolean' ? !ready : !(await ready)) return null;
+    check();
+  }
+  const viewBox = documentRect(page.view);
+  if (!viewBox) throw new Error('PDF page bounds unavailable');
+  return { pageIndex: index, viewBox, ...pdfFigureGeometry(textContent, operators, ops) };
 }
 
 /** Open one in-memory host PDF.js document, owned by the caller's abort signal. */
@@ -120,26 +151,14 @@ export async function openPdfSource(
         check();
         const page = await pdf.getPage(index + 1);
         try {
-          check();
-          const textContent = await page.getTextContent();
-          check();
-          if (!needGeometry(() => mayContainDocumentCaption(pdfTextChunks(textContent))))
-            return null;
-          check();
-          const operators = await page.getOperatorList();
-          check();
-          if (beforeGeometry) {
-            const ready = beforeGeometry();
-            if (typeof ready === 'boolean' ? !ready : !(await ready)) return null;
-            check();
-          }
-          const viewBox = documentRect(page.view);
-          if (!viewBox) throw new Error('PDF page bounds unavailable');
-          return {
-            pageIndex: index,
-            viewBox,
-            ...pdfFigureGeometry(textContent, operators, module.OPS),
-          };
+          return await readGeometryPage(
+            page,
+            index,
+            module.OPS,
+            check,
+            needGeometry,
+            beforeGeometry,
+          );
         } finally {
           // PDF.js otherwise keeps the full operator list on every visited page proxy.
           if (!disposal) page.cleanup();

@@ -21,12 +21,14 @@ const commit = 'a'.repeat(40);
 const tag = 'v1.2.3';
 const xpiName = 'zotero-neo.xpi';
 const checksumName = `${xpiName}.sha256`;
+const fullName = 'zotero-neo-full.xpi';
 
 interface ReleaseMetadata {
   id: number;
   tag_name: string;
   draft: boolean;
   upload_url: string;
+  body?: string;
 }
 
 interface ReleaseState {
@@ -54,6 +56,7 @@ interface FixtureOptions {
   existing?: 'published' | 'draft';
   wrongMetadata?: 'version' | 'compatibility' | 'identity';
   acceptedHash?: 'missing' | 'wrong';
+  wrongFullHash?: boolean;
   manual?: boolean;
 }
 
@@ -71,7 +74,12 @@ function withFixture(
     const bin = join(directory, 'bin');
     const addon = join(directory, 'addon');
     for (const path of [tools, bin, addon]) mkdirSync(path);
-    for (const file of ['publish-release.mjs', 'check-release.mjs', 'zip.mjs']) {
+    for (const file of [
+      'publish-release.mjs',
+      'release-metadata.mjs',
+      'check-release.mjs',
+      'zip.mjs',
+    ]) {
       copyFileSync(join(sourceRoot, 'tools', file), join(tools, file));
     }
     const boundary = readFileSync(join(sourceRoot, 'tests/fixtures/release-cli.mjs'), 'utf8');
@@ -93,6 +101,10 @@ function withFixture(
       },
     };
     writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest));
+    writeFileSync(
+      join(directory, 'CHANGELOG.md'),
+      '## [1.2.3] - 2026-01-01\n\n新版说明\n\n## [1.2.2] - 2025-12-31\n\n旧版说明\n',
+    );
     const packaged = structuredClone(manifest);
     if (options.wrongMetadata === 'version') packaged.version = '9.9.9';
     if (options.wrongMetadata === 'compatibility')
@@ -105,6 +117,12 @@ function withFixture(
     zipDirectory(addon, xpi);
     const bytes = readFileSync(xpi);
     const digest = createHash('sha256').update(bytes).digest('hex');
+    const fullXpi = join(directory, fullName);
+    mkdirSync(join(addon, 'content/engine'), { recursive: true });
+    writeFileSync(join(addon, 'content/engine/model.onnx'), 'offline weights');
+    zipDirectory(addon, fullXpi);
+    const fullBytes = readFileSync(fullXpi);
+    const fullDigest = createHash('sha256').update(fullBytes).digest('hex');
     const acceptedHash =
       options.acceptedHash === 'missing'
         ? undefined
@@ -112,6 +130,7 @@ function withFixture(
     writeFileSync(
       join(directory, 'updates.candidate.json'),
       JSON.stringify({
+        full_hash: `sha256:${options.wrongFullHash ? digest : fullDigest}`,
         addons: {
           'neo@example.test': {
             updates: [
@@ -151,6 +170,8 @@ function withFixture(
     const expectedAssets = {
       [xpiName]: bytes.toString('base64'),
       [checksumName]: Buffer.from(`${digest}  ${xpiName}\n`).toString('base64'),
+      [fullName]: fullBytes.toString('base64'),
+      [`${fullName}.sha256`]: Buffer.from(`${fullDigest}  ${fullName}\n`).toString('base64'),
     };
     const state: ReleaseState = {
       head: commit,
@@ -173,7 +194,7 @@ function withFixture(
       writeFileSync(statePath, JSON.stringify(state));
       const result = spawnSync(
         process.execPath,
-        [join(tools, 'publish-release.mjs'), tag, commit, xpi],
+        [join(tools, 'publish-release.mjs'), tag, commit, xpi, fullXpi],
         {
           cwd: directory,
           encoding: 'utf8',
@@ -208,11 +229,18 @@ function withFixture(
 // The publishing job is Ubuntu-only; its real unzip validation and POSIX CLI
 // boundary fixtures deliberately run in that same environment, never on GitHub.
 describe.skipIf(process.platform === 'win32')('immutable release publishing CLI', () => {
-  it('keeps a new release private until both admitted assets have been downloaded and verified', () => {
+  it('publishes only after verifying both XPIs and checksums, with matching release notes', () => {
     withFixture({}, ({ expectedAssets, publish }) => {
       const result = publish();
       expect(result.status, result.stderr).toBe(0);
       expect(result.state.release?.draft).toBe(false);
+      expect(result.state.release?.body).toContain('新版说明');
+      expect(result.state.release?.body).not.toContain('旧版说明');
+      for (const name of [xpiName, fullName]) {
+        expect(result.state.release?.body).toContain(
+          Buffer.from(expectedAssets[`${name}.sha256`], 'base64').toString(),
+        );
+      }
       expect(result.state.assets).toEqual(expectedAssets);
       expect(result.state.publicSnapshots).toEqual([expectedAssets]);
       expect(result.state.mutations.filter((event) => event === 'publish')).toHaveLength(1);
@@ -233,6 +261,8 @@ describe.skipIf(process.platform === 'win32')('immutable release publishing CLI'
     'different XPI',
     'wrong checksum',
     'missing checksum',
+    'missing full checksum',
+    'different full XPI',
     'extra asset',
     'wrong release tag',
   ])('refuses %s without mutating an existing public release', (conflict) => {
@@ -242,6 +272,8 @@ describe.skipIf(process.platform === 'win32')('immutable release publishing CLI'
       if (conflict === 'wrong checksum')
         state.assets[checksumName] = Buffer.from('wrong digest').toString('base64');
       if (conflict === 'missing checksum') delete state.assets[checksumName];
+      if (conflict === 'missing full checksum') delete state.assets[`${fullName}.sha256`];
+      if (conflict === 'different full XPI') state.assets[fullName] = state.assets[xpiName];
       if (conflict === 'extra asset') state.assets['unaccepted.xpi'] = 'YQ==';
       if (conflict === 'wrong release tag') state.wrongTagOnRead = true;
       const before = structuredClone(state);
@@ -285,6 +317,15 @@ describe.skipIf(process.platform === 'win32')('immutable release publishing CLI'
       });
     },
   );
+
+  it('rejects an unapproved offline package before creating the tag or draft', () => {
+    withFixture({ manual: true, wrongFullHash: true }, ({ publish }) => {
+      const result = publish();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('full_hash');
+      expect(result.state.mutations).toEqual([]);
+    });
+  });
 
   it('creates a missing tag only for an admitted manual main publication', () => {
     withFixture({ manual: true }, ({ expectedAssets, publish }) => {
