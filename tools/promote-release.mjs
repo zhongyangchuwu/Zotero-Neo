@@ -5,8 +5,8 @@ import { join } from 'node:path';
 
 import {
   admittedEntry,
-  checksumName,
   command,
+  fullXpiName,
   manifestIdentity,
   mergePromotion,
   outputJson,
@@ -112,12 +112,13 @@ function promote() {
       command('gh', ['api', '--paginate', '--slurp', `${api}/releases/${release.id}/assets`]),
     ).flat();
   const assets = getAssets();
+  // Older tags predate the offline package and admit only the canonical pair.
+  const packages = candidate.full_hash === undefined ? [xpiName] : [xpiName, fullXpiName];
+  const expected = packages.flatMap((name) => [name, `${name}.sha256`]);
   if (
-    assets.length !== 2 ||
-    ![xpiName, checksumName].every(
-      (name) => assets.filter((asset) => asset.name === name).length === 1,
-    ) ||
-    new Set(assets.map((asset) => asset.id)).size !== 2 ||
+    assets.length !== expected.length ||
+    !expected.every((name) => assets.filter((asset) => asset.name === name).length === 1) ||
+    new Set(assets.map((asset) => asset.id)).size !== expected.length ||
     assets.some(
       (asset) =>
         !Number.isSafeInteger(asset.id) ||
@@ -130,7 +131,7 @@ function promote() {
     )
   )
     throw new Error(
-      'release must contain exactly the canonical XPI and checksum with consistent identities',
+      'release must contain exactly the admitted packages and checksums with consistent identities',
     );
   const assetIdentity = (values) =>
     JSON.stringify(
@@ -160,16 +161,24 @@ function promote() {
     }
     return bytes;
   };
-  const bytes = download(xpiName);
-  const digest = sha256(bytes);
-  if (download(checksumName).toString('utf8') !== `${digest}  ${xpiName}\n`) {
-    throw new Error('release checksum does not match downloaded XPI SHA256');
-  }
-  const directory = mkdtempSync(join(tmpdir(), 'neo-promote-release-'));
-  try {
-    const archive = join(directory, xpiName);
+  const verifyPackage = (name, directory) => {
+    const bytes = download(name);
+    const digest = sha256(bytes);
+    if (download(`${name}.sha256`).toString('utf8') !== `${digest}  ${name}\n`)
+      throw new Error(`release checksum does not match downloaded ${name} SHA256`);
+    const archive = join(directory, name);
     writeFileSync(archive, bytes);
     requirePackagedIdentity(tag, manifest, archive, repository);
+    return digest;
+  };
+  const directory = mkdtempSync(join(tmpdir(), 'neo-promote-release-'));
+  try {
+    const digest = verifyPackage(xpiName, directory);
+    if (
+      candidate.full_hash !== undefined &&
+      candidate.full_hash !== `sha256:${verifyPackage(fullXpiName, directory)}`
+    )
+      throw new Error('candidate full_hash does not match downloaded offline XPI SHA256');
     const { entry } = admittedEntry(tag, manifest, candidate, digest, repository);
     const officialBytes = publicDownload(identity.updateUrl);
     const next = mergePromotion(JSON.parse(officialBytes.toString('utf8')), identity, entry);

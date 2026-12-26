@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { expect, it, vi } from 'vitest';
+import type { LibraryWindow } from '../../src/core/visual-library';
+import type { IndexedPaper } from '../../src/core/visual-target';
+import { loadCatalog, watchVisualIndex } from '../../src/platform/visual-catalog';
+import { VisualLibrary } from '../../src/platform/visual-library';
+
+vi.mock('../../src/platform/paper-profile-files', () => ({
+  paperProfileFiles: () => ({ read: async () => undefined }),
+}));
+vi.mock('../../src/platform/visual-catalog', () => ({
+  loadCatalog: vi.fn(),
+  watchVisualIndex: vi.fn(() => () => {}),
+}));
+
+const CONTENT = 'chrome://zotero-neo-ui/content/visual-library.html';
+
+interface TestCatalog {
+  papers: Map<string, IndexedPaper>;
+  unavailable: number;
+}
+
+function catalog(...attachmentIDs: number[]): TestCatalog {
+  const papers = new Map<string, IndexedPaper>();
+  for (const attachmentID of attachmentIDs) {
+    const id = `paper-${attachmentID}`;
+    papers.set(id, {
+      attachmentID,
+      paper: {
+        id,
+        hash: id,
+        title: id,
+        author: '',
+        year: '',
+        venue: '',
+        collections: [],
+        tags: [],
+        items: [],
+      },
+    });
+  }
+  return { papers, unavailable: 0 };
+}
+
+function nativeTabs() {
+  const browserViews: { browser: HTMLElement; frame: EventTarget }[] = [];
+  const containers = new Map<string, { container: HTMLElement; onClose(): void }>();
+  const view = { update: vi.fn(), openComparison: vi.fn(), destroy: vi.fn() };
+  const select = vi.fn();
+  const close = (id: string) => {
+    const tab = containers.get(id);
+    if (!tab) return;
+    tab.onClose();
+    tab.container.remove();
+    containers.delete(id);
+  };
+  const owner = Object.assign(new EventTarget(), {
+    document: {
+      createXULElement() {
+        const frame = Object.assign(new EventTarget(), { document: { documentURI: CONTENT } });
+        const browser = Object.assign(document.createElement('div'), { contentWindow: frame });
+        browserViews.push({ browser, frame });
+        return browser;
+      },
+    },
+    Zotero_Tabs: {
+      add({ onClose }: { onClose(): void }) {
+        const container = document.createElement('main');
+        const id = `comparison-${browserViews.length + 1}`;
+        document.body.append(container);
+        containers.set(id, { container, onClose });
+        return { id, container };
+      },
+      select,
+      close,
+    },
+    closed: false,
+    focus: vi.fn(),
+    AbortController: window.AbortController,
+    setTimeout: window.setTimeout.bind(window),
+    clearTimeout: window.clearTimeout.bind(window),
+  }) as unknown as Window;
+  vi.stubGlobal('Components', { utils: { waiveXrays: (value: object) => value } });
+  vi.stubGlobal('Services', {
+    scriptloader: {
+      loadSubScript(_url: string, frame: LibraryWindow) {
+        frame.NeoVisualLibrary = () => view;
+      },
+    },
+  });
+  vi.stubGlobal('Zotero', {
+    Notifier: { registerObserver: vi.fn(), unregisterObserver: vi.fn() },
+    logError: vi.fn(),
+  });
+  const library = new VisualLibrary(() => 'Visual Library');
+  return {
+    browserViews,
+    library,
+    owner,
+    select,
+    view,
+    destroy() {
+      library.destroy();
+      for (const id of containers.keys()) close(id);
+      vi.unstubAllGlobals();
+      vi.mocked(loadCatalog).mockReset();
+      vi.mocked(watchVisualIndex).mockClear();
+    },
+  };
+}
+
+it('awaits cold startup and the latest catalog, matching only ordered requested attachments', async () => {
+  const { library, owner, browserViews, view, select, destroy } = nativeTabs();
+  const first = Promise.withResolvers<TestCatalog>();
+  const current = Promise.withResolvers<TestCatalog>();
+  const loading = Promise.withResolvers<void>();
+  const refreshing = Promise.withResolvers<void>();
+  vi.mocked(loadCatalog)
+    .mockImplementationOnce(() => {
+      loading.resolve();
+      return first.promise;
+    })
+    .mockImplementationOnce(() => {
+      refreshing.resolve();
+      return current.promise;
+    })
+    .mockResolvedValue(catalog(10, 20, 30));
+  try {
+    const open = library.openComparison(owner, [20, 10, 20, 99], 'Clinical tables · 2026');
+    expect(select).not.toHaveBeenCalled();
+    browserViews[0]!.browser.dispatchEvent(new Event('load'));
+    await loading.promise;
+    vi.mocked(watchVisualIndex).mock.calls[0]![0]();
+    first.resolve(catalog(20, 30));
+    await refreshing.promise;
+    expect(view.openComparison).not.toHaveBeenCalled();
+
+    current.resolve(catalog(10, 20, 30));
+    await open;
+    expect(view.openComparison).toHaveBeenLastCalledWith(
+      ['paper-20', 'paper-10'],
+      'Clinical tables · 2026',
+    );
+    expect(select).toHaveBeenLastCalledWith('comparison-1');
+
+    await library.openComparison(owner, [10]);
+    expect(view.openComparison).toHaveBeenLastCalledWith(['paper-10'], undefined);
+    expect(select).toHaveBeenLastCalledWith('comparison-1');
+  } finally {
+    first.resolve(catalog());
+    current.resolve(catalog());
+    destroy();
+  }
+});
+
+it('rejects an open when its document is destroyed and can open a fresh native tab', async () => {
+  const { library, owner, browserViews, view, select, destroy } = nativeTabs();
+  const loading = Promise.withResolvers<void>();
+  const retired = Promise.withResolvers<TestCatalog>();
+  vi.mocked(loadCatalog)
+    .mockImplementationOnce(() => {
+      loading.resolve();
+      return retired.promise;
+    })
+    .mockResolvedValue(catalog(20));
+  try {
+    const open = library.openComparison(owner, [10]);
+    browserViews[0]!.browser.dispatchEvent(new Event('load'));
+    await loading.promise;
+    browserViews[0]!.frame.dispatchEvent(new Event('pagehide'));
+    await expect(open).rejects.toThrow('tab was closed');
+    expect(select).not.toHaveBeenCalled();
+
+    const replacement = library.openComparison(owner, [20]);
+    browserViews[1]!.browser.dispatchEvent(new Event('load'));
+    await replacement;
+    retired.resolve(catalog(10));
+    await retired.promise;
+    expect(view.openComparison).toHaveBeenCalledTimes(1);
+    expect(view.openComparison).toHaveBeenLastCalledWith(['paper-20'], undefined);
+    expect(select).toHaveBeenLastCalledWith('comparison-2');
+  } finally {
+    retired.resolve(catalog());
+    destroy();
+  }
+});

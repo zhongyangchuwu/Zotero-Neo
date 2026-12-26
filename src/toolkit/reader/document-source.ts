@@ -1,8 +1,39 @@
-import { nativeObjectIdentity } from '../../platform/cross-compartment';
+import { isDeadObject, nativeObjectIdentity } from '../../platform/cross-compartment';
+import { readGeometryPage, type PdfExtractionSource } from '../pdf-source';
 import type { ReaderRuntime } from './contracts';
 import { readerIsClosed, readerOwnerWindow } from './host';
-import { readerPresentationView } from './presentation';
+import { currentReaderPresentation, readerPresentationView } from './presentation';
 import type { NativePdfWindow, NativeReaderRuntime } from './private-types';
+
+export function readerPointerAvailable(window: Window): boolean {
+  return currentReaderPresentation(window)?._tool?.type === 'pointer';
+}
+
+/** A PDF internal link under a figure number would otherwise open a second popup
+ * and navigate on pointer-up, before the workbench sees the click. */
+export function leaseFigureLinks(
+  window: Window,
+  owns: (page: number, x: number, y: number) => boolean,
+): () => void {
+  const view = currentReaderPresentation(window);
+  const original = view?._getSelectableOverlay;
+  if (!view || !original) throw new Error('Reader link handling unavailable');
+  const own = Object.hasOwn(view, '_getSelectableOverlay');
+  const filter: typeof original = (position) => {
+    const link = original.call(view, position);
+    if (position && link?.type === 'internal-link' && view._tool?.type === 'pointer') {
+      const point = position.rects[0];
+      if (point && owns(position.pageIndex, point[0], point[1])) return undefined;
+    }
+    return link;
+  };
+  view._getSelectableOverlay = filter;
+  return () => {
+    if (isDeadObject(view) || view._getSelectableOverlay !== filter) return;
+    if (own) view._getSelectableOverlay = original;
+    else delete view._getSelectableOverlay;
+  };
+}
 
 export interface ReaderPdfViewport {
   readonly identity: object;
@@ -11,11 +42,60 @@ export interface ReaderPdfViewport {
   readonly pages: readonly number[];
 }
 
-export interface ReaderPdfSource {
+export interface LoadedPaper extends Pick<PdfExtractionSource, 'readPage'> {
+  readonly identity: object;
   readonly pageCount: number;
-  readonly realm: Window | undefined;
   read(): Promise<Uint8Array>;
   isCurrent(): boolean;
+}
+
+/** Borrow the currently displayed proxy, never a copy loaded from disk or a second worker. */
+export function loadedPaper(window: NativePdfWindow): LoadedPaper | null {
+  const pdf = window.PDFViewerApplication?.pdfDocument;
+  const pageCount = pdf?.numPages ?? pdf?._pdfInfo?.numPages;
+  const ops = window.pdfjsLib?.OPS;
+  const getData = pdf?.getData;
+  const getPage = pdf?.getPage;
+  if (
+    !pdf ||
+    !getData ||
+    !getPage ||
+    !ops ||
+    !pageCount ||
+    !Number.isSafeInteger(pageCount) ||
+    pageCount < 1
+  )
+    return null;
+  const document = window.document;
+  const isCurrent = () =>
+    !window.closed &&
+    window.document === document &&
+    window.PDFViewerApplication?.pdfDocument === pdf;
+  const check = () => {
+    if (!isCurrent()) throw new Error('The Reader document changed');
+  };
+  return {
+    identity: pdf,
+    pageCount,
+    isCurrent,
+    read: async () => {
+      check();
+      const data = await getData.call(pdf);
+      check();
+      return nativeObjectIdentity(data);
+    },
+    async readPage(index, needGeometry, beforeGeometry) {
+      check();
+      // Awaiting a Reader promise restores Gecko's Xray wrapper, which hides
+      // PDFPageProxy prototype methods even when the original viewer was unwrapped.
+      const page = nativeObjectIdentity(await getPage.call(pdf, index + 1));
+      return readGeometryPage(page, index, ops, check, needGeometry, beforeGeometry);
+    },
+  };
+}
+
+export interface ReaderPdfSource extends LoadedPaper {
+  readonly realm: Window | undefined;
   viewport(window: Window, mappedPages?: readonly number[]): ReaderPdfViewport | null;
 }
 
@@ -27,18 +107,10 @@ export function readerPdfSource(reader: ReaderRuntime): ReaderPdfSource | null {
   const window = primary?._iframeWindow as NativePdfWindow | undefined;
   const document = window?.document;
   const pdf = window?.PDFViewerApplication?.pdfDocument;
-  const getData = pdf?.getData;
-  const count = pdf?.numPages ?? pdf?._pdfInfo?.numPages;
+  const source = window && loadedPaper(window);
+  if (!window || !pdf || !source) return null;
+  const count = source.pageCount;
   const itemID = reader.itemID;
-  if (
-    !window ||
-    !pdf ||
-    !getData ||
-    count === undefined ||
-    !Number.isSafeInteger(count) ||
-    count < 1
-  )
-    return null;
   const current = (): boolean =>
     !readerIsClosed(reader) &&
     !window.closed &&
@@ -50,9 +122,8 @@ export function readerPdfSource(reader: ReaderRuntime): ReaderPdfSource | null {
     window.PDFViewerApplication?.pdfDocument === pdf;
   const fingerprints = pdf.fingerprints ?? pdf._pdfInfo?.fingerprints;
   return {
-    pageCount: count,
+    ...source,
     realm: readerOwnerWindow(reader),
-    read: async () => nativeObjectIdentity(await getData.call(pdf)),
     isCurrent: current,
     viewport(targetWindow, mappedPages) {
       if (!current() || targetWindow.closed) return null;

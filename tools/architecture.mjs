@@ -12,7 +12,13 @@ const files = (root) =>
 const figurePackage = 'node_modules/@zotero-neo/pdf-figures/src/';
 const figureSource = '@zotero-neo/pdf-figures/source/';
 const figureCore = files(figurePackage).filter((path) => !/\/(?:cli|node)\.ts$/u.test(path));
-const sources = new Set([...files('src'), ...figureCore, 'manifest.json']);
+// Shared, DOM-free visual index adapter used in both the native host and Reader.
+const sources = new Set([
+  ...files('src'),
+  ...figureCore,
+  'packages/reader-ui/model.ts',
+  'manifest.json',
+]);
 const paths = [...sources, ...files('assets/package').filter((p) => p.endsWith('.xhtml'))];
 const graph = new Map();
 const layers = new Map();

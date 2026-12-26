@@ -1,0 +1,224 @@
+/* Only the native PDF window receives this sheet. The viewer owns page layout, scrolling and selection. */
+#viewerContainer {
+  inset: var(--neo-paper-insets, 0);
+}
+#neo-paper-workbench {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  background: transparent;
+  color-scheme: light;
+  font-size: 13px;
+  text-align: start;
+  user-select: none;
+}
+#neo-paper-workbench[data-zotero-neo-theme='dark'] {
+  color-scheme: dark;
+}
+#neo-paper-workbench
+  :is(
+    .workbench-toolbar,
+    .workbench-status,
+    .native-detection,
+    .paper-launcher,
+    .paper-launchers,
+    .directory,
+    .gallery,
+    .pin-dock,
+    .inspector-host,
+    .hover-preview,
+    .pvi-editor-controls,
+    dialog,
+    .workbench-notice
+  ) {
+  pointer-events: auto;
+}
+#neo-paper-workbench :is(input, textarea, .inspect-context, .pvi-byok-body) {
+  user-select: text;
+}
+#neo-paper-workbench > :is(.paper-launchers, .paper-launcher) {
+  position: absolute;
+  top: 10px;
+  right: 18px;
+}
+#neo-paper-workbench .paper-launchers {
+  display: flex;
+  gap: 6px;
+}
+#neo-paper-workbench :is(.paper-launcher, .paper-upgrade) {
+  padding: 4px 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+}
+#neo-paper-workbench[data-tools='open'] > :is(.paper-launchers, .paper-launcher),
+#neo-paper-workbench:not([data-tools='open'])
+  > :is(.workbench-toolbar, .workbench-status, .workbench-layout) {
+  display: none;
+}
+#neo-paper-workbench .workbench-toolbar {
+  min-height: 40px;
+  padding: 4px 8px;
+  flex-wrap: wrap;
+  height: auto;
+}
+#neo-paper-workbench .native-detection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: none;
+  padding: 4px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+#neo-paper-workbench .detection-track {
+  flex: 1 1 64px;
+  min-width: 0;
+  max-width: 220px;
+  height: 4px;
+}
+#neo-paper-workbench .detection-error {
+  color: var(--danger);
+  min-width: 0;
+}
+#neo-paper-workbench:not([data-tools='open']) > .native-detection {
+  position: absolute;
+  z-index: 5;
+  inset: auto 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+}
+#neo-paper-workbench:has(> .native-detection:not([hidden])):has(> .inspector-host:not([hidden]))
+  > :is(.workbench-toolbar, .workbench-layout, .workbench-status) {
+  display: none;
+}
+#neo-paper-workbench:has(> .native-detection:not([hidden])) > .inspector-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+#neo-paper-workbench .workbench-toolbar > * {
+  flex-shrink: 0;
+}
+#neo-paper-workbench .native-page-info {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#neo-paper-workbench .native-reader-slot {
+  position: absolute;
+  inset: 0;
+}
+#neo-paper-workbench[data-mode='gallery'] .workspace {
+  background: var(--bg);
+  pointer-events: auto;
+}
+#neo-paper-workbench .pin-grid {
+  padding-bottom: 2px;
+}
+#neo-paper-workbench .pvi-editor-controls {
+  font-size: 12px;
+}
+#neo-paper-workbench .pvi-editor-region {
+  z-index: auto;
+}
+#neo-paper-workbench .hover-preview {
+  user-select: text;
+}
+#neo-paper-workbench .workbench-status {
+  min-height: 28px;
+}
+#neo-paper-workbench .workbench-notice {
+  max-width: calc(100% - 24px);
+}
+#neo-paper-workbench .paper-title {
+  min-width: 0;
+}
+#neo-paper-workbench .figure-view,
+#neo-paper-workbench .figure-port {
+  min-height: 0;
+}
+#neo-paper-workbench .pvi-byok {
+  user-select: text;
+}
+.neo-paper-references,
+.neo-paper-flash {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+}
+.neo-paper-references > span,
+.neo-paper-flash > span {
+  position: absolute;
+  box-sizing: border-box;
+  background: #69aff32b;
+  border-bottom: 1px solid #2777b3c9;
+}
+.neo-paper-references > [data-kind='equation'] {
+  border-bottom-style: dotted;
+  background: #69aff31a;
+}
+.neo-paper-flash {
+  animation: neo-paper-fade 1.45s ease-out both;
+}
+.neo-paper-flash > span {
+  border: 2px solid #2777b3;
+}
+@keyframes neo-paper-fade {
+  0%,
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (max-width: 820px) {
+  #neo-paper-workbench .workbench-toolbar button {
+    padding-inline: 6px;
+  }
+  #neo-paper-workbench .native-page-info {
+    display: none;
+  }
+  #neo-paper-workbench .workbench-status {
+    padding-inline: 8px;
+  }
+  #neo-paper-workbench .workbench-layout {
+    position: relative;
+  }
+  #neo-paper-workbench .directory {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(230px, 60vw);
+    z-index: 6;
+    box-shadow: var(--shadow);
+  }
+  #neo-paper-workbench[data-mode='gallery'] .directory {
+    position: relative;
+    flex-basis: clamp(100px, 28vw, 180px);
+    width: auto;
+    box-shadow: none;
+  }
+  #neo-paper-workbench .inspect-title {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 540px) {
+  #neo-paper-workbench[data-mode='gallery'] .directory-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #neo-paper-workbench[data-mode='gallery'] .directory-image {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .neo-paper-flash {
+    animation-duration: 0.2s;
+  }
+}

@@ -2,17 +2,20 @@ import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 
+import manifest from '../manifest.json' with { type: 'json' };
+import { stageEngine } from './paper-engine.mjs';
 import { zipDirectory } from './zip.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const packageAssets = resolve(root, 'assets/package');
 const buildRoot = resolve(root, 'build/addon');
-const outputXpi = resolve(root, 'zotero-neo.xpi');
+const full = process.argv.includes('--full');
+const outputXpi = resolve(root, full ? 'build/zotero-neo-full.xpi' : 'zotero-neo.xpi');
 
 rmSync(buildRoot, { recursive: true, force: true });
 rmSync(outputXpi, { force: true });
 mkdirSync(buildRoot, { recursive: true });
-cpSync(packageAssets, buildRoot, { recursive: true });
+cpSync(packageAssets, buildRoot, { recursive: true, filter: (src) => !src.endsWith('.d.mts') });
 cpSync(resolve(root, 'LICENSE'), resolve(buildRoot, 'LICENSE'));
 const licenseDirectory = resolve(buildRoot, 'licenses');
 mkdirSync(licenseDirectory, { recursive: true });
@@ -21,6 +24,7 @@ for (const file of ['NOTICE', 'provenance.json']) {
   cpSync(resolve(root, 'vendor/react', file), resolve(licenseDirectory, `react-${file}`));
 }
 cpSync(resolve(root, 'manifest.json'), resolve(buildRoot, 'manifest.json'));
+stageEngine(buildRoot, full);
 
 const common = {
   target: ['firefox153'],
@@ -103,5 +107,32 @@ for (const [entry, output] of [
     throw new Error(`${output} must use the owner window's React runtime`);
 }
 
+const paper = await build({
+  ...common,
+  entryPoints: [resolve(root, 'packages/reader-ui/native.ts')],
+  outfile: resolve(buildRoot, 'content/paper-workbench.js'),
+  loader: { '.css': 'text' },
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  metafile: true,
+});
+for (const path of Object.keys(paper.metafile.inputs)) {
+  if (/(?:^|\/)(?:node_modules\/|pdf\.ts$|local\.ts$|workbench\.ts$)/u.test(path))
+    throw new Error(`Web-only dependency in the native Reader: ${path}`);
+}
+
+await build({
+  ...common,
+  entryPoints: [resolve(root, 'packages/reader-ui/library.ts')],
+  outfile: resolve(buildRoot, 'content/visual-library.js'),
+  loader: { '.css': 'text' },
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+});
+
 zipDirectory(buildRoot, outputXpi);
+if (!full) cpSync(outputXpi, resolve(root, 'build/zotero-neo.xpi'));
+cpSync(outputXpi, resolve(root, `build/zotero-neo-${manifest.version}${full ? '-full' : ''}.xpi`));
 console.log(`Built ${outputXpi}`);

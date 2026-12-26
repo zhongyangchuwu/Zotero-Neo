@@ -3,6 +3,7 @@ import { CleanupFailure } from '../../core/cleanup';
 import { compositionOwnsKey } from '../../input/composition';
 import { keyString } from '../../input/keys';
 import { isDeadObject } from '../../platform/cross-compartment';
+import { asElement } from '../../platform/dom';
 import type { PdfWindow, ReaderRuntime } from './contracts';
 import { readerHasPresentation, readerPresentationView } from './presentation';
 import type { NativeReaderViewRuntime as ReaderViewRuntime } from './private-types';
@@ -108,6 +109,10 @@ export class ReaderHostKeyBridge {
         patch.installed() &&
         owns()
       ) {
+        if (asElement(event.target)?.closest?.('#neo-paper-workbench')) {
+          if (event.ctrlKey || event.metaKey || event.altKey) return original.call(view, event);
+          return undefined;
+        }
         if (nativeEditableFocused()) return undefined;
         if (!compositionOwnsKey(event, false)) {
           const key = keyString(event);

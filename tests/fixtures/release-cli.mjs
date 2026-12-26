@@ -141,6 +141,7 @@ if (program === 'git') {
       state.release = {
         id: 42,
         tag_name: fields.get('tag_name'),
+        body: fields.get('body'),
         draft: true,
         upload_url: 'https://uploads.github.com/repos/example/neo/releases/42/assets{?name,label}',
       };

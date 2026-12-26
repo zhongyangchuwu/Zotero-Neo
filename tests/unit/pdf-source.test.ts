@@ -4,7 +4,9 @@ import { openPdfSource, pdfSourceFigurePages } from '../../src/toolkit/pdf-sourc
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
   vi.stubGlobal('Zotero', { getMainWindow: () => ({ Function }) });
-  vi.stubGlobal('Components', { utils: { cloneInto: (value: unknown) => value } });
+  vi.stubGlobal('Components', {
+    utils: { cloneInto: (value: unknown) => value, waiveXrays: (value: object) => value },
+  });
 });
 describe('headless host PDF geometry', () => {
   it('reads unrotated bounds while keeping offline geometry extraction independent of Reader', async () => {

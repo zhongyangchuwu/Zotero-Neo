@@ -1,0 +1,162 @@
+.pvi-workbench .pvi-editor-layer {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.pvi-workbench .pvi-editor-layer.pvi-editor-drawing {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.pvi-workbench .pvi-editor-drawing .pvi-editor-region {
+  pointer-events: none;
+}
+
+.pvi-workbench .pvi-editor-region {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  background: var(--accent-soft);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pvi-workbench .pvi-editor-region.is-selected {
+  border-style: solid;
+  cursor: move;
+}
+
+.pvi-workbench .pvi-editor-caption,
+.pvi-workbench .pvi-editor-footnote {
+  border-style: dashed;
+}
+
+.pvi-workbench .pvi-editor-panel {
+  border-style: dotted;
+}
+
+.pvi-workbench .pvi-editor-region:focus-visible,
+.pvi-workbench .pvi-editor-handle:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.pvi-workbench .pvi-editor-region-label {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  max-width: 200px;
+  padding: 2px 4px;
+  overflow: hidden;
+  color: var(--bg);
+  background: var(--accent);
+  font-size: 11px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pvi-workbench .pvi-editor-handle {
+  position: absolute;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: var(--surface);
+  touch-action: none;
+}
+
+.pvi-workbench .pvi-editor-handle.top-left {
+  left: -7px;
+  top: -7px;
+  cursor: nwse-resize;
+}
+.pvi-workbench .pvi-editor-handle.top-right {
+  right: -7px;
+  top: -7px;
+  cursor: nesw-resize;
+}
+.pvi-workbench .pvi-editor-handle.bottom-left {
+  left: -7px;
+  bottom: -7px;
+  cursor: nesw-resize;
+}
+.pvi-workbench .pvi-editor-handle.bottom-right {
+  right: -7px;
+  bottom: -7px;
+  cursor: nwse-resize;
+}
+.pvi-workbench .pvi-editor-preview {
+  pointer-events: none;
+}
+
+.pvi-workbench .pvi-editor-controls {
+  position: fixed;
+  z-index: 1001;
+  top: 1rem;
+  right: 1rem;
+  box-sizing: border-box;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 6px 24px #0004;
+}
+
+.pvi-workbench .pvi-editor-controls h2,
+.pvi-workbench .pvi-editor-controls h3 {
+  margin: 0.5rem 0;
+}
+
+.pvi-workbench .pvi-editor-controls label {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.75rem 0;
+}
+
+.pvi-workbench .pvi-editor-controls input:not([type='checkbox']) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  color: var(--ink);
+  background: var(--input);
+  border: 1px solid var(--line);
+}
+
+.pvi-workbench .pvi-editor-status {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.pvi-workbench .pvi-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.75rem 0;
+}
+
+.pvi-workbench .pvi-editor-controls button[aria-pressed='true'] {
+  outline: 2px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.pvi-workbench .pvi-editor-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.4rem 0;
+}
+
+.pvi-workbench .pvi-editor-panel-row input:not([type='checkbox']) {
+  flex: 1;
+}

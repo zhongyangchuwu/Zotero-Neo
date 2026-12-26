@@ -44,10 +44,7 @@ function harness(
     return selected;
   });
   const destroy = vi.fn(async () => {});
-  const getDocument = vi.fn(() => ({
-    promise: Promise.resolve({ numPages: pages.length, getPage }),
-    destroy,
-  }));
+  const getDocument = vi.fn();
   const sdt = vi.fn();
   vi.stubGlobal('Zotero', { SDT: { getReader: sdt } });
   vi.stubGlobal('Components', {
@@ -57,17 +54,25 @@ function harness(
       importGlobalProperties,
     },
   });
-  vi.stubGlobal('ChromeUtils', {
-    importESModule: () => ({ OPS, GlobalWorkerOptions: {}, getDocument }),
-  });
-  const pdf = { numPages: pages.length, fingerprints: ['live-fingerprint', null], getData };
+  vi.stubGlobal('ChromeUtils', { importESModule: () => ({ OPS, getDocument }) });
+  const pdf = {
+    numPages: pages.length,
+    fingerprints: ['live-fingerprint', null],
+    getData,
+    getPage,
+    destroy,
+  };
   let visible = [1];
   let splitVisible = [2];
   const app = {
     pdfDocument: pdf,
     pdfViewer: { _getVisiblePages: () => ({ views: visible.map((id) => ({ id })) }) },
   };
-  const primary = { document: {}, PDFViewerApplication: app } as unknown as PdfWindow;
+  const primary = {
+    document: {},
+    PDFViewerApplication: app,
+    pdfjsLib: { OPS },
+  } as unknown as PdfWindow;
   const overlay = { document: {} } as PdfWindow;
   const secondaryApp = {
     pdfDocument: { ...pdf },
@@ -127,7 +132,7 @@ function harness(
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Reader-local PDF layout', () => {
-  it('opens and releases the extraction document from a Bootstrap scope without DOM globals', async () => {
+  it('borrows the Reader proxy from Bootstrap without acquiring a second document', async () => {
     const GeckoAbortController = AbortController;
     vi.stubGlobal('AbortController', undefined);
     const t = harness([page()], (names) => {
@@ -136,27 +141,28 @@ describe('Reader-local PDF layout', () => {
     await t.layout.prepareVisiblePage(t.primary, 0);
     expect(t.getPage).toHaveBeenCalledWith(1);
     t.layout.dispose();
-    expect(t.destroy).toHaveBeenCalledOnce();
+    expect(t.getDocument).not.toHaveBeenCalled();
+    expect(t.destroy).not.toHaveBeenCalled();
   });
 
-  it.each(['open', 'page'] as const)(
+  it.each(['getPage', 'text'] as const)(
     'shares a failed %s but recovers on the next explicit scan',
     async (stage) => {
       const source = page([item('Table IV: Results', 50, 635, 160)]);
       const t = harness([source]);
-      if (stage === 'open') t.getData.mockRejectedValueOnce(new Error('interrupted'));
+      if (stage === 'getPage') t.getPage.mockRejectedValueOnce(new Error('interrupted'));
       else source.getTextContent.mockRejectedValueOnce(new Error('interrupted'));
       const failed = t.layout.figures();
       expect(t.layout.figures()).toBe(failed);
       await expect(failed).rejects.toThrow('interrupted');
-      expect(t.getData).toHaveBeenCalledOnce();
+      expect(t.getPage).toHaveBeenCalledOnce();
       const next = t.layout.figures();
       expect(t.layout.figures()).toBe(next);
       expect((await next).map((region) => region.text)).toEqual(['Table IV: Results']);
-      expect(t.getData).toHaveBeenCalledTimes(stage === 'open' ? 2 : 1);
-      expect(t.getDocument).toHaveBeenCalledOnce();
+      expect(t.getPage).toHaveBeenCalledTimes(2);
+      expect(t.getDocument).not.toHaveBeenCalled();
       t.layout.dispose();
-      expect(t.destroy).toHaveBeenCalledOnce();
+      expect(t.destroy).not.toHaveBeenCalled();
     },
   );
 
@@ -199,7 +205,7 @@ describe('Reader-local PDF layout', () => {
     expect(prose.getOperatorList).not.toHaveBeenCalled();
     for (const source of [prose, figure, table, chinese]) {
       expect(source.getTextContent).toHaveBeenCalledOnce();
-      expect(source.cleanup).toHaveBeenCalledOnce();
+      expect(source.cleanup).not.toHaveBeenCalled();
     }
     for (const source of [figure, table, chinese])
       expect(source.getOperatorList).toHaveBeenCalledOnce();
@@ -208,16 +214,11 @@ describe('Reader-local PDF layout', () => {
     await t.layout.prepareVisiblePage(t.primary, 1);
     expect(figure.getOperatorList).toHaveBeenCalledOnce();
     expect(t.layout.visibleRegions(t.primary).some((region) => region.kind === 'image')).toBe(true);
-    expect(t.getData).toHaveBeenCalledOnce();
-    expect(t.getDocument).toHaveBeenCalledExactlyOnceWith({
-      data: t.bytes,
-      disableFontFace: true,
-      isEvalSupported: false,
-      wasmUrl: 'resource://zotero/reader/pdf/web/wasm/',
-    });
+    expect(t.getData).not.toHaveBeenCalled();
+    expect(t.getDocument).not.toHaveBeenCalled();
     expect(t.sdt).not.toHaveBeenCalled();
     t.layout.dispose();
-    expect(t.destroy).toHaveBeenCalledOnce();
+    expect(t.destroy).not.toHaveBeenCalled();
   });
 
   it('loads only visible selections, gives explicit body and exclusion evidence, and checks splits and reflow', async () => {
@@ -434,13 +435,13 @@ describe('Reader-local PDF layout', () => {
         expect(t.layout.isCurrent()).toBe(false);
       }
       await expect(scanning).resolves.toEqual([]);
-      expect(t.destroy).toHaveBeenCalledOnce();
+      expect(t.destroy).not.toHaveBeenCalled();
       operators.resolve({ fnArray: [], argsArray: [] });
       await operators.promise;
       expect(t.layout.visibleRegions(t.primary)).toEqual([]);
       expect(later.getTextContent).not.toHaveBeenCalled();
       t.layout.dispose();
-      expect(t.destroy).toHaveBeenCalledOnce();
+      expect(t.destroy).not.toHaveBeenCalled();
     },
   );
 });

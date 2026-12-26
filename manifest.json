@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Zotero Neo",
-  "version": "0.11.0",
-  "description": "A collection of tools for reading, annotating, and organizing in Zotero, with Vim-inspired keyboard controls.",
+  "version": "1.0.0",
+  "description": "Index figures, tables and equations locally, compare PDFs, and export linked notes with keyboard-first Zotero controls.",
   "author": "ZorroStardust, Alex Fink (original author)",
   "homepage_url": "https://github.com/zhongyangchuwu/Zotero-Neo",
   "icons": {

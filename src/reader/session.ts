@@ -73,6 +73,7 @@ import {
   type ReaderWorkspaceModule,
 } from '../modules/workspace/reader';
 import { ReaderNativeInput } from './native-input';
+import { PaperWorkbench } from './paper-workbench';
 import {
   leaseNativeBodySelection,
   normalizeAnnotationText,
@@ -180,6 +181,7 @@ export class ReaderSession {
   readonly #hostKeyBridge: ReaderHostKeyBridge;
   readonly #jumpHistoryBridge: ReaderJumpHistoryBridge;
   readonly #viewLifecycle: ReaderViewLifecycle;
+  readonly #paper?: PaperWorkbench;
   #navigationModule: ReaderNavigationModule | null = null;
   readonly #startNavigation: () => void;
   readonly #navigationHost: ReaderNavigationHost;
@@ -232,6 +234,19 @@ export class ReaderSession {
         : undefined,
     });
     try {
+      const attachment = reader.itemID;
+      if (!tutor && this.#ownerWindow && attachment) {
+        this.#paper = new PaperWorkbench(
+          this.#ownerWindow,
+          attachment,
+          () => zoteroItem(attachment)?.getDisplayTitle() || 'PDF',
+          themeRoot,
+          (message) => {
+            logger.diagnostic(message);
+            this.showStatus(message);
+          },
+        );
+      }
       this.#library = tutor
         ? null
         : this.#modules.activate('library', (owner) =>
@@ -463,6 +478,7 @@ export class ReaderSession {
         isCurrent: () => this.isCurrent(),
         onKeyDown: (event, pdfWindow) => this.handleKeyDown(event, pdfWindow),
         onKeyUp: (event) => this.handleKeyUp(event),
+        onReady: (window) => this.#paper?.track(window),
         onPointerDown: (pdfWindow, event) => {
           this.#annotations?.cancelCommentFocus();
           const selection = this.#selection;
@@ -528,6 +544,7 @@ export class ReaderSession {
           if (this.state.nativeSelection?.window === pdfWindow) this.clearNativeSelection();
           const selection = this.#selection;
           const failure = new CleanupFailure();
+          failure.run(() => this.#paper?.release(pdfWindow));
           failure.run(() => this.cancelPendingChord());
           failure.run(() => selection?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.targets.close(pdfWindow));
@@ -543,6 +560,7 @@ export class ReaderSession {
         syncHostBridge: () => {
           this.#hostKeyBridge.sync();
           this.#jumpHistoryBridge.sync();
+          this.#paper?.sync(canFilterReaderBody(reader));
         },
       });
       this.#scope.add(() => this.input.dispose());
@@ -815,12 +833,14 @@ export class ReaderSession {
   activateInteraction(): void {
     if (!this.isCurrent()) return;
     this.#viewLifecycle.setBodySelectionActive(canFilterReaderBody(this.#dependencies.reader));
+    this.#paper?.sync(canFilterReaderBody(this.reader));
   }
 
   deactivateInteraction(): void {
     if (!this.isCurrent()) return;
     this.#annotations?.cancelCommentFocus();
     this.#viewLifecycle.setBodySelectionActive(false);
+    this.#paper?.sync(false);
     this.#markJumpRevision += 1;
     this.#interactionRevision += 1;
     this.#navigationModule?.sidebar.deactivate();
@@ -929,6 +949,7 @@ export class ReaderSession {
     sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target),
   ): void {
     if (!this.isCurrent()) return;
+    if (asElement(event.target)?.closest?.('#neo-paper-workbench')) return;
     this.#annotations?.cancelCommentFocus();
     const sidebar = this.#navigationModule?.sidebar;
     if (!this.#nativeInput.ownsInput && sidebarTarget) {

@@ -6,9 +6,23 @@
 
 ## [未发布]
 
+## [1.0.0] - 2026-12-26
+
 ### 不兼容变更
 
 - Neo 现仅支持 Zotero 11。不需要迁移文库或重新配置 Neo。
+
+### 新增
+
+- 在本地索引图表和公式，悬停正文引用查看原图。可按篇或按集合排队，旧索引按需升级，保留手动改框。
+- 在跨论文图表库对比研究结果，查看完整表注，导出可回跳的原生笔记。公式转 LaTeX 需自行配置密钥并确认发送。
+- 其他插件可通过 `Zotero.ZoteroNeo.api` 查询索引、加入队列和打开指定论文的对比组。
+
+### 安装与限制
+
+- 只安装一个包。推荐离线版 `zotero-neo-full.xpi`，内含引擎 4.3.0 和权重；轻量版 `zotero-neo.xpi` 需要在设置中指定或导入 DocLayout-YOLO Q8 权重。两版都不会自动下载模型。
+- 在 Zotero 的「工具 → 插件 → 齿轮 → 从文件安装插件」中选择 XPI，安装后重启 Zotero。索引和预览均在本机完成，在线识别默认关闭。
+- Zotero 11 的 Gecko 153 不允许插件 Worker 传递共享内存，索引自动使用单线程。
 
 ## [0.10.1] - 2026-12-16
 
@@ -189,7 +203,8 @@
 - 首批 Zotero Neo 键盘工作流，包括 PDF 阅读历史、链接跳转、Flash 文本选择，以及主窗口条目选择和标签工作区。
 - 提供主题感知界面和快捷键自定义，并支持 Unicode 与输入法文本输入。
 
-[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v0.10.1...main
+[未发布]: https://github.com/zhongyangchuwu/Zotero-Neo/compare/v1.0.0...main
+[1.0.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v1.0.0
 [0.10.1]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.10.1
 [0.10.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.10.0
 [0.9.0]: https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/v0.9.0

@@ -101,10 +101,10 @@ export function zipDirectory(sourceDirectory, outputFile) {
 }
 
 function readZipEntries(archive) {
-  const data = readFileSync(archive);
+  const data = Buffer.isBuffer(archive) ? archive : readFileSync(archive);
   let endOffset = data.length - 22;
   while (endOffset >= 0 && data.readUInt32LE(endOffset) !== 0x06054b50) endOffset -= 1;
-  if (endOffset < 0) throw new Error(`ZIP end record not found: ${archive}`);
+  if (endOffset < 0) throw new Error('ZIP end record not found');
 
   const fileCount = data.readUInt16LE(endOffset + 10);
   let offset = data.readUInt32LE(endOffset + 16);
@@ -130,6 +130,17 @@ function readZipEntries(archive) {
   return { data, entries };
 }
 
+/** Keep the compressed bytes and directory once for multi-file verification and extraction. */
+export function openZip(archive) {
+  const { data, entries } = readZipEntries(archive);
+  const directory = new Map(entries.map((entry) => [entry.name, entry]));
+  if (directory.size !== entries.length) throw new Error('Duplicate ZIP member');
+  return {
+    names: [...directory.keys()],
+    read: (name) => readEntry(data, directory.get(name), name),
+  };
+}
+
 export function listZipMembers(archive) {
   return readZipEntries(archive).entries.map(({ name }) => name);
 }
@@ -137,6 +148,10 @@ export function listZipMembers(archive) {
 export function readZipMember(archive, member) {
   const { data, entries } = readZipEntries(archive);
   const entry = entries.find(({ name }) => name === member);
+  return readEntry(data, entry, member);
+}
+
+function readEntry(data, entry, member) {
   if (!entry) throw new Error(`ZIP member not found: ${member}`);
   if (entry.flags & 1) throw new Error(`Encrypted ZIP member is unsupported: ${member}`);
 

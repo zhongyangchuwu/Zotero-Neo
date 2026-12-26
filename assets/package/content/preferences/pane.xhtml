@@ -12,11 +12,21 @@
     #zotero-neo-prefs html|p {
       color: var(--zotero-neo-muted, #666);
     }
+    #zv-paper-model-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    #zv-paper-model-path {
+      margin-inline-start: 0.35em;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
   </html:style>
 
   <label value="Zotero Neo" style="font-weight: bold; font-size: 1.15em;" />
-  <html:p style="margin: 6px 0 12px;">
-    All Zotero Neo settings are managed in the Neo Settings workspace.
+  <html:p id="zv-neo-settings-intro" style="margin: 6px 0 12px;">
+    Open Neo Settings for other Zotero Neo preferences.
   </html:p>
   <hbox align="center">
     <button id="zv-open-neo-settings" label="Open Neo Settings" />
@@ -26,4 +36,23 @@
       style="margin-left: 10px;"
     ></html:span>
   </hbox>
+
+  <html:section aria-labelledby="zv-paper-model-title" style="margin-top: 18px;">
+    <html:h2 id="zv-paper-model-title">Paper Workbench model</html:h2>
+    <html:p id="zv-paper-model-hint">
+      The layout engine uses verified model weights stored locally.
+    </html:p>
+    <html:p id="zv-paper-model-status" role="status">Checking WASM model…</html:p>
+    <html:p>
+      <html:span id="zv-paper-model-path-label">Model path:</html:span>
+      <html:span id="zv-paper-model-path"></html:span>
+    </html:p>
+    <html:div id="zv-paper-model-actions">
+      <html:button id="zv-paper-model-import" type="button">Import into profile…</html:button>
+      <html:button id="zv-paper-model-choose-path" type="button">Use local file…</html:button>
+      <html:button id="zv-paper-model-recheck" type="button">Recheck</html:button>
+      <html:button id="zv-paper-model-reset" type="button">Reset model…</html:button>
+    </html:div>
+    <html:p id="zv-paper-model-feedback" role="status"></html:p>
+  </html:section>
 </vbox>
