@@ -137,6 +137,10 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       registerSidebarSection: (section) => activeReader().registerSidebarSection(section),
       registerOverlayOwner: (owner) => activeReader().registerOverlayOwner(owner),
     };
+    const navigate: MainWindowControllerApi['navigateEcosystem'] = async (request, label) => {
+      if (!this.#context) return { kind: 'unavailable', recorded: false };
+      return main.navigateEcosystem(request, label);
+    };
     this.#host = {
       version: 1,
       registerCapability: this.#capabilities.registerCapability,
@@ -148,16 +152,11 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       attachCommandSurface: commands.attachCommandSurface,
       dispatchKey: commands.dispatchKey,
       reader,
-      jump: {
-        navigate: async (request) => {
-          if (!this.#context) return { kind: 'unavailable', recorded: false };
-          return main.navigateEcosystem(request);
-        },
-      },
+      jump: { navigate: (request) => navigate(request) },
     };
     this.#visuals = new VisualLibrary(
       () => t('visuals.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
-      this.#host.jump,
+      { navigate },
       (owner, event) => main.handleTabHistoryKey(owner, event, 'neo-visuals'),
     );
     this.api = {

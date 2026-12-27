@@ -248,6 +248,33 @@ export class ReaderController implements ReaderControllerApi {
     );
   }
 
+  async pinJumpLocation(
+    window: MainWindow,
+    location: ReaderJumpLocation,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!isCurrent() || isDeadObject(window) || window.closed) return false;
+    const document = window.document;
+    const tabID = readerSelectedTabID(window);
+    if (!tabID) return false;
+    const reader = readerByTabID(tabID);
+    if (!reader || isDeadObject(reader) || readerOwnerWindow(reader) !== window) return false;
+    const current = () =>
+      isCurrent() &&
+      !isDeadObject(window) &&
+      !window.closed &&
+      window.document === document &&
+      readerSelectedTabID(window) === tabID &&
+      readerByTabID(tabID) === reader;
+    try {
+      return (await this.#ensure(reader)?.pinJumpLocation(location, current)) ?? false;
+    } catch (error) {
+      if (current())
+        reportDiagnosticError(this.#dependencies.logger, 'Reader comparison pin failed', error);
+      return false;
+    }
+  }
+
   getSelection(): ReaderSelectionContext | null {
     return this.#selectionOwner?.selectionContext() ?? null;
   }

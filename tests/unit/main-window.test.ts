@@ -2290,6 +2290,37 @@ describe('Open Zotero Bases', () => {
 });
 
 describe('Main command palette', () => {
+  it('runs Open Jump Trail from the command palette even when both shortcuts are unbound', async () => {
+    const host = settingsMainHost({
+      [LANGUAGE_PREFERENCE_KEY]: 'en',
+      bindings: '{"main-normal:<Space>j":null,"main-normal:<M-Up>":null}',
+    });
+    try {
+      host.press(':');
+      const findPicker = () =>
+        nativeHosts.find((entry) => entry.root.parentElement?.id === 'zv-picker-overlay');
+      await vi.waitFor(() => expect(findPicker()?.parts.has('query')).toBe(true));
+      const picker = findPicker()!;
+      const query = picker.parts.get('query') as HTMLInputElement & { emit(type: string): void };
+      query.value = 'Open Jump Trail';
+      query.emit('input');
+      await vi.waitFor(() => {
+        const model = picker.model as PickerReactModel;
+        expect(model.previewTitle).toBe('Open Jump Trail');
+        expect(model.rows[model.selected]?.columns?.at(-1)?.text).toBe('Unbound');
+      });
+      host.press('Enter', picker.parts.get('results'));
+      await vi.waitFor(() => {
+        expect(picker.disposed).toBe(true);
+        expect(host.bodyChildren.some((node) => node.classList.contains('neo-jump-trail'))).toBe(
+          true,
+        );
+      });
+    } finally {
+      host.controller.shutdown();
+    }
+  });
+
   it('opens through the canonical ActionId path in the owner window', async () => {
     vi.stubGlobal('Services', { focus: { focusedWindow: null } });
     const host = pickerMainWindow();
@@ -3200,6 +3231,205 @@ describe('Main jump history integration', () => {
       },
     } as ControllerFixture);
   }
+
+  it('previews history in Main, jumps directly, and retires the overlay on native tab changes', async () => {
+    const h = historyHost();
+    const { window, bodyChildren } = h.host;
+    const inventory = [
+      { id: 'source-tab', title: 'First' },
+      { id: 'tab-a', title: 'Second' },
+      { id: 'tab-b', title: 'Third' },
+    ];
+    h.tabs._tabs = inventory;
+    const originalZotero = Reflect.get(globalThis, 'Zotero');
+    Reflect.set(globalThis, 'Zotero', {
+      Reader: { _readers: [], getByTabID: () => null },
+      locale: 'en-US',
+    });
+    const tabEvents = new EventTarget();
+    const add = window.document.addEventListener.bind(window.document);
+    const remove = window.document.removeEventListener.bind(window.document);
+    Reflect.set(window.document, 'addEventListener', (type: string, listener: EventListener) => {
+      if (type === 'tab-selection-change') tabEvents.addEventListener(type, listener);
+      else add(type, listener);
+    });
+    Reflect.set(window.document, 'removeEventListener', (type: string, listener: EventListener) => {
+      if (type === 'tab-selection-change') tabEvents.removeEventListener(type, listener);
+      else remove(type, listener);
+    });
+    const overlay = () => bodyChildren.find((node) => node.classList.contains('neo-jump-trail'));
+    const press = (key: string, modifiers: Partial<KeyboardEvent> = {}) => {
+      const event = {
+        key,
+        target: window.document.activeElement,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        ...modifiers,
+      };
+      h.host.keydown(event as unknown as KeyboardEvent);
+      return event.preventDefault;
+    };
+    const controller = historyController(logger);
+    try {
+      controller.addWindow(window);
+      press('L', { shiftKey: true });
+      press('L', { shiftKey: true });
+      expect(h.tabs.selectedID).toBe('tab-b');
+      const native = window.document.createElement('input');
+      native.focus();
+      expect(press('ArrowUp', { altKey: true })).not.toHaveBeenCalled();
+      expect(overlay()).toBeUndefined();
+      const origin = window.document.createElement('div');
+      origin.focus();
+      expect(press('ArrowUp', { altKey: true })).toHaveBeenCalled();
+      expect(overlay()?.querySelector('[aria-current=true]')?.textContent).toContain('Third');
+      press('k');
+      press('ArrowUp');
+      expect(overlay()?.querySelector('[data-trail-preview]')?.textContent).toContain('First');
+      expect(h.tabs.selectedID).toBe('tab-b');
+      press('Enter');
+      await vi.waitFor(() => expect(h.tabs.selectedID).toBe('source-tab'));
+      expect(overlay()).toBeUndefined();
+      press(' ');
+      press('j');
+      await vi.waitFor(() =>
+        expect(overlay()?.querySelector('[aria-current=true]')?.textContent).toContain('First'),
+      );
+      expect(overlay()?.querySelector('[data-index=\"2\"]')?.textContent).toContain('Forward');
+      h.tabs.selectedID = 'tab-a';
+      const event = new Event('tab-selection-change');
+      Reflect.set(event, 'detail', { selected: true });
+      tabEvents.dispatchEvent(event);
+      expect(overlay()).toBeUndefined();
+      expect(h.tabs.selectedID).toBe('tab-a');
+      press('ArrowUp', { altKey: true });
+      expect(overlay()).toBeDefined();
+      controller.removeWindow(window);
+      expect(overlay()).toBeUndefined();
+    } finally {
+      controller.shutdown();
+      if (originalZotero === undefined) Reflect.deleteProperty(globalThis, 'Zotero');
+      else Reflect.set(globalThis, 'Zotero', originalZotero);
+    }
+  });
+
+  it('pins a selected Reader history location through the active Reader controller', async () => {
+    const host = pickerMainWindow();
+    const { window, bodyChildren } = host;
+    Reflect.set(
+      window,
+      'Zotero_Tabs',
+      nativeTabs({
+        selectedID: 'reader',
+        _tabs: [{ id: 'reader', type: 'reader', data: { itemID: 42 } }, { id: 'other-tab' }],
+      }),
+    );
+    const originalZotero = Reflect.get(globalThis, 'Zotero');
+    Reflect.set(globalThis, 'Zotero', {
+      Reader: { _readers: [], getByTabID: () => null },
+      Items: { get: () => ({ id: 42, libraryID: 1, isAttachment: () => true }) },
+      locale: 'en-US',
+    });
+    const location = {
+      kind: 'reader',
+      tabID: 'reader',
+      itemID: 42,
+      libraryID: 1,
+      position: { primary: true, pageIndex: 4, top: 60, left: 0 },
+      trail: { source: 'PDF' },
+    } as const;
+    const pinJumpLocation = vi.fn(async () => true);
+    const controller = createController({
+      preferences: defaultPreferences,
+      logger,
+      reader: { ...noopReader, captureJumpLocation: () => location, pinJumpLocation },
+    });
+    const panel = () => bodyChildren.find((node) => node.classList.contains('neo-jump-trail'));
+    try {
+      controller.addWindow(window);
+      controller.windowCommand(window, 'jump-trail.open', 1);
+      expect(panel()?.querySelector('[aria-current=true]')?.getAttribute('data-source')).toBe(
+        'PDF',
+      );
+      host.keydown({
+        key: 'p',
+        target: window.document.activeElement,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+      await vi.waitFor(() => expect(panel()).toBeUndefined());
+      expect(pinJumpLocation).toHaveBeenCalledExactlyOnceWith(
+        window,
+        location,
+        expect.any(Function),
+      );
+    } finally {
+      controller.shutdown();
+      if (originalZotero === undefined) Reflect.deleteProperty(globalThis, 'Zotero');
+      else Reflect.set(globalThis, 'Zotero', originalZotero);
+    }
+  });
+
+  it.each(['neo-visuals', 'zoterobases'] as const)(
+    'honors only the effective exact history keys on the %s handover',
+    (type) => {
+      const host = settingsMainHost();
+      Reflect.set(
+        host.window,
+        'Zotero_Tabs',
+        nativeTabs({
+          selectedID: 'external',
+          _tabs: [{ id: 'external', type }],
+        }),
+      );
+      const event = (key: string, modifiers: Partial<KeyboardEvent> = {}) =>
+        ({
+          key,
+          stopPropagation: vi.fn(),
+          preventDefault: vi.fn(),
+          ...modifiers,
+        }) as unknown as KeyboardEvent;
+      const overlay = () =>
+        host.bodyChildren.find((node) => node.classList.contains('neo-jump-trail'));
+      try {
+        const input = host.window.document.createElement('input');
+        expect(
+          host.controller.handleTabHistoryKey(
+            host.window,
+            event('ArrowUp', { altKey: true, target: input }),
+            type,
+          ),
+        ).toBe(false);
+        expect(host.controller.handleTabHistoryKey(host.window, event(' '), type)).toBe(false);
+        expect(overlay()).toBeUndefined();
+        expect(
+          host.controller.handleTabHistoryKey(
+            host.window,
+            event('ArrowUp', { altKey: true }),
+            type,
+          ),
+        ).toBe(true);
+        expect(overlay()).toBeDefined();
+        host.press('Escape');
+        expect(overlay()).toBeUndefined();
+        host.external(
+          'bindings',
+          '{"main-normal:<M-Up>":null,"main-normal:<F8>":"jump-trail.open"}',
+        );
+        expect(
+          host.controller.handleTabHistoryKey(
+            host.window,
+            event('ArrowUp', { altKey: true }),
+            type,
+          ),
+        ).toBe(false);
+        expect(host.controller.handleTabHistoryKey(host.window, event('F8'), type)).toBe(true);
+        expect(overlay()).toBeDefined();
+      } finally {
+        host.controller.shutdown();
+      }
+    },
+  );
 
   it('starts a new tree history visit after native items/tree focus events without Neo focus commands', async () => {
     const originalZotero = Reflect.get(globalThis, 'Zotero');

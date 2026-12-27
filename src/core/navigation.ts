@@ -1,6 +1,15 @@
 import type { ActionId } from './actions';
 import type { ItemRef } from './item-ref';
 
+/** Display provenance and PDF target geometry, never an object from the host. */
+export interface JumpTrailDetail {
+  readonly source: 'Library' | 'Bases' | 'PDF' | 'Gallery' | 'Refs';
+  readonly label?: string;
+  readonly rect?: readonly [number, number, number, number];
+  /** Zero-based target page if it differs from the captured viewport anchor. */
+  readonly pageIndex?: number;
+}
+
 /** PDF coordinates and view identity, without content-compartment objects. */
 export interface ReaderJumpPosition {
   readonly primary: boolean;
@@ -16,11 +25,13 @@ export interface ReaderJumpLocation {
   readonly libraryID: number;
   readonly itemID: number;
   readonly position?: ReaderJumpPosition;
+  readonly trail?: JumpTrailDetail;
 }
 
 interface TabNavigationLocation {
   readonly kind: 'tab';
   readonly tabID: string;
+  readonly trail?: JumpTrailDetail;
 }
 
 export interface LibraryNavigationLocation {
@@ -32,6 +43,7 @@ export interface LibraryNavigationLocation {
   readonly advancedSearch: boolean;
   readonly cursor?: ItemRef;
   readonly panel: 'collections' | 'items';
+  readonly trail?: JumpTrailDetail;
 }
 
 export type NavigationLocation =
@@ -75,7 +87,7 @@ type EventIntent =
     }>
   | Readonly<{
       kind: 'event';
-      event: 'reader-mark.jump' | 'reader-caption.jump';
+      event: 'reader-mark.jump' | 'reader-caption.jump' | 'reader-visual.jump';
       surface: 'reader';
     }>;
 
@@ -85,6 +97,8 @@ export type NavigationIntent = (
   | EventIntent
   | Readonly<{ kind: 'ecosystem-jump'; source: string }>
 ) & {
+  /** Internal metadata for the destination, only retained on a committed jump. */
+  readonly destinationTrail?: JumpTrailDetail;
   /** Invocation/view ownership, independent of the window's history epoch. */
   readonly isCurrent?: () => boolean;
 };
@@ -126,9 +140,13 @@ type TraversalOutcome =
 /** Inline motion must commit before the next key. Deferred work may come from another realm. */
 export type NavigationCompletion<Outcome = NavigationOutcome> = Outcome | Promise<Outcome>;
 
-export type StartNavigationTraversal = (
-  attempt: NavigationAttempt,
-) => NavigationCompletion<TraversalOutcome>;
+export type StartNavigationTraversal = (attempt: NavigationAttempt) => NavigationCompletion<
+  TraversalOutcome & {
+    readonly departure?: NavigationLocation | null;
+    readonly readerRemap?: { readonly location: ReaderJumpLocation; readonly tabID: string };
+    readonly isDestinationCurrent?: () => boolean;
+  }
+>;
 
 export interface NavigationOperation {
   readonly dispatch: 'inline' | 'serial-navigation';

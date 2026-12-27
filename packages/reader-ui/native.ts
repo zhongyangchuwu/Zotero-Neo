@@ -20,7 +20,7 @@ function counts(items: PaperVisualIndexV1['items']) {
 }
 
 const frame = window as typeof window & PaperWindow & { PDFViewerApplication: NativeApplication };
-frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
+frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer, jump) => {
   let surface: NativePage | undefined;
   let session: WorkbenchSession | undefined;
   let mode: 'pin' | 'jump' = 'pin';
@@ -121,6 +121,7 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
           active?.preview?.prioritize(visible.map(({ id }) => id - 1));
         })),
       {
+        jump,
         ready: Boolean(cached),
         needsUpgrade: cached?.needsUpgrade ?? false,
         reindex: (mode = 'precise') => void requestDetection(mode),
@@ -361,7 +362,7 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
       (session ?? mount()).showTools(true);
     }
   }
-  void openProfile();
+  const profile = openProfile();
   function destroy() {
     if (signal.aborted) return;
     active?.controller.abort();
@@ -395,5 +396,10 @@ frame.NeoPaperWorkbench = (hash, title, dispatch, allowPointer) => {
     receive,
     destroy,
     hasReference: (page, x, y) => surface?.hasReference(page, x, y) ?? false,
+    async pinLocation(pin, current, raster) {
+      await profile;
+      if (signal.aborted || !current()) return false;
+      return (session ?? mount()).pinLocation(pin, current, raster);
+    },
   };
 };

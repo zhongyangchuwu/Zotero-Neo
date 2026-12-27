@@ -79,7 +79,11 @@ const shared = [
     ['openTutor'],
   ),
   main('notes', [['findNotes', '<Space>fn']]),
-  surface(['navigateBack', '<C-o>'], ['navigateForward', '<C-i>']),
+  surface(
+    ['navigateBack', '<C-o>'],
+    ['navigateForward', '<C-i>'],
+    ['jump-trail.open', '<M-Up>', '<Space>j'],
+  ),
 ] as const;
 const extensions = main('extensions', [['managePlugins', '<Space>pp']]);
 const tabs = main('workspace', [
@@ -382,6 +386,7 @@ const WINDOW_COMMANDS = [
   'openNeoSettings',
   'navigateBack',
   'navigateForward',
+  'jump-trail.open',
 ] as const satisfies readonly (ActionFor<'main-normal'> & ActionFor<'reader-normal'>)[];
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 export function isWindowCommand(action: ActionId): action is WindowCommand {

@@ -95,10 +95,15 @@ export interface ReaderControllerApi extends ReaderSelectionApi {
     location: ReaderJumpLocation,
     isCurrent: () => boolean,
   ): Promise<string | null>;
+  pinJumpLocation?(
+    window: MainWindow,
+    location: ReaderJumpLocation,
+    isCurrent: () => boolean,
+  ): Promise<boolean>;
 }
 
 export interface MainWindowControllerApi extends ReaderMainOperations {
-  navigateEcosystem(request: EcosystemJumpRequest): Promise<NavigationResult>;
+  navigateEcosystem(request: EcosystemJumpRequest, label?: string): Promise<NavigationResult>;
   handleTabHistoryKey(
     window: Window,
     event: KeyboardEvent,
@@ -126,7 +131,12 @@ export interface MainWindowControllerDependencies {
   readonly commands?: EcosystemCommands;
   readonly reader: Pick<
     ReaderControllerApi,
-    'rescan' | 'deactivateInactive' | 'forwardKey' | 'captureJumpLocation' | 'restoreJumpLocation'
+    | 'rescan'
+    | 'deactivateInactive'
+    | 'forwardKey'
+    | 'captureJumpLocation'
+    | 'restoreJumpLocation'
+    | 'pinJumpLocation'
   >;
   readonly identity: <T extends object>(value: T) => T;
   readonly mayClaimInitialLibraryFocus: () => boolean;

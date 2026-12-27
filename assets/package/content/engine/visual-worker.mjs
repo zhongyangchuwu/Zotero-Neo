@@ -5,12 +5,16 @@ import { tableNote, visualCrop, visualText } from './visual-layout.mjs';
 let pdf;
 let active;
 
+async function pageInfo(pageIndex) {
+  const page = await pdf.getPage(pageIndex + 1);
+  return { pageIndex, box: page.view, rotation: page.rotate, userUnit: page.userUnit };
+}
+
 async function pages(signal) {
   const result = [];
   for (let pageIndex = 0; pageIndex < pdf.numPages; pageIndex++) {
     signal.throwIfAborted();
-    const page = await pdf.getPage(pageIndex + 1);
-    result.push({ pageIndex, box: page.view, rotation: page.rotate, userUnit: page.userUnit });
+    result.push(await pageInfo(pageIndex));
   }
   return result;
 }
@@ -84,6 +88,9 @@ self.onmessage = async ({ data }) => {
         break;
       case 'pages':
         value = await pages(signal);
+        break;
+      case 'page':
+        value = await pageInfo(data.pageIndex);
         break;
       case 'notes':
         value = await notes(data.tables, signal);

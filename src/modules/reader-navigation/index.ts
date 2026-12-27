@@ -119,11 +119,23 @@ export function createReaderNavigationModule(
       if (!scope.isCurrent()) return;
       const viewCurrent = ports.beginCaptionJump(window);
       if (!viewCurrent) return;
+      const { pageIndex, rects } = target.location.position;
+      const first = rects[0];
+      const rect =
+        rects.length === 1 && first?.length === 4
+          ? ([first[0]!, first[1]!, first[2]!, first[3]!] as const)
+          : undefined;
       const current = () => viewCurrent() && captions.sourceCurrent();
       // The shared history queues Back until this confirmed jump has settled.
       ports.actions.executeNavigation(
         window,
-        { kind: 'event', event: 'reader-caption.jump', surface: 'reader', isCurrent: current },
+        {
+          kind: 'event',
+          event: 'reader-caption.jump',
+          surface: 'reader',
+          isCurrent: current,
+          destinationTrail: { source: 'PDF', label: target.title, pageIndex, rect },
+        },
         (native) =>
           navigation.navigateCaption(target, window, () => current() && native.isCurrent()),
         'replace',

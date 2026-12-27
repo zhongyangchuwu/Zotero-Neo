@@ -22,6 +22,7 @@ import {
 } from '../../src/input/engine';
 import { bindingSequenceTokens } from '../../src/input/key-sequence';
 import { keyString, type KeyEventLike } from '../../src/input/keys';
+import { shortcutCatalog } from '../../src/input/shortcut-catalog';
 
 const lookup = (raw: string) => resolveBindings(raw).bindings;
 const key = (token: string) => token as KeyToken;
@@ -372,6 +373,44 @@ describe('binding parsing and overrides', () => {
     expect(bindings['reader-normal:<C-o>']).toBe('scrollDown');
     expect(bindings['reader-normal:<C-i>']).toBe('navigateForward');
     expect(bindings['reader-normal:f']).toBe('scrollUp');
+  });
+
+  it('retains Jump Trail overrides and presents them in the Normal-mode shortcut catalog', () => {
+    const overrides = JSON.stringify({
+      'main-normal:<M-Up>': null,
+      'main-normal:<F9>': 'jump-trail.open',
+      'reader-normal:<Space>j': null,
+      'reader-normal:<M-Up>': 'scrollUp',
+      'reader-normal:<F8>': 'jump-trail.open',
+    });
+    const bindings = resolveBindings(overrides, ',');
+    expect(keyString(event('ArrowUp', { altKey: true }))).toBe('alt+arrowup');
+    expect(bindings.bindings['main-normal:<M-Up>']).toBeUndefined();
+    expect(bindings.bindings['reader-normal:,j']).toBeUndefined();
+    expect(bindings.bindings['reader-normal:<M-Up>']).toBe('scrollUp');
+    expect(resolveBindings(encodeBindingOverrides(bindings, ','), ',').bindings).toEqual(
+      bindings.bindings,
+    );
+    const rows = shortcutCatalog(bindings, 'en').filter(
+      ({ action }) => action === 'jump-trail.open',
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          context: 'main-normal',
+          label: 'Open Jump Trail',
+          keys: expect.arrayContaining([',j', '<F9>']),
+          source: 'custom',
+        }),
+        expect.objectContaining({
+          context: 'reader-normal',
+          label: 'Open Jump Trail',
+          keys: ['<F8>'],
+          source: 'custom',
+        }),
+      ]),
+    );
   });
   it('migrates persisted Reader history action values to unified navigation', () => {
     const legacy = JSON.stringify({

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import type { EcosystemJumpPort } from '../../src/core/ecosystem-jump';
 import type { LibraryHost, LibraryWindow } from '../../src/core/visual-library';
 import type { IndexedPaper } from '../../src/core/visual-target';
 import { loadCatalog, watchVisualIndex } from '../../src/platform/visual-catalog';
 import { VisualLibrary } from '../../src/platform/visual-library';
+
+type GalleryJumpPort = NonNullable<ConstructorParameters<typeof VisualLibrary>[1]>;
 
 vi.mock('../../src/platform/paper-profile-files', () => ({
   paperProfileFiles: () => ({ read: async () => undefined }),
@@ -44,7 +45,7 @@ function catalog(...attachmentIDs: number[]): TestCatalog {
 }
 
 function nativeTabs(
-  jumpPort?: EcosystemJumpPort,
+  jumpPort?: GalleryJumpPort,
   onHistoryKey?: (window: Window, event: KeyboardEvent) => void,
 ) {
   const browserViews: { browser: HTMLElement; frame: EventTarget }[] = [];
@@ -210,7 +211,7 @@ it('rejects an open when its document is destroyed and can open a fresh native t
 });
 
 it('routes the real Gallery action through the bus with its owner, library, crop and lifetime', async () => {
-  const navigate = vi.fn<EcosystemJumpPort['navigate']>(async () => ({
+  const navigate = vi.fn<GalleryJumpPort['navigate']>(async () => ({
     kind: 'completed',
     evidence: 'settled-change',
     recorded: true,
@@ -239,12 +240,15 @@ it('routes the real Gallery action through the bus with its owner, library, crop
     const gallery = await host;
     const ref = { paper: 'paper-20', item: 'fig-1' };
     await gallery.jump(ref);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({
-      sourceWindow: owner,
-      source: 'neo.gallery',
-      target: { libraryID: 9, itemID: 20, pageIndex: 3, rect: [10, 20, 60, 90] },
-      signal: expect.any(AbortSignal),
-    });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
+      {
+        sourceWindow: owner,
+        source: 'neo.gallery',
+        target: { libraryID: 9, itemID: 20, pageIndex: 3, rect: [10, 20, 60, 90] },
+        signal: expect.any(AbortSignal),
+      },
+      'Figure 1',
+    );
     const signal = navigate.mock.calls[0]![0].signal;
 
     digest.mockResolvedValueOnce('changed');

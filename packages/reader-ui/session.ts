@@ -1,4 +1,9 @@
-import type { PaperDetectionMode } from '../../src/core/paper-port';
+import type {
+  PaperDetectionMode,
+  PaperJumpPin,
+  PaperPinRaster,
+  PaperVisualJump,
+} from '../../src/core/paper-port';
 import { createByok } from './byok.ts';
 import { mountEditor } from './editor.ts';
 import { footnoteDetails, Gallery, Inspector } from './gallery.ts';
@@ -35,6 +40,7 @@ export interface PageSurface {
 }
 
 interface NativeSessionOptions {
+  jump: PaperVisualJump;
   ready: boolean;
   needsUpgrade: boolean;
   reindex(mode?: PaperDetectionMode): void;
@@ -55,6 +61,7 @@ export interface WorkbenchSession {
   showDetected(items: VisualItem[]): void;
   refreshDetectedMentions(): void;
   endDetection(result?: IndexResult, cancelled?: boolean): void;
+  pinLocation(pin: PaperJumpPin, current: () => boolean, raster?: PaperPinRaster): Promise<boolean>;
   showTools(open: boolean): void;
   readonly settled: Promise<void>;
 }
@@ -268,12 +275,13 @@ export function startSession(
     toolbar.after(native.detectionControls);
   }
 
-  function showTools(open: boolean) {
+  function showTools(open: boolean, focus = open) {
     if (!native) return;
     root.dataset.tools = open ? 'open' : 'closed';
     launcher.setAttribute('aria-expanded', String(open));
-    if (open) root.focus({ preventScroll: true });
-    else {
+    if (open) {
+      if (focus) root.focus({ preventScroll: true });
+    } else {
       changeView('reader');
       showDirectory(false);
       root.blur();
@@ -613,14 +621,32 @@ export function startSession(
     showTools(true);
   }
 
-  function jump(pageIndex: number, boxes: Box[]) {
+  async function pinLocation(
+    pin: PaperJumpPin,
+    current: () => boolean,
+    raster?: PaperPinRaster,
+  ): Promise<boolean> {
+    const available = () => !signal.aborted && !editing && !shortcutsDialog.open && current();
+    if (!available()) return false;
+    const page = pin.detachedPage ?? (await pdf.info(pin.pageIndex));
+    if (!available() || !dock.pinLocation(pin, page, raster)) return false;
+    closeInspector(false);
+    showTools(true, false);
+    return true;
+  }
+
+  function jump(pageIndex: number, boxes: Box[], target?: string) {
     changeView('reader');
-    reader.show(pageIndex, boxes);
+    if (native)
+      native.jump(pageIndex, target, boxes.length === 1 ? boxes[0] : undefined, () =>
+        reader.show(pageIndex, boxes),
+      );
+    else reader.show(pageIndex, boxes);
   }
   function original(item: VisualItem) {
     select(item.id);
     const box = cropOf(item);
-    jump(item.pageIndex, box ? [box] : []);
+    jump(item.pageIndex, box ? [box] : [], label(item) || item.id);
   }
 
   function inspect(item: VisualItem, mention?: Mention) {
@@ -645,13 +671,13 @@ export function startSession(
     inspector.element.focus({ preventScroll: true });
     if (mention) inspector.focusDiscussion(mention);
   }
-  function closeInspector() {
+  function closeInspector(focus = true) {
     if (!inspector) return;
     inspector.destroy();
     inspector = undefined;
     inspection.hidden = true;
     toolbar.inert = app.inert = false;
-    root.focus({ preventScroll: true });
+    if (focus) root.focus({ preventScroll: true });
   }
 
   function step(direction: number) {
@@ -990,6 +1016,7 @@ export function startSession(
     refreshDetectedMentions,
     endDetection,
     showTools,
+    pinLocation,
     get settled() {
       return pending;
     },

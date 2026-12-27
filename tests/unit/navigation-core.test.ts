@@ -292,6 +292,64 @@ describe('NavigationCoordinator', () => {
     }
   });
 
+  it('attaches visual target metadata only to a settled Reader stop without rebasing its viewport', () => {
+    const source = reader('reader-A', 0);
+    const destination = reader('reader-A', 2);
+    const box = [1, 2, 3, 4] as const;
+    const h = createCoordinator(source);
+    const intent = {
+      kind: 'event',
+      event: 'reader-visual.jump',
+      surface: 'reader',
+      destinationTrail: { source: 'PDF', label: 'Equation (4)', rect: box, pageIndex: 3 },
+    } as const;
+    const failed = h.coordinator.execute(intent, {
+      dispatch: 'inline',
+      start: () => ({ kind: 'completed', evidence: 'native-hard', destination }),
+    });
+    expect(failed.result).toMatchObject({ recorded: false });
+    expect(h.history.locations).toEqual([]);
+
+    const completed = h.coordinator.execute(intent, {
+      dispatch: 'inline',
+      start: () => ({ kind: 'completed', evidence: 'settled-change', destination }),
+    });
+    expect(completed.result).toMatchObject({ recorded: true, destination });
+    expect(h.history.locations).toEqual([
+      source,
+      { ...destination, trail: intent.destinationTrail },
+    ]);
+  });
+
+  it('refines a loading stop and refreshes only the matching pane without showing a stale target crop', () => {
+    const history = new NavigationHistoryState();
+    const pdf = reader('reader-A', 2);
+    const trail = {
+      source: 'Gallery',
+      label: 'Equation (4)',
+      rect: [1, 2, 3, 4],
+      pageIndex: 3,
+    } as const;
+    const { position, ...identity } = pdf;
+    history.append(tab('gallery'), { ...identity, trail });
+    history.append(pdf, tab('note'));
+    expect(history.locations).toEqual([tab('gallery'), { ...pdf, trail }, tab('note')]);
+    history.move(1);
+    expect(history.trail(pdf, pdf.tabID).locations[1]).toEqual({ ...pdf, trail });
+    history.refresh({ ...pdf, position: { ...position!, primary: false, pageIndex: 5 } });
+    expect(history.locations[1]).toEqual({ ...pdf, trail });
+    const samePage: ReaderJumpLocation = { ...pdf, position: { ...position!, top: 25 } };
+    history.refresh(samePage);
+    expect(history.locations[1]).toEqual({ ...samePage, trail });
+
+    const departed = reader('reader-A', 5);
+    const preview = history.trail(departed, departed.tabID);
+    expect(preview.locations[1]).toEqual({ ...departed, trail: { source: 'Gallery' } });
+    expect(history.locations[1]).toEqual({ ...samePage, trail });
+    history.refresh(departed);
+    expect(history.locations[1]).toEqual(preview.locations[1]);
+  });
+
   it('commits inline A-to-B-to-C destinations before returning', () => {
     const h = createCoordinator(tab('A'));
     const first = h.coordinator.execute(actionIntent('previousTab'), {

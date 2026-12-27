@@ -21,6 +21,7 @@ import type { NavigationCoordinator } from '../navigation/coordinator';
 import { MainFocusOwnership } from './focus-ownership';
 import { SettingsCenter } from './settings-center';
 import type { MainItemDecorationRegistration } from './item-state-decoration';
+import { JumpTrailOverlay } from './jump-trail';
 
 export type MainPanel = 'collections' | 'items';
 
@@ -49,6 +50,7 @@ export class MainWindowSession {
   activePanel: MainPanel = 'items';
   readonly input: GuidedInput;
   readonly jumpHistory = new NavigationHistoryState();
+  readonly jumpTrail = new JumpTrailOverlay();
   navigationCoordinator: NavigationCoordinator | null = null;
   picker = new PickerRuntime();
   itemDecoration: MainItemDecorationRegistration | null = null;
@@ -72,6 +74,7 @@ export class MainWindowSession {
         modules,
       );
       this.cleanup.add(() => this.settings.close());
+      this.cleanup.add(() => this.jumpTrail.close());
       this.input = new GuidedInput(window);
       this.focusOwnership = new MainFocusOwnership(
         window,

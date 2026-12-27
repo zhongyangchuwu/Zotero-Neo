@@ -981,6 +981,116 @@ describe('Main jump history', () => {
     await expect(traversal(h, -1)).resolves.toBe(false);
   });
 
+  it('shows an empty-history live stop without inserting it or making it a traversal target', async () => {
+    const h = harness();
+    const preview = h.history.trail(h.window, h.session);
+    expect(preview).toMatchObject({
+      index: 0,
+      locations: [{ kind: 'library', tabID: 'zotero-pane', trail: { source: 'Library' } }],
+    });
+    expect(h.session.jumpHistory.locations).toEqual([]);
+    expect(h.session.jumpHistory.index).toBe(-1);
+    await expect(h.history.jumpTo(h.window, h.session, preview, 0).result).resolves.toMatchObject({
+      kind: 'unchanged',
+    });
+    await expect(h.history.jumpTo(h.window, h.session, preview, 1).result).resolves.toMatchObject({
+      kind: 'unavailable',
+    });
+    expect(h.session.jumpHistory.index).toBe(-1);
+  });
+
+  it('visits an exact stop and preserves the forward branch and the live departure point', async () => {
+    const h = harness();
+    for (const tab of ['reader-A', 'reader-B', 'reader-C']) jumpNow(h, () => h.setTab(tab));
+    const last = h.history.trail(h.window, h.session);
+    await expect(h.history.jumpTo(h.window, h.session, last, 0).result).resolves.toMatchObject({
+      kind: 'completed',
+      targetIndex: 0,
+      recorded: false,
+    });
+    h.setCursor(1);
+    h.setQuickText('manual edit');
+    const first = h.history.trail(h.window, h.session);
+    expect(first.locations.map(({ tabID }) => tabID)).toEqual([
+      'zotero-pane',
+      'reader-A',
+      'reader-B',
+      'reader-C',
+    ]);
+    expect(first.locations[0]).toMatchObject({ quickSearchText: 'manual edit' });
+    expect(h.session.jumpHistory.locations[0]).not.toMatchObject({
+      quickSearchText: 'manual edit',
+    });
+    expect(h.history.trail(h.window, h.session).revision).toBe(first.revision);
+    await expect(h.history.jumpTo(h.window, h.session, first, 2).result).resolves.toMatchObject({
+      kind: 'completed',
+      targetIndex: 2,
+    });
+    expect(h.tabs.selectedID).toBe('reader-B');
+    await expect(traversal(h, 1)).resolves.toBe(true);
+    expect(h.tabs.selectedID).toBe('reader-C');
+    await expect(h.history.jumpTo(h.window, h.session, last, 1).result).resolves.toMatchObject({
+      kind: 'stale',
+    });
+    expect(h.session.jumpHistory.index).toBe(3);
+    await expect(traversal(h, -1, 3)).resolves.toBe(true);
+    expect(h.quickText()).toBe('manual edit');
+    expect(h.cursor()).toBe(1);
+  });
+
+  it('shows a manually selected tab without displacing either branch or writing an extra stop', async () => {
+    const h = harness();
+    for (const tab of ['reader-A', 'reader-B']) jumpNow(h, () => h.setTab(tab));
+    await traversal(h, -1);
+    h.setTab('reader-C');
+    const preview = h.history.trail(h.window, h.session);
+    expect(preview.index).toBe(2);
+    expect(preview.locations.map((entry) => entry.tabID)).toEqual([
+      'zotero-pane',
+      'reader-A',
+      'reader-C',
+      'reader-B',
+    ]);
+    expect(h.session.jumpHistory.locations).toHaveLength(3);
+    await h.history.jumpTo(h.window, h.session, preview, 3).result;
+    expect(h.tabs.selectedID).toBe('reader-B');
+    expect(h.session.jumpHistory.index).toBe(2);
+    h.setTab('reader-C');
+    await h.history.jumpTo(h.window, h.session, h.history.trail(h.window, h.session), 2).result;
+    expect(h.tabs.selectedID).toBe('reader-B');
+    expect(await traversal(h, -1)).toBe(true);
+    expect(h.tabs.selectedID).toBe('reader-A');
+  });
+
+  it('rejects a queued stale selection, a foreign snapshot and an unavailable exact stop', async () => {
+    const h = harness();
+    const other = harness();
+    for (const tab of ['reader-A', 'reader-B']) {
+      jumpNow(h, () => h.setTab(tab));
+      jumpNow(other, () => other.setTab(tab));
+    }
+    const snapshot = h.history.trail(h.window, h.session);
+    await expect(
+      h.history.jumpTo(h.window, h.session, other.history.trail(other.window, other.session), 1)
+        .result,
+    ).resolves.toMatchObject({ kind: 'stale' });
+    const back = traversal(h, -1);
+    const retired = h.history.jumpTo(h.window, h.session, snapshot, 0);
+    await expect(back).resolves.toBe(true);
+    await expect(retired.result).resolves.toMatchObject({ kind: 'stale' });
+    expect(h.tabs.selectedID).toBe('reader-A');
+    expect(h.session.jumpHistory.index).toBe(1);
+
+    h.tabs._tabs = h.tabs._tabs.filter((tab) => tab.id !== 'reader-B');
+    const refreshed = h.history.trail(h.window, h.session);
+    await expect(h.history.jumpTo(h.window, h.session, refreshed, 2).result).resolves.toMatchObject(
+      { kind: 'unavailable' },
+    );
+    expect(h.tabs.selectedID).toBe('reader-A');
+    expect(h.session.jumpHistory.index).toBe(1);
+    expect(h.history.trail(h.window, h.session).revision).toBe(refreshed.revision);
+  });
+
   it('keeps a successful Back committed when the status timer throws', async () => {
     const h = harness();
     jumpNow(h, () => h.setTab('reader-A'));
@@ -1064,7 +1174,11 @@ describe('Main jump history', () => {
     });
     const source = h.history.capture(h.window, h.session) as ReaderJumpLocation;
     page = 6;
-    const destination = h.history.capture(h.window, h.session) as ReaderJumpLocation;
+    const trail = { source: 'Refs', label: '[4]' } as const;
+    const destination: ReaderJumpLocation = {
+      ...(h.history.capture(h.window, h.session) as ReaderJumpLocation),
+      trail,
+    };
     recordManagedJump(h, source, destination);
     jumpNow(h, () => {
       h.setTab('reader-B');
@@ -1072,9 +1186,17 @@ describe('Main jump history', () => {
     });
     h.tabs._tabs = h.tabs._tabs.filter((tab) => tab.id !== 'reader-A');
 
-    await expect(traversal(h, -1)).resolves.toBe(true);
+    const snapshot = h.history.trail(h.window, h.session);
+    await expect(h.history.jumpTo(h.window, h.session, snapshot, 2).result).resolves.toMatchObject({
+      kind: 'completed',
+      targetIndex: 2,
+    });
     expect(h.tabs.selectedID).toBe('reader-reopened');
     expect(page).toBe(6);
+    expect(h.history.trail(h.window, h.session).locations[2]).toMatchObject({
+      tabID: 'reader-reopened',
+      trail,
+    });
     await expect(traversal(h, -1)).resolves.toBe(true);
     expect(h.tabs.selectedID).toBe('reader-reopened');
     expect(page).toBe(2);

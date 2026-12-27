@@ -28,6 +28,7 @@ interface NavigationCoordinatorHost {
 
 const STALE = Object.freeze({ kind: 'stale', recorded: false } as const);
 const TRAVERSE: HistoryDecision = { kind: 'traverse' };
+const IDLE = Promise.resolve();
 const alwaysCurrent = (): boolean => true;
 
 /** Owns admission, scheduling and commits for one Main window's history. */
@@ -35,12 +36,16 @@ export class NavigationCoordinator implements NavigationPort {
   readonly #history: NavigationHistoryState;
   readonly #host: NavigationCoordinatorHost;
   #inline?: PromiseWithResolvers<void>;
-  #serialTail: Promise<void> = Promise.resolve();
+  #serialTail?: Promise<void>;
   #disposed = false;
 
   constructor(history: NavigationHistoryState, host: NavigationCoordinatorHost) {
     this.#history = history;
     this.#host = host;
+  }
+
+  get pending(): Promise<void> | undefined {
+    return this.#serialTail ?? this.#inline?.promise;
   }
 
   execute(intent: NavigationIntent, operation: NavigationOperation): NavigationExecution {
@@ -49,12 +54,17 @@ export class NavigationCoordinator implements NavigationPort {
     const epoch = admitted ? this.#supersede() : this.#history.revision;
     const attempt = this.#attempt(policy, epoch, intent.isCurrent);
     if (operation.dispatch === 'serial-navigation')
-      return this.#enqueue(attempt, () => this.#execute(attempt, operation));
+      return this.#enqueue(attempt, () =>
+        this.#execute(attempt, operation, intent.destinationTrail),
+      );
 
-    const result = this.#execute(attempt, operation);
+    const result = this.#execute(attempt, operation, intent.destinationTrail);
     if (admitted && 'then' in result && this.#live(epoch)) {
       const fence = (this.#inline = Promise.withResolvers<void>());
-      const release = () => fence.resolve();
+      const release = () => {
+        if (this.#inline === fence) this.#inline = undefined;
+        fence.resolve();
+      };
       void result.then(release, release);
     }
     return { isCurrent: attempt.isCurrent, result };
@@ -72,8 +82,22 @@ export class NavigationCoordinator implements NavigationPort {
         (outcome) => {
           if (!attempt.isCurrent()) return STALE;
           if (outcome.kind === 'completed') {
+            if (
+              outcome.isDestinationCurrent &&
+              (!outcome.isDestinationCurrent() || !attempt.isCurrent())
+            )
+              return STALE;
+            this.#history.refresh(outcome.departure ?? null);
+            if (outcome.readerRemap)
+              this.#history.remapReaderTab(outcome.readerRemap.location, outcome.readerRemap.tabID);
             this.#history.move(outcome.targetIndex);
             this.#host.onTraversalCommitted(action);
+            return {
+              kind: 'completed',
+              evidence: 'managed-final',
+              targetIndex: outcome.targetIndex,
+              recorded: false,
+            };
           }
           return this.#unrecorded(outcome);
         },
@@ -112,17 +136,19 @@ export class NavigationCoordinator implements NavigationPort {
     attempt: NavigationAttempt,
     run: () => NavigationResult | Promise<NavigationResult>,
   ): NavigationExecution {
-    const result = this.#serialTail.then(run);
-    this.#serialTail = result.then(
-      () => undefined,
-      () => undefined,
-    );
+    const result = (this.#serialTail ?? IDLE).then(run);
+    const release = () => {
+      if (this.#serialTail === tail) this.#serialTail = undefined;
+    };
+    const tail = result.then(release, release);
+    this.#serialTail = tail;
     return { isCurrent: attempt.isCurrent, result };
   }
 
   #execute(
     attempt: NavigationAttempt,
     operation: NavigationOperation,
+    destinationTrail: NavigationIntent['destinationTrail'],
   ): NavigationResult | Promise<NavigationResult> {
     if (!attempt.isCurrent()) return STALE;
     const { policy } = attempt;
@@ -148,7 +174,20 @@ export class NavigationCoordinator implements NavigationPort {
         const supplied = outcome.destination;
         const destination = supplied ?? this.#capture(operation, 'destination');
         if (!supplied && !attempt.isCurrent()) return STALE;
-        return { ...outcome, recorded: !!destination && this.#history.append(source, destination) };
+        if (!destination) return this.#unrecorded(outcome);
+        if (!destinationTrail)
+          return { ...outcome, recorded: this.#history.append(source, destination) };
+        const { pageIndex, ...detail } = destinationTrail;
+        const trail =
+          pageIndex !== undefined &&
+          destination.kind === 'reader' &&
+          destination.position?.pageIndex !== pageIndex
+            ? { ...detail, pageIndex }
+            : detail;
+        return {
+          ...outcome,
+          recorded: this.#history.append(source, { ...destination, trail }),
+        };
       },
     );
   }

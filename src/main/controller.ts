@@ -118,7 +118,10 @@ class MainWindowController implements MainWindowControllerApi {
       },
       dependencies.reader,
       (window, session) => this.session(window) === session,
-      (session) => session.picker.open || (session.modules?.worksets?.isPanelOpen ?? false),
+      (session) =>
+        session.jumpTrail.open ||
+        session.picker.open ||
+        (session.modules?.worksets?.isPanelOpen ?? false),
     );
     this.#picker = new FuzzyPicker(
       dependencies.logger,
@@ -445,6 +448,7 @@ class MainWindowController implements MainWindowControllerApi {
           previous();
           if (!isCurrent() || ownsView !== current) return;
           this.#picker.close(session);
+          session.jumpTrail.close();
           session.modules?.library?.closeLocalFind();
           this.deactivateMainSurface(session);
         }
@@ -516,13 +520,16 @@ class MainWindowController implements MainWindowControllerApi {
         session.syncLibrary?.();
         this.onKeyDown(event as KeyboardEventWithHandled, window, session, editors);
       };
-      const pickerKeydown: EventListener = (event) => {
-        if (isCurrent() && session.picker.open && !mainIdentifierLookupOwnsInput(window))
+      const overlayKeydown: EventListener = (event) => {
+        if (!isCurrent() || mainIdentifierLookupOwnsInput(window)) return;
+        session.jumpTrail.sync();
+        if (session.jumpTrail.open) session.jumpTrail.onKeyDown(event as KeyboardEvent);
+        else if (session.picker.open)
           this.#picker.onKeyDown(event as KeyboardEventWithHandled, window, session);
       };
       addListener(window.document, 'keydown', keydown, true);
       if (!isCurrent()) return;
-      addListener(window, 'keydown', pickerKeydown, true);
+      addListener(window, 'keydown', overlayKeydown, true);
       if (!isCurrent()) return;
       // Native tab-content emits this after ZoteroPane follows the selected tab.
       // Capture it even when no focus event accompanies the tab selection.
@@ -620,6 +627,7 @@ class MainWindowController implements MainWindowControllerApi {
     if (!resolved || resolved.window.closed) return false;
     const window = resolved.window;
     this.#picker.close(resolved);
+    resolved.jumpTrail.close(true);
     resolved.modules?.extensions?.close();
     resolved.modules?.worksets?.closePanel();
     resolved.modules?.library?.closeLocalFind();
@@ -648,6 +656,7 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
+    session.jumpTrail.sync();
     const active = resolveActiveSurface(window);
     if (active.kind !== 'main') this.deactivateMainSurface(session);
     session.modules?.worksets?.setStatusVisible(active.kind === 'main');
@@ -726,6 +735,9 @@ class MainWindowController implements MainWindowControllerApi {
         if (source === 'main' && modules?.worksets?.isVisual) modules.worksets.cancel();
         this.#navigationExecutor.traverse(window, session, command, count);
         break;
+      case 'jump-trail.open':
+        this.openJumpTrail(session);
+        break;
       case 'openNeoSettings':
         this.openSettings(window);
         break;
@@ -735,6 +747,44 @@ class MainWindowController implements MainWindowControllerApi {
       default:
         return unhandledAction(command);
     }
+  }
+
+  private openJumpTrail(session: MainWindowSession): void {
+    const { window, modules } = session;
+    session.jumpTrail.sync();
+    if (
+      this.session(window) !== session ||
+      session.jumpTrail.open ||
+      session.settings.open ||
+      session.picker.open ||
+      modules?.library?.isLocalFindOpen ||
+      modules?.worksets?.isPanelOpen ||
+      modules?.extensions?.isOpen ||
+      mainIdentifierLookupOwnsInput(window)
+    )
+      return;
+    this.resetMainInput(session);
+    const tabID = selectedMainTabID(window);
+    const isCurrent = () => this.session(window) === session && selectedMainTabID(window) === tabID;
+    // The PDF can already show the target page while the previous cursor still owns the stack.
+    const pending = session.navigationCoordinator?.pending;
+    if (pending) {
+      session.jumpTrail.defer(pending, isCurrent, () => this.openJumpTrail(session));
+      return;
+    }
+    const snapshot = this.#navigationExecutor.trail(window, session);
+    const { reader, logger } = this.#dependencies;
+    const pin = selectedMainTabType(window)?.startsWith('reader')
+      ? reader.pinJumpLocation?.bind(reader, window)
+      : undefined;
+    session.jumpTrail.show(window, session.theme, {
+      snapshot,
+      logger,
+      language: this.keyGuideLanguage(),
+      isCurrent,
+      jump: (index) => this.#navigationExecutor.jumpTo(window, session, snapshot, index),
+      pin,
+    });
   }
 
   openNotesPicker(owner: MainWindow | null, itemID: number | undefined): void {
@@ -752,11 +802,14 @@ class MainWindowController implements MainWindowControllerApi {
     if (session) this.launchZoteroBases(session.window, session, showStatus);
   }
 
-  async navigateEcosystem(request: EcosystemJumpRequest): Promise<NavigationResult> {
+  async navigateEcosystem(
+    request: EcosystemJumpRequest,
+    label?: string,
+  ): Promise<NavigationResult> {
     if (request.signal?.aborted) return { kind: 'cancelled', recorded: false };
     const session = this.session(request.sourceWindow);
     if (!session) return { kind: 'unavailable', recorded: false };
-    return this.#navigationExecutor.navigate(session.window, session, request);
+    return this.#navigationExecutor.navigate(session.window, session, request, label);
   }
 
   handleTabHistoryKey(
@@ -779,7 +832,9 @@ class MainWindowController implements MainWindowControllerApi {
     const node = this.sessionBindings(session).node('main-normal', [key]);
     if (
       !node?.children &&
-      (node?.action === 'navigateBack' || node?.action === 'navigateForward')
+      (node?.action === 'navigateBack' ||
+        node?.action === 'navigateForward' ||
+        node?.action === 'jump-trail.open')
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -862,6 +917,7 @@ class MainWindowController implements MainWindowControllerApi {
       return;
     }
     const { window } = session;
+    session.jumpTrail.close(true);
     activateMainWindow(window);
     const execute = context.execute;
     const commandContext = {
@@ -966,6 +1022,11 @@ class MainWindowController implements MainWindowControllerApi {
     }
     if (event._zvMainHandled) return;
     event._zvMainHandled = true;
+    session.jumpTrail.sync();
+    if (session.jumpTrail.open) {
+      session.jumpTrail.onKeyDown(event);
+      return;
+    }
     if (session.settings.open) {
       this.resetMainInput(session);
       // The owned modal handles Tab, Escape and recording in its actual DOM realm.
@@ -1029,8 +1090,19 @@ class MainWindowController implements MainWindowControllerApi {
       active?.localName === 'browser' &&
       target?.ownerDocument &&
       target.ownerDocument !== window.document
-    )
+    ) {
+      // Zotero handles Alt+Up/Down in its PDF capture listener, before _onKeyDown.
+      // Give the active pane's actual bindings first refusal, not a second page turn.
+      if (
+        activeSurface.kind === 'reader' &&
+        event.altKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+        !compositionOwnsKey(event, false) &&
+        !nativeCommandWidgetOwnsKey(target)
+      )
+        this.#dependencies.reader.forwardKey(event, window);
       return;
+    }
     // The native query textbox owns Escape as well as typing and completion.
     if (mainQuickSearchOwnsInput(window)) {
       session.input.reset();

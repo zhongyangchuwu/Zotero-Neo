@@ -22,6 +22,7 @@
     "packages/reader-ui/native-port.ts",
     "packages/reader-ui/pdf-source.ts",
     "packages/reader-ui/pdf.ts",
+    "packages/reader-ui/pin-raster.ts",
     "packages/reader-ui/preview.ts",
     "packages/reader-ui/reader.ts",
     "packages/reader-ui/reader-equation.ts",

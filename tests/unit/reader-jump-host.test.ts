@@ -986,12 +986,19 @@ describe('duplicate PDF shared-history roundtrip', () => {
         );
         expect(await departing.result).toMatchObject({ kind: 'completed', recorded: true });
       }
-      const traverse = async (direction: -1 | 1): Promise<void> => {
-        const execution = history.traverse(
-          fixture.ownerWindow,
-          session,
-          direction < 0 ? 'navigateBack' : 'navigateForward',
-        );
+      const traverse = async (direction: -1 | 1, exact: boolean): Promise<void> => {
+        const execution = exact
+          ? history.jumpTo(
+              fixture.ownerWindow,
+              session,
+              history.trail(fixture.ownerWindow, session),
+              direction < 0 ? 0 : 1,
+            )
+          : history.traverse(
+              fixture.ownerWindow,
+              session,
+              direction < 0 ? 'navigateBack' : 'navigateForward',
+            );
         await vi.advanceTimersByTimeAsync(100);
         expect(await execution.result).toMatchObject({ kind: 'completed', recorded: false });
       };
@@ -999,7 +1006,7 @@ describe('duplicate PDF shared-history roundtrip', () => {
       for (let round = 0; round < 2; round++) {
         origin.location.pageNumber = 12;
         origin.location.top = 900;
-        await traverse(-1);
+        await traverse(-1, round === 0);
         expect(fixture.selectedID()).toBe('reader-B');
         expect(origin.location).toEqual(savedPosition);
         expect(focusView).toHaveBeenLastCalledWith(primary);
@@ -1011,7 +1018,7 @@ describe('duplicate PDF shared-history roundtrip', () => {
           destinationPdf.location.pageNumber = 14;
           destinationPdf.location.top = 800;
         }
-        await traverse(1);
+        await traverse(1, round === 0);
         expect(fixture.selectedID()).toBe(destinationID);
         if (destination === 'PDF')
           expect(destinationPdf.location).toEqual({ pageNumber: 9, top: 100, left: 12 });
@@ -1048,7 +1055,7 @@ describe('ecosystem jump bus', () => {
     expect(completed).toMatchObject({ kind: 'completed', recorded: true });
     expect(fixture.selectedID()).toBe('new-target');
     expect(state.locations).toEqual([
-      { kind: 'tab', tabID: 'gallery' },
+      { kind: 'tab', tabID: 'gallery', trail: { source: 'Gallery' } },
       jumpLocation('new-target', 90, undefined, 9),
     ]);
     expect(fixture.open).toHaveBeenCalledExactlyOnceWith(90, undefined, {
@@ -1121,6 +1128,37 @@ describe('ecosystem jump bus', () => {
     expect(state.locations).toEqual([]);
   });
 
+  it('distinguishes an originating PDF from a Refs destination without inventing a reference label', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42);
+    const view = createPdfView({ pageIndex: 0, top: 0, left: 0 });
+    addReader(fixture, 42, 'reader-current', { primary: view });
+    fixture.setSelectedID('reader-current');
+    const opening = history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'refs.citation',
+      target: { libraryID: 1, itemID: 42, pageIndex: 4, top: 20, left: 1 },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await opening).toEqual({
+      kind: 'completed',
+      evidence: 'settled-change',
+      destination: jumpLocation('reader-current', 42, {
+        primary: true,
+        pageIndex: 4,
+        top: 20,
+        left: 1,
+      }),
+      recorded: true,
+    });
+    expect(history.trail(fixture.ownerWindow, session).locations[0]?.trail).toEqual({
+      source: 'PDF',
+    });
+    expect(state.locations[1]?.trail).toEqual({ source: 'Refs' });
+  });
+
   it('records the restored reading point, not the placeholder viewport on a newly opened PDF', async () => {
     vi.useFakeTimers();
     const fixture = createFixture();
@@ -1144,8 +1182,8 @@ describe('ecosystem jump bus', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(await opening).toMatchObject({ kind: 'completed', recorded: true });
     expect(state.locations).toMatchObject([
-      { tabID: 'workspace' },
-      { tabID: 'target', position: { pageIndex: 3, top: 475 } },
+      { tabID: 'workspace', trail: { source: 'Bases' } },
+      { tabID: 'target', position: { pageIndex: 3, top: 475 }, trail: { source: 'Bases' } },
     ]);
   });
 
@@ -1177,11 +1215,16 @@ describe('ecosystem jump bus', () => {
         Object.assign(view.location, { pageNumber: 3, top: 150 });
       }, 75);
     });
-    const pending = history.navigate(fixture.ownerWindow, session, {
-      sourceWindow: fixture.ownerWindow,
-      source: 'neo.gallery',
-      target: { libraryID: 1, itemID: 42, pageIndex: 3, rect: [1, 2, 3, 4] },
-    });
+    const pending = history.navigate(
+      fixture.ownerWindow,
+      session,
+      {
+        sourceWindow: fixture.ownerWindow,
+        source: 'neo.gallery',
+        target: { libraryID: 1, itemID: 42, pageIndex: 3, rect: [1, 2, 3, 4] },
+      },
+      'Equation (4)',
+    );
     await vi.advanceTimersByTimeAsync(50);
     expect(state.locations).toEqual([]);
     expect(view.navigate).not.toHaveBeenCalled();
@@ -1191,8 +1234,11 @@ describe('ecosystem jump bus', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(await pending).toMatchObject({ kind: 'completed', recorded: true });
     expect(state.locations).toEqual([
-      { kind: 'tab', tabID: 'gallery' },
-      jumpLocation('reader-target', 42, { primary: true, pageIndex: 2, top: 150, left: 0 }),
+      { kind: 'tab', tabID: 'gallery', trail: { source: 'Gallery' } },
+      {
+        ...jumpLocation('reader-target', 42, { primary: true, pageIndex: 2, top: 150, left: 0 }),
+        trail: { source: 'Gallery', label: 'Equation (4)', pageIndex: 3, rect: [1, 2, 3, 4] },
+      },
     ]);
   });
 });

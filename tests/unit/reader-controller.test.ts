@@ -18,6 +18,7 @@ import type { NavigationIntent, NavigationPort } from '../../src/core/navigation
 import { createEcosystemCommands } from '../../src/platform/ecosystem-commands';
 import { ReaderController } from '../../src/reader/controller';
 import { ReaderOverlayBroker } from '../../src/reader/overlay-broker';
+import { PaperWorkbench } from '../../src/reader/paper-workbench';
 import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
 import { leaseReaderPresentation } from '../../src/toolkit/reader/presentation';
@@ -3494,6 +3495,33 @@ describe('Reader global history actions', () => {
     created.session.dispose();
   });
 
+  it('claims an embedded Alt+Up before native page turning only when bound in the Reader', () => {
+    const windowCommand = vi.fn();
+    for (const bound of [true, false]) {
+      const created = createHistorySession(
+        {},
+        { windowCommand },
+        bound ? DEFAULT_BINDING_SNAPSHOT : {},
+      );
+      try {
+        const target = {
+          tagName: 'DIV',
+          localName: 'div',
+          ownerDocument: created.pdfWindow.document,
+        };
+        const up = readerKey('ArrowUp', { target: target as unknown as EventTarget });
+        Reflect.set(up.event, 'altKey', true);
+        created.session.focusAndHandle(up.event);
+        expect(up.stopImmediatePropagation).toHaveBeenCalledTimes(bound ? 1 : 0);
+        if (bound)
+          expect(windowCommand).toHaveBeenCalledWith(created.ownerWindow, 'jump-trail.open', 1);
+      } finally {
+        created.session.dispose();
+      }
+    }
+    expect(windowCommand).toHaveBeenCalledOnce();
+  });
+
   it('leaves global history chords untouched during native passthrough and in editable controls', () => {
     const windowCommand = vi.fn();
     const created = createHistorySession({}, { windowCommand });
@@ -4380,6 +4408,55 @@ describe('Reader Main surface operations', () => {
       created.session.dispose();
     }
   });
+});
+
+it('pins in the active Reader split without reopening the target or accepting a retired pane', async () => {
+  const created = createUnstartedHistorySession({ _lastViewPrimary: false });
+  const { service, dependencies } = createReaderRegistryHarness();
+  const { reader, ownerWindow, pdfWindow } = created;
+  const secondary = { ...pdfWindow } as PdfWindow;
+  Reflect.set(reader._internalReader!, '_secondaryView', { _iframeWindow: secondary });
+  Reflect.set(reader._internalReader!, 'splitType', 'vertical');
+  Reflect.set(reader, '_instanceID', 'trail-pin-reader');
+  Reflect.set(reader, 'itemID', 42);
+  service._readers = [reader];
+  const release = Promise.withResolvers<void>();
+  const dock = vi
+    .spyOn(PaperWorkbench.prototype, 'pin')
+    .mockImplementation(async (_window, _location, current) => current())
+    .mockImplementationOnce(async (_window, _location, current) => {
+      await release.promise;
+      return current();
+    });
+  const controller = new ReaderController(dependencies);
+  const target = {
+    kind: 'reader' as const,
+    tabID: 'closed-target',
+    libraryID: 1,
+    itemID: 43,
+    trail: { source: 'Gallery' as const, label: 'eq-4', pageIndex: 3 },
+  };
+  controller.start('zotero-neo@zotero-neo');
+  try {
+    const pending = controller.pinJumpLocation(ownerWindow, target, () => true);
+    expect(dock).toHaveBeenCalledWith(secondary, target, expect.any(Function));
+    Reflect.set(reader._internalReader!, '_lastViewPrimary', true);
+    release.resolve();
+    expect(await pending).toBe(false);
+
+    expect(await controller.pinJumpLocation(ownerWindow, target, () => true)).toBe(true);
+    expect(dock).toHaveBeenLastCalledWith(pdfWindow, target, expect.any(Function));
+    expect(ownerWindow.Zotero_Tabs.selectedID).toBe(reader.tabID);
+
+    Reflect.set(ownerWindow.Zotero_Tabs, 'selectedID', 'library');
+    expect(await controller.pinJumpLocation(ownerWindow, target, () => true)).toBe(false);
+    expect(dock).toHaveBeenCalledTimes(2);
+  } finally {
+    release.resolve();
+    dock.mockRestore();
+    controller.shutdown();
+    created.session.dispose();
+  }
 });
 
 describe('Reader item-tag operation', () => {

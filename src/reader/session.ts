@@ -27,7 +27,12 @@ import {
   scrollModeFromPreferences,
 } from '../core/preferences';
 import { copyToClipboard } from '../platform/clipboard';
-import { cloneInto, isDeadObject, listenToNativeEvent } from '../platform/cross-compartment';
+import {
+  acceptsDocumentKey,
+  cloneInto,
+  isDeadObject,
+  listenToNativeEvent,
+} from '../platform/cross-compartment';
 import {
   asElement,
   asKeyboardEvent,
@@ -280,6 +285,19 @@ export class ReaderSession {
             const overlay = this.#viewSlots.get(window)?.overlay;
             if (!overlay) throw new Error('Reader view retired');
             return overlay.registerFigures(owns);
+          },
+          (window, destinationTrail, show, isCurrent) => {
+            this.executeReaderNavigation(
+              window,
+              {
+                kind: 'event',
+                event: 'reader-visual.jump',
+                surface: 'reader',
+                destinationTrail,
+                isCurrent,
+              },
+              show,
+            );
           },
         );
       }
@@ -915,6 +933,31 @@ export class ReaderSession {
     this.#paper?.sync(canFilterReaderBody(this.reader));
   }
 
+  async pinJumpLocation(
+    location: ReaderJumpLocation,
+    ownerCurrent: () => boolean,
+  ): Promise<boolean> {
+    const paper = this.#paper;
+    if (!paper || !ownerCurrent() || !this.isCurrent() || !canFilterReaderBody(this.reader))
+      return false;
+    const window = this.#navigationHost.activePdfWindow();
+    if (!window) return false;
+    let view = this.#viewLifecycle.capture(window);
+    if (!view) {
+      this.#viewLifecycle.sync();
+      view = this.#viewLifecycle.capture(window);
+    }
+    if (!view) return false;
+    const { current: viewCurrent } = view;
+    const current = () =>
+      ownerCurrent() &&
+      this.isCurrent() &&
+      viewCurrent() &&
+      canFilterReaderBody(this.reader) &&
+      this.#navigationHost.activePdfWindow() === window;
+    return current() && paper.pin(window, location, current);
+  }
+
   deactivateInteraction(): void {
     if (!this.isCurrent()) return;
     this.#annotations?.cancelCommentFocus();
@@ -945,7 +988,18 @@ export class ReaderSession {
     }
     if (!target) return;
     const sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target);
-    if (!sidebarTarget) pdfWindow.focus();
+    const source = asElement(event.target)?.ownerDocument;
+    if (!sidebarTarget && source && source !== this.#ownerWindow?.document) {
+      // A key captured in chrome on its way to the PDF must not move focus, or
+      // consume a native shortcut when an override removed the Neo binding.
+      const key = keyString(event);
+      if (
+        !acceptsDocumentKey(event, pdfWindow.document) ||
+        !key ||
+        !this.readerConsumesKey(key, pdfWindow)
+      )
+        return;
+    } else if (!sidebarTarget) pdfWindow.focus();
     if (target.current() && this.#navigationHost.activePdfWindow() === pdfWindow)
       this.handleKeyDown(event, pdfWindow, sidebarTarget);
   }

@@ -22,12 +22,14 @@ interface NoteRegion {
 interface Commands {
   open: { type: 'open'; bytes: Uint8Array<ArrayBuffer> };
   pages: { type: 'pages' };
+  page: { type: 'page'; pageIndex: number };
   notes: { type: 'notes'; tables: TableTarget[] };
   render: { type: 'render'; pageIndex: number; box: Box; longEdge: number };
 }
 interface Results {
   open: undefined;
   pages: PageInfo[];
+  page: PageInfo;
   notes: NoteRegion[];
   render: Blob;
 }
@@ -36,6 +38,7 @@ type Reply =
   | { type: 'failed' | 'fatal'; message: string };
 interface Session {
   attachmentID: number;
+  libraryID: number;
   hash: string;
   worker: Worker;
   reply?: { resolve(value: Results[keyof Results]): void; reject(error: Error): void };
@@ -72,6 +75,25 @@ export class VisualRenderer {
 
   pages(attachmentID: number, hash: string, signal: AbortSignal): Promise<PageInfo[]> {
     return this.#submit(attachmentID, hash, { type: 'pages' }, signal);
+  }
+
+  /** Resolve an unindexed attachment and return geometry for only the selected page. */
+  locatePage(
+    attachmentID: number,
+    libraryID: number,
+    pageIndex: number,
+    signal: AbortSignal,
+  ): Promise<{ hash: string; page: PageInfo }> {
+    return this.#enqueue(
+      attachmentID,
+      null,
+      signal,
+      async (session, running) => ({
+        hash: session.hash,
+        page: await this.#request<'page'>(session, { type: 'page', pageIndex }, running),
+      }),
+      libraryID,
+    );
   }
 
   async footnotes(
@@ -130,19 +152,35 @@ export class VisualRenderer {
     this.#retire();
   }
 
-  async #submit<K extends Exclude<keyof Commands, 'open'>>(
+  #submit<K extends Exclude<keyof Commands, 'open'>>(
     attachmentID: number,
     hash: string,
     command: Commands[K] & { type: K },
-    requested: AbortSignal,
+    signal: AbortSignal,
   ): Promise<Results[K]> {
+    return this.#enqueue(attachmentID, hash, signal, (session, running) =>
+      this.#request<K>(session, command, running),
+    );
+  }
+
+  async #enqueue<T>(
+    attachmentID: number,
+    hash: string | null,
+    requested: AbortSignal,
+    perform: (session: Session, signal: AbortSignal) => Promise<T>,
+    libraryID?: number,
+  ): Promise<T> {
     const signal = this.owner.AbortSignal.any([requested, this.#lifetime.signal]);
     signal.throwIfAborted();
-    if (!Number.isSafeInteger(attachmentID) || attachmentID <= 0 || !/^[a-f0-9]{64}$/u.test(hash)) {
-      throw new Error('Invalid indexed PDF attachment.');
+    if (
+      !Number.isSafeInteger(attachmentID) ||
+      attachmentID <= 0 ||
+      (hash !== null && !/^[a-f0-9]{64}$/u.test(hash))
+    ) {
+      throw new Error('Invalid PDF attachment.');
     }
     if (this.#queue.size >= MAX_WAITING) throw new Error('Too many PDF previews are waiting.');
-    const { promise, resolve, reject } = Promise.withResolvers<Results[K]>();
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
     const cancel = () => {
       this.#queue.delete(run);
       reject(signal.reason);
@@ -151,8 +189,8 @@ export class VisualRenderer {
       try {
         resolve(
           await withPdf(signal, this.#retire, async () => {
-            const session = await this.#open(attachmentID, hash, signal);
-            return this.#request<K>(session, command, signal);
+            const session = await this.#open(attachmentID, hash, signal, libraryID);
+            return perform(session, signal);
           }),
         );
       } catch (error) {
@@ -184,15 +222,26 @@ export class VisualRenderer {
     });
   }
 
-  async #open(attachmentID: number, hash: string, signal: AbortSignal): Promise<Session> {
+  async #open(
+    attachmentID: number,
+    hash: string | null,
+    signal: AbortSignal,
+    libraryID?: number,
+  ): Promise<Session> {
     signal.throwIfAborted();
-    if (this.#session?.attachmentID === attachmentID && this.#session.hash === hash)
+    if (
+      this.#session?.attachmentID === attachmentID &&
+      this.#session.hash === hash &&
+      (libraryID === undefined || this.#session.libraryID === libraryID)
+    )
       return this.#session;
     this.#release();
     const attachment = await Zotero.Items.getAsync(attachmentID);
     signal.throwIfAborted();
     if (
       !attachment ||
+      attachment.id !== attachmentID ||
+      (libraryID !== undefined && attachment.libraryID !== libraryID) ||
       attachment.deleted ||
       attachment.parentItem?.deleted ||
       !attachment.isPDFAttachment()
@@ -219,11 +268,16 @@ export class VisualRenderer {
     const actual = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    if (actual !== hash)
+    if (hash !== null && actual !== hash)
       throw new Error('This attachment has changed. Reopen it before exporting.');
 
     const worker = new this.owner.Worker(ENTRY, { type: 'module', name: 'Neo visual PDF' });
-    const session: Session = { attachmentID, hash, worker };
+    const session: Session = {
+      attachmentID,
+      libraryID: attachment.libraryID,
+      hash: actual,
+      worker,
+    };
     this.#session = session;
     const fail = (error: Error) => {
       if (this.#session === session) this.#release(error);

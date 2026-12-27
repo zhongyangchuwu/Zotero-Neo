@@ -3,8 +3,9 @@ import type { MainWindow, ReaderControllerApi } from '../core/contracts';
 import type { EcosystemJumpRequest } from '../core/ecosystem-jump';
 import { reportDiagnosticError, type Logger } from '../core/logging';
 import { NavigationCoordinator } from '../navigation/coordinator';
-import { sameStrings } from '../navigation/history';
+import { sameStrings, type NavigationTrailSnapshot } from '../navigation/history';
 import type {
+  JumpTrailDetail,
   LibraryNavigationLocation,
   NavigationExecution,
   NavigationIntent,
@@ -51,7 +52,20 @@ export interface LibrarySelectionOptions {
   readonly afterSelection?: () => void | Promise<void>;
 }
 
-type RestoreResult = 'stale' | 'restored' | { readonly missing: string };
+type RestoreResult = 'stale' | { readonly restored: string } | { readonly missing: string };
+type TraversalSelection =
+  | { readonly count: number }
+  | { readonly snapshot: NavigationTrailSnapshot; readonly index: number };
+
+const EMPTY_TRAIL: NavigationTrailSnapshot = Object.freeze({
+  locations: Object.freeze([]),
+  index: -1,
+  revision: -1,
+});
+const STALE_TRAVERSAL: NavigationExecution = {
+  isCurrent: () => false,
+  result: { kind: 'stale', recorded: false },
+};
 
 /** Main's host adapter for the shared per-session navigation coordinator. */
 export class MainNavigationExecutor {
@@ -141,6 +155,7 @@ export class MainNavigationExecutor {
     window: MainWindow,
     session: MainWindowSession,
     request: EcosystemJumpRequest,
+    targetLabel?: string,
   ): Promise<NavigationResult> {
     const { signal, source, openInNewTab } = request;
     if (signal?.aborted) return { kind: 'cancelled', recorded: false };
@@ -175,11 +190,33 @@ export class MainNavigationExecutor {
     )
       return { kind: 'unavailable', recorded: false };
     if (rect) target.rect = [rect[0], rect[1], rect[2], rect[3]];
+    const trailSource: JumpTrailDetail['source'] | undefined =
+      source === 'neo.gallery'
+        ? 'Gallery'
+        : source.startsWith('bases.')
+          ? 'Bases'
+          : source.startsWith('refs.')
+            ? 'Refs'
+            : pageIndex !== undefined
+              ? 'PDF'
+              : undefined;
+    const label =
+      (trailSource === 'Gallery' || trailSource === 'Refs') && typeof targetLabel === 'string'
+        ? targetLabel.trim()
+        : undefined;
+    const destinationTrail: JumpTrailDetail | undefined = trailSource
+      ? {
+          source: trailSource,
+          ...(label && { label }),
+          ...(target.rect && { rect: target.rect }),
+          ...(pageIndex !== undefined && { pageIndex }),
+        }
+      : undefined;
     let origin: NavigationLocation | null;
     const execution = this.execute(
       window,
       session,
-      { kind: 'ecosystem-jump', source, isCurrent: () => !signal?.aborted },
+      { kind: 'ecosystem-jump', source, destinationTrail, isCurrent: () => !signal?.aborted },
       {
         dispatch: 'serial-navigation',
         capture: () => (origin = this.captureSafely(window, session)),
@@ -221,6 +258,8 @@ export class MainNavigationExecutor {
           if (!destination || selectedMainTabID(window) !== destination.tabID)
             return { kind: 'unavailable' };
           if (destination.tabID !== sourceTabID) this.#navigation.afterTabSwitch(window);
+          if (!attempt.isCurrent() || selectedMainTabID(window) !== destination.tabID)
+            return { kind: 'stale' };
           return { kind: 'completed', evidence: 'settled-change', destination };
         },
       },
@@ -264,10 +303,20 @@ export class MainNavigationExecutor {
     const tabInfo = selectedMainTabInfo(window);
     if (mainReaderForTab(tabID) || tabInfo?.type?.startsWith('reader')) {
       return (
-        this.#reader.captureJumpLocation(tabID, tabInfo?.data?.itemID) ?? { kind: 'tab', tabID }
+        this.#reader.captureJumpLocation(tabID, tabInfo?.data?.itemID) ?? {
+          kind: 'tab',
+          tabID,
+          trail: { source: 'PDF' },
+        }
       );
     }
-    if (!mainLibrarySelected(window)) return { kind: 'tab', tabID };
+    if (!mainLibrarySelected(window)) {
+      if (tabInfo?.type === 'neo-visuals')
+        return { kind: 'tab', tabID, trail: { source: 'Gallery' } };
+      if (tabInfo?.type === 'zoterobases')
+        return { kind: 'tab', tabID, trail: { source: 'Bases' } };
+      return { kind: 'tab', tabID };
+    }
 
     if (!mainLibraryTreesAvailable(window)) return null;
     const view = this.#viewActions.state(window);
@@ -385,6 +434,30 @@ export class MainNavigationExecutor {
     };
   }
 
+  /** Read the actual departure point for display without changing the recorded branch. */
+  trail(window: MainWindow, session: MainWindowSession): NavigationTrailSnapshot {
+    if (!this.#isSessionCurrent(window, session)) return EMPTY_TRAIL;
+    const tabID = selectedMainTabID(window);
+    const current = this.captureSafely(window, session);
+    const fallback =
+      !current && !session.jumpHistory.locations.length && tabID && mainLibrarySelected(window)
+        ? ({ kind: 'tab', tabID, trail: { source: 'Library' } } as const)
+        : null;
+    if (!this.#isSessionCurrent(window, session) || selectedMainTabID(window) !== tabID)
+      return EMPTY_TRAIL;
+    return session.jumpHistory.trail(current ?? fallback, tabID);
+  }
+
+  jumpTo(
+    window: MainWindow,
+    session: MainWindowSession,
+    snapshot: NavigationTrailSnapshot,
+    targetIndex: number,
+  ): NavigationExecution {
+    const action = targetIndex < snapshot.index ? 'navigateBack' : 'navigateForward';
+    return this.traverseLocation(window, session, action, { snapshot, index: targetIndex });
+  }
+
   traverse(
     window: MainWindow,
     session: MainWindowSession,
@@ -392,22 +465,48 @@ export class MainNavigationExecutor {
     count = 1,
   ): NavigationExecution {
     this.#scopeMotionSources.delete(session);
+    return this.traverseLocation(window, session, action, { count });
+  }
+
+  private traverseLocation(
+    window: MainWindow,
+    session: MainWindowSession,
+    action: TraversalAction,
+    selection: TraversalSelection,
+  ): NavigationExecution {
+    if (!this.#isSessionCurrent(window, session)) return STALE_TRAVERSAL;
     const backwards = action === 'navigateBack';
-    const direction = backwards ? -1 : 1;
+    const exact = 'snapshot' in selection;
+    const history = session.jumpHistory;
     return this.coordinatorFor(window, session).traverse(action, ({ isCurrent }) => {
-      const history = session.jumpHistory;
-      const departure = this.captureSafely(window, session);
       if (!isCurrent()) return { kind: 'stale' };
-      history.refresh(departure);
-      const targetIndex = Math.max(
-        0,
-        Math.min(
-          history.locations.length - 1,
-          history.index + direction * Math.max(1, Math.trunc(count)),
-        ),
-      );
+      const tabID = selectedMainTabID(window);
+      if (exact && !history.isTrailCurrent(selection.snapshot, tabID)) return { kind: 'stale' };
+      // A live, unrecorded tab or split is projected just after the history cursor.
+      // The forward branch still addresses the original, unchanged stack.
+      const targetIndex = exact
+        ? selection.index -
+          (selection.snapshot.index > history.index && selection.index > selection.snapshot.index
+            ? 1
+            : 0)
+        : Math.max(
+            0,
+            Math.min(
+              history.locations.length - 1,
+              history.index + (backwards ? -1 : 1) * Math.max(1, Math.trunc(selection.count)),
+            ),
+          );
+      if (exact) {
+        if (
+          !Number.isInteger(selection.index) ||
+          selection.index < 0 ||
+          selection.index >= selection.snapshot.locations.length
+        )
+          return { kind: 'unavailable' };
+        if (selection.index === selection.snapshot.index) return { kind: 'unchanged' };
+      }
       const target = history.locations[targetIndex];
-      if (!target || targetIndex === history.index) {
+      if (!target || (!exact && targetIndex === history.index)) {
         if (isCurrent())
           this.#navigation.status(
             session,
@@ -415,11 +514,15 @@ export class MainNavigationExecutor {
           );
         return { kind: 'unavailable' };
       }
+      const departure = this.captureSafely(window, session);
+      if (!isCurrent() || selectedMainTabID(window) !== tabID) return { kind: 'stale' };
+      if (exact && !history.isTrailCurrent(selection.snapshot, tabID)) return { kind: 'stale' };
+      this.#scopeMotionSources.delete(session);
 
       return this.restoreLocation(window, session, target, isCurrent).then(
         (result) => {
           if (result === 'stale' || !isCurrent()) return { kind: 'stale' } as const;
-          if (result !== 'restored') {
+          if ('missing' in result) {
             this.#navigation.status(
               session,
               `→ ${backwards ? 'Back' : 'Forward'} partial · missing ${result.missing}`,
@@ -427,7 +530,20 @@ export class MainNavigationExecutor {
             );
             return { kind: 'unavailable' } as const;
           }
-          return { kind: 'completed', evidence: 'managed-final', targetIndex } as const;
+          const readerRemap =
+            target.kind === 'reader' && target.tabID !== result.restored
+              ? { location: target, tabID: result.restored }
+              : undefined;
+          return {
+            kind: 'completed',
+            evidence: 'managed-final',
+            targetIndex,
+            departure,
+            readerRemap,
+            isDestinationCurrent: () =>
+              selectedMainTabID(window) === result.restored &&
+              (!exact || history.isTrailCurrent(selection.snapshot, tabID)),
+          } as const;
         },
         (error: unknown) => {
           this.#logger.debug(`jump history restore failed: ${String(error)}`);
@@ -454,15 +570,14 @@ export class MainNavigationExecutor {
       if (!isCurrent()) return 'stale';
       if (!tabID) return { missing: 'Reader location' };
       if (selectedMainTabID(window) !== tabID) return 'stale';
-      // Exact duplicate-PDF views keep their own history identity; only a fallback remaps it.
-      if (tabID !== location.tabID) session.jumpHistory.remapReaderTab(location, tabID);
+      // The coordinator remaps only after the exact attachment and pane have settled.
       this.#navigation.afterTabSwitch(window);
-      return 'restored';
+      return { restored: tabID };
     }
     if (!selectMainTab(window, location.tabID)) return { missing: 'tab' };
     this.#navigation.afterTabSwitch(window);
     if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return 'stale';
-    if (location.kind === 'tab') return 'restored';
+    if (location.kind === 'tab') return { restored: location.tabID };
     const ready = await waitForMainLibrary(window, location.tabID);
     if (!isCurrent() || selectedMainTabID(window) !== location.tabID) return 'stale';
     if (!ready) return { missing: 'library view' };
@@ -516,7 +631,7 @@ export class MainNavigationExecutor {
       if (location.panel === 'items') focusMainItemsImmediately(window);
       if (!current()) return 'stale';
       return this.#navigation.panel(window, session) === location.panel
-        ? 'restored'
+        ? { restored: location.tabID }
         : { missing: step };
     } catch (error) {
       this.#logger.debug(`jump history ${step} restore failed: ${String(error)}`);

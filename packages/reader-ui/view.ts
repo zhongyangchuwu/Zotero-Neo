@@ -63,6 +63,14 @@ export async function thumbnail(
   }
 }
 
+type FigureSource = Pick<PdfSource, 'project' | 'render'> & Partial<Pick<PdfSource, 'unproject'>>;
+
+interface FigureRegion {
+  readonly label: string;
+  readonly pageIndex: number;
+  readonly box: Box;
+}
+
 export class FigureView {
   readonly element = el('section', 'figure-view');
   readonly #controls = el('div', 'figure-controls');
@@ -82,8 +90,8 @@ export class FigureView {
   readonly #resize: ResizeObserver;
 
   constructor(
-    readonly pdf: PdfSource,
-    readonly item: VisualItem,
+    readonly pdf: FigureSource,
+    readonly target: VisualItem | FigureRegion,
     readonly compact = false,
     readonly onPanelReset?: () => void,
   ) {
@@ -104,7 +112,7 @@ export class FigureView {
       button(compact ? 'W' : 'Fit width', () => this.#fit('width'), 'Fit width'),
       button(compact ? 'H' : 'Fit height', () => this.#fit('height'), 'Fit height'),
     );
-    if (!compact)
+    if (!compact && pdf.unproject)
       this.#controls.append(
         button(
           'Magnifier',
@@ -124,7 +132,10 @@ export class FigureView {
           'Magnifier',
         ),
       );
-    this.#port.setAttribute('aria-label', `${visualLabel(item)} canvas`);
+    this.#port.setAttribute(
+      'aria-label',
+      `${'box' in target ? target.label : visualLabel(target)} canvas`,
+    );
     this.#port.tabIndex = 0;
     this.#port.append(this.#sheet, this.#notice);
     this.element.append(this.#controls, this.#port);
@@ -202,7 +213,8 @@ export class FigureView {
 
   async #paint() {
     if (!this.#port.clientWidth || !this.#port.clientHeight) return;
-    const crop = cropOf(this.item);
+    const { target } = this;
+    const crop = 'box' in target ? target.box : cropOf(target);
     if (!crop) {
       this.#notice.textContent = 'No detected box on this page.';
       return;
@@ -212,8 +224,8 @@ export class FigureView {
     const { signal } = (this.#render = new AbortController());
     try {
       const [origin, focused] = await Promise.all([
-        this.pdf.project(this.item.pageIndex, crop),
-        this.#focus && this.pdf.project(this.item.pageIndex, this.#focus.box),
+        this.pdf.project(target.pageIndex, crop),
+        this.#focus && this.pdf.project(target.pageIndex, this.#focus.box),
       ]);
       signal.throwIfAborted();
       const viewWidth = Math.max(1, this.#port.clientWidth - 24);
@@ -241,7 +253,7 @@ export class FigureView {
           ]
         : [0, 0];
       this.#notice.textContent = 'Rendering PDF…';
-      const canvas = await this.pdf.render(this.item.pageIndex, crop, scale, { signal });
+      const canvas = await this.pdf.render(target.pageIndex, crop, scale, { signal });
       signal.throwIfAborted();
       const before =
         focused && !matchMedia('(prefers-reduced-motion: reduce)')?.matches
@@ -303,7 +315,7 @@ export class FigureView {
   async #showLens(x: number, y: number) {
     const origin = this.#origin;
     const lens = this.#lens;
-    if (!origin || !lens) return;
+    if (!origin || !lens || !this.pdf.unproject) return;
     const bounds = this.#sheet.getBoundingClientRect();
     if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return;
     const px = origin[0] + (x - bounds.left) / this.#usedScale;
@@ -312,13 +324,13 @@ export class FigureView {
     const top = Math.max(origin[1], Math.min(py - 21, origin[3] - 42));
     const { signal } = (this.#lensRender = new AbortController());
     try {
-      const box = await this.pdf.unproject(this.item.pageIndex, [
+      const box = await this.pdf.unproject(this.target.pageIndex, [
         left,
         top,
         Math.min(left + 60, origin[2]),
         Math.min(top + 42, origin[3]),
       ]);
-      const canvas = await this.pdf.render(this.item.pageIndex, box, 4, { signal });
+      const canvas = await this.pdf.render(this.target.pageIndex, box, 4, { signal });
       if (signal.aborted) return;
       const parent = this.element.getBoundingClientRect();
       lens.style.left = `${Math.max(0, Math.min(x - parent.left + 14, parent.width - 246))}px`;

@@ -5,7 +5,9 @@ import {
   type LibraryWindow,
   type VisualRef,
 } from '../core/visual-library';
-import type { EcosystemJumpPort } from '../core/ecosystem-jump';
+import type { EcosystemJumpRequest } from '../core/ecosystem-jump';
+import type { NavigationResult } from '../core/navigation';
+import { visualLabel } from '../core/visual-label';
 import { CleanupScope } from '../core/cleanup';
 import { resolveVisual, ThumbnailCache, type IndexedPaper } from '../core/visual-target';
 import { createAbortController } from './abort-controller';
@@ -33,6 +35,9 @@ interface TabOwner extends Window {
   ZoteroPane?: { lastFocusedElement?: Element | null };
 }
 type OpenComparison = (IDs: ReadonlySet<number>, groupName?: string) => Promise<void>;
+type GalleryJumpPort = {
+  navigate(request: EcosystemJumpRequest, label?: string): Promise<NavigationResult>;
+};
 
 interface Tab {
   id: string;
@@ -59,7 +64,7 @@ async function mountLibrary(
   frame: LibraryWindow,
   scope: CleanupScope,
   comparisonPending: boolean,
-  jumpPort: EcosystemJumpPort | undefined,
+  jumpPort: GalleryJumpPort | undefined,
 ): Promise<OpenComparison> {
   const renderer = new VisualRenderer(owner);
   const cache = new ThumbnailCache();
@@ -104,7 +109,7 @@ async function mountLibrary(
     },
     async jump(ref) {
       if (!jumpPort) throw new Error('Figure navigation is unavailable.');
-      const { attachmentID, item, box, paper } = target(ref);
+      const { attachmentID, item, box, paper, panel } = target(ref);
       const attachment = await Zotero.Items.getAsync(attachmentID);
       if (!attachment || attachment.deleted) throw new Error('This attachment is unavailable.');
       const path = await attachment.getFilePathAsync();
@@ -112,17 +117,20 @@ async function mountLibrary(
         throw new Error('This attachment changed. Re-index the PDF.');
       signal.throwIfAborted();
       if (owner.Zotero_Tabs.selectedID !== id) throw new Error('The figure library is inactive.');
-      const result = await jumpPort.navigate({
-        sourceWindow: owner,
-        source: 'neo.gallery',
-        target: {
-          libraryID: attachment.libraryID,
-          itemID: attachmentID,
-          pageIndex: item.pageIndex,
-          rect: box,
+      const result = await jumpPort.navigate(
+        {
+          sourceWindow: owner,
+          source: 'neo.gallery',
+          target: {
+            libraryID: attachment.libraryID,
+            itemID: attachmentID,
+            pageIndex: item.pageIndex,
+            rect: box,
+          },
+          signal,
         },
-        signal,
-      });
+        visualLabel(item, panel) || undefined,
+      );
       if (result.kind === 'failed') throw result.error;
       if (result.kind !== 'completed' && result.kind !== 'unchanged')
         throw new Error('Could not open the figure in its PDF.');
@@ -255,7 +263,7 @@ export class VisualLibrary {
   #destroyed = false;
   constructor(
     readonly title: () => string,
-    readonly jumpPort?: EcosystemJumpPort,
+    readonly jumpPort?: GalleryJumpPort,
     readonly onHistoryKey?: (owner: Window, event: KeyboardEvent) => void,
   ) {}
 

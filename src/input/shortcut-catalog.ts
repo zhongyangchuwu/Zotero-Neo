@@ -30,6 +30,7 @@ const TABLE_INTENTS = ['图表', '表格', 'tables'];
 /** Bilingual search terms, independent of display labels and effective bindings. */
 const ACTION_SEARCH_ALIASES: Partial<Record<ActionId, readonly string[]>> = {
   openTutor: ['教程', '练习', '入门', 'Tutor', 'tutorial', 'practice'],
+  'jump-trail.open': ['跳转历史', 'jump history', 'navigation history'],
   nextFigure: [
     ...FIGURE_INTENTS,
     '下一张图片',
@@ -88,7 +89,7 @@ export function actionGroup(action: ActionId): ActionGroup {
     )
   )
     return 'reader';
-  if (/^navigate|Tab$|^switchTab/.test(action)) return 'navigation';
+  if (action === 'jump-trail.open' || /^navigate|Tab$|^switchTab/.test(action)) return 'navigation';
   if (/^main|^addTag|^removeTag|Collection|TagFilter|^find/.test(action)) return 'library';
   return 'commands';
 }

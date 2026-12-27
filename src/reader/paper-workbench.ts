@@ -1,6 +1,7 @@
+import type { JumpTrailDetail, ReaderJumpLocation } from '../core/navigation';
 import { isDeadObject } from '../platform/cross-compartment';
 import { quickPaper } from '../platform/paper-quick';
-import { attachWorkbench } from '../platform/workbench-bridge';
+import { attachWorkbench, type PaperWorkbenchHandle } from '../platform/workbench-bridge';
 import {
   loadedPaper,
   readerPointerAvailable,
@@ -10,6 +11,7 @@ import {
 interface Lease {
   readonly source: LoadedPaper;
   scanning?: boolean;
+  ready?: Promise<PaperWorkbenchHandle | undefined>;
   release?: () => void;
 }
 
@@ -42,6 +44,12 @@ export class PaperWorkbench {
       window: Window,
       owns: (pageIndex: number, x: number, y: number) => boolean,
     ) => () => void,
+    readonly jump: (
+      window: Window,
+      detail: JumpTrailDetail,
+      show: () => void,
+      current: () => boolean,
+    ) => void,
   ) {}
 
   track(window: Window): void {
@@ -69,10 +77,10 @@ export class PaperWorkbench {
       this.#views.set(window, lease);
       const current = () =>
         this.#views.get(window) === lease && !isDeadObject(window) && source.isCurrent();
-      void documentHash(source, this.owner)
+      lease.ready = documentHash(source, this.owner)
         .then((hash) => {
           if (!current()) return;
-          const release = attachWorkbench({
+          const workbench = attachWorkbench({
             target: window,
             owner: this.owner,
             attachmentID: this.attachmentID,
@@ -82,6 +90,7 @@ export class PaperWorkbench {
             theme: this.theme,
             allowPointer: () => readerPointerAvailable(window),
             leaseLinks: (owns) => this.registerOverlayOwner(window, owns),
+            jump: (detail, show) => this.jump(window, detail, show, current),
             pageCount: source.pageCount,
             read: source.read,
             scanning: (running) => {
@@ -89,13 +98,34 @@ export class PaperWorkbench {
             },
             quick: (signal, progress) => quickPaper({ hash, source, signal, current, progress }),
           });
-          if (current()) lease.release = release;
-          else release();
+          if (current()) {
+            lease.release = workbench.release;
+            return workbench;
+          }
+          workbench.release();
         })
         .catch(() => {
           if (current()) this.report('Unable to open the figure workbench');
+          return undefined;
         });
     }
+  }
+
+  async pin(
+    window: Window,
+    location: ReaderJumpLocation,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (!current()) return false;
+    let lease = this.#views.get(window);
+    if (!lease?.source.isCurrent()) {
+      this.sync(true);
+      lease = this.#views.get(window);
+    }
+    if (!lease) return false;
+    const workbench = await lease.ready;
+    if (!workbench || !current() || this.#views.get(window) !== lease) return false;
+    return workbench.pin(location, current);
   }
 
   release(window: Window): void {

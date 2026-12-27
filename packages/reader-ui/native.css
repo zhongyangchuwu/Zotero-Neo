@@ -122,6 +122,15 @@
 #neo-paper-workbench .pin-grid {
   padding-bottom: 2px;
 }
+#neo-paper-workbench .pin-dock:has([data-trail-pin]):not(.collapsed) {
+  flex-basis: clamp(min(210px, 55%), var(--dock-width, 36%), 75%);
+}
+#neo-paper-workbench .pin-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #neo-paper-workbench .pvi-editor-controls {
   font-size: 12px;
 }

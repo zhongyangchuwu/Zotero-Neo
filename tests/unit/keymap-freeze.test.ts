@@ -68,6 +68,24 @@ describe('0.1.0 default keymap freeze', () => {
     expect(press('main-normal', '<Space>')).toMatchObject({ kind: 'pending' });
   });
 
+  it('opens the Jump Trail only from Normal mode, with Alt+Up or the active leader', () => {
+    for (const mode of ['main-normal', 'reader-normal'] as const) {
+      expect(press(mode, '<M-Up>')).toMatchObject({ kind: 'execute', action: 'jump-trail.open' });
+      for (const leader of ['<Space>', '<F8>']) {
+        const bindings = resolveBindings('', leader);
+        const start = press(mode, leader, bindings);
+        expect(start.kind).toBe('pending');
+        expect(
+          advanceInput({ ...start.state, bindings, allowCountPrefix: true }, token('j')),
+        ).toMatchObject({ kind: 'execute', action: 'jump-trail.open' });
+      }
+    }
+    for (const mode of ['main-select', 'reader-select'] as const) {
+      expect(press(mode, '<M-Up>')).toMatchObject({ kind: 'pass' });
+      expect(press(mode, '<Space>')).toMatchObject({ kind: 'pass' });
+    }
+  });
+
   it('keeps Reader Find available without dispatching the former references shortcut', () => {
     const bindings = resolveBindings('');
     const leader = press('reader-normal', '<Space>', bindings);

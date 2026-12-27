@@ -1,7 +1,9 @@
+import type { PaperJumpPin, PaperPinRaster } from '../../src/core/paper-port.ts';
 import type { Box, Mention, PageInfo, VisualItem } from './model.ts';
 import type { PdfSource, WebPdfSource } from './pdf.ts';
 import { positionPreview } from './preview.ts';
 import { button, cropOf, el, errorText, FigureView, label, place, thumbnail } from './view.ts';
+import { detachedPinSource } from './pin-raster.ts';
 
 export interface PageActions {
   pin(item: VisualItem): void;
@@ -384,7 +386,7 @@ export class ReaderPage {
 }
 
 interface Pinned {
-  item: VisualItem;
+  item?: VisualItem;
   view: FigureView;
   root: HTMLElement;
 }
@@ -411,9 +413,10 @@ export class PinDock {
     resize.tabIndex = 0;
     const changeWidth = (next: number) => {
       const available = this.element.parentElement?.clientWidth ?? innerWidth;
+      const spare = this.#grid.querySelector('[data-trail-pin]') ? available / 4 : 380;
       this.element.style.setProperty(
         '--dock-width',
-        `${Math.max(0, Math.min(Math.max(0, available - 380), Math.max(220, next)))}px`,
+        `${Math.max(0, Math.min(available - spare, Math.max(220, next)))}px`,
       );
     };
     resize.addEventListener('pointerdown', (event) => {
@@ -441,46 +444,103 @@ export class PinDock {
       this.report('Draw a box before pinning this item.');
       return;
     }
-    this.collapse(false);
-    const existing = this.#pins.get(item.id);
+    const name = label(item);
+    const key = `visual:${item.id}`;
+    const existing = this.#pins.get(key);
     if (existing) {
+      this.collapse(false);
       existing.root.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (this.#pins.size >= 3) {
-      this.report('Three visuals are pinned. Remove one to compare another.');
-      return;
-    }
-    const view = new FigureView(this.pdf, item, true);
-    const root = el('article', 'pin-item');
-    root.dataset.pin = item.id;
-    const header = el('div', 'pin-title');
-    header.append(
-      button(label(item), () => this.inspect(item), `Inspect pinned ${label(item)}`),
-      el('span', 'dim', `p. ${item.pageIndex + 1}`),
-      el('span', 'spacer'),
-      button('×', () => this.unpin(item.id), `Unpin ${label(item)}`, 'close-button'),
+    if (!this.#canAdd(key)) return;
+    this.#add(
+      key,
+      item.id,
+      item.pageIndex,
+      button(name, () => this.inspect(item), `Inspect pinned ${name}`),
+      name,
+      new FigureView(this.pdf, item, true),
+      item,
     );
-    root.append(header, view.element);
-    this.#pins.set(item.id, { item, view, root });
-    this.#grid.append(root);
-    this.#update();
   }
 
-  unpin(id: string) {
-    const pin = this.#pins.get(id);
+  pinLocation(
+    pin: PaperJumpPin,
+    page: NonNullable<PaperJumpPin['detachedPage']>,
+    raster?: PaperPinRaster,
+  ): boolean {
+    const key = `trail:${pin.id}`;
+    if (!this.#canAdd(key)) return this.#pins.has(key);
+    const rect = pin.rect ?? page.box;
+    const box: Box = [
+      Math.max(rect[0], page.box[0]),
+      Math.max(rect[1], page.box[1]),
+      Math.min(rect[2], page.box[2]),
+      Math.min(rect[3], page.box[3]),
+    ];
+    if (!(box[0] < box[2] && box[1] < box[3])) return false;
+    const name = pin.label || `Page ${pin.pageIndex + 1}`;
+    const title = pin.title && pin.label ? `${pin.label} · ${pin.title}` : pin.title || name;
+    const heading = el('span', 'pin-source', title);
+    heading.title = title;
+    const pdf = raster ? detachedPinSource(page, box, raster) : this.pdf;
+    const view = new FigureView(pdf, { label: name, pageIndex: pin.pageIndex, box }, true);
+    const root = this.#add(key, key, pin.pageIndex, heading, name, view);
+    root.dataset.trailPin = pin.rect ? 'region' : 'page';
+    return true;
+  }
+
+  #canAdd(key: string): boolean {
+    if (this.#pins.has(key)) {
+      this.collapse(false);
+      return false;
+    }
+    if (this.#pins.size < 3) return true;
+    this.report('Three visuals are pinned. Remove one to compare another.');
+    return false;
+  }
+
+  #add(
+    key: string,
+    id: string,
+    pageIndex: number,
+    heading: HTMLElement,
+    name: string,
+    view: FigureView,
+    item?: VisualItem,
+  ): HTMLElement {
+    const root = el('article', 'pin-item');
+    root.dataset.pin = id;
+    const header = el('div', 'pin-title');
+    header.append(
+      heading,
+      el('span', 'dim', `p. ${pageIndex + 1}`),
+      el('span', 'spacer'),
+      button('×', () => this.#unpin(key), `Unpin ${name}`, 'close-button'),
+    );
+    root.append(header, view.element);
+    this.#pins.set(key, { item, view, root });
+    this.collapse(false);
+    this.#grid.append(root);
+    this.#update();
+    return root;
+  }
+
+  #unpin(key: string) {
+    const pin = this.#pins.get(key);
     if (!pin) return;
     pin.view.destroy();
     pin.root.remove();
-    this.#pins.delete(id);
+    this.#pins.delete(key);
     this.#update();
   }
 
   refresh(items: VisualItem[]) {
-    for (const [id, pin] of [...this.#pins]) {
-      const next = items.find((item) => item.id === id);
-      if (next === pin.item) continue;
-      this.unpin(id);
+    for (const [key, { item }] of [...this.#pins]) {
+      if (!item) continue;
+      const next = items.find((candidate) => candidate.id === item.id);
+      if (next === item) continue;
+      this.#unpin(key);
       if (next) this.pin(next);
     }
   }
