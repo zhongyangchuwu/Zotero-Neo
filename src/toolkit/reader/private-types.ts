@@ -193,6 +193,11 @@ export interface PdfViewerRuntime {
   readonly _pageLabels?: readonly string[];
   readonly _pages?: readonly PdfPageViewRuntime[];
   update?(): void;
+  scrollPageIntoView?(options: {
+    pageNumber: number;
+    destArray: readonly [number, { name: 'XYZ' }, number, number, null];
+    allowNegativeOffset: boolean;
+  }): void;
   getPageView?(index: number): PdfPageViewRuntime | undefined;
   _getVisiblePages?(): {
     readonly views: readonly {

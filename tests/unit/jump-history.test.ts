@@ -199,7 +199,7 @@ afterEach(() => {
 });
 
 function item(id: number): Zotero.Item {
-  return { id, libraryID: 1 } as Zotero.Item;
+  return { id, libraryID: 1, isAttachment: () => false } as Zotero.Item;
 }
 
 function harness(isSessionCurrent: () => boolean = () => true) {
@@ -210,7 +210,10 @@ function harness(isSessionCurrent: () => boolean = () => true) {
     [secondItem.id, secondItem],
   ]);
   vi.stubGlobal('Zotero', {
-    Items: { get: (id: number) => items.get(id) ?? false },
+    Items: {
+      get: (id: number) => items.get(id) ?? false,
+      getAsync: async (id: number) => items.get(id) ?? false,
+    },
     Reader: {
       getByTabID: (tabID: string) => (tabID.startsWith('reader-') ? { itemID: 10 } : null),
     },
@@ -1270,6 +1273,36 @@ describe('Main jump history', () => {
     expect(h.tabs.selectedID).toBe('zotero-pane');
     expect(doc.activeElement).toBe(itemTree);
   });
+
+  it.each([true, false])(
+    'records a library reveal only if the Cursor lands (lands=%s)',
+    async (lands) => {
+      const h = harness();
+      Reflect.set(h.window.ZoteroPane!, 'selectItems', ([id]: number[]) => {
+        if (lands && id === h.secondItem.id) h.setCursor(1);
+        return true;
+      });
+      h.setTab('note-A');
+
+      const result = await h.history.navigate(h.window, h.session, {
+        sourceWindow: h.window,
+        source: 'external.catalog',
+        target: { libraryID: 1, itemID: h.secondItem.id },
+      });
+      if (!lands) {
+        expect(result).toEqual({ kind: 'unavailable', recorded: false });
+        expect(h.session.jumpHistory.locations).toEqual([]);
+        return;
+      }
+      expect(result).toMatchObject({ kind: 'completed', recorded: true });
+      expect(h.session.jumpHistory.locations).toMatchObject([
+        { kind: 'tab', tabID: 'note-A' },
+        { kind: 'library', cursor: { libraryID: 1, itemID: h.secondItem.id }, panel: 'items' },
+      ]);
+      await expect(traversal(h, -1)).resolves.toBe(true);
+      expect(h.tabs.selectedID).toBe('note-A');
+    },
+  );
 
   it('captures and restores the Main library behind a focused context-pane Note', async () => {
     const h = harness();

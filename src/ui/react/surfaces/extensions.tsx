@@ -142,6 +142,20 @@ function InlineExtensionAction({
             readOnly={resolving}
           />
         )}
+        {source && (
+          <label>
+            <input
+              type="checkbox"
+              data-neo-ui-part="install-prereleases"
+              checked={inline.includePrereleases}
+              disabled={resolving}
+              onChange={(event) =>
+                dispatch({ type: 'prereleases', checked: event.currentTarget.checked })
+              }
+            />
+            {text('Include pre-releases', '包含预发布版')}
+          </label>
+        )}
         {submit && (
           <Button
             data-neo-ui-part={submit[0]}

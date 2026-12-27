@@ -273,7 +273,7 @@ export function readPaperModelSources(): PaperModelSourceSettings {
 
 export function savePaperModelSources({ url, proxy }: PaperModelSourceSettings): void {
   // Validate before persisting; in particular, never store URL userinfo.
-  resolvePaperModelURL(url.trim() || manifest.model.url, proxy);
+  resolvePaperModelURL(url.trim() || manifest.pack.url, proxy);
   for (const [pref, value] of [
     [URL_PREF, url.trim()],
     [PROXY_PREF, proxy.trim()],
@@ -290,35 +290,28 @@ export async function downloadPaperModel(
   signal: AbortSignal,
 ): Promise<PaperModelStatus> {
   return mutate(async () => {
-    const sources = url.trim()
-      ? [{ url, bytes: manifest.pack.bytes }]
-      : [manifest.model, manifest.wasm];
-    const requests = sources.map((source) => ({
-      ...source,
-      url: resolvePaperModelURL(source.url, proxy),
-    }));
+    const source = resolvePaperModelURL(url.trim() || manifest.pack.url, proxy);
     return install(
       owner,
       async (path) => {
+        const total = manifest.pack.bytes;
         let received = 0;
-        report(received, manifest.pack.bytes);
+        report(received, total);
         const io = fileIO();
-        for (const request of requests) {
-          await streamPaperModel(
-            request.url,
-            request.bytes,
-            async (chunk) => {
-              signal.throwIfAborted();
-              const flush = received + chunk.length === manifest.pack.bytes;
-              await io.write(path, chunk, { mode: 'append', flush });
-              signal.throwIfAborted();
-              received += chunk.length;
-              report(received, manifest.pack.bytes);
-            },
-            () => new PaperModelError('invalid', path),
-            signal,
-          );
-        }
+        await streamPaperModel(
+          source,
+          total,
+          async (chunk) => {
+            signal.throwIfAborted();
+            const flush = received + chunk.length === total;
+            await io.write(path, chunk, { mode: 'append', flush });
+            signal.throwIfAborted();
+            received += chunk.length;
+            report(received, total);
+          },
+          () => new PaperModelError('invalid', path),
+          signal,
+        );
       },
       signal,
     );

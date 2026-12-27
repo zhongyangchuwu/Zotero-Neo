@@ -108,12 +108,20 @@ function createFixture(): TestFixture {
   const cloneCalls: Array<{ readonly value: object; readonly target: Window | undefined }> = [];
   const cloneInto = <T extends object>(value: T, target?: Window): T => {
     cloneCalls.push({ value, target });
-    return value;
+    return structuredClone(value);
   };
-  Reflect.set(globalThis, 'Components', { utils: { cloneInto } });
+  Reflect.set(globalThis, 'Components', {
+    utils: { cloneInto, waiveXrays: (value: object) => value },
+  });
   Reflect.set(globalThis, 'Zotero', {
     Reader: readerService,
-    Items: { get: (id: number) => items.get(id) ?? false },
+    Items: {
+      get: (id: number) => items.get(id) ?? false,
+      getAsync: async (id: number) => items.get(id) ?? false,
+      getByLibraryAndKeyAsync: async (libraryID: number, key: string) =>
+        [...items.values()].find((item) => item.libraryID === libraryID && item.key === key) ??
+        false,
+    },
     File: { pathToFile: vi.fn(() => file) },
   });
 
@@ -146,6 +154,7 @@ function addItem(
   id: number,
   options: {
     readonly libraryID?: number;
+    readonly key?: string;
     readonly deleted?: boolean;
     readonly inTrash?: boolean;
     readonly attachment?: boolean;
@@ -155,6 +164,7 @@ function addItem(
   const item = {
     id,
     libraryID: options.libraryID ?? 1,
+    key: options.key,
     deleted: options.deleted ?? false,
     isAttachment: () => options.attachment ?? true,
     isInTrash: () => options.inTrash ?? false,
@@ -254,6 +264,41 @@ function createOtherWindow(): MainWindow {
   return { focus: vi.fn() } as unknown as MainWindow;
 }
 
+function createHistory(fixture: TestFixture) {
+  const state = new NavigationHistoryState();
+  const session = {
+    jumpHistory: state,
+    navigationCoordinator: null,
+  } as unknown as MainWindowSession;
+  // Window status/focus chrome is outside the exact-PDF restoration contract.
+  const navigation = {
+    status: vi.fn(),
+    afterTabSwitch: vi.fn(),
+  } as unknown as MainNavigation;
+  const unexpectedLibraryOperation = (): never => {
+    throw new Error('Unexpected Library operation in a tab roundtrip');
+  };
+  const views: MainViewOperations = {
+    state: unexpectedLibraryOperation,
+    applyQuickSearch: unexpectedLibraryOperation,
+    applyTagFilter: unexpectedLibraryOperation,
+    closeAdvancedSearch: unexpectedLibraryOperation,
+  };
+  const history = new MainNavigationExecutor(
+    { debug: vi.fn(), diagnostic: vi.fn() },
+    navigation,
+    views,
+    {
+      captureJumpLocation: (tabID, itemID) => fixture.adapter.captureJumpLocation(tabID, itemID),
+      restoreJumpLocation: (window, location, current) =>
+        fixture.adapter.restoreJumpLocation(window, location, current, () => {}),
+    },
+    (owner, currentSession) => owner === fixture.ownerWindow && currentSession === session,
+    () => false,
+  );
+  return { state, session, history };
+}
+
 describe('ReaderJumpHostAdapter capture', () => {
   it('captures active split geometry and uses an itemID for an unloaded Reader', () => {
     const fixture = createFixture();
@@ -333,6 +378,42 @@ describe('ReaderJumpHostAdapter capture', () => {
 });
 
 describe('ReaderJumpHostAdapter restore', () => {
+  it('keeps a centered crop as one history stop across sidebar reflow and restores it without following a link', async () => {
+    const fixture = createFixture();
+    addItem(fixture, 42);
+    const primary = createPdfView({ pageIndex: 4, top: 560, left: -7 });
+    addReader(fixture, 42, 'reader', { primary });
+    const viewer = primary.pdfWindow.PDFViewerApplication!.pdfViewer!;
+    const container = { clientWidth: 1260, scrollWidth: 1260 };
+    Object.assign(viewer, {
+      container,
+      scrollPageIntoView({ pageNumber, destArray }: { pageNumber: number; destArray: number[] }) {
+        Object.assign(primary.location, { pageNumber, left: -9, top: destArray[3] });
+      },
+    });
+    const history = new NavigationHistoryState();
+    const capture = () => fixture.adapter.captureJumpLocation('reader')!;
+    const crop = capture();
+    history.append({ kind: 'tab', tabID: 'gallery' }, crop);
+    primary.location.left = -9;
+    Object.assign(container, { clientWidth: 1060, scrollWidth: 1060 });
+    const afterSidebar = capture();
+    Object.assign(primary.location, { pageNumber: 12, top: 575 });
+    history.append(afterSidebar, capture());
+    expect(history.locations).toHaveLength(3);
+    const restored = await fixture.adapter.restoreJumpLocation(
+      fixture.ownerWindow,
+      crop,
+      () => true,
+      () => {},
+    );
+    expect(restored).toBe('reader');
+    expect(primary.location).toEqual({ pageNumber: 5, top: 560, left: -9 });
+    expect(primary.navigate).not.toHaveBeenCalled();
+    container.scrollWidth = 1600;
+    expect(capture().position?.left).toBe(-9);
+  });
+
   it.each([
     ['primary', true],
     ['secondary', false],
@@ -873,62 +954,38 @@ describe('duplicate PDF shared-history roundtrip', () => {
       }
       fixture.setSelectedID('reader-B');
 
-      const state = new NavigationHistoryState();
-      const session = {
-        jumpHistory: state,
-        navigationCoordinator: null,
-      } as unknown as MainWindowSession;
-      // Window status/focus chrome is outside the traversal and exact-PDF restoration contract.
-      const navigation = {
-        status: vi.fn(),
-        afterTabSwitch: vi.fn(),
-      } as unknown as MainNavigation;
-      const unexpectedLibraryOperation = (): never => {
-        throw new Error('Unexpected Library operation in a tab roundtrip');
-      };
-      const views: MainViewOperations = {
-        state: unexpectedLibraryOperation,
-        applyQuickSearch: unexpectedLibraryOperation,
-        applyTagFilter: unexpectedLibraryOperation,
-        closeAdvancedSearch: unexpectedLibraryOperation,
-      };
-      const history = new MainNavigationExecutor(
-        { debug: vi.fn(), diagnostic: vi.fn() },
-        navigation,
-        views,
-        {
-          captureJumpLocation: (tabID, itemID) =>
-            fixture.adapter.captureJumpLocation(tabID, itemID),
-          restoreJumpLocation: (window, location, current) =>
-            fixture.adapter.restoreJumpLocation(window, location, current, () => {}),
-        },
-        () => true,
-        () => false,
-      );
-      const source = fixture.adapter.captureReader(reader, 'reader-B', origin.view)!;
-      const departing = history.port(fixture.ownerWindow, session).execute(
-        {
-          kind: 'action',
-          action: 'switchTab',
-          surface: 'reader',
-        },
-        {
-          dispatch: 'serial-navigation',
-          capture: () => source,
-          start: () => {
-            fixture.select(destinationID);
-            return {
-              kind: 'completed',
-              evidence: 'settled-change',
-              destination:
-                destination === 'note'
-                  ? { kind: 'tab', tabID: destinationID }
-                  : fixture.adapter.captureJumpLocation(destinationID, 90)!,
-            };
+      const { state, session, history } = createHistory(fixture);
+      if (destination === 'PDF') {
+        const departing = history.navigate(fixture.ownerWindow, session, {
+          sourceWindow: fixture.ownerWindow,
+          source: 'other.highlight',
+          target: { libraryID: 1, itemID: 90, pageIndex: 8, top: 100, left: 12 },
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await departing).toMatchObject({ kind: 'completed', recorded: true });
+        expect(destinationPdf.navigate).toHaveBeenCalledExactlyOnceWith(
+          { dest: [8, { name: 'XYZ' }, 12, 100, null] },
+          { skipHistory: true },
+        );
+      } else {
+        const source = fixture.adapter.captureReader(reader, 'reader-B', origin.view)!;
+        const departing = history.port(fixture.ownerWindow, session).execute(
+          { kind: 'action', action: 'switchTab', surface: 'reader' },
+          {
+            dispatch: 'serial-navigation',
+            capture: () => source,
+            start: () => {
+              fixture.select(destinationID);
+              return {
+                kind: 'completed',
+                evidence: 'settled-change',
+                destination: { kind: 'tab', tabID: destinationID },
+              };
+            },
           },
-        },
-      );
-      expect(await departing.result).toMatchObject({ kind: 'completed', recorded: true });
+        );
+        expect(await departing.result).toMatchObject({ kind: 'completed', recorded: true });
+      }
       const traverse = async (direction: -1 | 1): Promise<void> => {
         const execution = history.traverse(
           fixture.ownerWindow,
@@ -969,4 +1026,173 @@ describe('duplicate PDF shared-history roundtrip', () => {
       expect(fixture.open).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('ecosystem jump bus', () => {
+  it('resolves the explicit library and opens a new tab in its owner, not a matching duplicate', async () => {
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42, { libraryID: 1, key: 'SHARED01' });
+    addItem(fixture, 90, { libraryID: 9, key: 'SHARED01' });
+    addReader(fixture, 90, 'existing-target');
+    fixture.tabs.push({ id: 'gallery', type: 'neo-visuals' });
+    fixture.setSelectedID('gallery');
+    fixture.setOpenHandler(async (id) => addReader(fixture, id, 'new-target').reader);
+
+    const completed = await history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'external.gallery',
+      target: { libraryID: 9, attachmentKey: 'SHARED01' },
+      openInNewTab: true,
+    });
+    expect(completed).toMatchObject({ kind: 'completed', recorded: true });
+    expect(fixture.selectedID()).toBe('new-target');
+    expect(state.locations).toEqual([
+      { kind: 'tab', tabID: 'gallery' },
+      jumpLocation('new-target', 90, undefined, 9),
+    ]);
+    expect(fixture.open).toHaveBeenCalledExactlyOnceWith(90, undefined, {
+      window: fixture.ownerWindow,
+      openInBackground: true,
+      allowDuplicate: true,
+    });
+
+    expect(
+      await history.traverse(fixture.ownerWindow, session, 'navigateBack').result,
+    ).toMatchObject({
+      kind: 'completed',
+    });
+    expect(fixture.selectedID()).toBe('gallery');
+    expect(
+      await history.traverse(fixture.ownerWindow, session, 'navigateForward').result,
+    ).toMatchObject({ kind: 'completed' });
+    expect(fixture.selectedID()).toBe('new-target');
+    expect(fixture.open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['foreign-window', 'wrong-library', 'conflicting-identity', 'native-refusal'] as const)(
+    'does not commit a %s request',
+    async (failure) => {
+      const fixture = createFixture();
+      const { state, session, history } = createHistory(fixture);
+      addItem(fixture, 42, { libraryID: 1, key: 'SHARED01' });
+      fixture.tabs.push({ id: 'source', type: 'note' });
+      fixture.setSelectedID('source');
+      const result = await history.navigate(fixture.ownerWindow, session, {
+        sourceWindow: failure === 'foreign-window' ? createOtherWindow() : fixture.ownerWindow,
+        source: 'external.test',
+        target: {
+          libraryID: failure === 'wrong-library' ? 9 : 1,
+          itemID: failure === 'conflicting-identity' ? 90 : 42,
+          attachmentKey: failure === 'conflicting-identity' ? 'SHARED01' : undefined,
+        },
+      });
+
+      expect(result).toEqual({ kind: 'unavailable', recorded: false });
+      expect(state.locations).toEqual([]);
+      expect(fixture.selectedID()).toBe('source');
+      expect(fixture.open).toHaveBeenCalledTimes(failure === 'native-refusal' ? 1 : 0);
+    },
+  );
+
+  it('cannot commit an aborted native navigation even if its late viewport arrives', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42);
+    fixture.tabs.push({ id: 'source', type: 'note' });
+    fixture.setSelectedID('source');
+    const view = createPdfView({ pageIndex: 0, top: 0, left: 0 });
+    addReader(fixture, 42, 'reader-target', { primary: view });
+    const abort = new AbortController();
+    const pending = history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'external.test',
+      target: { libraryID: 1, itemID: 42, pageIndex: 5, top: 20, left: 0 },
+      signal: abort.signal,
+    });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(view.navigate).toHaveBeenCalledOnce();
+    expect(state.locations).toEqual([]);
+    abort.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(view.location.pageNumber).toBe(6);
+    expect(await pending).toEqual({ kind: 'cancelled', recorded: false });
+    expect(state.locations).toEqual([]);
+  });
+
+  it('records the restored reading point, not the placeholder viewport on a newly opened PDF', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42);
+    fixture.tabs.push({ id: 'workspace', type: 'zoterobases' });
+    fixture.setSelectedID('workspace');
+    const view = createPdfView({ pageIndex: 0, top: 0, left: 0 });
+    const initialized = Promise.withResolvers<boolean>();
+    Reflect.set(view.view, 'initializedPromise', initialized.promise);
+    fixture.setOpenHandler(async () => addReader(fixture, 42, 'target', { primary: view }).reader);
+    const opening = history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'bases.open-pdf',
+      target: { libraryID: 1, itemID: 42 },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.locations).toEqual([]);
+    Object.assign(view.location, { pageNumber: 4, top: 475 });
+    initialized.resolve(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await opening).toMatchObject({ kind: 'completed', recorded: true });
+    expect(state.locations).toMatchObject([
+      { tabID: 'workspace' },
+      { tabID: 'target', position: { pageIndex: 3, top: 475 } },
+    ]);
+  });
+
+  it('records the settled PDF viewport only when the requested crop is visible', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42);
+    fixture.tabs.push({ id: 'gallery', type: 'neo-visuals' });
+    fixture.setSelectedID('gallery');
+    const view = createPdfView({ pageIndex: 0, top: 400, left: 0 });
+    addReader(fixture, 42, 'reader-target', { primary: view });
+    const initialized = Promise.withResolvers<boolean>();
+    Reflect.set(view.view, 'initializedPromise', initialized.promise);
+    const container = { scrollTop: 50, scrollLeft: 0, clientWidth: 100, clientHeight: 150 };
+    Reflect.set(view.pdfWindow.PDFViewerApplication!.pdfViewer!, 'container', container);
+    let nativeCrop: unknown;
+    Reflect.set(view.view, 'getPositionBoundingViewRect', (position: unknown) => {
+      if (position !== nativeCrop) throw new TypeError('Inaccessible cross-realm position');
+      return [0, 300, 100, 500];
+    });
+    view.navigate.mockImplementation((payload) => {
+      if (!payload || typeof payload !== 'object' || !('position' in payload)) return;
+      nativeCrop = payload.position;
+      // The requested box is on the next partly visible page; the viewport
+      // anchor is still on the preceding page and must be recorded as such.
+      setTimeout(() => {
+        Object.assign(container, { scrollTop: 201 });
+        Object.assign(view.location, { pageNumber: 3, top: 150 });
+      }, 75);
+    });
+    const pending = history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'neo.gallery',
+      target: { libraryID: 1, itemID: 42, pageIndex: 3, rect: [1, 2, 3, 4] },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.locations).toEqual([]);
+    expect(view.navigate).not.toHaveBeenCalled();
+    initialized.resolve(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.locations).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toMatchObject({ kind: 'completed', recorded: true });
+    expect(state.locations).toEqual([
+      { kind: 'tab', tabID: 'gallery' },
+      jumpLocation('reader-target', 42, { primary: true, pageIndex: 2, top: 150, left: 0 }),
+    ]);
+  });
 });

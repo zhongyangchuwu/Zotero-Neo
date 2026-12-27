@@ -1,7 +1,9 @@
 import type { CommandPaletteContext } from '../../../core/contracts';
+import type { EcosystemPaletteCommand } from '../../../core/ecosystem-commands';
 import { ACTION_LABELS } from '../../../input/action-labels';
 import { isActionId, isContextAction } from '../../../core/actions';
 import { listActionsTagsActions } from '../../../platform/actions-tags';
+import { zoteroBasesApi } from '../../../platform/zotero-bases';
 import { formatGuidePrefix } from '../../../input/key-guide';
 import { parseBindingSequence } from '../../../input/key-sequence';
 import { t } from '../../../i18n';
@@ -15,12 +17,22 @@ import {
 import type { PickerItem } from '../model';
 import type { PickerPreview, PickerProvider } from '../types';
 
-function commandItems(context: CommandPaletteContext): PickerItem[] {
+function commandItems(
+  context: CommandPaletteContext,
+  contributed: readonly EcosystemPaletteCommand[],
+): PickerItem[] {
   const { language, bindingMode } = context;
   const owner = contextLabel(bindingMode, language);
   const actions = [];
   for (const action of new Set(context.actions)) {
-    if (!isContextAction(context.bindingMode, action) || action === 'openCommandPalette') continue;
+    if (!isContextAction(bindingMode, action) || action === 'openCommandPalette') continue;
+    // Older Bases builds publish only the launch API. Don't resurrect their
+    // same-titled compatibility row when a live provider retires.
+    if (
+      action === 'openZoteroBases' &&
+      (contributed.some(({ id }) => id === 'bases.open') || !zoteroBasesApi())
+    )
+      continue;
     actions.push({
       action,
       title: ACTION_LABELS[action][language],
@@ -60,8 +72,12 @@ function commandItems(context: CommandPaletteContext): PickerItem[] {
     });
 }
 
-export function createCommandsProvider(context: CommandPaletteContext): PickerProvider {
+export function createCommandsProvider(
+  context: CommandPaletteContext,
+  external?: () => readonly EcosystemPaletteCommand[],
+): PickerProvider {
   const unbound = t('common.unbound', context.language);
+  const externalGroup = groupLabel('plugins', context.language);
   return {
     title: `${t('palette.title', context.language)} · ${contextLabel(context.bindingMode, context.language)}`,
     placeholder: t(
@@ -69,7 +85,28 @@ export function createCommandsProvider(context: CommandPaletteContext): PickerPr
       context.language,
     ),
     load: async () => {
-      const commands = commandItems(context);
+      const contributed = external?.() ?? [];
+      const commands = commandItems(context, contributed);
+      for (const command of contributed) {
+        const key = command.binding ?? unbound;
+        const parsed = command.binding ? parseBindingSequence(command.binding) : null;
+        commands.push({
+          id: command.id,
+          title: command.title,
+          kind: 'ecosystem-command',
+          search: `${command.title} ${command.id} ${externalGroup} ${key}`.toLowerCase(),
+          meta: key,
+          columns: [
+            { text: command.title, role: 'primary' },
+            { text: externalGroup, role: 'muted' },
+            {
+              text: parsed ? formatGuidePrefix(parsed.tokens) : key,
+              role: parsed ? 'mono' : 'muted',
+              align: 'end',
+            },
+          ],
+        });
+      }
       if (!context.actionsTagsTarget) return commands;
       return commands.concat(
         listActionsTagsActions().map((action) => ({
@@ -88,6 +125,8 @@ export function createCommandsProvider(context: CommandPaletteContext): PickerPr
     },
     rowText: (item) => {
       if (item.kind === 'actions-tags') return `${item.title} · Actions & Tags`;
+      if (item.kind === 'ecosystem-command')
+        return `${item.title} · ${externalGroup} · ${item.meta ?? unbound}`;
       const group = isActionId(item.id) ? groupLabel(actionGroup(item.id), context.language) : '';
       return `${item.title} · ${group} · ${item.meta ?? unbound}`;
     },

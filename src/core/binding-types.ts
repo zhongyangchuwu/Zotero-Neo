@@ -1,4 +1,5 @@
 import { ACTIONS_BY_CONTEXT, type ActionId } from './actions';
+import { DEFAULT_LEADER } from './preferences';
 
 export type BindingContext = keyof typeof ACTIONS_BY_CONTEXT;
 export const BINDING_CONTEXTS = Object.freeze(Object.keys(ACTIONS_BY_CONTEXT) as BindingContext[]);
@@ -59,11 +60,13 @@ function bindingTree(entries: readonly BindingEntry[], mode: BindingContext): Bi
 /** Effective bindings admitted by the input codec. Projections reuse the original entries. */
 export class BindingSnapshot {
   readonly entries: readonly BindingEntry[];
+  readonly leader: string;
   #bindings?: BindingLookup;
   #roots?: Partial<Record<BindingContext, BindingNode>>;
 
-  constructor(entries: readonly BindingEntry[]) {
+  constructor(entries: readonly BindingEntry[], leader: string = DEFAULT_LEADER) {
     this.entries = Object.freeze(entries);
+    this.leader = leader;
   }
 
   /** Match and guide share only the paths of this effective, mode-owned keymap. */

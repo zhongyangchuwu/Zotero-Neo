@@ -1,4 +1,4 @@
-// From the repository root: typst compile --creation-timestamp 0 assets/tutor/paper.typ assets/package/content/tutor.pdf
+// From the repository root: npm run tutor:build
 // Fonts: Source Serif 4, Source Sans 3, IBM Plex Mono, Noto Sans CJK SC.
 // The two PNGs are Shiely et al. (2024), CC BY 4.0; see the credits on p. 7.
 #let title = "A Paper About Reading Papers"
@@ -134,9 +134,11 @@
   We examine what readers report doing after the abstract, which sections they find difficult and what a survey can tell us about one reader’s path through a paper.
 ][
   #margin[读完摘要，你先看哪里？][
-    点一下正文，按 #key("]")，等提示出现。慢慢看，想收起提示可以按 #key("Esc")。
+    点一下正文，按 #key("]") 看提示，按 #key("Esc") 可收起。
 
-    找到“下一个图”（next figure），按提示里的字母，看看其他读者怎么选。
+    找到“下一个图”（next figure），按对应的字母，看看其他读者怎么选。
+
+    没装 Neo？点 #go(<order>)[第 3 页的图]。
   ]
 ]
 #v(15pt)
@@ -298,7 +300,7 @@
   #margin[选中一个词][
     让左侧引文完整显示在屏幕内。点一下正文，按 #key("v")，输入 selection 后面的四字母单词，再按 #key("Enter")。
 
-    看清选中的词，再按 #key("Enter") 打开选区操作，选择高亮。点一下高亮，写下评论。
+    确认选区后，再按 #key("Enter") 选高亮，或依次按 #key("z") #key("y") 标黄。点高亮可写评论。
 
     按 #key("Esc") 可取消当前操作；若显示“原生输入”，先按 #key("Esc") 再试。
   ]
@@ -337,7 +339,7 @@
   The next time you open a paper, try starting with a question from your own work. Find the evidence you would show a colleague, then check the passage that explains how the authors obtained it.
 ][
   #gloss[需要提示时][
-    按 #key("[") 看看怎么往前找图。换到自己的论文，忘了按键就点正文，按 #key(":") 搜“图表”。
+    按 #key("[") 看往前找图的提示，也可点页脚的“顺序”。读自己的论文时，点正文，按 #key(":") 搜“图表”。
 
     #go(<approach>)[回到三遍阅读法 ›]
   ]

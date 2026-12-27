@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import type { LibraryWindow } from '../../src/core/visual-library';
+import type { EcosystemJumpPort } from '../../src/core/ecosystem-jump';
+import type { LibraryHost, LibraryWindow } from '../../src/core/visual-library';
 import type { IndexedPaper } from '../../src/core/visual-target';
 import { loadCatalog, watchVisualIndex } from '../../src/platform/visual-catalog';
 import { VisualLibrary } from '../../src/platform/visual-library';
@@ -42,11 +43,18 @@ function catalog(...attachmentIDs: number[]): TestCatalog {
   return { papers, unavailable: 0 };
 }
 
-function nativeTabs() {
+function nativeTabs(
+  jumpPort?: EcosystemJumpPort,
+  onHistoryKey?: (window: Window, event: KeyboardEvent) => void,
+) {
   const browserViews: { browser: HTMLElement; frame: EventTarget }[] = [];
   const containers = new Map<string, { container: HTMLElement; onClose(): void }>();
   const view = { update: vi.fn(), openComparison: vi.fn(), destroy: vi.fn() };
-  const select = vi.fn();
+  let selectedID: string | null = null;
+  const select = vi.fn((id: string) => {
+    selectedID = id;
+  });
+  const mounted = Promise.withResolvers<LibraryHost>();
   const close = (id: string) => {
     const tab = containers.get(id);
     if (!tab) return;
@@ -55,15 +63,18 @@ function nativeTabs() {
     containers.delete(id);
   };
   const owner = Object.assign(new EventTarget(), {
-    document: {
+    document: Object.assign(new EventTarget(), {
       createXULElement() {
         const frame = Object.assign(new EventTarget(), { document: { documentURI: CONTENT } });
         const browser = Object.assign(document.createElement('div'), { contentWindow: frame });
         browserViews.push({ browser, frame });
         return browser;
       },
-    },
+    }),
     Zotero_Tabs: {
+      get selectedID() {
+        return selectedID;
+      },
       add({ onClose }: { onClose(): void }) {
         const container = document.createElement('main');
         const id = `comparison-${browserViews.length + 1}`;
@@ -84,17 +95,30 @@ function nativeTabs() {
   vi.stubGlobal('Services', {
     scriptloader: {
       loadSubScript(_url: string, frame: LibraryWindow) {
-        frame.NeoVisualLibrary = () => view;
+        frame.NeoVisualLibrary = (host) => {
+          mounted.resolve(host);
+          return view;
+        };
       },
     },
   });
   vi.stubGlobal('Zotero', {
     Notifier: { registerObserver: vi.fn(), unregisterObserver: vi.fn() },
+    Items: {
+      getAsync: vi.fn(async () => ({
+        libraryID: 9,
+        getFilePathAsync: async () => '/papers/paper-20.pdf',
+      })),
+    },
     logError: vi.fn(),
   });
-  const library = new VisualLibrary(() => 'Visual Library');
+  const digest = vi.fn(async () => 'paper-20');
+  vi.stubGlobal('IOUtils', { computeHexDigest: digest });
+  const library = new VisualLibrary(() => 'Visual Library', jumpPort, onHistoryKey);
   return {
     browserViews,
+    digest,
+    host: mounted.promise,
     library,
     owner,
     select,
@@ -181,6 +205,79 @@ it('rejects an open when its document is destroyed and can open a fresh native t
     expect(select).toHaveBeenLastCalledWith('comparison-2');
   } finally {
     retired.resolve(catalog());
+    destroy();
+  }
+});
+
+it('routes the real Gallery action through the bus with its owner, library, crop and lifetime', async () => {
+  const navigate = vi.fn<EcosystemJumpPort['navigate']>(async () => ({
+    kind: 'completed',
+    evidence: 'settled-change',
+    recorded: true,
+  }));
+  const { library, owner, browserViews, host, digest, select, destroy } = nativeTabs({ navigate });
+  const data = catalog(20);
+  data.papers.get('paper-20')!.paper.items.push({
+    id: 'fig-1',
+    kind: 'figure',
+    label: 'Figure 1',
+    pageIndex: 3,
+    subjectBox: [10, 20, 60, 90],
+    captionBox: null,
+    caption: '',
+    footnoteBoxes: [],
+    footnotes: [],
+    mentions: [],
+    subpanels: [],
+    flags: [],
+  });
+  vi.mocked(loadCatalog).mockResolvedValue(data);
+  try {
+    const opened = library.openComparison(owner, [20]);
+    browserViews[0]!.browser.dispatchEvent(new Event('load'));
+    await opened;
+    const gallery = await host;
+    const ref = { paper: 'paper-20', item: 'fig-1' };
+    await gallery.jump(ref);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      sourceWindow: owner,
+      source: 'neo.gallery',
+      target: { libraryID: 9, itemID: 20, pageIndex: 3, rect: [10, 20, 60, 90] },
+      signal: expect.any(AbortSignal),
+    });
+    const signal = navigate.mock.calls[0]![0].signal;
+
+    digest.mockResolvedValueOnce('changed');
+    await expect(gallery.jump(ref)).rejects.toThrow('attachment changed');
+    select('other-tab');
+    await expect(gallery.jump(ref)).rejects.toThrow('figure library is inactive');
+    expect(navigate).toHaveBeenCalledTimes(1);
+    library.close(owner);
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    destroy();
+  }
+});
+
+it('forwards uncancelled history keys only while the owning Gallery tab is active', async () => {
+  const historyKey = vi.fn();
+  const { library, owner, browserViews, select, destroy } = nativeTabs(undefined, historyKey);
+  vi.mocked(loadCatalog).mockResolvedValue(catalog(20));
+  try {
+    const opened = library.openComparison(owner, [20]);
+    const { browser, frame } = browserViews[0]!;
+    browser.dispatchEvent(new Event('load'));
+    await opened;
+    const event = new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, cancelable: true });
+    frame.dispatchEvent(event);
+    expect(historyKey).toHaveBeenCalledExactlyOnceWith(owner, event);
+    const consumed = new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, cancelable: true });
+    consumed.preventDefault();
+    frame.dispatchEvent(consumed);
+    select('other-tab');
+    frame.dispatchEvent(event);
+    expect(historyKey).toHaveBeenCalledTimes(1);
+  } finally {
     destroy();
   }
 });

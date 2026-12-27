@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "compiler": "typst 0.15.1 (9dfd3a08)",
+  "files": {
+    "figures/difficulty.png": "957f2121011f802bc936a5a59d80cf1d8e15459c84346b472f44d53d30e546c4",
+    "figures/reading-order.png": "73e840fb81b9c1932d29341a297d982deddc48d1f91de1ceafbc7de8a0b49f60",
+    "paper.typ": "0709c5be1f8af449837d7f7032bc0fa50741ab04e004205458078569a1537d9d"
+  },
+  "pdf": "dcc68f7e80ac9f91e47c137f17ab1882fb0f677de49243aff0c72d60f4b1d80a"
+}

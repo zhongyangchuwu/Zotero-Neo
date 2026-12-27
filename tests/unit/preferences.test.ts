@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { BindingSnapshot } from '../../src/core/binding-types';
 
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { advanceInput } from '../../src/input/engine';
 import { DEFAULT_BINDINGS } from '../../src/input/bindings';
+import { guideEntries } from '../../src/input/key-guide';
 import { bindingSequenceTokens } from '../../src/input/key-sequence';
 
 import {
@@ -12,6 +14,7 @@ import {
   KEY_GUIDE_ENABLED_PREFERENCE_KEY,
   KEY_GUIDE_FONT_SIZE_PREFERENCE_KEY,
   LANGUAGE_PREFERENCE_KEY,
+  LEADER_PREFERENCE_KEY,
   PICKER_MOUSE_ENABLED_PREFERENCE_KEY,
   READER_SCROLL_MODE_PREFERENCE_KEY,
   TAG_SEPARATOR_PREFERENCE_KEY,
@@ -34,6 +37,7 @@ import {
 import {
   bindingsFromPreferences,
   migrateBindingPreferences,
+  saveBindings,
 } from '../../src/input/binding-preferences';
 
 class TestPreferences implements PreferenceWriter {
@@ -62,6 +66,43 @@ class TestPreferences implements PreferenceWriter {
     delete this.values[key];
   }
 }
+
+describe('configurable leader', () => {
+  it('moves defaults and their tombstones without moving explicit shortcuts', () => {
+    const preferences = new TestPreferences({
+      [LEADER_PREFERENCE_KEY]: ';',
+      bindings: '{"main-normal:<Space>ff":null,"main-normal:<Space>x":"openNeoSettings"}',
+    });
+    const configured = bindingsFromPreferences(preferences);
+    expect(configured.bindings['main-normal:;ff']).toBeUndefined();
+    expect(configured.bindings['main-normal:;fc']).toBe('findCollectionItems');
+    expect(configured.bindings['reader-normal:;fc']).toBe('findCollectionItems');
+    expect(configured.bindings['main-normal:<Space>fc']).toBeUndefined();
+    expect(configured.bindings['main-normal:<Space>x']).toBe('openNeoSettings');
+    expect(
+      guideEntries(configured, 'main-normal', bindingSequenceTokens(';')!, 'en'),
+    ).toContainEqual({ key: 'f', label: 'Find', isGroup: true });
+  });
+
+  it('persists unbinding a moved default when the leader changes again', () => {
+    const preferences = new TestPreferences({
+      [LEADER_PREFERENCE_KEY]: ';',
+      'bindings.schemaVersion': BINDING_SCHEMA_VERSION,
+    });
+    const configured = bindingsFromPreferences(preferences);
+    saveBindings(
+      preferences,
+      new BindingSnapshot(
+        configured.entries.filter((entry) => entry.key !== 'main-normal:;fc'),
+        configured.leader,
+      ),
+    );
+    preferences.set(LEADER_PREFERENCE_KEY, '<C-Space>');
+    const next = bindingsFromPreferences(preferences);
+    expect(next.bindings['main-normal:<C-Space>fc']).toBeUndefined();
+    expect(next.bindings['main-normal:<C-Space>ff']).toBe('findAllItems');
+  });
+});
 
 describe('advanced preferences', () => {
   it('normalizes the configured command language and otherwise follows the host locale', () => {

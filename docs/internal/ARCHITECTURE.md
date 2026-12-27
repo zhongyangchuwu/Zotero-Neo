@@ -135,7 +135,7 @@ Reader Surface 保留输入/IME/count/前缀、模式、CurrentTarget、精确�
 
 #### 引文与链接
 
-引文详情使用 Zotero 自己的悬停预览。Neo 的 `f` 读取当前 PDF 视图提供的原生链接和引文目标，并让 Zotero 执行跳转；不替换预览或菜单，也不从正文猜测宿主未提供的位置。`src/toolkit/reader/references.ts` 的全篇引用快照用于离线文档质量采集，不是可安装插件中的详情面板。
+引文详情使用 Zotero 自己的悬停预览。Neo 的 `f` 读取当前 PDF 视图提供的原生链接和引文目标，并让 Zotero 执行跳转；不替换预览或菜单，也不从正文猜测宿主未提供的位置。全篇引文快照由独立插件 Refs 通过 `refs.document@1` 提供。
 
 #### 文档准备
 

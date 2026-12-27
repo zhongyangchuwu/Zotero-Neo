@@ -7,9 +7,11 @@
 需要 Node.js 24 和 npm。插件与 VitePress 文档站使用同一个仓库根目录，命令统一定义在根 `package.json`。先在该目录安装锁定依赖，再运行任一构建：
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm ci --prefix packages/reader-ui
 ```
+
+根目录依赖只用上游的提取源码，不需要 `onnxruntime-node` 安装脚本额外下载 Linux CUDA 二进制。
 
 如果 npm 12 报 `EALLOWGIT` 或 `EALLOWREMOTE`，在同一根目录改用 `npm ci --allow-git=all --allow-remote=all --ignore-scripts`。这只为本次安装启用锁定的 Git 和远程归档依赖，不修改全局 npm 策略。
 
@@ -37,34 +39,53 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压得到 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
 
+### 更新内置教程
+
+只改 `assets/tutor/` 下的 `paper.typ` 和插图。用 Typst 0.15.1（`9dfd3a08`）及系统字体 Source Serif 4、Source Sans 3、IBM Plex Mono、Noto Sans CJK SC 运行 `npm run tutor:build`。将源码、`assets/tutor/manifest.json` 和 `assets/package/content/tutor.pdf` 一起提交。`npm run tutor:check` 仅用 Node.js 核对源文件和 PDF 的 SHA-256；`verify` 和 XPI 构建也会检查，不需要安装 Typst。
+
 ### 独立提取 PDF 图表
 
 图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
 两档模式均复用 Zotero 自带的 PDF.js。快速模式只借文本和绘制几何；精准模式从固定归档 `vendor/pdf-figures/engine-browser.zip` 选取引擎和 ORT 的静态脚本。从压缩包校验源码成员，不打包另一套 PDF.js、ONNX 权重或 ORT WASM 二进制。
 
-在独立仓库验证新引擎后，运行 `npm run engine:replace -- <engine-browser.zip> <归档的 SHA-256>`。若引擎版本或二进制改变，一并更新 `src/core/paper-model-assets.json` 的版本、大小、SHA-256 及来源，然后复验打包、模型安装和真实索引。
+### 升级 pdf-figures
+
+从已合入并发布标签的上游源码构建、核验 ZIP 后，在 Neo 根目录运行一次 `npm run engine:replace -- <engine-browser.zip> <ZIP 的 SHA-256>`。命令按 ZIP 中的引擎版本解析远端 `v<版本>` 标签，以完整提交 SHA 更新 `package.json` 和 `package-lock.json`，同时更新 ZIP 和 `src/core/paper-engine-release.json`。npm 12 若限制远程依赖，在 `npm` 与 `run` 之间加 `--allow-remote=all --allow-git=all`。
+
+`npm run engine:check` 离线核对提交、npm 包版本与完整性、已安装的检测器版本、ZIP 及成员哈希。npm 包版本（当前 `0.1.0`）不是引擎版本（`4.3.0`）。若模型或 WASM 改变，按核验后的上游数据同步 `src/core/paper-model-assets.json`，再复验模型安装和真实索引。
+
+直接导入 `@zotero-neo/pdf-figures/source/*` 的生产文件（相对 `src/`）：
+
+- `document-analysis/native.ts`、`document-analysis/table-rules.ts`、`platform/paper-quick.ts`、`reader/local-layout.ts`、`toolkit/pdf-source.ts`
+- `modules/reader-navigation/`：`caption-targets.ts`、`navigation.ts`、`outline-presentation.ts`
+- `modules/reader-selection/`：`body-selection.ts`、`body-text.ts`、`paragraph-mapping.ts`、`structured-text.ts`
+- `toolkit/reader/`：`annotation-targets.ts`、`links.ts`
+
+评测工具 `tools/capture-document-quality.mjs` 也直接导入上游源码。
 
 ### 发布小版本
 
 1. 同步 `manifest.json`、`package.json` 和 `package-lock.json` 的版本，在 `CHANGELOG.md` 写对应版本说明。扩展 ID 不变，只声明实际支持的 Zotero 版本。
 2. 合并前通过 PR CI，并用确切的 `zotero-neo.xpi` 在隔离配置测试安装和升级。以 SHA-256 确认 CI 包和验收包相同。合并不会自动发版。
-3. 在已核验的 `main` 提交上推送 `v<版本>` 标签。`.github/workflows/release.yml` 从该标签构建单包，上传 `zotero-neo.xpi` 和 `SHA256SUMS.txt`，下载回验后才更新清单。同版本的不同字节会被拒绝；不要移动已发布标签或覆盖其资产。
+3. 发版时由维护者在已核验的 `main` 提交上推送 `v<版本>` 标签。`.github/workflows/release.yml` 构建并回验各通道资产和校验和后才更新清单。同版本的不同字节会被拒绝；不要移动已发布标签或覆盖其资产。
 
-正式版使用 `https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates.json`；`-beta.N`、`-rc.N` 使用同路径的 `updates-beta.json`，并标记 GitHub 预发布。两份文件由公开仓库的 raw 路径直接托管，不用启用 Pages。新 Beta/RC 只更新 Beta 清单，正式版同时更新两份。Beta 用户升级到正式 XPI 后就跟随 Stable；要重新加入 Beta，手动安装更新的预发布版。
+`X.Y.Z-beta.N` 和 `X.Y.Z-rc.N` 只更新 `updates-beta.json`。`X.Y.Z` 同时生成两种包：`updates.json` 指向正式包，`updates-beta.json` 指向同版本的 `-beta-channel.xpi`。后者包内的 `update_url` 仍指向 Beta 清单，用户升级后不会退出 Beta。两个清单都由仓库 `main` 的 raw 路径托管，不需要 Pages。
+
+本地运行 `node tools/dry-run-release.mjs build/channel-check`，目标目录须不存在。分别检查 `1.1.0-beta.2` 和 `1.1.0` 的归档、更新地址与清单；不创建标签，不上传资产。
 
 工作流的发布 job 需要仓库允许 GitHub Actions 写 Releases 和 `main` 上的更新清单。如果分支保护禁止机器人写入，先为发布身份开通相应权限；发布成功但清单未成功时，先修复权限再重跑该标签的工作流，不重打标签。远端在线升级应使用另一个保留旧版的隔离配置复验。
 
 ### 托管固定模型资产
 
-默认下载使用已固定修订的公开 ONNX 权重和 ORT WASM，插件只在用户点击后下载并校验。也可托管同字节的单个 `.bin`，用于镜像或本地导入。用 `v4.3.0` 对应的已验证 ONNX 权重运行：
+用户点击「下载并安装」后，插件默认从 GitHub 下载一个固定版本的 `.bin` 模型包并校验。模型包包含 ONNX 权重和 ORT WASM，也可用于离线导入。用 `v4.3.0` 对应的已验证 ONNX 权重生成发布附件：
 
 ```bash
 npm run model:pack -- /path/to/model.onnx build/zotero-neo-model-4.3.0.bin
 sha256sum build/zotero-neo-model-4.3.0.bin
 ```
 
-脚本只拼接固定权重与归档内的 ORT WASM，拒绝不匹配的输入。包大小为 `32527728` 字节，SHA-256 为 `663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7`。将它一次性上传到独立的 `model-v4.3.0` Release，或 Hugging Face 仓库的固定 revision；把公开 HTTPS 下载地址填入 Zotero Neo 设置。这个模型标签不以 `v` 开头，不触发插件发版；插件小版本无须重复上传模型。
+脚本只拼接固定权重与归档内的 ORT WASM，拒绝不匹配的输入。包大小为 `32527728` 字节，SHA-256 为 `663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7`。将 `zotero-neo-model-4.3.0.bin` 上传到独立的公开 [model-v4.3.0 Release](https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/model-v4.3.0)。这个标签不以 `v` 开头，不触发插件发版；插件小版本无须重复上传模型。镜像必须提供相同字节，可在 Zotero Neo 设置里填写完整模型包地址或镜像前缀。
 
 ### 文档站
 
@@ -253,7 +274,8 @@ Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show 
 | 批注选择、过滤与 popup | `src/toolkit/reader/annotations.ts` | 适配 Reader 私有操作；条目写入继续使用公开 Zotero API。 |
 | 可见批注模型与几何 | `src/toolkit/reader/annotation-targets.ts` | 只接纳当前过滤视图中、具有支持锚点且与 viewport 相交的原生批注；隐藏、已过滤、屏外及不支持的目标不进入候选。 |
 | marks 几何与旧存储 | `src/toolkit/reader/marks.ts` | 提供宿主存储/几何；父条目或附件的存储策略由 `ReaderMarks` 决定。 |
-| 文档质量评测的引用提取 | `src/toolkit/reader/references.ts`、`reference-contracts.ts`、`structured-document.ts` | `tools/capture-document-quality.mjs` 读取原生引文与参考文献，按 PDF 字节身份验证结构化文档数据。保留评测入口，不在 Neo 中注册引用面板、菜单或工具栏按钮；图表导航也不请求全文 SDT。 |
+
+全篇引文与书目快照由 Zotero Refs 提供。`tools/capture-document-quality.mjs` 的原生评测通过 [Host v1](ECOSYSTEM_SPEC.md) 获取 `refs.document@1`，按附件所在库和 key 读取快照并核对 PDF 字节身份。图表导航不请求全文 SDT。
 
 分类工作流由 `src/modules/collections/` 拥有。Main/Reader 在发起 Surface 提供自己的目标解析器；模块固定来源、库与条目身份，并负责确认、草稿和工作流权限，不直接读取 Main session。`src/operations/collections.ts`、`item-collections.ts` 接收明确条目和分类 ID，在写入前重新验证身份、库与可编辑性。模块内的 Picker provider 只提供同库候选和直接成员覆盖率，不选择操作目标或写入数据。组合根提供精确交互代次与释放句柄；原生对话框返回后也必须重查当前性。
 
@@ -289,6 +311,8 @@ Bootstrap chrome 与 Zotero content 之间传递对象时，必须克隆到接�
 Bootstrap 将诊断写入 profile 下的 `zotero-neo-startup.log`，并通过 `Zotero.debug()` 报告运行时消息。`npm run dev:status` 显示日志路径。
 
 ## Reader 选择 API
+
+新插件从 [Neo 生态协议 v1](ECOSYSTEM_SPEC.md) 的 `host.reader` 注册选择动作、侧栏和链接命中规则。下列兼容 API 与它共用同一实例。
 
 `Zotero.Neo.reader.getSelection()` 返回当前 `ReaderSelectionContext` 或 `null`；`Zotero.Neo.reader.registerSelectionAction(action)` 注册扩展动作并返回 disposer。API 由 `src/addon.ts` 公开、`src/core/contracts.ts` 定义类型；`src/modules/reader-selection/` 负责选择上下文和动作运行时，`registry.ts` 的定义随应用存活，关闭一个 Reader 后仍保留。disposer 只删除自己的注册，同 ID 的后继注册受保护；选择模块退休后，旧上下文和回调均不可用。集成方继续使用原接口，Reader session 和 PDF.js 私有对象留在内部。
 

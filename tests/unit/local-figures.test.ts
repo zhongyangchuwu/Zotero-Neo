@@ -12,6 +12,7 @@ import {
 } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
 import { mayContainDocumentCaption } from '@zotero-neo/pdf-figures/source/local-rules/caption-identity.js';
 import { extractPageFigures } from '@zotero-neo/pdf-figures/source/index.js';
+import { tableLayoutPage } from '../../src/document-analysis/table-rules';
 
 function text(content: string, rect: DocumentRect, fontSize = 10): LocalFigureText {
   return { text: content, rect, fontSize };
@@ -604,7 +605,7 @@ describe('hosted PDF geometry regressions', () => {
       [322.223, 618.139, 526.657, 618.544],
       [322.223, 597.131, 526.657, 597.536],
     ]);
-    const regions = localFigureRegions([input]);
+    const regions = localFigureRegions([tableLayoutPage(input)]);
     const first = caption(regions, '2');
     const second = caption(regions, '3');
     expect(regions.filter((r) => r.kind === 'caption')).toHaveLength(2);
@@ -619,8 +620,8 @@ describe('hosted PDF geometry regressions', () => {
       [[55.237, 574.777, 301.838, 667.413], first.sourceObject],
       [[322.223, 597.131, 526.657, 689.075], second.sourceObject],
     ]);
-    expect(bodies(regions)[0]?.text).toContain('11.15 ± 0.77');
-    expect(bodies(regions)[1]?.text).toContain('21.35 ± 2.08');
+    expect(bodies(regions)[0]?.text.match(/11\.15 ± 0\.77/gu)).toHaveLength(7);
+    expect(bodies(regions)[1]?.text.match(/21\.35 ± 2\.08/gu)).toHaveLength(8);
   });
 
   it('separates slightly offset adjacent figure captions without dropping compound panels', () => {

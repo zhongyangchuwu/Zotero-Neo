@@ -5,6 +5,7 @@ import {
   type LibraryWindow,
   type VisualRef,
 } from '../core/visual-library';
+import type { EcosystemJumpPort } from '../core/ecosystem-jump';
 import { CleanupScope } from '../core/cleanup';
 import { resolveVisual, ThumbnailCache, type IndexedPaper } from '../core/visual-target';
 import { createAbortController } from './abort-controller';
@@ -14,12 +15,14 @@ import { loadCatalog, watchVisualIndex } from './visual-catalog';
 import { equationServices } from './visual-equation';
 import { exportPlan } from './visual-output';
 import { VisualRenderer } from './visual-renderer';
+import { unregisterZoteroMenu } from './zotero-app';
 
 const CONTENT = 'chrome://zotero-neo-ui/content/visual-library';
 const LAYOUT = 'comparisons.json';
 interface TabOwner extends Window {
   Zotero_Tabs: {
     _tabs: readonly { lastFocusedElement?: Element | null }[];
+    readonly selectedID: string | null;
     add(options: { type: string; title: string; data: { icon: string }; onClose(): void }): {
       id: string;
       container: Element;
@@ -52,11 +55,11 @@ function saveLayout(owner: Window, state: unknown) {
 }
 
 async function mountLibrary(
-  owner: Window,
+  { owner, id, signal }: Tab,
   frame: LibraryWindow,
   scope: CleanupScope,
-  signal: AbortSignal,
   comparisonPending: boolean,
+  jumpPort: EcosystemJumpPort | undefined,
 ): Promise<OpenComparison> {
   const renderer = new VisualRenderer(owner);
   const cache = new ThumbnailCache();
@@ -100,18 +103,29 @@ async function mountLibrary(
       return image;
     },
     async jump(ref) {
+      if (!jumpPort) throw new Error('Figure navigation is unavailable.');
       const { attachmentID, item, box, paper } = target(ref);
       const attachment = await Zotero.Items.getAsync(attachmentID);
-      const path = attachment && !attachment.deleted && (await attachment.getFilePathAsync());
+      if (!attachment || attachment.deleted) throw new Error('This attachment is unavailable.');
+      const path = await attachment.getFilePathAsync();
       if (!path || (await IOUtils.computeHexDigest(path, 'sha256')) !== paper.hash)
         throw new Error('This attachment changed. Re-index the PDF.');
       signal.throwIfAborted();
-      const options = { window: owner, openInWindow: false };
-      await Zotero.Reader.open(
-        attachmentID,
-        { position: { pageIndex: item.pageIndex, rects: [box] } },
-        options,
-      );
+      if (owner.Zotero_Tabs.selectedID !== id) throw new Error('The figure library is inactive.');
+      const result = await jumpPort.navigate({
+        sourceWindow: owner,
+        source: 'neo.gallery',
+        target: {
+          libraryID: attachment.libraryID,
+          itemID: attachmentID,
+          pageIndex: item.pageIndex,
+          rect: box,
+        },
+        signal,
+      });
+      if (result.kind === 'failed') throw result.error;
+      if (result.kind !== 'completed' && result.kind !== 'unchanged')
+        throw new Error('Could not open the figure in its PDF.');
     },
     save: (state) => saveLayout(owner, state),
     async exportNote(review) {
@@ -239,7 +253,11 @@ export class VisualLibrary {
   #menu: string | false = false;
   #tab?: Tab;
   #destroyed = false;
-  constructor(readonly title: () => string) {}
+  constructor(
+    readonly title: () => string,
+    readonly jumpPort?: EcosystemJumpPort,
+    readonly onHistoryKey?: (owner: Window, event: KeyboardEvent) => void,
+  ) {}
 
   register(pluginID: string) {
     this.#destroyed = false;
@@ -368,6 +386,14 @@ export class VisualLibrary {
       browser.setAttribute('disableglobalhistory', 'true');
       browser.setAttribute('flex', '1');
       browser.setAttribute('src', `${CONTENT}.html`);
+      const onHistoryKey = this.onHistoryKey;
+      const historyKey: EventListener | undefined =
+        onHistoryKey &&
+        ((event) => {
+          if (!signal.aborted && tabs.selectedID === id && !event.defaultPrevented)
+            onHistoryKey(owner, event as KeyboardEvent);
+        });
+      if (historyKey) listenToNativeEvent(scope, owner.document, 'keydown', historyKey);
       let mounting = false;
       listenToNativeEvent(scope, owner, 'unload', dispose, { once: true });
       listenToNativeEvent(
@@ -381,7 +407,8 @@ export class VisualLibrary {
           mounting = true;
           const content = nativeObjectIdentity(frame) as LibraryWindow;
           listenToNativeEvent(scope, content, 'pagehide', dispose, { once: true });
-          void mountLibrary(owner, content, scope, signal, comparisonPending).then(
+          if (historyKey) listenToNativeEvent(scope, content, 'keydown', historyKey);
+          void mountLibrary(tab, content, scope, comparisonPending, this.jumpPort).then(
             ready.resolve,
             (error: unknown) => {
               if (signal.aborted) return;
@@ -420,7 +447,7 @@ export class VisualLibrary {
     const menu = this.#menu;
     this.#menu = false;
     try {
-      if (menu) Zotero.MenuManager.unregisterMenu(menu);
+      if (menu) unregisterZoteroMenu(menu);
     } finally {
       this.close();
     }

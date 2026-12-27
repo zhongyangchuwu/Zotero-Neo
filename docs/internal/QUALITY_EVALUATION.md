@@ -43,9 +43,9 @@ npm run quality:capture -- \
 
 从 WSL 连接 Windows Zotero 时，将 PDF 放在 `/mnt/<drive>/...`，`--profile` 填写该 Zotero 实际使用的 Windows 配置路径。导入前会核对 PDF 哈希和宿主配置路径，匹配后才继续。每轮选择新的输出路径，已有捕获文件会保留。
 
-`quality:prepare` 在传入 `--download yes` 后下载并逐份校验字节，只复用校验有效的文件。`quality:capture` 默认打包当前工作树的提取代码，也可用 `--source-root` 指定兼容源码树。报告记录源码 HEAD、工作树标记、辅助 bundle 哈希和宿主；有未提交修改时，以实际 bundle 为准。
+`quality:prepare` 在传入 `--download yes` 后下载并逐份校验字节，只复用校验有效的文件。`quality:capture` 打包当前工作树的采集适配器，也可用 `--source-root` 指定兼容源码树。报告记录源码 HEAD、工作树标记、辅助 bundle 哈希和宿主。
 
-默认的 `native` 流程捕获 Reader 引文及书目，不运行独立 SDT 布局适配器、MinerU 或 OXR。`cold` 是新附件的首次显式提取，`warm` 是同一附件的第二次提取；计时不含附件导入和 Reader 初始化。宿主缓存和系统负载可能影响计时。此前其他后端的观测仍可用评测器读取。
+默认的 `native` 流程需要在隔离配置启用 Neo 和 Refs，通过 `refs.document@1` 读取书目快照。`cold` 和 `warm` 分别计时新附件打开后第一次、第二次请求，不含导入和 Reader 初始化。Refs 可能在打开时就开始提取，缓存也会影响耗时。这些数据不能直接与旧版主动提取耗时比较。`local` 流程不需要 Refs。
 
 ### 可选：捕获宿主本地几何结果
 

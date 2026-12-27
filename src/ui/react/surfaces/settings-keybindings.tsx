@@ -327,6 +327,32 @@ export function KeybindingsPage({ model, dispatch }: KeybindingsPageProps) {
   return (
     <div className="neo-settings-keybindings">
       <h3>{text('Shortcut browser')}</h3>
+      <label className="kb-guide-number">
+        {text('Leader key')}{' '}
+        <input
+          key={model.leader.value}
+          type="text"
+          defaultValue={model.leader.value}
+          title={text('Sets the prefix for default command shortcuts, such as <Space> or ;.')}
+          onBlur={(event) => {
+            const input = event.currentTarget;
+            const value = input.value;
+            input.value = model.leader.value;
+            if (value !== model.leader.value) dispatch({ type: 'leader', value });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !compositionOwnsKey(event.nativeEvent, false)) {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+        />
+      </label>
+      {model.leader.error && (
+        <p role="status" className="kb-error">
+          {model.leader.error}
+        </p>
+      )}
       <div className="kb-toolbar">
         <input
           ref={searchInput}

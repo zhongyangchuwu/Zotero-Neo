@@ -1,5 +1,8 @@
 import type { MainWindow, MainWindowControllerApi, ReaderSelectionApi } from './core/contracts';
 import { NEO_READER_API_CHANGED } from './core/contracts';
+import type { NeoEcosystemHost, EcosystemReader } from './core/ecosystem';
+import { createCapabilityRegistry, NEO_HOST_CHANGED } from './core/ecosystem-capabilities';
+import type { EcosystemCommands } from './core/ecosystem-commands';
 import type { NeoApiNamespace } from './core/neo-api';
 import { CleanupFailure } from './core/cleanup';
 import { migrateAppearancePreferences } from './core/appearance-preferences';
@@ -15,11 +18,12 @@ import { migrateBindingPreferences } from './input/binding-preferences';
 import { createMainWindowController } from './main/controller';
 import { Tutor } from './main/tutor';
 import { t } from './i18n';
-import { zoteroLocale } from './platform/zotero-app';
+import { unregisterZoteroMenu, zoteroLocale } from './platform/zotero-app';
 import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
 import { nativeObjectIdentity } from './platform/cross-compartment';
+import { createEcosystemCommands } from './platform/ecosystem-commands';
 import { mountNeoApi } from './platform/neo-api';
 import { ZoteroLogger } from './platform/zotero-logger';
 import { ZoteroPreferenceStore } from './platform/zotero-preference-store';
@@ -64,9 +68,12 @@ class ZoteroNeoAddon implements ZoteroNeoController {
   readonly #tutor: Tutor;
   #offerTutor = false;
   #tutorMenu: string | false = false;
-  readonly #visuals = new VisualLibrary(() =>
-    t('visuals.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
+  readonly #capabilities = createCapabilityRegistry((error) =>
+    reportDiagnosticError(this.#logger, 'Capability observer failed', error),
   );
+  readonly #commands: EcosystemCommands;
+  readonly #host: NeoEcosystemHost;
+  readonly #visuals: VisualLibrary;
   readonly #batch = new PaperBatch((key) =>
     t(key, neoCommandLanguage(this.#preferences, zoteroLocale())),
   );
@@ -79,26 +86,38 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
+    const commands = createEcosystemCommands(
+      preferences,
+      this.#logger,
+      (owner, surface, event) =>
+        surface === 'bases.workspace' &&
+        this.#main.handleTabHistoryKey(owner, event, 'zoterobases'),
+    );
+    this.#commands = commands;
     this.#modules = new BuiltinModuleRuntime(
       this.#preferences,
       this.#logger,
       moduleStartupFlags(this.#preferences),
     );
-    this.#reader = new ReaderController({
-      modules: this.#modules,
-      preferences: this.#preferences,
-      logger: this.#logger,
-      // Reader registers its callbacks after both controllers have been constructed.
-      get main(): MainWindowControllerApi {
-        return main;
+    this.#reader = new ReaderController(
+      {
+        modules: this.#modules,
+        preferences: this.#preferences,
+        logger: this.#logger,
+        // Reader registers callbacks after both controllers have been constructed.
+        get main(): MainWindowControllerApi {
+          return main;
+        },
       },
-    });
+      commands,
+    );
     this.#tutor = new Tutor(
       (reader, save) => this.#reader.attachTutor(reader, save),
       () => neoCommandLanguage(this.#preferences, zoteroLocale()),
       this.#logger,
     );
     const main = createMainWindowController({
+      commands,
       modules: this.#modules,
       preferences: this.#preferences,
       logger: this.#logger,
@@ -108,15 +127,49 @@ class ZoteroNeoAddon implements ZoteroNeoController {
       mayClaimInitialLibraryFocus: () => this.#context?.mayClaimInitialLibraryFocus === true,
     });
     this.#main = main;
-    this.api = {
-      openSettings: (owner) => this.#main.openSettings(owner),
-      initializePreferencesPane,
-      withPaperIndexingStopped: (run) =>
-        this.#batch.withAdmissionStopped(() => withPaperIndexingStopped(run)),
-      reader: {
-        getSelection: () => this.#reader.getSelection(),
-        registerSelectionAction: (action) => this.#reader.registerSelectionAction(action),
+    const activeReader = () => {
+      if (!this.#context) throw new Error('The Zotero Neo host is inactive.');
+      return this.#reader;
+    };
+    const reader: EcosystemReader = {
+      getSelection: () => (this.#context ? this.#reader.getSelection() : null),
+      registerSelectionAction: (action) => activeReader().registerSelectionAction(action),
+      registerSidebarSection: (section) => activeReader().registerSidebarSection(section),
+      registerOverlayOwner: (owner) => activeReader().registerOverlayOwner(owner),
+    };
+    this.#host = {
+      version: 1,
+      registerCapability: this.#capabilities.registerCapability,
+      getCapability: this.#capabilities.getCapability,
+      onCapabilityChange: this.#capabilities.onCapabilityChange,
+      registerCommand: commands.registerCommand,
+      isBindingClaimed: commands.isBindingClaimed,
+      onHandoverChange: commands.onHandoverChange,
+      attachCommandSurface: commands.attachCommandSurface,
+      dispatchKey: commands.dispatchKey,
+      reader,
+      jump: {
+        navigate: async (request) => {
+          if (!this.#context) return { kind: 'unavailable', recorded: false };
+          return main.navigateEcosystem(request);
+        },
       },
+    };
+    this.#visuals = new VisualLibrary(
+      () => t('visuals.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
+      this.#host.jump,
+      (owner, event) => main.handleTabHistoryKey(owner, event, 'neo-visuals'),
+    );
+    this.api = {
+      openSettings: (owner) => !!this.#context && this.#main.openSettings(owner),
+      initializePreferencesPane: (doc) => {
+        if (this.#context) initializePreferencesPane(doc);
+      },
+      withPaperIndexingStopped: async (run) => {
+        if (!this.#context) throw new Error('The Zotero Neo host is inactive.');
+        return this.#batch.withAdmissionStopped(() => withPaperIndexingStopped(run));
+      },
+      reader,
     };
   }
 
@@ -154,15 +207,31 @@ class ZoteroNeoAddon implements ZoteroNeoController {
         ],
       });
     }
-    const host = Zotero as ZoteroWithNeo;
-    this.#releaseNeoApi ??= mountNeoApi(host, {
-      enqueue: (owner, ids, force, assertOpen, showProgress) =>
-        this.#batch.enqueue(owner, ids, force, assertOpen, showProgress),
-      openComparison: (owner, ids, groupName) =>
-        this.#visuals.openComparison(owner, ids, groupName),
-    });
-    if (host.Neo !== this.api) {
+    if (!this.#releaseNeoApi) {
+      const host = Zotero as ZoteroWithNeo;
+      const provider = {
+        providerId: context.id,
+        instanceId: Services.uuid.generateUUID().toString(),
+      };
+      this.#releaseNeoApi = mountNeoApi(
+        host,
+        {
+          enqueue: (owner, ids, force, assertOpen, showProgress) =>
+            this.#batch.enqueue(owner, ids, force, assertOpen, showProgress),
+          openComparison: (owner, ids, groupName) =>
+            this.#visuals.openComparison(owner, ids, groupName),
+        },
+        this.#host,
+        provider,
+      );
+      this.#host.registerCapability({
+        ...provider,
+        id: 'reader.selection',
+        version: 1,
+        api: this.#host.reader,
+      });
       host.Neo = this.api;
+      Services.obs.notifyObservers(Services.obs, NEO_HOST_CHANGED, 'ready');
       Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
     }
     this.#logger.debug(`Initialized v${context.version} on Zotero ${Zotero.version || '?'}`);
@@ -189,20 +258,27 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#releaseNeoApi = null;
     this.#context = null;
     this.#offerTutor = false;
+    const published = host.ZoteroNeo?.host === this.#host;
+    const legacy = host.Neo === this.api;
     failure.run(() => releaseNeoApi?.());
-    failure.run(() => {
-      if (host.Neo !== this.api) return;
-      delete host.Neo;
-      Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED);
-    });
+    if (legacy)
+      failure.run(() => {
+        delete host.Neo;
+      });
+    failure.run(() => this.#capabilities.retire());
+    failure.run(() => this.#commands.dispose());
     const menu = this.#tutorMenu;
     this.#tutorMenu = false;
-    if (menu) failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
+    if (menu) failure.run(() => unregisterZoteroMenu(menu));
     failure.run(() => this.#batch.destroy());
     failure.run(() => this.#visuals.destroy());
     failure.run(() => this.#tutor.close());
     failure.run(() => this.#reader.shutdown());
     failure.run(() => this.#main.shutdown());
+    if (published)
+      failure.run(() => Services.obs.notifyObservers(Services.obs, NEO_HOST_CHANGED, 'retired'));
+    if (legacy)
+      failure.run(() => Services.obs.notifyObservers(Services.obs, NEO_READER_API_CHANGED));
     const releaseNativeUI = this.#releaseNativeUI;
     this.#releaseNativeUI = null;
     failure.run(() => releaseNativeUI?.());

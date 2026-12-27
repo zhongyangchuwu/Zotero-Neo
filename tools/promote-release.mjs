@@ -1,28 +1,33 @@
 import { join } from 'node:path';
 
-import { betaFeed, command, mergeRelease, releaseEntry, stableFeed } from './release-metadata.mjs';
+import { command, mergeRelease } from './release-metadata.mjs';
 
 function fetchMain() {
   command('git', ['fetch', '--no-tags', 'origin', 'refs/heads/main']);
   return command('git', ['rev-parse', 'FETCH_HEAD']).trim();
 }
 
-export function planPromotion(identity, digest, sourceCommit, base = fetchMain()) {
+export function planPromotion(identity, entries, sourceCommit, base = fetchMain()) {
   try {
     command('git', ['merge-base', '--is-ancestor', sourceCommit, base]);
   } catch (cause) {
     throw new Error('tagged source is not reachable from official main', { cause });
   }
-  const paths = identity.feed === stableFeed ? [stableFeed, betaFeed] : [betaFeed];
-  const entry = releaseEntry(identity, digest);
+  const changes = planFeedChanges(identity, entries, (path) =>
+    command('git', ['show', `${base}:${path}`]),
+  );
+  return { base, changes };
+}
+
+export function planFeedChanges(identity, entries, readFeed) {
   const changes = new Map();
-  for (const path of paths) {
-    const feed = JSON.parse(command('git', ['show', `${base}:${path}`]));
+  for (const [path, entry] of entries) {
+    const feed = JSON.parse(readFeed(path));
     if (mergeRelease(feed, path, identity, entry)) {
       changes.set(path, `${JSON.stringify(feed, null, 2)}\n`);
     }
   }
-  return { base, changes };
+  return changes;
 }
 
 function makeCommit(directory, identity, { base, changes }) {
@@ -49,7 +54,7 @@ function makeCommit(directory, identity, { base, changes }) {
   ]).trim();
 }
 
-export function promoteFeeds(directory, identity, digest, sourceCommit, plan, verifyPublic) {
+export function promoteFeeds(directory, identity, entries, sourceCommit, plan, verifyPublic) {
   for (let attempt = 1; ; attempt++) {
     verifyPublic();
     if (!plan.changes.size) return false;
@@ -64,7 +69,7 @@ export function promoteFeeds(directory, identity, digest, sourceCommit, plan, ve
       // Only retry when official main advanced. Re-read both target histories;
       // never reuse a stale tree or force an update after a conflicting push.
       command('git', ['merge-base', '--is-ancestor', plan.base, latest]);
-      plan = planPromotion(identity, digest, sourceCommit, latest);
+      plan = planPromotion(identity, entries, sourceCommit, latest);
     }
   }
 }

@@ -6,8 +6,10 @@ import type {
 } from '../core/contracts';
 import { CleanupFailure, type Cleanup } from '../core/cleanup';
 import { reportDiagnostic, reportDiagnosticError } from '../core/logging';
-import type { NavigationIntent, NavigationPort } from '../core/navigation';
+import type { NavigationIntent, NavigationPort, NavigationResult } from '../core/navigation';
 import type { ItemTargetSet } from '../core/item-target';
+import type { EcosystemPaletteCommand } from '../core/ecosystem-commands';
+import type { EcosystemJumpRequest } from '../core/ecosystem-jump';
 import { t, type TranslationKey } from '../i18n';
 import {
   ACTIONS_BY_CONTEXT,
@@ -19,14 +21,19 @@ import {
   unhandledAction,
   type ActionId,
 } from '../core/actions';
-import { keyGuideConfig, neoCommandLanguage, pickerMouseEnabled } from '../core/preferences';
-import { resolveBindings } from '../input/bindings';
+import {
+  keyGuideConfig,
+  LEADER_PREFERENCE_KEY,
+  neoCommandLanguage,
+  pickerMouseEnabled,
+} from '../core/preferences';
+import { bindingsFromPreferences, configuredLeader } from '../input/binding-preferences';
 import type { BindingContext, BindingSnapshot } from '../core/binding-types';
 import { compositionOwnsKey } from '../input/composition';
 import type { KeyGuideLanguage } from '../core/key-guide';
 import { keyString } from '../input/keys';
 import { isDeadObject } from '../platform/cross-compartment';
-import { asElement, isEditableElement } from '../platform/dom';
+import { asElement, isEditableElement, nativeCommandWidgetOwnsKey } from '../platform/dom';
 import { runActionsTagsAction } from '../platform/actions-tags';
 import { zoteroBasesApi, ZOTERO_BASES_PLUGIN_ID } from '../platform/zotero-bases';
 import { focusMovedSynchronously } from '../platform/window-focus';
@@ -538,6 +545,21 @@ class MainWindowController implements MainWindowControllerApi {
         this.syncSurfaceActivation(window, session);
       });
       if (!isCurrent()) return;
+      session.cleanup.add(preferences.observe(LEADER_PREFERENCE_KEY, () => session.input.reset()));
+      const commands = this.#dependencies.commands;
+      if (commands && isCurrent())
+        session.cleanup.add(
+          commands.attachOwnedSurface('main', window, () => {
+            if (!isCurrent() || resolveActiveSurface(window).kind !== 'main') return null;
+            const tabType = selectedMainTabType(window);
+            if (tabType && !tabType.startsWith('library')) return null;
+            return {
+              bindings: this.sessionBindings(session),
+              mode: this.bindingMode(session),
+              prefix: session.input.keyBuffer,
+            };
+          }),
+        );
     } catch (error) {
       try {
         this.removeSession(key, entry);
@@ -602,6 +624,7 @@ class MainWindowController implements MainWindowControllerApi {
     resolved.modules?.worksets?.closePanel();
     resolved.modules?.library?.closeLocalFind();
     resolved.input.reset();
+    this.#dependencies.commands?.resetSurface({ window, surface: 'main' });
     try {
       window.focus();
       if (this.session(window) !== resolved) return false;
@@ -616,7 +639,12 @@ class MainWindowController implements MainWindowControllerApi {
 
   private deactivateMainSurface(session: MainWindowSession): void {
     if (session.modules?.worksets?.isVisual) session.modules?.worksets?.leave();
+    this.resetMainInput(session);
+  }
+
+  private resetMainInput(session: MainWindowSession): void {
     session.input.reset();
+    this.#dependencies.commands?.resetSurface({ window: session.window, surface: 'main' });
   }
 
   private syncSurfaceActivation(window: MainWindow, session: MainWindowSession): void {
@@ -724,6 +752,43 @@ class MainWindowController implements MainWindowControllerApi {
     if (session) this.launchZoteroBases(session.window, session, showStatus);
   }
 
+  async navigateEcosystem(request: EcosystemJumpRequest): Promise<NavigationResult> {
+    if (request.signal?.aborted) return { kind: 'cancelled', recorded: false };
+    const session = this.session(request.sourceWindow);
+    if (!session) return { kind: 'unavailable', recorded: false };
+    return this.#navigationExecutor.navigate(session.window, session, request);
+  }
+
+  handleTabHistoryKey(
+    window: Window,
+    event: KeyboardEvent,
+    tabType: 'neo-visuals' | 'zoterobases',
+  ): boolean {
+    const session = this.session(window);
+    if (
+      !session ||
+      selectedMainTabType(window) !== tabType ||
+      event.defaultPrevented ||
+      compositionOwnsKey(event, false) ||
+      nativeCommandWidgetOwnsKey(asElement(event.target)) ||
+      nativeCommandWidgetOwnsKey(window.document.activeElement)
+    )
+      return false;
+    const key = keyString(event);
+    if (!key) return false;
+    const node = this.sessionBindings(session).node('main-normal', [key]);
+    if (
+      !node?.children &&
+      (node?.action === 'navigateBack' || node?.action === 'navigateForward')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.runWindowCommand(session, 'main', node.action, 0);
+      return true;
+    }
+    return false;
+  }
+
   private launchZoteroBases(
     window: MainWindow,
     session: MainWindowSession,
@@ -747,7 +812,12 @@ class MainWindowController implements MainWindowControllerApi {
     };
     void open()
       .then((notice) => {
-        if (notice && isCurrent()) showStatus(t(notice, this.keyGuideLanguage()));
+        if (notice && isCurrent())
+          showStatus(
+            t(notice, this.keyGuideLanguage()).replace('<Space>', () =>
+              configuredLeader(this.#dependencies.preferences),
+            ),
+          );
       })
       .catch((error: unknown) =>
         reportDiagnosticError(this.#dependencies.logger, 'Zotero Bases status failed', error),
@@ -794,6 +864,13 @@ class MainWindowController implements MainWindowControllerApi {
     const { window } = session;
     activateMainWindow(window);
     const execute = context.execute;
+    const commandContext = {
+      window: context.commandWindow ?? window,
+      surface: context.mode === 'normal' ? 'reader' : 'main',
+      count: 0,
+    };
+    const registry = this.#dependencies.commands;
+    let commands: readonly EcosystemPaletteCommand[] = [];
     const ownerContext: CommandPaletteContext = {
       ...context,
       actions:
@@ -816,10 +893,19 @@ class MainWindowController implements MainWindowControllerApi {
       },
     };
     void this.#picker.open(window, session, 'commands', {
-      source: createCommandsProvider(ownerContext),
+      source: createCommandsProvider(ownerContext, () => {
+        commands = registry?.paletteCommands(commandContext) ?? [];
+        return commands;
+      }),
+      observeSource: registry?.onHandoverChange,
       layout: { panes: 1, compact: false },
       closeBeforeConfirm: true,
       confirm: (item) => {
+        if (item.kind === 'ecosystem-command') {
+          if (this.session(window) === session && (context.isCurrent?.() ?? true))
+            commands.find((command) => command.id === item.id)?.run();
+          return;
+        }
         if (item.kind === 'actions-tags' && typeof item.id === 'string') {
           const target = ownerContext.actionsTagsTarget;
           if (
@@ -852,7 +938,7 @@ class MainWindowController implements MainWindowControllerApi {
   }
 
   private bindings() {
-    return resolveBindings(this.#dependencies.preferences.get('bindings', ''));
+    return bindingsFromPreferences(this.#dependencies.preferences);
   }
 
   private sessionBindings(session: MainWindowSession): BindingSnapshot {
@@ -874,14 +960,14 @@ class MainWindowController implements MainWindowControllerApi {
     editors: ReturnType<typeof createNoteEditors>,
   ): void {
     if (this.session(window) !== session) return;
-    if (mainIdentifierLookupOwnsInput(window)) {
-      session.input.reset();
+    if (event.defaultPrevented || mainIdentifierLookupOwnsInput(window)) {
+      this.resetMainInput(session);
       return;
     }
     if (event._zvMainHandled) return;
     event._zvMainHandled = true;
     if (session.settings.open) {
-      session.input.reset();
+      this.resetMainInput(session);
       // The owned modal handles Tab, Escape and recording in its actual DOM realm.
       if (session.settings.contains(event.target)) return;
       if (compositionOwnsKey(event, false)) {
@@ -927,7 +1013,7 @@ class MainWindowController implements MainWindowControllerApi {
     // that tab, even if the library tree is still mounted behind it.
     const tabType = selectedMainTabType(window);
     if (activeSurface.kind === 'main' && tabType && !tabType.startsWith('library')) {
-      session.input.reset();
+      this.resetMainInput(session);
       return;
     }
     if ((activeFrame && editors.owns(activeFrame)) || activeSurface.kind === 'note') {
@@ -964,7 +1050,14 @@ class MainWindowController implements MainWindowControllerApi {
       this.#dependencies.reader.forwardKey(event, window);
       return;
     }
-    if (compositionOwnsKey(event, false)) return;
+    if (compositionOwnsKey(event, false)) {
+      this.#dependencies.commands?.resetSurface({ window, surface: 'main' });
+      return;
+    }
+    if (nativeCommandWidgetOwnsKey(target) || nativeCommandWidgetOwnsKey(active)) {
+      this.resetMainInput(session);
+      return;
+    }
     if (session.modules?.worksets?.isVisual && !mainTreeFocused(window, 'items')) {
       this.deactivateMainSurface(session);
       return;
@@ -974,6 +1067,11 @@ class MainWindowController implements MainWindowControllerApi {
     const mode = this.bindingMode(session);
     const { input } = session;
     input.sync();
+    const count = input.countBuffer ? Number.parseInt(input.countBuffer, 10) : 0;
+    if (this.#dependencies.commands?.dispatchKey(event, { window, surface: 'main' }, count)) {
+      input.reset();
+      return;
+    }
     const result = input.press(event, key, mode, this.sessionBindings(session), (ambiguous) => {
       const current = captureMainLibrary(window);
       const focus = window.document.activeElement;
@@ -1127,6 +1225,7 @@ class MainWindowController implements MainWindowControllerApi {
           bindingMode: mode,
           actions: ACTIONS_BY_CONTEXT[mode],
           bindings: this.sessionBindings(session),
+          isCurrent: () => this.session(window) === session,
           language: this.keyGuideLanguage(),
           actionsTagsTarget: targets.missing
             ? undefined

@@ -4,6 +4,7 @@ type ExtensionsInlineModel =
   | {
       readonly kind: 'source';
       readonly resolving: boolean;
+      readonly includePrereleases: boolean;
       readonly curated: readonly { readonly label: string; readonly description?: string }[];
     }
   | {
@@ -56,6 +57,7 @@ export type ExtensionsReactCommand =
       readonly action: keyof typeof EXTENSION_BUTTONS;
     }
   | { readonly type: 'inline-submit' }
+  | { readonly type: 'prereleases'; readonly checked: boolean }
   | { readonly type: 'inline-dismiss' }
   | { readonly type: 'choose'; readonly index: number }
   | { readonly type: 'curated'; readonly index: number }

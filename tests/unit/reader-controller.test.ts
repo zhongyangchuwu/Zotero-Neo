@@ -15,9 +15,12 @@ import { createWorkspaceModule } from '../../src/modules/workspace';
 import { NavigationCoordinator } from '../../src/navigation/coordinator';
 import { NavigationHistoryState } from '../../src/navigation/history';
 import type { NavigationIntent, NavigationPort } from '../../src/core/navigation';
+import { createEcosystemCommands } from '../../src/platform/ecosystem-commands';
 import { ReaderController } from '../../src/reader/controller';
+import { ReaderOverlayBroker } from '../../src/reader/overlay-broker';
 import { ReaderSession } from '../../src/reader/session';
 import { ReaderJumpHostAdapter } from '../../src/toolkit/reader/jump-host';
+import { leaseReaderPresentation } from '../../src/toolkit/reader/presentation';
 import {
   DEFAULT_BINDINGS,
   DEFAULT_BINDING_SNAPSHOT,
@@ -3028,6 +3031,271 @@ function destinationCueElement(
   return created.bodyChildren.find((node) => node.dataset.zoteroNeoDestinationCue === '1') ?? null;
 }
 
+describe('Reader extension slots', () => {
+  it('arbitrates only native pointer internal links and retires each exact presentation', () => {
+    const created = createUnstartedHistorySession();
+    const { service, dependencies } = createReaderRegistryHarness();
+    const controller = new ReaderController(dependencies);
+    const { reader, pdfWindow, ownerWindow } = created;
+    const position = linkPosition([4, 8, 4, 8], 2);
+    const link = internalLink([3, 7, 5, 9]);
+    let nativeLink: ReaderLinkOverlay = link;
+    let seenContext: unknown;
+    const nativeLookup = (_position: ReaderLinkPosition | null) => nativeLink;
+    const tool = { type: 'pointer' };
+    const primary = { _iframeWindow: pdfWindow, _tool: tool, _getSelectableOverlay: nativeLookup };
+    Reflect.set(reader, '_instanceID', 'reader-overlay-slot');
+    Reflect.set(reader._internalReader!, '_primaryView', primary);
+    service._readers = [reader];
+    const calls: string[] = [];
+    controller.start('neo');
+    try {
+      controller.rescan(ownerWindow);
+      const low = controller.registerOverlayOwner({
+        id: 'demo.low',
+        priority: 1,
+        owns: ({ x }) => {
+          calls.push('low');
+          return x === 4;
+        },
+      });
+      const wrapper = primary._getSelectableOverlay;
+      const z = controller.registerOverlayOwner({
+        id: 'demo.z',
+        priority: 10,
+        owns: () => {
+          calls.push('z');
+          return false;
+        },
+      });
+      const a = controller.registerOverlayOwner({
+        id: 'demo.a',
+        priority: 10,
+        owns: (context) => {
+          calls.push('a');
+          seenContext = context;
+          return true;
+        },
+      });
+      const failed = controller.registerOverlayOwner({
+        id: 'demo.failed',
+        priority: 20,
+        owns: () => {
+          calls.push('failed');
+          throw new Error('broken owner');
+        },
+      });
+      expect(primary._getSelectableOverlay).toBe(wrapper);
+      expect(primary._getSelectableOverlay(position)).toBeUndefined();
+      expect(calls.splice(0)).toEqual(['failed', 'a']);
+      expect(seenContext).toEqual({ reader, window: pdfWindow, pageIndex: 2, x: 4, y: 8 });
+      failed();
+      a();
+      expect(primary._getSelectableOverlay(position)).toBeUndefined();
+      expect(calls.splice(0)).toEqual(['z', 'low']);
+      z();
+      const untouched = externalLink([3, 7, 5, 9], 'https://example.org');
+      nativeLink = untouched;
+      expect(primary._getSelectableOverlay(position)).toBe(untouched);
+      const citation = citationLink([3, 7, 5, 9]);
+      nativeLink = citation;
+      expect(primary._getSelectableOverlay(position)).toBe(citation);
+      nativeLink = link;
+      tool.type = 'highlight';
+      expect(primary._getSelectableOverlay(position)).toBe(link);
+      tool.type = 'pointer';
+      expect(primary._getSelectableOverlay(null)).toBe(link);
+      expect(calls).toEqual([]);
+      expect(primary._getSelectableOverlay(linkPosition([6, 8, 6, 8]))).toBe(link);
+
+      const replacement = { ...primary, _getSelectableOverlay: nativeLookup };
+      Reflect.set(reader._internalReader!, '_primaryView', replacement);
+      expect(primary._getSelectableOverlay(position)).toBe(link);
+      created.intervalTasks[0]!();
+      expect(primary._getSelectableOverlay).toBe(nativeLookup);
+      expect(replacement._getSelectableOverlay(position)).toBeUndefined();
+      low();
+      expect(replacement._getSelectableOverlay).toBe(nativeLookup);
+    } finally {
+      controller.shutdown();
+      created.session.dispose();
+    }
+  });
+
+  it('shares one wrapper with the figure workbench and restores inherited native lookup', () => {
+    const broker = new ReaderOverlayBroker({ debug: () => {}, diagnostic: () => {} });
+    const { reader, pdfWindow, session } = createUnstartedHistorySession();
+    const link = internalLink([3, 7, 5, 9]);
+    const position = linkPosition([4, 8, 4, 8]);
+    class NativePdfView {
+      readonly _tool = { type: 'pointer' };
+      readonly _iframeWindow = pdfWindow;
+      _getSelectableOverlay(_position: ReaderLinkPosition | null): ReaderLinkOverlay {
+        return link;
+      }
+    }
+    const view = new NativePdfView();
+    const retire = leaseReaderPresentation(pdfWindow, view, () => true);
+    const presentation = broker.attach(reader, pdfWindow, () => true);
+    try {
+      const figures = vi.fn(() => true);
+      const releaseFigures = presentation.registerFigures(figures);
+      const wrapper = view._getSelectableOverlay;
+      const external = vi.fn(() => true);
+      const unregister = broker.register({ id: 'refs.link', priority: 5, owns: external });
+      expect(view._getSelectableOverlay).toBe(wrapper);
+      expect(view._getSelectableOverlay(position)).toBeUndefined();
+      expect(external).toHaveBeenCalledOnce();
+      expect(figures).not.toHaveBeenCalled();
+      unregister();
+      expect(view._getSelectableOverlay).toBe(wrapper);
+      expect(view._getSelectableOverlay(position)).toBeUndefined();
+      expect(figures).toHaveBeenCalledWith(0, 4, 8);
+      releaseFigures();
+      expect(Object.hasOwn(view, '_getSelectableOverlay')).toBe(false);
+      expect(view._getSelectableOverlay(position)).toBe(link);
+    } finally {
+      presentation.dispose();
+      retire();
+      session.dispose();
+    }
+  });
+
+  it('scopes sections to a Reader and remounts them only after retiring the old document', () => {
+    const { JSDOM } = require('jsdom') as {
+      JSDOM: new (html: string, options: { url: string }) => { window: Window & typeof globalThis };
+    };
+    const html = '<div id="sidebarContainer"><div id="sidebarContent"></div></div>';
+    const options = { url: 'https://reader.example.test/' };
+    const first = new JSDOM(html, options).window;
+    const replacement = new JSDOM(html, options).window;
+    const practice = new JSDOM(html, options).window;
+    const created = createUnstartedHistorySession();
+    const tutor = createUnstartedHistorySession();
+    const { service, dependencies } = createReaderRegistryHarness();
+    const controller = new ReaderController(dependencies);
+    Reflect.set(created.reader, '_instanceID', 'sidebar-reader');
+    Reflect.set(tutor.reader, '_instanceID', 'sidebar-tutor');
+    Reflect.set(created.readerWindow, 'document', first.document);
+    Reflect.set(tutor.readerWindow, 'document', practice.document);
+    service._readers = [created.reader, tutor.reader];
+    const save: TutorSave = () => 'LOCAL';
+    isolatedTutorReaders.set(tutor.reader, save);
+    const cleaned: Document[] = [];
+    const mount = vi.fn(({ root }: { root: HTMLElement; reader: object; window: Window }) => {
+      const document = root.ownerDocument;
+      root.textContent = 'A contributed section';
+      return () => cleaned.push(document);
+    });
+    controller.start('neo');
+    try {
+      controller.attachTutor(tutor.reader, save);
+      controller.rescan(created.ownerWindow);
+      const failed = controller.registerSidebarSection({
+        id: 'demo.broken-sidebar',
+        title: 'Broken',
+        mount({ root }) {
+          root.textContent = 'Partial mount';
+          throw new Error('broken sidebar');
+        },
+      });
+      const dispose = controller.registerSidebarSection({
+        id: 'demo.notes',
+        title: 'Paper notes',
+        mount,
+      });
+      const selector = '[data-neo-reader-section="demo.notes"]';
+      expect(first.document.querySelector(`${selector} summary`)?.textContent).toBe('Paper notes');
+      expect(first.document.querySelector(selector)?.textContent).toContain(
+        'A contributed section',
+      );
+      expect(first.document.body.textContent).not.toContain('Partial mount');
+      expect(practice.document.querySelector(selector)).toBeNull();
+      expect(mount).toHaveBeenCalledOnce();
+      const [mounted] = mount.mock.calls[0]!;
+      expect(mounted.reader).toBe(created.reader);
+      expect(mounted.window).toBe(created.readerWindow);
+      expect(mounted.root).toBe(first.document.querySelector(`${selector} > div`));
+
+      Reflect.set(created.reader, '_iframeWindow', replacement);
+      created.intervalTasks[0]!();
+      expect(cleaned).toEqual([first.document]);
+      expect(first.document.querySelector('.neo-reader-sections')).toBeNull();
+      expect(replacement.document.querySelector(selector)).not.toBeNull();
+      created.intervalTasks[0]!();
+      expect(mount).toHaveBeenCalledTimes(2);
+      failed();
+      dispose();
+      dispose();
+      expect(cleaned).toEqual([first.document, replacement.document]);
+      expect(replacement.document.querySelector('.neo-reader-sections')).toBeNull();
+
+      const release = controller.registerSidebarSection({
+        id: 'demo.notes',
+        title: 'Paper notes',
+        mount,
+      });
+      replacement.document.dispatchEvent(new replacement.Event('pagehide', { bubbles: true }));
+      expect(cleaned).toEqual([first.document, replacement.document, replacement.document]);
+      expect(replacement.document.querySelector('.neo-reader-sections')).toBeNull();
+      created.intervalTasks[0]!();
+      expect(mount).toHaveBeenCalledTimes(3);
+      release();
+    } finally {
+      controller.shutdown();
+      created.session.dispose();
+      tutor.session.dispose();
+      first.close();
+      replacement.close();
+      practice.close();
+    }
+  });
+
+  it('routes external commands only from an eligible live PDF view', () => {
+    const created = createUnstartedHistorySession();
+    const { service, dependencies } = createReaderRegistryHarness();
+    const commands = createEcosystemCommands(dependencies.preferences, dependencies.logger);
+    const controller = new ReaderController(dependencies, commands);
+    const { reader, ownerWindow, pdfWindow } = created;
+    Reflect.set(reader, '_instanceID', 'reader-commands');
+    service._readers = [reader];
+    controller.start('neo');
+    try {
+      controller.rescan(ownerWindow);
+      const run = vi.fn();
+      commands.registerCommand({
+        id: 'demo.reader',
+        title: 'External Reader command',
+        surfaces: ['reader'],
+        defaultBinding: '<F8>',
+        run,
+      });
+      const dispatch = (event: KeyboardEvent) => controller.forwardKey(event, ownerWindow);
+      expect(commands.isBindingClaimed('demo.reader', pdfWindow)).toBe(true);
+      const composing = readerKey('F8', { isComposing: true });
+      dispatch(composing.event);
+      expect(composing.preventDefault).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      const shortcut = readerKey('F8');
+      dispatch(shortcut.event);
+      expect(shortcut.preventDefault).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledExactlyOnceWith({
+        window: pdfWindow,
+        surface: 'reader',
+        count: 0,
+      });
+      controller.shutdown();
+      expect(commands.isBindingClaimed('demo.reader', pdfWindow)).toBe(false);
+      dispatch(readerKey('F8').event);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      controller.shutdown();
+      commands.dispose();
+      created.session.dispose();
+    }
+  });
+});
+
 describe('Reader module configuration', () => {
   it('rolls back a Navigation acquisition failure without retiring independent Reader features', () => {
     const palettes: CommandPaletteContext[] = [];
@@ -4477,6 +4745,7 @@ describe('Reader command palette', () => {
         old.execute('zoomIn', 0);
         expect(zoomIn).not.toHaveBeenCalled();
         expect(old.actionsTagsTarget?.isCurrent()).toBe(false);
+        expect(old.isCurrent?.()).toBe(false);
         session.focusAndHandle(readerKey(':').event);
         palette.mock.calls[1]![1].execute('zoomIn', 0);
         expect(zoomIn).toHaveBeenCalledOnce();
@@ -4509,6 +4778,7 @@ describe('Reader command palette', () => {
     expect(colon.preventDefault).toHaveBeenCalledOnce();
     const palette = paletteRef.value;
     if (!palette) throw new Error('Expected a Reader command palette context');
+    expect(palette.commandWindow).toBe(secondary);
     expect(palette.mode).toBe('normal');
     expect(palette.actions).toContain('switchTab');
     expect(palette.actions).toContain('navigateBack');

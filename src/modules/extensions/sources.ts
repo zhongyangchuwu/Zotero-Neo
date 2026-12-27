@@ -38,7 +38,7 @@ export type VersionedExtensionCandidate = ExtensionCandidate & { readonly versio
 interface CuratedExtension {
   readonly label: string;
   readonly description: readonly [english: string, chinese: string];
-  readonly source: GitHubSource & { readonly assetName: string };
+  readonly source: GitHubSource;
   readonly expectedID: string;
 }
 
@@ -53,9 +53,17 @@ export const CURATED_EXTENSIONS: readonly CuratedExtension[] = [
       kind: 'github',
       owner: 'zhongyangchuwu',
       repo: 'zotero-bases',
-      assetName: 'zotero-bases.xpi',
     },
     expectedID: 'zotero-bases@zhongyangchuwu.github.io',
+  },
+  {
+    label: 'Zotero Refs',
+    description: [
+      'Offline bibliography and citation navigation in the PDF reader',
+      '离线查看 PDF 参考文献，在正文与引文之间跳转',
+    ],
+    source: { kind: 'github', owner: 'zhongyangchuwu', repo: 'zotero-refs' },
+    expectedID: 'zotero-refs@zhongyangchuwu.github.io',
   },
 ];
 
@@ -316,7 +324,7 @@ function parseExtensionInput(input: string): GitHubSource | ExtensionCandidate {
   throw new ExtensionSourceError('invalid-source');
 }
 
-function parseRelease(payload: unknown, source: GitHubSource): ExtensionCandidate[] {
+function parseRelease(payload: unknown, source: GitHubSource, fromList: boolean) {
   if (
     !payload ||
     typeof payload !== 'object' ||
@@ -329,7 +337,7 @@ function parseRelease(payload: unknown, source: GitHubSource): ExtensionCandidat
   }
   if (
     ('draft' in payload && payload.draft === true) ||
-    ('prerelease' in payload && payload.prerelease === true)
+    (!fromList && 'prerelease' in payload && payload.prerelease === true)
   ) {
     throw new ExtensionSourceError('release-missing');
   }
@@ -386,13 +394,66 @@ function parseRelease(payload: unknown, source: GitHubSource): ExtensionCandidat
   if (!candidates.length) {
     throw new ExtensionSourceError(invalidAsset ? 'release-response' : 'release-assets');
   }
-  return candidates;
+  return { candidates, prerelease: 'prerelease' in payload && payload.prerelease === true };
+}
+
+function selectPublishedRelease(payload: unknown, includePrereleases: boolean): unknown {
+  if (!Array.isArray(payload)) throw new ExtensionSourceError('release-response');
+  let selected: unknown;
+  let latest = -Infinity;
+  let stable = false;
+  for (const release of payload as unknown[]) {
+    if (
+      !release ||
+      typeof release !== 'object' ||
+      !('draft' in release) ||
+      release.draft !== false ||
+      !('prerelease' in release) ||
+      typeof release.prerelease !== 'boolean' ||
+      !('published_at' in release) ||
+      typeof release.published_at !== 'string'
+    )
+      continue;
+    const published = Date.parse(release.published_at);
+    if (!Number.isFinite(published)) continue;
+    // A cached /latest 404 can coexist with a newly published stable release.
+    if (!includePrereleases && !release.prerelease && !stable) {
+      stable = true;
+      latest = -Infinity;
+    }
+    if ((stable && release.prerelease) || published <= latest) continue;
+    selected = release;
+    latest = published;
+  }
+  if (!selected) throw new ExtensionSourceError('release-missing');
+  return selected;
+}
+
+async function requestRelease(endpoint: string, signal: AbortSignal): Promise<Response> {
+  const response = await fetchExtensionRelease(endpoint, {
+    method: 'GET',
+    credentials: 'omit',
+    redirect: 'error',
+    headers: { Accept: 'application/vnd.github+json' },
+    signal,
+  });
+  signal.throwIfAborted();
+  if (
+    response.status === 429 ||
+    (response.status === 403 &&
+      (response.headers.get('x-ratelimit-remaining') === '0' ||
+        response.headers.has('retry-after')))
+  ) {
+    throw new ExtensionSourceError('release-rate-limit');
+  }
+  return response;
 }
 
 async function latestGitHubRelease(
   source: GitHubSource,
   signal: AbortSignal,
-): Promise<readonly ExtensionCandidate[]> {
+  includePrereleases: boolean,
+) {
   signal.throwIfAborted();
   const controller = createExtensionAbortController();
   const abort = (): void => controller.abort(signal.reason);
@@ -402,23 +463,14 @@ async function latestGitHubRelease(
     GITHUB_TIMEOUT_MS,
   );
   try {
-    const endpoint = `https://api.github.com/repos/${source.owner}/${source.repo}/releases/latest`;
-    const response = await fetchExtensionRelease(endpoint, {
-      method: 'GET',
-      credentials: 'omit',
-      redirect: 'error',
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: controller.signal,
-    });
-    controller.signal.throwIfAborted();
-    if (
-      response.status === 429 ||
-      (response.status === 403 &&
-        (response.headers.get('x-ratelimit-remaining') === '0' ||
-          response.headers.has('retry-after')))
-    ) {
-      throw new ExtensionSourceError('release-rate-limit');
-    }
+    const endpoint = `https://api.github.com/repos/${source.owner}/${source.repo}/releases`;
+    const stable = includePrereleases
+      ? undefined
+      : await requestRelease(`${endpoint}/latest`, controller.signal);
+    const fromList = !stable || stable.status === 404;
+    const response = fromList
+      ? await requestRelease(`${endpoint}?per_page=100`, controller.signal)
+      : stable;
     if (response.status === 404) throw new ExtensionSourceError('release-missing');
     if (!response.ok) throw new ExtensionSourceError('release-network');
     let payload: unknown;
@@ -428,7 +480,8 @@ async function latestGitHubRelease(
       throw new ExtensionSourceError('release-response');
     }
     controller.signal.throwIfAborted();
-    return parseRelease(payload, source);
+    if (fromList) payload = selectPublishedRelease(payload, includePrereleases);
+    return parseRelease(payload, source, fromList);
   } catch (error) {
     controller.signal.throwIfAborted();
     if (error instanceof ExtensionSourceError) throw error;
@@ -439,13 +492,23 @@ async function latestGitHubRelease(
   }
 }
 
+function curatedSource(source: GitHubSource): CuratedExtension | undefined {
+  return CURATED_EXTENSIONS.find(
+    (entry) => entry.source.owner === source.owner && entry.source.repo === source.repo,
+  );
+}
+
 export async function resolveExtensionCandidates(
   input: string,
   signal: AbortSignal,
+  includePrereleases = false,
 ): Promise<readonly ExtensionCandidate[]> {
   signal.throwIfAborted();
   const parsed = parseExtensionInput(input);
-  return 'kind' in parsed ? latestGitHubRelease(parsed, signal) : [parsed];
+  if (!('kind' in parsed)) return [parsed];
+  const entry = curatedSource(parsed);
+  if (entry) return [await resolveCuratedExtension(entry, signal, includePrereleases)];
+  return (await latestGitHubRelease(parsed, signal, includePrereleases)).candidates;
 }
 
 function requireComparableVersion(
@@ -454,15 +517,17 @@ function requireComparableVersion(
   if (!candidate.version) throw new ExtensionSourceError('release-version');
 }
 
-/** Curated entries require their named asset; an update may follow a sole renamed asset. */
+/** An update from a non-curated repository may follow a sole renamed asset. */
 export async function resolveGitHubExtension(
   source: GitHubSource,
   signal: AbortSignal,
-  selection: 'curated' | 'update',
+  includePrereleases = false,
 ): Promise<VersionedExtensionCandidate> {
-  const candidates = await latestGitHubRelease(source, signal);
+  const entry = curatedSource(source);
+  if (entry) return resolveCuratedExtension(entry, signal, includePrereleases);
+  const { candidates } = await latestGitHubRelease(source, signal, includePrereleases);
   let candidate: ExtensionCandidate | undefined;
-  if (selection === 'update' && candidates.length === 1) {
+  if (candidates.length === 1) {
     candidate = candidates[0];
   } else {
     for (const asset of candidates) {
@@ -471,8 +536,7 @@ export async function resolveGitHubExtension(
       candidate = asset;
     }
   }
-  if (!candidate)
-    throw new ExtensionSourceError(selection === 'curated' ? 'release-assets' : 'ambiguous-asset');
+  if (!candidate) throw new ExtensionSourceError('ambiguous-asset');
   requireComparableVersion(candidate);
   return candidate;
 }
@@ -480,7 +544,30 @@ export async function resolveGitHubExtension(
 export async function resolveCuratedExtension(
   entry: CuratedExtension,
   signal: AbortSignal,
-): Promise<ExtensionCandidate> {
-  const candidate = await resolveGitHubExtension(entry.source, signal, 'curated');
-  return { ...candidate, expectedID: entry.expectedID, expectedVersion: candidate.version };
+  includePrereleases = false,
+): Promise<VersionedExtensionCandidate> {
+  const { candidates, prerelease } = await latestGitHubRelease(
+    entry.source,
+    signal,
+    includePrereleases,
+  );
+  const { version } = candidates[0];
+  if (!version) throw new ExtensionSourceError('release-version');
+  const name = `${entry.source.repo}-${version}`;
+  const names = [`${name}.xpi`];
+  if (!prerelease) {
+    if (includePrereleases) names.unshift(`${name}-beta-channel.xpi`);
+    // Older stable releases of Bases only published this alias.
+    names.push(`${entry.source.repo}.xpi`);
+  }
+  for (const expected of names) {
+    let match: ExtensionCandidate | undefined;
+    for (const candidate of candidates) {
+      if (candidate.name !== expected) continue;
+      if (match) throw new ExtensionSourceError('ambiguous-asset');
+      match = candidate;
+    }
+    if (match) return { ...match, version, expectedID: entry.expectedID, expectedVersion: version };
+  }
+  throw new ExtensionSourceError('release-assets');
 }

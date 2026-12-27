@@ -1,23 +1,19 @@
 #!/usr/bin/env node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { planPromotion, promoteFeeds } from './promote-release.mjs';
 import {
-  betaFeed,
+  checksumName,
   command,
   manifestIdentity,
   publicDownload,
-  readPackagedManifest,
-  requireManifestIdentity,
+  readReleaseArtifact,
+  releaseChecksums,
   root,
-  sha256,
-  xpiName,
 } from './release-metadata.mjs';
-
-const checksumName = 'SHA256SUMS.txt';
 
 function requireTagCommit(tag, expected) {
   const ref = `refs/tags/${tag}`;
@@ -37,7 +33,9 @@ function requireTagCommit(tag, expected) {
 function publish() {
   const [tag, sourceCommit, input, ...extra] = process.argv.slice(2);
   if (!tag || !/^[0-9a-f]{40}$/.test(sourceCommit || '') || !input || extra.length) {
-    throw new Error('usage: node tools/publish-release.mjs <tag> <source commit> <zotero-neo.xpi>');
+    throw new Error(
+      'usage: node tools/publish-release.mjs <tag> <source commit> <artifact directory>',
+    );
   }
   const repository = process.env.GITHUB_REPOSITORY;
   if (!repository) throw new Error('GITHUB_REPOSITORY must identify the release repository');
@@ -46,7 +44,7 @@ function publish() {
   }
   const source = JSON.parse(command('git', ['show', `${sourceCommit}:manifest.json`]));
   const identity = manifestIdentity(tag, source, repository);
-  const prerelease = identity.feed === betaFeed;
+  const { prerelease } = identity;
   requireTagCommit(tag, sourceCommit);
 
   const changelog = command('git', ['show', `${sourceCommit}:CHANGELOG.md`]);
@@ -58,19 +56,20 @@ function publish() {
 
   const directory = mkdtempSync(join(tmpdir(), 'zotero-neo-release-'));
   try {
-    // Snapshot the exact build artifact before any remote mutation.
-    const archive = join(directory, xpiName);
-    const bytes = readFileSync(resolve(root, input));
-    writeFileSync(archive, bytes);
-    requireManifestIdentity(identity, readPackagedManifest(archive));
-    const digest = sha256(bytes);
-    const checksum = Buffer.from(`${digest}  ${xpiName}\n`);
+    // Snapshot and validate every staged archive before any remote mutation.
+    const files = new Map();
+    const entries = new Map();
+    for (const target of identity.targets) {
+      const archive = join(directory, target.asset);
+      copyFileSync(resolve(root, input, target.asset), archive);
+      const { bytes, entry } = readReleaseArtifact(identity, target, archive);
+      files.set(target.asset, bytes);
+      entries.set(target.feed, entry);
+    }
+    const checksum = Buffer.from(releaseChecksums(identity, entries));
     writeFileSync(join(directory, checksumName), checksum);
-    const files = new Map([
-      [xpiName, bytes],
-      [checksumName, checksum],
-    ]);
-    const plan = planPromotion(identity, digest, sourceCommit);
+    files.set(checksumName, checksum);
+    const plan = planPromotion(identity, entries, sourceCommit);
 
     const api = `repos/${repository}`;
     const request = (args) => JSON.parse(command('gh', ['api', ...args]));
@@ -185,7 +184,7 @@ function publish() {
       verifyUploaded(assets);
       for (const [name, data] of files) {
         if (assets.some((asset) => asset.name === name)) continue;
-        const mediaType = name === xpiName ? 'application/zip' : 'text/plain; charset=utf-8';
+        const mediaType = name.endsWith('.xpi') ? 'application/zip' : 'text/plain; charset=utf-8';
         refresh(release, assets);
         const asset = request([
           '--method',
@@ -236,7 +235,7 @@ function publish() {
       }
       refresh(release, uploaded);
     };
-    const pushed = promoteFeeds(directory, identity, digest, sourceCommit, plan, verifyPublic);
+    const pushed = promoteFeeds(directory, identity, entries, sourceCommit, plan, verifyPublic);
     console.log(
       `[release] verified ${tag}; official feeds ${pushed ? 'updated' : 'already current'}\n${checksum}`,
     );

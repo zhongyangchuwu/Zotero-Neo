@@ -10,11 +10,12 @@ import type {
 import { BuiltinModuleRuntime } from '../../src/core/module-runtime';
 import { BUILTIN_MODULES } from '../../src/core/module-catalog';
 import { OPTIONAL_MODULE_DEFAULTS } from '../../src/core/module-catalog';
-import { LANGUAGE_PREFERENCE_KEY } from '../../src/core/preferences';
+import { LANGUAGE_PREFERENCE_KEY, LEADER_PREFERENCE_KEY } from '../../src/core/preferences';
 import { KEY_GUIDE_CONFIG } from '../../src/core/key-guide';
 import { DEFAULT_BINDINGS, resolveBindings } from '../../src/input/bindings';
 import { recordableKey } from '../../src/input/keys';
 import { LibraryNavigation } from '../../src/modules/library/navigation';
+import { createEcosystemCommands } from '../../src/platform/ecosystem-commands';
 
 import { createMainWindowController as composeMainWindowController } from '../../src/main/controller';
 import { MainFocusOwnership } from '../../src/main/focus-ownership';
@@ -1123,7 +1124,10 @@ describe('Main startup focus handoff', () => {
   });
 });
 
-function settingsMainHost(initial: Record<string, boolean | number | string> = {}) {
+function settingsMainHost(
+  initial: Record<string, boolean | number | string> = {},
+  commands?: ControllerFixture['commands'],
+) {
   vi.stubGlobal('Services', { focus: { focusedWindow: null } });
   const host = pickerMainWindow();
   const values = new Map<string, boolean | number | string>(Object.entries(initial));
@@ -1154,6 +1158,7 @@ function settingsMainHost(initial: Record<string, boolean | number | string> = {
       },
     },
     logger,
+    commands,
     reader: {
       rescan: () => {},
       deactivateInactive: () => {},
@@ -1708,6 +1713,29 @@ describe('Main Settings Center shell', () => {
     }
   });
 
+  it('changes the leader in settings and shows the effective default keyboard shortcuts', () => {
+    const host = settingsMainHost({ bindings: '{"main-normal:<Space>ff":null}' });
+    try {
+      host.controller.openSettings(host.window);
+      host.dispatch({ type: 'section', section: 'Keybindings' });
+      host.dispatch({ type: 'keybindings', command: { type: 'leader', value: ';' } });
+      expect(host.values.get(LEADER_PREFERENCE_KEY)).toBe(';');
+      expect(host.values.get('bindings')).toBe('{"main-normal:<Space>ff":null}');
+      const page = host.model().page;
+      if (page.kind !== 'keybindings') throw new Error('Expected Keybindings');
+      const main = page.model.catalog.filter(({ context }) => context === 'main-normal');
+      expect(main.find(({ action }) => action === 'findCollectionItems')).toMatchObject({
+        keys: [';fc'],
+        source: 'default',
+      });
+      expect(main.find(({ action }) => action === 'findAllItems')?.keys).not.toContain(';ff');
+      host.dispatch({ type: 'keybindings', command: { type: 'leader', value: '<Esc>' } });
+      expect(host.values.get(LEADER_PREFERENCE_KEY)).toBe(';');
+    } finally {
+      host.controller.shutdown();
+    }
+  });
+
   it('switches workspace language live and keeps Advanced writes active', () => {
     const host = settingsMainHost({ language: 'en' });
     try {
@@ -2196,6 +2224,69 @@ describe('Open Zotero Bases', () => {
       }
     },
   );
+
+  it('routes the installed command once and shows one Bases opener in the Main palette', async () => {
+    const commands = createEcosystemCommands();
+    const run = vi.fn();
+    const remove = commands.registerCommand({
+      id: 'bases.open',
+      title: 'Open Zotero Bases Board',
+      surfaces: ['main'],
+      defaultBinding: '<leader>ob',
+      run,
+    });
+    const host = settingsMainHost({ language: 'en' }, commands);
+    try {
+      expect(commands.isBindingClaimed('bases.open', host.window)).toBe(true);
+      for (const key of [' ', 'o', 'b'])
+        expect(host.press(key).preventDefault).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledExactlyOnceWith({
+        window: host.window,
+        surface: 'main',
+        count: 0,
+      });
+      expect(getAddonByID).not.toHaveBeenCalled();
+
+      host.press(':');
+      const findPicker = () =>
+        nativeHosts.find(
+          (entry) => !entry.disposed && entry.root.parentElement?.id === 'zv-picker-overlay',
+        );
+      await vi.waitFor(() => expect(findPicker()?.parts.has('query')).toBe(true));
+      const picker = findPicker()!;
+      const input = picker.parts.get('query') as HTMLInputElement & { emit(type: string): void };
+      input.value = 'Open Zotero Bases';
+      input.emit('input');
+      await vi.waitFor(() => {
+        const model = picker.model as PickerReactModel;
+        expect(model.previewTitle).toBe('Open Zotero Bases Board');
+        expect(model.rows.some((row) => row.columns?.[0]?.text === 'Open Zotero Bases')).toBe(
+          false,
+        );
+      });
+      host.press('Enter', picker.parts.get('results'));
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+      host.press(':');
+      await vi.waitFor(() => expect(findPicker()?.parts.has('query')).toBe(true));
+      const reopened = findPicker()!;
+      const query = reopened.parts.get('query') as HTMLInputElement & { emit(type: string): void };
+      query.value = 'Open Zotero Bases';
+      query.emit('input');
+      await vi.waitFor(() =>
+        expect((reopened.model as PickerReactModel).previewTitle).toBe('Open Zotero Bases Board'),
+      );
+      remove();
+      expect(commands.isBindingClaimed('bases.open', host.window)).toBe(false);
+      await vi.waitFor(() => {
+        const model = reopened.model as PickerReactModel;
+        expect(model.count).toMatch(/^0\/[1-9]\d*$/);
+        expect(model.rows).toEqual([]);
+      });
+    } finally {
+      host.controller.shutdown();
+      commands.dispose();
+    }
+  });
 });
 
 describe('Main command palette', () => {

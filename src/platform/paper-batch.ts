@@ -19,6 +19,7 @@ import { quickPaper } from './paper-quick';
 import { isLivePDF, PaperSourceError, verifyPaperSource } from './paper-source';
 import { createPaperStorage } from './paper-storage';
 import { indexChanged, rememberPaper } from './visual-catalog';
+import { unregisterZoteroMenu } from './zotero-app';
 
 const MAX_PDF_BYTES = 256 * 1024 * 1024;
 type MenuKind = 'item' | 'collection';
@@ -578,7 +579,7 @@ export class PaperBatch {
     this.#active?.scope.dispose();
     const failure = new CleanupFailure();
     for (const menu of this.#menus.values()) {
-      failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
+      failure.run(() => unregisterZoteroMenu(menu));
     }
     this.#menus.clear();
     failure.rethrow();

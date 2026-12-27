@@ -10,26 +10,28 @@
 
 旧索引仍可读，快速索引可按需升级为精准索引。整篇成功后才替换索引，手工改框另存，不因升级或删除模型而清除。
 
+预发布版通过 Beta 通道自动更新。收到正式版后仍留在 Beta；要改用 Stable，请手动安装正式 Release 中的 `zotero-neo.xpi`。
+
 ## BYOK 与隐私
 
 索引、预览、对比和导出在本地完成。精准模型只有在点击下载后才联网。在线精读、精修与公式转 LaTeX 默认关闭；如需使用，在 **BYOK** 配置 OpenAI 或 Gemini 兼容服务，密钥仅存 Zotero 登录管理器。确认目的地址和请求内容后才发送，可能产生费用。公式转写只发送裁图与转写指令，页面精修发送整页；命中本地缓存无需再次请求。[文件位置与缓存规则](packages/reader-ui/ZOTERO_NEO_BRIDGE.md#附件与存储)
 
 ## 插件 API v1
 
-在 Zotero 主窗口的特权脚本中调用。`keys` 是当前文库的文献或 PDF 附件 **key**，不是数字 ID、DOI 或文件名。
+在 Zotero 主窗口的特权脚本中，按版本获取[宿主能力](docs/ECOSYSTEM_SPEC.md)。把文献或 PDF 附件的 `libraryID` 和 `key` 一起传入，即使用户随后切库也能定位原条目。
 
 ```js
 const win = Zotero.getMainWindow();
-const api = Zotero.ZoteroNeo?.api;
-if (api?.version !== 1) throw new Error('请先启用支持 API v1 的 Zotero Neo');
-const keys = win.ZoteroPane.getSelectedItems().map(item => item.key);
-const summary = await api.getIndexSummary(keys);
-const ready = keys.filter(key => summary[key]?.indexed);
-if (ready.length) await api.openComparison({ keys: ready, groupName: '文献对照', window: win });
-const { queued, skipped } = await api.enqueueBatchIndex({ keys, window: win });
+const host = Zotero.ZoteroNeo?.host;
+const figures = host?.version === 1 && host.getCapability('figures.index', 1)?.api;
+if (!figures) throw new Error('请先启用支持图表索引的 Zotero Neo');
+const items = win.ZoteroPane.getSelectedItems().map(({ libraryID, key }) => ({ libraryID, key }));
+const { queued, skipped } = await figures.enqueueBatchIndex({ items, window: win, showProgress: true });
 ```
 
-`getIndexSummary` 按 key 返回 `indexed`、`engineVersion`、`figureCount`、`tableCount`、`equationCount`。父条目汇总有效 PDF 索引；没有索引或版本不一致时版本为 `null`。`enqueueBatchIndex` 返回入队和跳过数量，不等待完成；`force: true` 可强制重建，`showProgress: true` 在窗口底部显示进度。完成后再查询摘要并调用 `openComparison`。`window` 和 `groupName` 可省略。请在每次调用前获取当前接口，插件停用或卸载后命名空间会移除。
+`enqueueBatchIndex` 返回入队和跳过数量，不等待索引完成；`force: true` 可强制重建。索引完成后重新获取能力，调用 `figures.openComparison({ items, groupName: '文献对照', window: win })`。`window` 和 `groupName` 可省略。
+
+旧入口 `Zotero.ZoteroNeo.api` 仍接受单个当前文库的 `keys`。`getIndexSummary(keys)` 按 key 返回 `indexed`、`engineVersion`、`figureCount`、`tableCount`、`equationCount`；父条目汇总有效 PDF 索引，没有索引或版本不一致时版本为 `null`。
 
 ## 从源码构建
 

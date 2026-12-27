@@ -163,6 +163,7 @@ export interface MainPluginSnapshot {
   readonly id: string;
   readonly name: string;
   readonly version: string;
+  readonly betaChannel?: boolean;
   readonly enabled: boolean;
   readonly pendingRestart: boolean;
   readonly canEnable: boolean;
@@ -218,6 +219,9 @@ export async function mainInstalledPlugins(): Promise<MainPluginSnapshot[]> {
       id: addon.id,
       name: addon.name?.trim() || addon.id,
       version: addon.version?.trim() || '',
+      betaChannel:
+        addon.updateURL?.endsWith('/updates-beta.json') ??
+        /-(?:beta|rc)\.\d+$/.test(addon.version ?? ''),
       enabled: addon.isActive !== false,
       pendingRestart: restartPending(addon, manager),
       canEnable: !!((addon.permissions ?? 0) & manager.PERM_CAN_ENABLE),

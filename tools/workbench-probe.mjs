@@ -354,8 +354,16 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     if (ctrl) tip.keyup(modifier);
   }
   const read = async (name) => JSON.parse(await IOUtils.readUTF8(`${cache}/${name}.${hash}.json`));
+  async function inspectCard(id) {
+    // Thumbnails are lazy. Scroll the card into view through click() before waiting for pixels.
+    await click(query(`[data-card="${id}"]`));
+    await until(
+      () => query(`[data-lightbox="${id}"] canvas`)?.width > 10,
+      `Rendered inspector for ${id}`,
+    );
+  }
   const readings = async () => {
-    await click(query('[data-card="fig-1"]'));
+    await inspectCard('fig-1');
     await click('Read figure with context');
     await until(
       () =>
@@ -672,14 +680,16 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       () => doc.querySelector('.page[data-page-number="6"] .textLayer span'),
       'Host text layer',
     );
-    const reference = () => doc.querySelector('.page[data-page-number="6"] [data-mention]');
+    // v4.3 also indexes equations. Their hover previews leave clicks to Zotero.
+    const reference = () =>
+      doc.querySelector('.page[data-page-number="6"] [data-mention][data-kind="figure"]');
     await reader._initPromise;
     await app.pdfViewer.pagesPromise;
     await wait(400);
     const showReferencePage = () =>
       view.scrollPageIntoView(Components.utils.cloneInto({ pageNumber: 6 }, frame));
     showReferencePage();
-    await until(reference, 'Page 6 citations');
+    await until(reference, 'Page 6 figure citation');
     check(
       frame.getComputedStyle(root()).position === 'fixed' &&
         frame.getComputedStyle(reference()).position === 'absolute',
@@ -691,7 +701,8 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       const box = reference()?.getBoundingClientRect();
       return box && box.width > 0 && box.top >= 0 && box.bottom < frame.innerHeight;
     }, 'Citation visible after Reader layout');
-    const [x, y] = point(reference());
+    const citation = reference();
+    const [x, y] = point(citation);
     check(
       !doc.elementFromPoint(x, y).closest('.neo-paper-references'),
       'Marks obstruct native selection',
@@ -709,7 +720,10 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     await snapshot('20-zotero-reader');
     check(!reader._internalReader._primaryView._overlayPopup, 'Duplicate native link preview');
     for (const event of ['mousedown', 'mouseup']) mouse(frame, event, x, y);
-    await until(() => query('[data-pin] canvas')?.width > 10, 'Pin from native reference');
+    await until(
+      () => query(`[data-pin="${citation.dataset.mention}"] canvas`)?.width > 10,
+      'Pin the cited figure from its native reference',
+    );
     check(view.currentPageNumber === 6, 'Pinning followed the underlying PDF link');
     checks.push('hover, click to pin');
     await click('Gallery');
@@ -738,24 +752,25 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     );
     query('.gallery-search').select();
     doc.execCommand('delete');
-    for (const ch of 'comparison') key(ch);
+    for (const ch of 'contour') key(ch);
     await until(
       () =>
-        query('[data-card=\"fig-1\"] mark') &&
+        query('[data-card="fig-2"] mark') &&
         root().querySelectorAll('[data-card]').length < index.items.length,
       'Gallery search and match',
     );
-    await click(query('[data-card=\"fig-1\"]'));
+    await inspectCard('fig-2');
     await click('Focus panel c');
     await until(
       () =>
-        visible(query('[data-panel-focus=\"c\"]')) &&
-        query('.full-caption')?.innerText.includes('Fig. 1'),
+        visible(query('[data-panel-focus="c"]')) &&
+        query('.full-caption')?.innerText.includes('图 2') &&
+        query('.full-caption')?.innerText.includes('Fig. 2'),
       'Panel focus and bilingual caption',
     );
     check(
       root().querySelectorAll('[data-discussion]').length ===
-        index.items.find((item) => item.id === 'fig-1').mentions.length,
+        index.items.find((item) => item.id === 'fig-2').mentions.length,
       'Discussion count differs from the index',
     );
     await snapshot('26-zotero-panels');
@@ -890,8 +905,8 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     checks.push('native PageDown, Ctrl+F, typing, selection, highlight and annotation comment');
     await click('Figure tools');
     await click('Gallery');
-    await until(() => query('[data-card] canvas'), 'Select first item for editing');
-    await click(query('[data-card]'));
+    // Edit the same figure that readings() reopens after restart, not the first equation.
+    await inspectCard('fig-1');
     key('e');
     const handle = () => query('.pvi-editor-subject.is-selected .pvi-editor-handle.top-left');
     await until(() => visible(handle()), 'Scoped E');
@@ -974,14 +989,19 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     checks.push('secure settings, partial stream, abort, persisted result');
     Services.prefs.setIntPref('ui.systemUsesDarkTheme', 1);
     Services.prefs.setStringPref('extensions.zotero-neo.appearance.theme', 'dark');
-    await until(
-      () =>
-        root().dataset.zoteroNeoTheme === 'dark' &&
-        frame.getComputedStyle(root()).colorScheme === 'dark',
-      'Theme change',
-    );
+    const darkWorkbench = () =>
+      root().dataset.zoteroNeoTheme === 'dark' &&
+      frame.getComputedStyle(root()).colorScheme === 'dark';
+    await until(darkWorkbench, 'Theme change');
     await snapshot('24-zotero-dark');
-    checks.push('native dark theme');
+    // Restore the test profile's system theme before opening another PDF. The
+    // workbench must stay dark independently of Gecko's document-wide override.
+    Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0);
+    await until(
+      () => !w.matchMedia('(prefers-color-scheme: dark)').matches && darkWorkbench(),
+      'Explicit dark workbench on a light host',
+    );
+    checks.push('native dark theme and independent Neo override');
     check(
       app.pdfDocument === proxy && app.pdfLoadingTask?._worker === worker,
       'A second Reader engine took over',
@@ -1001,6 +1021,7 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       await scan.during(3, () => query('[data-directory-item]') && query('[data-card]'));
       await noIndex(secondCache);
     });
+    check(darkWorkbench(), 'New Reader did not inherit the explicit dark theme');
     const detected = JSON.parse(await IOUtils.readUTF8(secondIndex));
     const table = detected.items.find(
       (item) => item.kind === 'table' && item.footnoteText && item.footnoteBoxes.length,
@@ -1012,14 +1033,12 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
         table,
       'Long table notes were lost',
     );
-    await click(query(`[data-card=\"${table.id}\"]`));
-    await click(query('.notes summary'));
-    await until(
-      () => visible(query('.notes[open] p')) && query('[data-lightbox] canvas')?.width > 10,
-      'Live long-table inspection',
-    );
+    await inspectCard(table.id);
+    const notes = () => query(`[data-lightbox="${table.id}"] [data-footnotes="${table.id}"]`);
+    await click(notes().querySelector('summary'));
+    await until(() => notes().open && visible(notes().querySelector('p')), 'Live table notes');
     check(
-      query('.notes').textContent.includes(table.footnoteText),
+      notes().querySelector('p').textContent === table.footnoteText,
       'Displayed note differs from the engine output',
     );
     await snapshot('27-zotero-table');

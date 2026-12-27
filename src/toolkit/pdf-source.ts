@@ -4,6 +4,7 @@ import {
   record,
 } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { mayContainDocumentCaption } from '@zotero-neo/pdf-figures/source/local-rules/caption-identity.js';
+import { tableLayoutPage } from '../document-analysis/table-rules';
 import { cloneInto, nativeObjectIdentity } from '../platform/cross-compartment';
 import { zoteroMainWindow } from '../platform/zotero-app';
 import type { LocalFigurePage } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
@@ -99,7 +100,11 @@ export async function readGeometryPage(
   }
   const viewBox = documentRect(page.view);
   if (!viewBox) throw new Error('PDF page bounds unavailable');
-  return { pageIndex: index, viewBox, ...pdfFigureGeometry(textContent, operators, ops) };
+  return tableLayoutPage({
+    pageIndex: index,
+    viewBox,
+    ...pdfFigureGeometry(textContent, operators, ops),
+  });
 }
 
 const noPainting = { fnArray: [], argsArray: [] };

@@ -8,7 +8,7 @@ import {
   type BindingMap,
   type BindingSequence,
 } from '../core/binding-types';
-import { BINDING_SCHEMA_VERSION } from '../core/preferences';
+import { BINDING_SCHEMA_VERSION, DEFAULT_LEADER } from '../core/preferences';
 import { parseBindingSequence, parseLegacyBindingSequence } from './key-sequence';
 
 const LEGACY_MODE_ALIASES: Readonly<Record<string, BindingContext>> = {
@@ -99,6 +99,45 @@ function defaultBindings(): BindingMap {
 export const DEFAULT_BINDINGS = defaultBindings();
 
 export const DEFAULT_BINDING_SNAPSHOT = compileBindings(DEFAULT_BINDINGS);
+
+/** The leader is one key; Escape, Tab, Backspace and count digits retain their own semantics. */
+export function parseLeader(value: string): string | null {
+  const parsed = parseBindingSequence(value === ' ' ? value : value.trim());
+  const key = parsed?.tokens[0];
+  if (
+    !parsed ||
+    !key ||
+    parsed.tokens.length !== 1 ||
+    /(?:^\d$|(?:^|\+)(?:escape|tab|backspace)$)/.test(key)
+  )
+    return null;
+  return parsed.sequence;
+}
+
+export function normalizeLeader(value: string | undefined): string {
+  return (value && parseLeader(value)) || DEFAULT_LEADER;
+}
+
+export function expandLeader(sequence: string, leader: string): string {
+  return sequence.replace(/<leader>/gi, () => leader);
+}
+
+let lastDefaults = DEFAULT_BINDING_SNAPSHOT;
+
+export function defaultBindingsForLeader(leader: string): BindingSnapshot {
+  if (leader === DEFAULT_LEADER) return DEFAULT_BINDING_SNAPSHOT;
+  if (leader === lastDefaults.leader) return lastDefaults;
+  const entries = new Map<BindingKey, BindingEntry>();
+  for (const entry of DEFAULT_BINDING_SNAPSHOT.entries)
+    if (!entry.sequence.startsWith(DEFAULT_LEADER)) entries.set(entry.key, entry);
+  for (const entry of DEFAULT_BINDING_SNAPSHOT.entries) {
+    if (!entry.sequence.startsWith(DEFAULT_LEADER)) continue;
+    const sequence = `${leader}${entry.sequence.slice(DEFAULT_LEADER.length)}`;
+    const key = bindingKey(entry.mode, sequence);
+    if (!entries.has(key)) entries.set(key, bindingEntry(parseBindingKey(key)!, entry.action));
+  }
+  return (lastDefaults = new BindingSnapshot([...entries.values()], leader));
+}
 
 const PREFIX_LABELS = {
   commands: { en: 'Commands', 'zh-CN': '命令' },
@@ -457,16 +496,37 @@ export function preparePortableBindingOverrides(version: number, raw: string): s
   return rewriteBindings(version, raw, true);
 }
 
-export function encodeBindingOverrides(bindings: BindingSnapshot): string {
-  if (bindings === DEFAULT_BINDING_SNAPSHOT) return '';
+function authoredDefaultKey(entry: BindingEntry, leader: string): BindingKey {
+  if (
+    leader === DEFAULT_LEADER ||
+    !entry.sequence.startsWith(leader) ||
+    DEFAULT_BINDING_SNAPSHOT.bindings[entry.key] === entry.action
+  )
+    return entry.key;
+  const canonical = bindingKey(
+    entry.mode,
+    `${DEFAULT_LEADER}${entry.sequence.slice(leader.length)}`,
+  );
+  return DEFAULT_BINDING_SNAPSHOT.bindings[canonical] === entry.action ? canonical : entry.key;
+}
+
+export function encodeBindingOverrides(
+  bindings: BindingSnapshot,
+  leader = bindings.leader,
+): string {
+  const defaults = defaultBindingsForLeader(leader);
+  if (bindings === defaults) return '';
   const rows: [BindingKey, ActionId | null][] = [];
-  const defaultActions = DEFAULT_BINDING_SNAPSHOT.bindings;
+  const defaultActions = defaults.bindings;
   for (const { key, action } of bindings.entries) {
     if (defaultActions[key] !== action) rows.push([key, action]);
   }
   const lookup = bindings.bindings;
-  for (const { key } of DEFAULT_BINDING_SNAPSHOT.entries) {
-    if (lookup[key] === undefined) rows.push([key, null]);
+  for (const entry of defaults.entries) {
+    if (lookup[entry.key] !== undefined) continue;
+    const canonical = authoredDefaultKey(entry, leader);
+    // Retain a user's explicit use of the old physical chord.
+    rows.push([lookup[canonical] === undefined ? canonical : entry.key, null]);
   }
   return stringifyOverrides(rows);
 }
@@ -475,19 +535,22 @@ export function encodeBindingOverrides(bindings: BindingSnapshot): string {
 let lastSerializedBindings = '';
 let lastResolvedBindings = DEFAULT_BINDING_SNAPSHOT;
 
-export function resolveBindings(raw: string): BindingSnapshot {
-  if (raw === lastSerializedBindings) return lastResolvedBindings;
+export function resolveBindings(raw: string, leader: string = DEFAULT_LEADER): BindingSnapshot {
+  if (raw === lastSerializedBindings && leader === lastResolvedBindings.leader)
+    return lastResolvedBindings;
   const overrides = currentOverrides(raw);
-  let resolved = DEFAULT_BINDING_SNAPSHOT;
+  let resolved = defaultBindingsForLeader(leader);
   if (overrides.size) {
     const entries: BindingEntry[] = [];
-    for (const entry of DEFAULT_BINDING_SNAPSHOT.entries) {
+    for (const entry of resolved.entries) {
       const override = overrides.get(entry.key);
-      if (override !== null) entries.push(override ?? entry);
-      overrides.delete(entry.key);
+      // Existing default tombstones follow the default; explicit shortcuts stay physical.
+      const disabled = overrides.get(authoredDefaultKey(entry, leader)) === null;
+      if (override !== null && (!disabled || override)) entries.push(override ?? entry);
+      if (override) overrides.delete(entry.key);
     }
     for (const entry of overrides.values()) if (entry) entries.push(entry);
-    resolved = new BindingSnapshot(entries);
+    resolved = new BindingSnapshot(entries, leader);
   }
   lastSerializedBindings = raw;
   return (lastResolvedBindings = resolved);

@@ -60,6 +60,7 @@ export class LocalBindingRuntime {
               isContextAction(context, entry.action) &&
               entry.tokens.every((token) => !nativeTokenReservation(context, token)),
           ),
+          bindings.leader,
         ),
       };
       this.#active = active;

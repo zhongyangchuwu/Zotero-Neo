@@ -13,7 +13,7 @@
 
 ## 命令面板、重映射与未绑定操作
 
-在 Main 或 Reader 的 Normal 模式按 `:` 打开命令面板，可搜索当前可用的操作，包括未绑定快捷键的操作。方向键选择，`<Enter>` 执行，`<Esc>` 关闭；面板不接收参数或计数。安装并启用 Actions & Tags 后，其可用的已命名动作也会出现在面板中。
+在 Main 或 Reader 的 Normal 模式按 `:` 打开命令面板，可搜索当前可用的操作，包括未绑定快捷键的操作。方向键选择，`<Enter>` 执行，`<Esc>` 关闭；面板不接收参数或计数。面板也会列出当前插件通过 Neo Host 注册的命令，以及 Actions & Tags 中可用的已命名动作。
 
 搜「教程」或 `Tutor` 可打开离线练习，也可用 **帮助 → Zotero Neo 教程**。练习窗口使用默认按键；退出或重新练习会清除练习批注。
 
@@ -34,7 +34,7 @@
 | `<Space>ta` / `<Space>tr` | 为当前上下文目标添加/移除标签。 |
 | `<Space>yy` | 复制当前上下文目标的 citekey。 |
 
-也可按 `:` 搜索「打开 Zotero Bases」。Zotero Bases 是独立插件，工作区按其自身偏好在标签页或窗口中打开。尚未安装时，按 `<Space>pp` 打开 Plugin Manager，再按 `i` 安装；已安装但未启用或版本过旧时，在 Plugin Manager 中启用或更新。
+启用 Zotero Bases 后，也可按 `:` 搜索 `Zotero Bases`。工作区按 Bases 自身偏好在标签页或窗口中打开。未安装或停用时，面板不显示该命令；按 `<Space>ob` 可查看提示。按 `<Space>pp` 打开 Plugin Manager，再按 `i` 安装，或在其中启用、更新已有插件。
 
 关于哪些位置会记入历史、关闭 PDF 后如何返回，见[切换标签页和返回](MAIN_GUIDE.md#切换标签页和返回)。
 

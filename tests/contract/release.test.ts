@@ -12,7 +12,14 @@ const betaUrl = `https://raw.githubusercontent.com/${repository}/main/updates-be
 interface Manifest {
   version: string;
   homepage_url: string;
-  browser_specific_settings: { gecko: { id: string; update_url: string } };
+  browser_specific_settings: {
+    gecko: {
+      id: string;
+      update_url: string;
+      strict_min_version: string;
+      strict_max_version: string;
+    };
+  };
   applications: {
     zotero: {
       id: string;
@@ -27,7 +34,14 @@ function manifest(version: string): Manifest {
   return {
     version,
     homepage_url: `https://github.com/${repository}`,
-    browser_specific_settings: { gecko: { id: addonId, update_url: stableUrl } },
+    browser_specific_settings: {
+      gecko: {
+        id: addonId,
+        update_url: stableUrl,
+        strict_min_version: '11.0',
+        strict_max_version: '11.*',
+      },
+    },
     applications: {
       zotero: {
         id: addonId,
@@ -58,14 +72,21 @@ describe('release manifest contract', () => {
     expect(validateRelease(`v${version}`, source, packaged)).toBe(addonId);
   });
 
-  it.each(['01.2.3', '1.2.3-alpha.1', '1.2.3-rc', '1.2.3-beta.01', '1.2.3+metadata'])(
-    'rejects unrecognized release version %s',
-    (version) => {
-      const source = manifest(version);
-      expect(() => buildManifest(source)).toThrow('expected X.Y.Z');
-      expect(() => validateRelease(`v${version}`, source, source)).toThrow('expected X.Y.Z');
-    },
-  );
+  it.each([
+    '01.2.3',
+    '1.2.3-alpha.1',
+    '1.2.3-beta',
+    '1.2.3-rc',
+    '1.2.3-beta.01',
+    '1.2.3+metadata',
+    '2147483648.2.3',
+    '1.2.3-rc.2147483648',
+    '1.2.3\n',
+  ])('rejects unrecognized release version %s', (version) => {
+    const source = manifest(version);
+    expect(() => buildManifest(source)).toThrow('expected X.Y.Z');
+    expect(() => validateRelease(`v${version}`, source, source)).toThrow('expected X.Y.Z');
+  });
 
   it('rejects a tag that does not match the source version', () => {
     const source = manifest('1.2.3');
@@ -82,9 +103,7 @@ describe('release manifest contract', () => {
     expect(() => validateRelease('v1.2.3', source, foreign)).toThrow('differ from tagged source');
     const incompatible = buildManifest(source);
     incompatible.applications.zotero.strict_max_version = '12.*';
-    expect(() => validateRelease('v1.2.3', source, incompatible)).toThrow(
-      'differ from tagged source',
-    );
+    expect(() => validateRelease('v1.2.3', source, incompatible)).toThrow('compatibility');
   });
 
   it.each(['gecko', 'zotero'] as const)('rejects a beta package with a stable %s URL', (app) => {

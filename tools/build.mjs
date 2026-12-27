@@ -3,19 +3,34 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 
 import sourceManifest from '../manifest.json' with { type: 'json' };
+import pkg from '../package.json' with { type: 'json' };
 import { stageEngine } from './paper-engine.mjs';
-import { buildManifest } from './release-metadata.mjs';
+import { buildManifest, manifestIdentity, xpiName } from './release-metadata.mjs';
+import { checkTutor } from './tutor.mjs';
 import { zipDirectory } from './zip.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const packageAssets = resolve(root, 'assets/package');
-const buildRoot = resolve(root, 'build/addon');
-const manifest = buildManifest(sourceManifest);
-const outputXpi = resolve(root, 'zotero-neo.xpi');
-if (process.argv.length > 2) throw new Error('Usage: node tools/build.mjs (one XPI)');
+const args = process.argv.slice(2);
+const [mode, candidate, outputDirectory] = args;
+const release = args.length > 0;
+if (release && (args.length !== 3 || mode !== '--release' || !candidate || !outputDirectory)) {
+  throw new Error('Usage: node tools/build.mjs [--release <version> <new output directory>]');
+}
+if (sourceManifest.version !== pkg.version)
+  throw new Error('The package and manifest versions differ');
+const source = release ? { ...sourceManifest, version: candidate } : sourceManifest;
+const identity = manifestIdentity(`v${source.version}`, source);
+const output = release ? resolve(outputDirectory) : root;
+const buildRoot = release ? resolve(output, 'addon') : resolve(root, 'build/addon');
 
-rmSync(buildRoot, { recursive: true, force: true });
-rmSync(outputXpi, { force: true });
+checkTutor();
+if (release) {
+  mkdirSync(output);
+} else {
+  rmSync(buildRoot, { recursive: true, force: true });
+  rmSync(resolve(root, xpiName), { force: true });
+}
 mkdirSync(buildRoot, { recursive: true });
 cpSync(packageAssets, buildRoot, { recursive: true, filter: (src) => !src.endsWith('.d.mts') });
 cpSync(resolve(root, 'LICENSE'), resolve(buildRoot, 'LICENSE'));
@@ -25,7 +40,6 @@ cpSync(resolve(root, 'vendor/fuzzysort/LICENSE'), resolve(licenseDirectory, 'fuz
 for (const file of ['NOTICE', 'provenance.json']) {
   cpSync(resolve(root, 'vendor/react', file), resolve(licenseDirectory, `react-${file}`));
 }
-writeFileSync(resolve(buildRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 stageEngine(buildRoot);
 
 const common = {
@@ -134,6 +148,13 @@ await build({
   platform: 'browser',
 });
 
-zipDirectory(buildRoot, outputXpi);
-cpSync(outputXpi, resolve(root, 'build/zotero-neo.xpi'));
-console.log(`Built ${outputXpi}`);
+const targets = release ? identity.targets : identity.targets.slice(0, 1);
+for (const target of targets) {
+  const manifest = buildManifest(source, target);
+  writeFileSync(resolve(buildRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  const archive = resolve(output, target.asset);
+  zipDirectory(buildRoot, archive);
+  if (!release) cpSync(archive, resolve(root, 'build', xpiName));
+  console.log(`Built ${archive}`);
+}
+if (release) rmSync(buildRoot, { recursive: true });

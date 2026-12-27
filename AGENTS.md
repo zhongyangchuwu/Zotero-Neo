@@ -189,7 +189,6 @@ Main 选择器也遵守相同原则。`src/main/picker/` 负责候选搜索、�
 | `src/modules/reader-navigation/` | Reader 导航、marks、语义目标、作用域化原生侧栏和平滑滚动行为 |
 | `src/modules/reader-selection/` | Select 范围／移动、Flash、选择动作和稳定选择 API 领域 |
 | `src/modules/reader-annotations/` | 批注创建／删除／改色／过滤／复制、Select 贡献和精确视图评论编辑 |
-| `src/toolkit/reader/references.ts` | 原生全文快照和 PDF 来源校验 |
 | `src/main/controller.ts` | MainWindow 按键分发与生命周期 |
 | `src/preferences/index.ts` | 旧式 Preferences 注册与行为 |
 | `tools/build.mjs` | esbuild/XPI 打包流水线 |

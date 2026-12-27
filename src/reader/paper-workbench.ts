@@ -2,7 +2,6 @@ import { isDeadObject } from '../platform/cross-compartment';
 import { quickPaper } from '../platform/paper-quick';
 import { attachWorkbench } from '../platform/workbench-bridge';
 import {
-  leaseFigureLinks,
   loadedPaper,
   readerPointerAvailable,
   type LoadedPaper,
@@ -39,6 +38,10 @@ export class PaperWorkbench {
     readonly title: () => string,
     readonly theme: (root: HTMLElement) => () => void,
     readonly report: (message: string) => void,
+    readonly registerOverlayOwner: (
+      window: Window,
+      owns: (pageIndex: number, x: number, y: number) => boolean,
+    ) => () => void,
   ) {}
 
   track(window: Window): void {
@@ -78,7 +81,7 @@ export class PaperWorkbench {
             current,
             theme: this.theme,
             allowPointer: () => readerPointerAvailable(window),
-            leaseLinks: (owns) => leaseFigureLinks(window, owns),
+            leaseLinks: (owns) => this.registerOverlayOwner(window, owns),
             pageCount: source.pageCount,
             read: source.read,
             scanning: (running) => {

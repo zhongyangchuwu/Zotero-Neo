@@ -1,4 +1,13 @@
-import type { IndexSummary, NeoApi, NeoApiNamespace, NeoBatchAdmission } from '../core/neo-api';
+import type { NeoEcosystemHost } from '../core/ecosystem';
+import { isZoteroItemRef, type ZoteroItemRef } from '../core/item-ref';
+import type {
+  FigureTargets,
+  FiguresIndexApi,
+  IndexSummary,
+  NeoApi,
+  NeoApiNamespace,
+  NeoBatchAdmission,
+} from '../core/neo-api';
 import { MAX_COMPARISON_PAPERS } from '../core/visual-library';
 import { createAbortController } from './abort-controller';
 import { isDeadObject, nativeObjectIdentity } from './cross-compartment';
@@ -35,17 +44,48 @@ function emptySummary(): IndexSummary {
   return { indexed: false, engineVersion: null, figureCount: 0, tableCount: 0, equationCount: 0 };
 }
 
-async function resolveKeys(keys: readonly string[], libraryID: number, assertOpen: () => void) {
+async function resolveTargets(
+  targets: FigureTargets,
+  owner: LibraryWindow,
+  assertOpen: () => void,
+) {
+  // Snapshot the entire request before any await. Bare keys retain the legacy single-library rule.
+  let requested: number;
+  const refs = new Map<string, ZoteroItemRef>();
+  if ('items' in targets) {
+    if (!Array.isArray(targets.items) || 'keys' in targets)
+      throw new Error('Supply either items or keys.');
+    requested = targets.items.length;
+    for (const ref of targets.items) {
+      if (!isZoteroItemRef(ref)) throw new Error('Invalid Zotero item reference.');
+      const { libraryID, key } = ref;
+      refs.set(`${libraryID}:${key}`, { libraryID, key });
+    }
+  } else {
+    const libraries = owner.ZoteroPane?.getSelectedLibraryIDs?.();
+    const libraryID = libraries?.[0];
+    if (
+      !libraryID ||
+      !Number.isSafeInteger(libraryID) ||
+      libraryID < 1 ||
+      libraries?.some((id) => id !== libraryID)
+    )
+      throw new Error('Select exactly one Zotero library.');
+    requested = targets.keys.length;
+    for (const key of targets.keys) {
+      const ref = { libraryID, key };
+      if (isZoteroItemRef(ref)) refs.set(key, ref);
+    }
+  }
   const items = new Map<string, Zotero.Item>();
   const parents: Zotero.Item[] = [];
-  for (const key of new Set(keys)) {
-    if (typeof key !== 'string' || !/^[A-Z0-9]{8}$/u.test(key)) continue;
+  for (const [identity, { libraryID, key }] of refs) {
     const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
     assertOpen();
-    if (!item || item.deleted || item.libraryID !== libraryID) continue;
+    if (!item || item.deleted || item.libraryID !== libraryID || item.key !== key) continue;
     if (item.isRegularItem()) parents.push(item);
     else if (!isLivePDF(item)) continue;
-    items.set(key, item);
+    items.set(identity, item);
   }
   if (parents.length) {
     await Zotero.Items.loadDataTypes(parents, ['childItems']);
@@ -60,7 +100,7 @@ async function resolveKeys(keys: readonly string[], libraryID: number, assertOpe
     const loaded = await Zotero.Items.getAsync([...childIDs]);
     assertOpen();
     for (const child of loaded) {
-      if (isLivePDF(child) && child.libraryID === libraryID) children.set(child.id, child);
+      if (isLivePDF(child)) children.set(child.id, child);
     }
   }
   const resolved = new Map<string, Zotero.Item[]>();
@@ -70,12 +110,18 @@ async function resolveKeys(keys: readonly string[], libraryID: number, assertOpe
       const attachments: Zotero.Item[] = [];
       for (const id of new Set(item.getAttachments(false))) {
         const child = children.get(id);
-        if (child && child.parentItemID === item.id && isLivePDF(child)) attachments.push(child);
+        if (
+          child &&
+          child.libraryID === item.libraryID &&
+          child.parentItemID === item.id &&
+          isLivePDF(child)
+        )
+          attachments.push(child);
       }
       resolved.set(key, attachments);
     } else if (isLivePDF(item)) resolved.set(key, [item]);
   }
-  return resolved;
+  return { resolved, requested };
 }
 
 function uniqueAttachments(resolved: ReadonlyMap<string, Zotero.Item[]>, requested: number) {
@@ -111,7 +157,12 @@ function summarizeIndex(raw: Record<string, unknown>): IndexSummary {
 }
 
 /** Mount one revocable API. Saved methods must stop working even across re-enables. */
-export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => void {
+export function mountNeoApi(
+  host: NeoApiHost,
+  actions: NeoApiActions,
+  ecosystem: NeoEcosystemHost,
+  provider: { providerId: string; instanceId: string },
+): () => void {
   let current: NeoApiActions | undefined = actions;
   const lifetime = createAbortController();
   const requireActive = () => {
@@ -129,23 +180,13 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
       if (isDeadObject(owner) || owner.closed) throw new Error('The Zotero window is closed.');
     };
     assertOpen();
-    const libraries = owner.ZoteroPane?.getSelectedLibraryIDs?.();
-    const libraryID = libraries?.[0];
-    if (
-      !libraryID ||
-      !Number.isSafeInteger(libraryID) ||
-      libraryID < 1 ||
-      libraries?.some((id) => id !== libraryID)
-    ) {
-      throw new Error('Select exactly one Zotero library.');
-    }
-    return { owner, libraryID, assertOpen };
+    return { owner, assertOpen };
   }
   const api: NeoApi = {
     version: 1,
     async getIndexSummary(keys) {
-      const { owner, libraryID, assertOpen } = scope();
-      const resolved = await resolveKeys(keys, libraryID, assertOpen);
+      const { owner, assertOpen } = scope();
+      const { resolved } = await resolveTargets({ keys }, owner, assertOpen);
       const byAttachment = new Map<number, IndexSummary | undefined>();
       const byHash = new Map<string, IndexSummary | undefined>();
       const output: Record<string, IndexSummary> = {};
@@ -180,10 +221,10 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
       assertOpen();
       return output;
     },
-    async enqueueBatchIndex({ keys, force = false, window, showProgress = false }) {
-      const { owner, libraryID, assertOpen } = scope(window);
-      const requested = keys.length;
-      const resolved = await resolveKeys(keys, libraryID, assertOpen);
+    async enqueueBatchIndex(options) {
+      const { force = false, window, showProgress = false } = options;
+      const { owner, assertOpen } = scope(window);
+      const { resolved, requested } = await resolveTargets(options, owner, assertOpen);
       const { unique, skipped } = uniqueAttachments(resolved, requested);
       assertOpen();
       if (!unique.size) return { queued: 0, skipped };
@@ -197,10 +238,10 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
       assertOpen();
       return { queued: admitted.queued, skipped: admitted.skipped + skipped };
     },
-    async openComparison({ keys, groupName, window }) {
-      const { owner, libraryID, assertOpen } = scope(window);
-      const requested = keys.length;
-      const resolved = await resolveKeys(keys, libraryID, assertOpen);
+    async openComparison(options) {
+      const { groupName, window } = options;
+      const { owner, assertOpen } = scope(window);
+      const { resolved, requested } = await resolveTargets(options, owner, assertOpen);
       const { unique } = uniqueAttachments(resolved, requested);
       assertOpen();
       if (!unique.size) return;
@@ -224,7 +265,15 @@ export function mountNeoApi(host: NeoApiHost, actions: NeoApiActions): () => voi
     indexFigures: (keys) => api.enqueueBatchIndex({ keys, showProgress: true }),
     compareFigures: (keys) => api.openComparison({ keys }),
   };
-  const namespace: NeoApiNamespace = { api };
+  // Only the compatibility API accepts bare keys. A v1 provider never infers a library.
+  const figures: FiguresIndexApi = {
+    enqueueBatchIndex: ({ items, force, showProgress, window }) =>
+      api.enqueueBatchIndex({ items, force, showProgress, window }),
+    openComparison: ({ items, groupName, window }) =>
+      api.openComparison({ items, groupName, window }),
+  };
+  ecosystem.registerCapability({ ...provider, id: 'figures.index', version: 1, api: figures });
+  const namespace: NeoApiNamespace = { api, host: ecosystem };
   host.ZoteroNeo = namespace;
   return () => {
     current = undefined;

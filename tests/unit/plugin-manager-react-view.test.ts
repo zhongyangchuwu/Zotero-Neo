@@ -114,14 +114,26 @@ describe('Plugin Manager React presentation', () => {
       inline: {
         kind: 'source',
         resolving: false,
-        curated: [{ label: 'Zotero Bases', description: '独立多视图文献表格' }],
+        includePrereleases: false,
+        curated: [
+          { label: 'Zotero Bases', description: '独立多视图文献表格' },
+          { label: 'Zotero Refs', description: '离线查看 PDF 参考文献' },
+        ],
       },
     });
     expect(view.getElement('install-input')?.getAttribute('placeholder')).toContain('HTTPS XPI');
+    const prereleases = view.getElement('install-prereleases') as HTMLInputElement;
+    expect(prereleases.checked).toBe(false);
+    prereleases.click();
+    expect(dispatch).toHaveBeenLastCalledWith({ type: 'prereleases', checked: true });
     const bases = root.querySelector<HTMLButtonElement>('[data-neo-curated-index="0"]')!;
     expect(bases.textContent).toContain('Zotero Bases · 独立多视图文献表格');
     bases.click();
     expect(dispatch).toHaveBeenLastCalledWith({ type: 'curated', index: 0 });
+    const refs = root.querySelector<HTMLButtonElement>('[data-neo-curated-index="1"]')!;
+    expect(refs.textContent).toContain('Zotero Refs · 离线查看 PDF 参考文献');
+    refs.click();
+    expect(dispatch).toHaveBeenLastCalledWith({ type: 'curated', index: 1 });
     view.update({
       ...model,
       inline: {
@@ -154,6 +166,7 @@ describe('Plugin Manager React presentation', () => {
     const inline = {
       kind: 'source' as const,
       resolving: false,
+      includePrereleases: true,
       curated: [{ label: 'Zotero Bases' }],
     };
     const view = mountExtensionsReactView(root, { ...model, inline }, dispatch);
@@ -162,6 +175,9 @@ describe('Plugin Manager React presentation', () => {
     source.value = 'example/project';
     view.update({ ...model, inline: { ...inline, resolving: true } });
 
+    const prereleases = view.getElement('install-prereleases') as HTMLInputElement;
+    expect(prereleases.checked).toBe(true);
+    expect(prereleases.disabled).toBe(true);
     expect(source.readOnly).toBe(true);
     expect(source.value).toBe('example/project');
     expect(document.activeElement).toBe(source);

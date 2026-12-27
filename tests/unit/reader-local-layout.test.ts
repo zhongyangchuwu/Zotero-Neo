@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DocumentRect } from '@zotero-neo/pdf-figures/source/contracts.js';
 import { documentCaptionIdentity } from '@zotero-neo/pdf-figures/source/local-rules/index.js';
+import { ReaderCaptionTargets } from '../../src/modules/reader-navigation/caption-targets';
 import { ReaderLocalLayout } from '../../src/reader/local-layout';
 import type { PdfWindow, ReaderRuntime } from '../../src/reader/types';
 
@@ -219,6 +220,151 @@ describe('Reader-local PDF layout', () => {
     expect(t.sdt).not.toHaveBeenCalled();
     t.layout.dispose();
     expect(t.destroy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'non-finite ascent', ascent: NaN, descent: -0.3, bottom: 389, top: 400 },
+    { name: 'empty font interval', ascent: 0.4, descent: 0.4, bottom: 390, top: 400 },
+    { name: 'inverted font interval', ascent: -0.3, descent: 0.1, bottom: 390, top: 400 },
+    { name: 'valid zero descent', ascent: 0.9, descent: 0, bottom: 392, top: 401 },
+  ])(
+    'keeps the caption at its native location with $name',
+    async ({ ascent, descent, bottom, top }) => {
+      const text = 'Figure 1. Example result.';
+      const items = [item(text, 50, 390, 130)];
+      const source = page(items);
+      source.getTextContent.mockResolvedValue({ items, styles: { f1: { ascent, descent } } });
+      const t = harness([source]);
+
+      expect(await t.layout.figures()).toContainEqual(
+        expect.objectContaining({ kind: 'caption', text, rect: [50, bottom, 180, top] }),
+      );
+      t.layout.dispose();
+    },
+  );
+
+  it('navigates to the marked panel array above a centered final panel', async () => {
+    const title = 'Figure 1. Response under conditions (a), (b), (c), (d), and (e).';
+    const panels: DocumentRect[] = [
+      [30, 345, 192, 453],
+      [224, 346, 386, 454],
+      [30, 232, 192, 333],
+      [224, 233, 386, 334],
+      [124, 121, 291, 225],
+    ];
+    const source = page(
+      [
+        item(title, 30, 87, 345),
+        item('(a)', 106, 333, 11),
+        item('(b)', 300, 334, 11),
+        item('(c)', 106, 220, 11),
+        item('(d)', 300, 221, 11),
+        item('(e)', 201, 109, 11),
+      ],
+      panels,
+    );
+    source.view = [0, 0, 800, 500];
+    const t = harness([source]);
+    const targets = new ReaderCaptionTargets(
+      21,
+      () => {},
+      () => {},
+      () => true,
+      t.layout,
+    );
+
+    const [target] = await targets.load();
+    expect(target).toMatchObject({ title, kind: 'figure', label: '1', association: 'backend' });
+    const position = target!.location.position;
+    expect(position.pageIndex).toBe(0);
+    expect(position.rects).toContainEqual([30, 87, 375, 97]);
+    for (const [x0, y0, x1, y1] of panels) {
+      expect(
+        position.rects.some(
+          ([left, bottom, right, top]) =>
+            left! <= x0 && bottom! <= y0 && right! >= x1 && top! >= y1,
+        ),
+      ).toBe(true);
+    }
+    targets.dispose();
+    t.layout.dispose();
+  });
+
+  it('keeps later rows of a divided table in the navigation target and out of prose', async () => {
+    const items = [
+      item('Table 1. Trial results.', 60, 680, 170),
+      item('Method', 60, 659, 50),
+      item('Time', 190, 659, 30),
+      item('Error', 255, 659, 30),
+    ];
+    for (let row = 0; row < 7; row++) {
+      const y = 646 - row * 12;
+      items.push(
+        item(`Trial ${row}`, 60, y, 45),
+        item(`${row}.45`, 190, y, 30),
+        item(`${row}%`, 255, y, 20),
+      );
+    }
+    const t = harness([
+      page(items, [
+        [55, 572, 300, 572.5],
+        [55, 620, 300, 620.5],
+        [55, 670, 300, 670.5],
+        [55, 657, 300, 657.5],
+      ]),
+    ]);
+    await t.layout.prepareVisiblePage(t.primary, 0);
+    const visible = t.layout.visibleRegions(t.primary);
+    const table = (await t.layout.figures()).find((r) => r.kind === 'table');
+    expect(table?.rect).toEqual([54.95, 571.95, 300.05, 670.55]);
+    expect(table?.text).toContain('6.45');
+    expect(visible).toContainEqual(expect.objectContaining({ flow: 'excluded', text: '6.45' }));
+    expect(visible.some((r) => r.flow === 'body' && r.text.includes('6.45'))).toBe(false);
+    t.layout.dispose();
+  });
+
+  it('keeps compact ruled cells out of paragraph selection without folding in the table footer', async () => {
+    const title = 'Table 3. Instrument channels.';
+    const footer = 'Calibration lab bulletin';
+    const following = 'This independent paragraph explains the next procedure.';
+    const items = [
+      item(title, 193, 617, 172),
+      ...Array.from({ length: 4 }, (_, row) => item(PROSE, 45, 752 - row * 13, 508, 11)),
+      item('Channel', 94, 590, 42, 8),
+      item('Result', 230, 590, 32, 8),
+      item('Flag', 428, 590, 22, 8),
+      item(footer, 208, 490, 100, 6),
+      item('Independent publication', 210, 481, 90, 6),
+      item(following, 74, 445, 400, 11),
+    ];
+    for (let row = 0; row < 8; row++) {
+      const y = 577 - row * 11;
+      items.push(item(`A${row}`, 94, y, 13, 8), item(`M${row}`, 230, y, 14, 8));
+      items.push(item(`Bit ${row}`, 428, y, 23, 8));
+    }
+    const t = harness([
+      page(items, [
+        [70, 599, 171, 599.7],
+        [171, 599, 350, 599.7],
+        [350, 599, 510, 599.7],
+        [70, 585, 171, 599],
+        [171, 585, 350, 599],
+        [350, 585, 510, 599],
+        [70, 585, 510, 585.7],
+        [70, 497, 510, 497.7],
+        [70, 474, 510, 474.7],
+      ]),
+    ]);
+    await t.layout.prepareVisiblePage(t.primary, 0);
+    const regions = t.layout.visibleRegions(t.primary);
+    const table = regions.find(({ kind }) => kind === 'table')!;
+    expect(table.text).toContain('Channel');
+    expect(table.text).toContain('Bit 7');
+    expect(table.text).not.toContain(footer);
+    expect(table.rect[1]).toBeGreaterThan(496);
+    expect(regions).toContainEqual(expect.objectContaining({ flow: 'excluded', text: 'Bit 7' }));
+    expect(regions).toContainEqual(expect.objectContaining({ flow: 'body', text: following }));
+    t.layout.dispose();
   });
 
   it('loads only visible selections, gives explicit body and exclusion evidence, and checks splits and reflow', async () => {

@@ -97,7 +97,9 @@
 
 **扩展管理面板**默认启用。在主窗口或阅读器普通模式按 `<Space>pp` 打开。按 `/` 筛选已安装的扩展，用 `j` / `k` 选择。Zotero 允许时可用 `e` / `d` 启用或停用，`p` 打开扩展设置；Neo 不允许在自己的面板里停用或卸载自身。
 
-按 `i` 后可输入 GitHub `owner/repo`、仓库或 Release 链接，或 HTTPS `.xpi` 直链。留空可用方向键选择精选扩展，例如提供独立多视图文献表格、纯文本自定义属性与按列分组的 [Zotero Bases](https://github.com/zhongyangchuwu/Zotero-Bases)，再按 `Enter` 继续。GitHub 来源会查最新正式发布；如有多个安装包，先选一个。核对来源、文件名和可用的版本信息后按 `Enter` 安装，按 `Esc` 取消。第三方扩展可以访问 Zotero 数据和本机文件，只安装信任的来源。
+按 `i` 后，留空并用方向键选择 [Zotero Bases](https://github.com/zhongyangchuwu/Zotero-Bases)（多视图文献表格）或 [Zotero Refs](https://github.com/zhongyangchuwu/Zotero-Refs)（PDF 书目与引文跳转），再按 `Enter`。也可输入 GitHub `owner/repo`、仓库或 Release 链接，或 HTTPS `.xpi` 直链。
+
+GitHub 来源优先选正式版。勾选「包含预发布版」后，按发布时间选择最新的公开版本；Neo 的 Beta 通道默认勾选。仓库尚无正式版时，面板会显示最新公开预发布版。若有多个候选安装包，先选一个。核对来源、文件名和版本后按 `Enter` 安装，按 `Esc` 取消。第三方扩展可以访问 Zotero 数据和本机文件，只安装信任的来源。
 
 Zotero 要求新安装的 XPI 声明更新地址；缺少 `update_url` 的安装包会被拒绝。
 

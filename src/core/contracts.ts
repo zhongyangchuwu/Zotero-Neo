@@ -1,11 +1,13 @@
 import type { ActionId, WindowCommand } from './actions';
 import type { BindingSnapshot, BindingContext } from './binding-types';
+import type { EcosystemCommands } from './ecosystem-commands';
+import type { EcosystemJumpRequest } from './ecosystem-jump';
 import type { ItemTargetSet } from './item-target';
 import type { Logger } from './logging';
 import type { PreferenceStore } from './preference-store';
 import type { PreferencePresenceReader } from './preferences';
 import type { BuiltinModuleRuntime } from './module-runtime';
-import type { NavigationPort, ReaderJumpLocation } from './navigation';
+import type { NavigationPort, NavigationResult, ReaderJumpLocation } from './navigation';
 
 /** Business owners use standard DOM windows; native Zotero fields stay in Toolkit. */
 export type MainWindow = Window;
@@ -19,6 +21,8 @@ export interface CommandPaletteContext {
   readonly bindings: BindingSnapshot;
   readonly language: 'en' | 'zh-CN';
   readonly execute: (action: ActionId, count: number) => void;
+  readonly commandWindow?: Window;
+  readonly isCurrent?: () => boolean;
   /** Exact initiating targets and lifetime for optional Actions & Tags commands. */
   readonly actionsTagsTarget?: {
     readonly itemIDs: readonly number[];
@@ -94,6 +98,12 @@ export interface ReaderControllerApi extends ReaderSelectionApi {
 }
 
 export interface MainWindowControllerApi extends ReaderMainOperations {
+  navigateEcosystem(request: EcosystemJumpRequest): Promise<NavigationResult>;
+  handleTabHistoryKey(
+    window: Window,
+    event: KeyboardEvent,
+    tabType: 'neo-visuals' | 'zoterobases',
+  ): boolean;
   openSettings(owner?: Window | null): boolean;
   addWindow(window: MainWindow): void;
   firstWindow(): MainWindow | undefined;
@@ -113,6 +123,7 @@ export interface MainWindowControllerDependencies {
   readonly modules: BuiltinModuleRuntime;
   readonly preferences: PreferenceStore & PreferencePresenceReader;
   readonly logger: Logger;
+  readonly commands?: EcosystemCommands;
   readonly reader: Pick<
     ReaderControllerApi,
     'rescan' | 'deactivateInactive' | 'forwardKey' | 'captureJumpLocation' | 'restoreJumpLocation'

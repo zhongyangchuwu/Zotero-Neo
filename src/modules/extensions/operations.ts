@@ -118,6 +118,7 @@ export function installExtension(
 export async function updateExtension(
   plugin: { id: string; version: string },
   transport: ExtensionTransport,
+  includePrereleases = false,
 ): Promise<'current' | 'skipped' | ExtensionMutation | null> {
   if (!isCurrent(transport)) return null;
   const native = await updateMainPlugin({
@@ -134,7 +135,12 @@ export async function updateExtension(
   const sourceIsCurrent = () => sameExtensionSource(source, readExtensionSource(plugin.id));
   let candidate: VersionedExtensionCandidate;
   try {
-    candidate = await resolveGitHubExtension(source, transport.signal, 'update');
+    candidate = await resolveGitHubExtension(source, transport.signal, includePrereleases);
+    if (candidate.expectedID && candidate.expectedID !== plugin.id)
+      throw new MainPluginError(
+        'identity',
+        'Stored repository does not match the installed plugin',
+      );
   } catch (error) {
     if (!isCurrent(transport) || !sourceIsCurrent()) return null;
     throw error;
@@ -181,12 +187,12 @@ const ERROR_TEXT: Record<MainPluginErrorCode | ExtensionSourceError['code'], Loc
     'GitHub 请求次数已达上限，请稍后重试。',
   ],
   'release-missing': [
-    'GitHub has no public stable release for this repository.',
-    '此 GitHub 仓库没有公开的正式版本。',
+    'GitHub has no public release for this repository.',
+    '此 GitHub 仓库没有公开发布的版本。',
   ],
   'release-assets': [
-    'The latest GitHub release has no XPI package.',
-    'GitHub 的最新正式版本没有 XPI 安装包。',
+    'The GitHub release has no matching XPI package.',
+    '此 GitHub 版本没有匹配的 XPI 安装包。',
   ],
   'release-response': [
     'GitHub returned invalid release or XPI details.',
@@ -194,9 +200,9 @@ const ERROR_TEXT: Record<MainPluginErrorCode | ExtensionSourceError['code'], Loc
   ],
   'release-network': [
     'Could not fetch the latest release from GitHub.',
-    '无法从 GitHub 获取最新正式版本。',
+    '无法从 GitHub 获取最新版本。',
   ],
-  'release-timeout': ['The GitHub release request timed out.', '获取 GitHub 正式版本的请求超时。'],
+  'release-timeout': ['The GitHub release request timed out.', '获取 GitHub 版本的请求超时。'],
   'release-version': [
     'The latest release tag does not specify a comparable version.',
     '最新发布的标签未提供可比较的版本号。',

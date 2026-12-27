@@ -12,6 +12,7 @@
   },
   "pack": {
     "bytes": 32527728,
-    "sha256": "663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7"
+    "sha256": "663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7",
+    "url": "https://github.com/zhongyangchuwu/Zotero-Neo/releases/download/model-v4.3.0/zotero-neo-model-4.3.0.bin"
   }
 }

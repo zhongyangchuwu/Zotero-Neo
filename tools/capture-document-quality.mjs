@@ -94,8 +94,17 @@ async function captureLocalLayout(itemID, expectedFingerprint) {
 Object.assign(globalThis, { NeoQualityCapture: { captureLocalLayout } });
 `
     : `
-import { readReaderReferenceDocument } from ${source('src/toolkit/reader/references.ts')};
-Object.assign(globalThis, { NeoQualityCapture: { readReaderReferenceDocument } });
+async function captureReferences(reader) {
+  const host = Zotero.ZoteroNeo?.host;
+  const refs = host?.version === 1 && host.getCapability('refs.document', 1);
+  if (!refs) throw Error('Native capture requires Zotero Neo and Zotero Refs');
+  const { libraryID, key } = Zotero.Items.get(reader.itemID);
+  const document = await refs.api.getDocument({ libraryID, key });
+  if (Zotero.ZoteroNeo?.host !== host || host.getCapability('refs.document', 1) !== refs)
+    throw Error('Reference provider retired during capture');
+  return document;
+}
+Object.assign(globalThis, { NeoQualityCapture: { captureReferences } });
 `;
   const bundle = await build({
     stdin: { contents: imports, resolveDir: root, loader: 'ts' },
@@ -121,7 +130,7 @@ Object.assign(globalThis, { NeoQualityCapture: { readReaderReferenceDocument } }
       startedAt: new Date().toISOString(),
       protocol: local
         ? 'One offline decode per fresh attachment using local rules and unrotated PDF geometry. No Reader, SDT, cloud service or model is used. Quality checks concern selected source annotations, not full-document accuracy or UI task success.'
-        : 'cold=first explicit reference extraction on a fresh imported attachment; warm=second extraction. Import and Reader initialization are excluded. Native caches may affect timing. No UI completion is inferred.',
+        : 'cold=first refs.document@1 request on a fresh attachment; warm=second request. Import and Reader initialization excluded. Extraction may start at open; timings include any cache effects.',
     },
     observations: [],
   };
@@ -204,7 +213,7 @@ Object.assign(globalThis, { NeoQualityCapture: { readReaderReferenceDocument } }
             const result = await execute(
               local
                 ? `try{return JSON.stringify(await NeoQualityCapture.captureLocalLayout(${item.id}, ${JSON.stringify(md5)}));}catch(e){return JSON.stringify({error:String(e)});}`
-                : `try{const start=Date.now();const snapshot=await NeoQualityCapture.readReaderReferenceDocument(qualityCapture.reader,()=>true,qualityCapture.reader._internalReader._primaryView._iframeWindow);if(snapshot.document.sourceID!==${JSON.stringify(md5)})throw Error('Reference source differs from corpus bytes');return JSON.stringify({durationMs:Date.now()-start,references:snapshot.document});}catch(e){return JSON.stringify({error:String(e)});}`,
+                : `try{const start=Date.now();const references=await NeoQualityCapture.captureReferences(qualityCapture.reader);if(references.sourceID!==${JSON.stringify(md5)})throw Error('Reference source differs from corpus bytes');return JSON.stringify({durationMs:Date.now()-start,references});}catch(e){return JSON.stringify({error:String(e)});}`,
             );
             report.observations.push({ ...base, backend, mode, status: 'completed', ...result });
           } catch (error) {

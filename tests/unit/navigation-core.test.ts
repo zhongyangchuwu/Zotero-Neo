@@ -9,6 +9,7 @@ import type {
   NavigationIntent,
   NavigationLocation,
   NavigationOutcome,
+  NavigationSurface,
   StartNavigationTraversal,
 } from '../../src/core/navigation';
 
@@ -34,7 +35,7 @@ function actionIntent(
     | 'findAllItems'
     | 'findCollectionItems'
     | 'findNotes',
-  surface: NavigationIntent['surface'] = 'main',
+  surface: NavigationSurface = 'main',
 ): NavigationIntent {
   return { kind: 'action', action, surface };
 }
