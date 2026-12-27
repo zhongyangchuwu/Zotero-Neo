@@ -6,6 +6,7 @@ import sourceManifest from '../manifest.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
 import { stageEngine } from './paper-engine.mjs';
 import { buildManifest, manifestIdentity, xpiName } from './release-metadata.mjs';
+import { checkTutor } from './tutor.mjs';
 import { zipDirectory } from './zip.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -23,6 +24,7 @@ const identity = manifestIdentity(`v${source.version}`, source);
 const output = release ? resolve(outputDirectory) : root;
 const buildRoot = release ? resolve(output, 'addon') : resolve(root, 'build/addon');
 
+checkTutor();
 if (release) {
   mkdirSync(output);
 } else {

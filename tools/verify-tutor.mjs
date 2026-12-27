@@ -91,6 +91,7 @@ async function exercise(mouse, expectedProfile, expectedData) {
           ']': ['BracketRight', 221],
           '[': ['BracketLeft', 219],
           Enter: ['Enter', 13],
+          Escape: ['Escape', 27],
           ArrowDown: ['ArrowDown', 40],
         }[k] ?? [`Key${k.toUpperCase()}`, k.toUpperCase().charCodeAt(0)];
         const event = new win.KeyboardEvent('', { key: k, code, keyCode });
@@ -130,9 +131,15 @@ async function exercise(mouse, expectedProfile, expectedData) {
     await go('[f', 3);
     await go(']t', 5);
     await go('l', 6);
-    await key('vbias');
-    await key(['Enter']);
-    await until(() => pdf().getSelection().toString() === 'bias', 'Expected the single word bias');
+    async function selectBias() {
+      await key('vbias');
+      await key(['Enter']);
+      await until(
+        () => pdf().getSelection().toString() === 'bias',
+        'Expected the single word bias',
+      );
+    }
+    await selectBias();
     await key(['Enter']);
     const menuRows = () =>
       [...pdf().document.querySelectorAll('#zv-selection-actions .row')].map((e) => e.innerText);
@@ -166,7 +173,31 @@ async function exercise(mouse, expectedProfile, expectedData) {
     );
     element('reset').doCommand();
     await until(ready, 'Reset did not restore a clean first page');
+    await go('l', 2);
     await go(']f', 3);
+    await go(']t', 5);
+    await go('l', 6);
+    await selectBias();
+    await key('zy');
+    await until(
+      () =>
+        reader()._state.annotations.some(
+          (a) =>
+            a.text === 'bias' &&
+            a.position.pageIndex === 5 &&
+            a.type === 'highlight' &&
+            a.color === '#ffd400',
+        ),
+      'Expected a yellow practice highlight via z y',
+    );
+    await go('l', 7);
+    await key('[');
+    await until(
+      () => /上一个图|previous figure/i.test(guide() ?? ''),
+      'Missing previous figure hint',
+    );
+    await key(['Escape']);
+    await until(() => !guide(), 'Escape did not dismiss the guide');
     element('exit').doCommand();
     await until(() => !current(), 'Tutor did not close');
     const after = await counts();

@@ -11,7 +11,14 @@ const files = (root) =>
     .sort();
 const figurePackage = 'node_modules/@zotero-neo/pdf-figures/src/';
 const figureSource = '@zotero-neo/pdf-figures/source/';
-const figureCore = files(figurePackage).filter((path) => !/\/(?:cli|node)\.ts$/u.test(path));
+// Only the portable extractor may enter the host graph. An import of an upstream
+// Node adapter or the separately verified browser engine must fail resolution.
+const figureCore = [
+  ...['contracts', 'index', 'object-groups', 'pdf-figure-geometry', 'text-blocks'].map(
+    (name) => `${figurePackage}${name}.ts`,
+  ),
+  ...files(`${figurePackage}local-rules`),
+];
 // Shared, DOM-free visual index adapter used in both the native host and Reader.
 const sources = new Set([
   ...files('src'),

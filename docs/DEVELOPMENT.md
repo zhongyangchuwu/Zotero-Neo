@@ -7,9 +7,11 @@
 需要 Node.js 24 和 npm。插件与 VitePress 文档站使用同一个仓库根目录，命令统一定义在根 `package.json`。先在该目录安装锁定依赖，再运行任一构建：
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm ci --prefix packages/reader-ui
 ```
+
+根目录依赖只用上游的提取源码，不需要 `onnxruntime-node` 安装脚本额外下载 Linux CUDA 二进制。
 
 如果 npm 12 报 `EALLOWGIT` 或 `EALLOWREMOTE`，在同一根目录改用 `npm ci --allow-git=all --allow-remote=all --ignore-scripts`。这只为本次安装启用锁定的 Git 和远程归档依赖，不修改全局 npm 策略。
 
@@ -37,13 +39,30 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压得到 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
 
+### 更新内置教程
+
+只改 `assets/tutor/` 下的 `paper.typ` 和插图。用 Typst 0.15.1（`9dfd3a08`）及系统字体 Source Serif 4、Source Sans 3、IBM Plex Mono、Noto Sans CJK SC 运行 `npm run tutor:build`。将源码、`assets/tutor/manifest.json` 和 `assets/package/content/tutor.pdf` 一起提交。`npm run tutor:check` 仅用 Node.js 核对源文件和 PDF 的 SHA-256；`verify` 和 XPI 构建也会检查，不需要安装 Typst。
+
 ### 独立提取 PDF 图表
 
 图表识别和命令行提取器在 [pdf-figures 独立仓库](https://github.com/zhongyangchuwu/pdf-figures)维护。需要脱离 Zotero 从 PDF 提取图表时，按该仓库的 README 构建和运行。
 
 两档模式均复用 Zotero 自带的 PDF.js。快速模式只借文本和绘制几何；精准模式从固定归档 `vendor/pdf-figures/engine-browser.zip` 选取引擎和 ORT 的静态脚本。从压缩包校验源码成员，不打包另一套 PDF.js、ONNX 权重或 ORT WASM 二进制。
 
-在独立仓库验证新引擎后，运行 `npm run engine:replace -- <engine-browser.zip> <归档的 SHA-256>`。若引擎版本或二进制改变，一并更新 `src/core/paper-model-assets.json` 的版本、大小、SHA-256 及来源，然后复验打包、模型安装和真实索引。
+### 升级 pdf-figures
+
+从已合入并发布标签的上游源码构建、核验 ZIP 后，在 Neo 根目录运行一次 `npm run engine:replace -- <engine-browser.zip> <ZIP 的 SHA-256>`。命令按 ZIP 中的引擎版本解析远端 `v<版本>` 标签，以完整提交 SHA 更新 `package.json` 和 `package-lock.json`，同时更新 ZIP 和 `src/core/paper-engine-release.json`。npm 12 若限制远程依赖，在 `npm` 与 `run` 之间加 `--allow-remote=all --allow-git=all`。
+
+`npm run engine:check` 离线核对提交、npm 包版本与完整性、已安装的检测器版本、ZIP 及成员哈希。npm 包版本（当前 `0.1.0`）不是引擎版本（`4.3.0`）。若模型或 WASM 改变，按核验后的上游数据同步 `src/core/paper-model-assets.json`，再复验模型安装和真实索引。
+
+直接导入 `@zotero-neo/pdf-figures/source/*` 的生产文件（相对 `src/`）：
+
+- `document-analysis/native.ts`、`document-analysis/table-rules.ts`、`platform/paper-quick.ts`、`reader/local-layout.ts`、`toolkit/pdf-source.ts`
+- `modules/reader-navigation/`：`caption-targets.ts`、`navigation.ts`、`outline-presentation.ts`
+- `modules/reader-selection/`：`body-selection.ts`、`body-text.ts`、`paragraph-mapping.ts`、`structured-text.ts`
+- `toolkit/reader/`：`annotation-targets.ts`、`links.ts`、`reference-contracts.ts`、`references.ts`
+
+评测工具 `tools/capture-document-quality.mjs` 也直接导入上游源码。
 
 ### 发布小版本
 

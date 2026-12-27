@@ -10,6 +10,8 @@ const npmRunner = process.env.npm_execpath
   ? [node, [process.env.npm_execpath, 'run']]
   : [process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run']];
 const commands = [
+  [npmRunner[0], [...npmRunner[1], 'tutor:check']],
+  [npmRunner[0], [...npmRunner[1], 'engine:check']],
   [npmRunner[0], [...npmRunner[1], 'format:check']],
   [npmRunner[0], [...npmRunner[1], 'lint']],
   [node, ['tools/architecture.mjs']],
