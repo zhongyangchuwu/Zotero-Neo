@@ -1026,8 +1026,11 @@ export class ReaderSession {
       );
       if (typeof window.addEventListener === 'function')
         listen(window, 'pagehide', (event) => {
-          if (event.target === document && !('persisted' in event && event.persisted))
-            flush('pagehide');
+          if (event.target !== document || ('persisted' in event && event.persisted)) return;
+          // A closed tab's outer realm can die before the next outline poll or rescan.
+          // Dispose while its listeners are callable; disposal also flushes annotations.
+          if (readerIsClosed(reader)) this.dispose();
+          else flush('pagehide');
         });
       this.#scope.add(() => flush('dispose'));
     }

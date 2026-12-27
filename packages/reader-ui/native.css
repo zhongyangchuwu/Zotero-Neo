@@ -16,6 +16,19 @@
 #neo-paper-workbench[data-zotero-neo-theme='dark'] {
   color-scheme: dark;
 }
+@media (prefers-color-scheme: dark) {
+  /* Soften the paper, not the controls, native PDF or exported pixels. */
+  #neo-paper-workbench[data-zotero-neo-theme='dark']
+    :is(
+      .directory-image,
+      .gallery-thumbnail,
+      .preview-image,
+      .figure-sheet > canvas,
+      .magnifier > canvas
+    ) {
+    filter: brightness(0.9);
+  }
+}
 #neo-paper-workbench
   :is(
     .workbench-toolbar,

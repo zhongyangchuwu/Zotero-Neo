@@ -369,10 +369,15 @@ export class PdfDocumentSource implements PdfSource {
     } else {
       canvas = newCanvas(pixelWidth, pixelHeight);
       try {
+        // As in Zotero's own page-region renderer, keep original PDF colors. Its
+        // dark Blender installs per-context setters that Gecko's inline caches
+        // can retain along with the canvas and its entire workbench DOM.
+        const context: CanvasRenderingContext2D & { skipBlender?: boolean } = canvasContext(canvas);
+        context.skipBlender = true;
         // Both inputs also support PDF.js builds whose render path reads only the context.
         const task = page.render({
           canvas,
-          canvasContext: canvasContext(canvas),
+          canvasContext: context,
           viewport,
           background: '#fff',
           transform: [pixelScale, 0, 0, pixelScale, -left * pixelScale, -top * pixelScale],

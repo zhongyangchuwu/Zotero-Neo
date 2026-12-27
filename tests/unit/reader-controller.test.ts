@@ -603,6 +603,54 @@ describe('Reader event lifecycle', () => {
     },
   );
 
+  it('retires a closed Reader on its own final pagehide, before the owner poll', () => {
+    vi.useFakeTimers();
+    const { JSDOM } = require('jsdom') as {
+      JSDOM: new (html: string) => { window: Window & typeof globalThis };
+    };
+    const outer = new JSDOM('<!doctype html>').window;
+    const { reader, session, ownerWindow, diagnostics } = createUnstartedHistorySession();
+    const highlights = new Map<string, Set<Range>>();
+    Object.assign(outer, {
+      CSS: { highlights },
+      Highlight: Set,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: vi.fn(),
+    });
+    Object.assign(ownerWindow, { setInterval, clearInterval });
+    Reflect.set(reader, '_iframeWindow', outer);
+    const hide = (target: EventTarget, persisted = false) =>
+      target.dispatchEvent(
+        Object.assign(new outer.Event('pagehide', { bubbles: true }), { persisted }),
+      );
+    const mounted = () => highlights.has('zotero-neo-comment-link');
+    try {
+      session.start();
+      expect(mounted()).toBe(true);
+      hide(outer.document);
+      expect(session.isCurrent()).toBe(true);
+      Reflect.set(reader, '_isTabClosed', true);
+      hide(outer.document, true);
+      hide(outer.document.body);
+      expect(mounted()).toBe(true);
+
+      hide(outer.document);
+      // The WindowProxy can still pass isDeadWrapper when the native call no longer works.
+      const late = vi.spyOn(outer, 'removeEventListener').mockImplementation(() => {
+        throw new TypeError("can't access dead object");
+      });
+      vi.advanceTimersByTime(250);
+      expect(diagnostics).toEqual([]);
+      session.dispose();
+      expect(mounted()).toBe(false);
+      expect(late).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      session.dispose();
+      outer.close();
+    }
+  });
+
   it('retires a Reader after Zotero destroys its outer document', () => {
     const created = createUnstartedHistorySession();
     created.session.start();
