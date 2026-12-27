@@ -1,6 +1,6 @@
 {
   "name": "zotero-neo",
-  "version": "1.1.0-beta.2",
+  "version": "1.1.0-beta.3",
   "private": true,
   "type": "module",
   "description": "Local PDF visual indexing, comparison and keyboard-first reading for Zotero 11",

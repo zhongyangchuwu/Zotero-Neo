@@ -25,7 +25,7 @@ mkdirSync(directory);
 const baseline = new Map(
   [stableFeed, betaFeed].map((path) => [path, readFileSync(resolve(root, path), 'utf8')]),
 );
-for (const version of ['1.1.0-beta.2', '1.1.0']) {
+for (const version of ['1.1.0-beta.3', '1.1.0']) {
   const stage = resolve(directory, version);
   const source = { ...manifest, version };
   const identity = manifestIdentity(`v${version}`, source);

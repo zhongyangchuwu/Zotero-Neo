@@ -35,6 +35,8 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 以上脚本产出同一个 `zotero-neo.xpi`。只打包并检查成员可运行 `npm run build:xpi`，从 `build/zotero-neo.xpi` 安装。无需下载模型即可构建。
 
+在 Linux/Xvfb 下运行 `npm run test:zotero:trail` 可验证跳转轨迹、分屏、跨标签回收与卸载。需设置 `ZOTERO_NEO_ZOTERO_EXE`、`WORKBENCH_VAULT`，先由 `npm run test:zotero` 生成两篇样本的 `*.gecko.json`，或用 `WORKBENCH_TRAIL_INDEXES` 指定已有的同版索引目录。脚本为两组测试分别创建临时配置，输出 `build/ui-audit-jump-trail/index.html`。
+
 ### 获取开发构建
 
 在 [main 分支的 GitHub Actions 构建记录](https://github.com/zhongyangchuwu/Zotero-Neo/actions/workflows/build.yml?query=branch%3Amain)中选择成功的运行，从 **Artifacts** 下载 `zotero-neo-linux`，解压得到 `zotero-neo.xpi`。下载通常需要登录 GitHub，旧构建附件可能过期；产物名称不限制系统。日常安装请用[正式发布包](GETTING_STARTED.md#获取-xpi-安装包)。
@@ -72,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 `X.Y.Z-beta.N` 和 `X.Y.Z-rc.N` 只更新 `updates-beta.json`。`X.Y.Z` 同时生成两种包：`updates.json` 指向正式包，`updates-beta.json` 指向同版本的 `-beta-channel.xpi`。后者包内的 `update_url` 仍指向 Beta 清单，用户升级后不会退出 Beta。两个清单都由仓库 `main` 的 raw 路径托管，不需要 Pages。
 
-本地运行 `node tools/dry-run-release.mjs build/channel-check`，目标目录须不存在。分别检查 `1.1.0-beta.2` 和 `1.1.0` 的归档、更新地址与清单；不创建标签，不上传资产。
+本地运行 `node tools/dry-run-release.mjs build/channel-check`，目标目录须不存在。分别检查 `1.1.0-beta.3` 和 `1.1.0` 的归档、更新地址与清单；不创建标签，不上传资产。
 
 工作流的发布 job 需要仓库允许 GitHub Actions 写 Releases 和 `main` 上的更新清单。如果分支保护禁止机器人写入，先为发布身份开通相应权限；发布成功但清单未成功时，先修复权限再重跑该标签的工作流，不重打标签。远端在线升级应使用另一个保留旧版的隔离配置复验。
 
