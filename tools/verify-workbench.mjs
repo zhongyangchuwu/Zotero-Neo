@@ -22,6 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { connectRDP, sendProbeMouse } from './dev-rdp-client.mjs';
 import { exercise } from './workbench-probe.mjs';
 import { exerciseVisuals } from './visual-probe.mjs';
+import { exerciseJumpTrail, jumpTrailAudit } from './jump-trail-probe.mjs';
 import { sampleTree, writeVisualAudit } from './visual-audit.mjs';
 import { createMeter } from './workbench-meter.mjs';
 import { compareWithCpu } from './workbench-parity.mjs';
@@ -43,6 +44,7 @@ if (!executable) throw new Error('Set ZOTERO_NEO_ZOTERO_EXE to the Zotero 11 exe
 const root = resolve(import.meta.dirname, '..');
 const { version } = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
 const releaseRun = process.argv.includes('--release');
+const jumpTrail = process.argv.includes('--jump-trail');
 const upgrade = process.argv.includes('--upgrade');
 const threadProbe = process.argv.includes('--thread-probe');
 const modelManager = process.argv.includes('--model-manager');
@@ -51,24 +53,26 @@ const wasmFault = process.argv.includes('--wasm-fault');
 const quickOnly = process.argv.includes('--quick');
 const modelProbe = modelManager || wasmFault || quickOnly;
 const withFigure = process.argv.includes('--with-figure');
-const preciseSuite = !modelProbe && !threadProbe && !upgrade;
-if (visual && process.platform !== 'linux')
+const preciseSuite = !modelProbe && !threadProbe && !upgrade && !jumpTrail;
+if ((visual || jumpTrail) && process.platform !== 'linux')
   throw new Error('Native visual verification requires Linux.');
-if ([modelManager, wasmFault, quickOnly, threadProbe, visual].filter(Boolean).length > 1)
+if ([modelManager, wasmFault, quickOnly, threadProbe, visual, jumpTrail].filter(Boolean).length > 1)
   throw new Error('Select one native acceptance scenario per run.');
-if (withFigure && (modelProbe || threadProbe || visual))
+if (withFigure && (modelProbe || threadProbe || visual || jumpTrail))
   throw new Error(
     '--with-figure runs the native Reader regression probe, without a second scenario.',
   );
 const audit = join(
   root,
-  releaseRun || upgrade || modelProbe || threadProbe
-    ? `build/ui-audit-v${version}`
-    : visual
-      ? 'build/ui-audit-e'
-      : withFigure
-        ? 'build/ui-audit-dual'
-        : 'build/ui-audit',
+  jumpTrail
+    ? 'build/ui-audit-jump-trail'
+    : releaseRun || upgrade || modelProbe || threadProbe
+      ? `build/ui-audit-v${version}`
+      : visual
+        ? 'build/ui-audit-e'
+        : withFigure
+          ? 'build/ui-audit-dual'
+          : 'build/ui-audit',
 );
 const xpi = join(root, 'build/zotero-neo.xpi');
 const previousXpi = resolve(
@@ -258,14 +262,14 @@ async function freePort() {
 }
 
 async function run(restart, attachment, stage) {
-  const equations = stage === 'equations';
-  const currentProfile = equations ? equationProfile : profile;
-  const currentData = equations ? equationData : data;
+  const separate = stage === 'equations' || stage === 'trail-gc';
+  const currentProfile = separate ? equationProfile : profile;
+  const currentData = separate ? equationData : data;
   const trackProbe = modelProbe
     ? exerciseModelManager
     : upgrade
       ? exerciseUpgrade
-      : equations
+      : stage === 'equations'
         ? `(h) => { h.verifyTables = () => (${verifyTables})(h); return (${exerciseEquations})(h); }`
         : releaseRun
           ? exerciseBatch
@@ -341,7 +345,7 @@ async function run(restart, attachment, stage) {
     };
     const response = await client.evaluate(
       actor,
-      `(${exercise})(${sendProbeMouse},${JSON.stringify(options)},${createMeter},${visual || modelProbe ? exerciseVisuals : 'null'},${trackProbe}).then(JSON.stringify, e=>JSON.stringify({failure:String(e), location:e.stack?.split('\\n').slice(0,8)}))`,
+      `(${exercise})(${sendProbeMouse},${JSON.stringify(options)},${createMeter},${jumpTrail ? exerciseJumpTrail : visual || modelProbe ? exerciseVisuals : 'null'},${trackProbe}).then(JSON.stringify, e=>JSON.stringify({failure:String(e), location:e.stack?.split('\\n').slice(0,8)}))`,
       stage === 'batch' ? 720000 : 360000,
     );
     const result = JSON.parse(response);
@@ -386,7 +390,7 @@ async function run(restart, attachment, stage) {
 
 try {
   if (threadProbe) await prepareExperiment();
-  if (!quickOnly) {
+  if (!quickOnly && !jumpTrail) {
     writePaperModelPack(modelPath, pack.path);
     assert.equal(await sha256(pack.path), pack.sha256);
   }
@@ -403,7 +407,7 @@ try {
     } finally {
       await file.close();
     }
-  } else if (!quickOnly && !upgrade) {
+  } else if (!quickOnly && !upgrade && !jumpTrail) {
     await installPack(profile);
   }
   if (figureXpi) {
@@ -463,7 +467,7 @@ try {
       .map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
       .join('\n') + '\n',
   );
-  if (releaseRun) {
+  if (releaseRun || jumpTrail) {
     await Promise.all([mkdir(equationProfile), mkdir(equationData)]);
     await writeFile(
       join(equationProfile, 'user.js'),
@@ -472,6 +476,30 @@ try {
         JSON.stringify(equationData),
       ),
     );
+  }
+  if (jumpTrail) {
+    // Reuse real Gecko indexes, not a mock of the engine. GC comparisons require
+    // identical cards, crops and page counts in two fresh, offline profiles.
+    const indexes = resolve(process.env.WORKBENCH_TRAIL_INDEXES ?? join(root, 'build/ui-audit'));
+    results.indexes = {};
+    for (const [name, docHash] of [
+      ['paper-06', hash],
+      ['paper-04', secondHash],
+    ]) {
+      const source = join(indexes, `${name}.gecko.json`);
+      const index = JSON.parse(await readFile(source, 'utf8'));
+      assert.equal(index.docHash, docHash);
+      assert.equal(index.engineVersion, release.engineVersion);
+      assert.equal(index.mode, 'precise');
+      results.indexes[name] = await sha256(source);
+      for (const target of [profile, equationProfile]) {
+        const dir = join(target, 'zotero-neo', 'paper-workbench', docHash);
+        await mkdir(dir, { recursive: true });
+        await copyFile(source, join(dir, `index.${docHash}.json`));
+      }
+    }
+  }
+  if (releaseRun) {
     sources = await prepareTrackH(detectorRoot, equationProfile, sha256);
     results.protocol = [];
     results.release = { ...release, manifest: reference.manifest, packSha256: pack.sha256 };
@@ -480,6 +508,14 @@ try {
   }
   local.listen(0, '127.0.0.1');
   await once(local, 'listening');
+  if (jumpTrail) {
+    const dark = await run(false, undefined, 'trail-gc');
+    for (const group of [dark.collection, dark.unload]) {
+      assert.ok(group.observed > 0);
+      assert.equal(group.retained, 0);
+    }
+    assert.deepEqual(dark.errors, []);
+  }
   if (releaseRun) {
     const first = await run(false, undefined, 'equations');
     assert.equal(results.requests, 2);
@@ -491,7 +527,15 @@ try {
   const initial = await run(
     false,
     undefined,
-    upgrade ? 'legacy' : releaseRun ? 'controls' : modelProbe ? 'model' : undefined,
+    jumpTrail
+      ? 'trail'
+      : upgrade
+        ? 'legacy'
+        : releaseRun
+          ? 'controls'
+          : modelProbe
+            ? 'model'
+            : undefined,
   );
   if (upgrade) {
     await installPack(profile);
@@ -607,22 +651,27 @@ try {
       console.log(name, results.parity[name]);
     }
   } else assert.equal(results.requests, 0);
-  if (releaseRun) await writeReleaseAudit(audit, results);
+  if (jumpTrail) {
+    assert.deepEqual(initial.errors, []);
+    await writeFile(join(audit, 'index.html'), jumpTrailAudit(results));
+  } else if (releaseRun) await writeReleaseAudit(audit, results);
   else if (visual && !upgrade) await writeVisualAudit(audit, results);
   else if (preciseSuite) await writeAudit();
-  const report = threadProbe
-    ? 'gecko-threads.json'
-    : upgrade
-      ? 'zotero-upgrade.json'
-      : wasmFault
-        ? 'zotero-wasm-fault.json'
-        : modelManager
-          ? 'zotero-model-manager.json'
-          : quickOnly
-            ? 'zotero-quick.json'
-            : withFigure
-              ? 'zotero-dual-plugin.json'
-              : 'zotero-acceptance.json';
+  const report = jumpTrail
+    ? 'zotero-jump-trail.json'
+    : threadProbe
+      ? 'gecko-threads.json'
+      : upgrade
+        ? 'zotero-upgrade.json'
+        : wasmFault
+          ? 'zotero-wasm-fault.json'
+          : modelManager
+            ? 'zotero-model-manager.json'
+            : quickOnly
+              ? 'zotero-quick.json'
+              : withFigure
+                ? 'zotero-dual-plugin.json'
+                : 'zotero-acceptance.json';
   await writeFile(join(audit, report), JSON.stringify(results, null, 2) + '\n');
   for (const [name, comparison] of Object.entries(results.parity))
     assert.ok(comparison.pass, `${name} drifted from Node CPU: ${comparison.detailsPath}`);

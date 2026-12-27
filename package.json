@@ -8,6 +8,7 @@
     "build": "node tools/build.mjs",
     "build:xpi": "npm run build && node tools/check-package.mjs",
     "test:zotero": "node tools/verify-workbench.mjs",
+    "test:zotero:trail": "node tools/verify-workbench.mjs --jump-trail",
     "test:zotero:e": "node tools/verify-workbench.mjs --track-e",
     "build:release": "npm run build:xpi",
     "tutor:build": "node tools/tutor.mjs build",

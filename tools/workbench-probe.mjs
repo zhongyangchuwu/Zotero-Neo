@@ -338,20 +338,32 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
   const tip = Components.classes['@mozilla.org/text-input-processor;1'].createInstance(
     Components.interfaces.nsITextInputProcessor,
   );
-  function key(name, ctrl = false) {
+  function key(name, ctrl = false, alt = false) {
     check(tip.beginInputTransactionForTests(w), 'Gecko declined keyboard input');
     const [code, keyCode] = {
       ' ': ['Space', 32],
       Escape: ['Escape', 27],
       '/': ['Slash', 191],
       PageDown: ['PageDown', 34],
-    }[name] ?? [`Key${name.toUpperCase()}`, name.toUpperCase().charCodeAt(0)];
-    const modifier = new w.KeyboardEvent('', { key: 'Control', code: 'ControlLeft', keyCode: 17 });
-    if (ctrl) tip.keydown(modifier);
-    const event = new w.KeyboardEvent('', { key: name, code, keyCode, ctrlKey: ctrl });
+      ArrowUp: ['ArrowUp', 38],
+      ArrowDown: ['ArrowDown', 40],
+      Enter: ['Enter', 13],
+      '-': ['Minus', 189],
+    }[name] ?? [
+      /^\d$/.test(name) ? `Digit${name}` : `Key${name.toUpperCase()}`,
+      name.toUpperCase().charCodeAt(0),
+    ];
+    const modifier = new w.KeyboardEvent(
+      '',
+      alt
+        ? { key: 'Alt', code: 'AltLeft', keyCode: 18 }
+        : { key: 'Control', code: 'ControlLeft', keyCode: 17 },
+    );
+    if (ctrl || alt) tip.keydown(modifier);
+    const event = new w.KeyboardEvent('', { key: name, code, keyCode, ctrlKey: ctrl, altKey: alt });
     tip.keydown(event);
     tip.keyup(event);
-    if (ctrl) tip.keyup(modifier);
+    if (ctrl || alt) tip.keyup(modifier);
   }
   const read = async (name) => JSON.parse(await IOUtils.readUTF8(`${cache}/${name}.${hash}.json`));
   async function inspectCard(id) {
@@ -482,6 +494,45 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
     );
     return { observed: retired.length, retained: surviving.length };
   }
+  async function followTab(next) {
+    await until(() => {
+      reader = z.Reader.getByTabID(tabs.selectedID);
+      frame = reader?._internalReader?._primaryView?._iframeWindow;
+      doc = frame?.document;
+      app = frame?.PDFViewerApplication;
+      return (
+        reader?.tabID === next &&
+        root()?.dataset.indexed === 'true' &&
+        root().dataset.source === 'profile'
+      );
+    }, 'Reattach after tab switch');
+    check(doc.querySelectorAll('#neo-paper-workbench').length === 1, 'Duplicate attachment');
+  }
+  async function inspectLongTable() {
+    const detected = JSON.parse(await IOUtils.readUTF8(secondIndex));
+    const table = detected.items.find(
+      (item) => item.kind === 'table' && item.footnoteText && item.footnoteBoxes.length,
+    );
+    check(
+      detected.docHash === secondHash &&
+        detected.mode === 'precise' &&
+        detected.engineVersion === options.engineVersion &&
+        table,
+      'Long table notes were lost',
+    );
+    await inspectCard(table.id);
+    const notes = () => query(`[data-lightbox="${table.id}"] [data-footnotes="${table.id}"]`);
+    await click(notes().querySelector('summary'));
+    await until(() => notes().open && visible(notes().querySelector('p')), 'Live table notes');
+    check(
+      notes().querySelector('p').textContent === table.footnoteText,
+      'Displayed note differs from the engine output',
+    );
+    await snapshot('27-zotero-table');
+    await click('Close inspector');
+    result.detected = detected.items.length;
+    checks.push('second attachment: long table, full footnote text and vector inspection');
+  }
   const result = {
     version: z.version,
     build: Services.appinfo.appBuildID,
@@ -516,6 +567,10 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
         button,
         click,
         saveWithKey,
+        key,
+        followTab,
+        inspectCard,
+        inspectLongTable,
         snapshot,
         select,
         remember,
@@ -994,14 +1049,6 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       frame.getComputedStyle(root()).colorScheme === 'dark';
     await until(darkWorkbench, 'Theme change');
     await snapshot('24-zotero-dark');
-    // Restore the test profile's system theme before opening another PDF. The
-    // workbench must stay dark independently of Gecko's document-wide override.
-    Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0);
-    await until(
-      () => !w.matchMedia('(prefers-color-scheme: dark)').matches && darkWorkbench(),
-      'Explicit dark workbench on a light host',
-    );
-    checks.push('native dark theme and independent Neo override');
     check(
       app.pdfDocument === proxy && app.pdfLoadingTask?._worker === worker,
       'A second Reader engine took over',
@@ -1022,48 +1069,26 @@ export async function exercise(mouse, options, createMeter, exerciseVisuals, exe
       await noIndex(secondCache);
     });
     check(darkWorkbench(), 'New Reader did not inherit the explicit dark theme');
-    const detected = JSON.parse(await IOUtils.readUTF8(secondIndex));
-    const table = detected.items.find(
-      (item) => item.kind === 'table' && item.footnoteText && item.footnoteBoxes.length,
-    );
-    check(
-      detected.docHash === secondHash &&
-        detected.mode === 'precise' &&
-        detected.engineVersion === options.engineVersion &&
-        table,
-      'Long table notes were lost',
-    );
-    await inspectCard(table.id);
-    const notes = () => query(`[data-lightbox="${table.id}"] [data-footnotes="${table.id}"]`);
-    await click(notes().querySelector('summary'));
-    await until(() => notes().open && visible(notes().querySelector('p')), 'Live table notes');
-    check(
-      notes().querySelector('p').textContent === table.footnoteText,
-      'Displayed note differs from the engine output',
-    );
-    await snapshot('27-zotero-table');
-    await click('Close inspector');
-    result.detected = detected.items.length;
-    checks.push('second cold attachment: long table, full footnote text and vector inspection');
+    await inspectLongTable();
     for (let i = 0; i < 4; i++) {
       const prev = remember();
       const next = i % 2 === 0 ? firstTab : secondTab;
       tabs.select(next);
       await released(prev);
-      await until(() => {
-        reader = z.Reader.getByTabID(tabs.selectedID);
-        frame = reader?._internalReader?._primaryView?._iframeWindow;
-        doc = frame?.document;
-        app = frame?.PDFViewerApplication;
-        return (
-          reader?.tabID === next &&
-          root()?.dataset.indexed === 'true' &&
-          root().dataset.source === 'profile'
-        );
-      }, 'Reattach after tab switch');
-      check(doc.querySelectorAll('#neo-paper-workbench').length === 1, 'Duplicate attachment');
+      await followTab(next);
     }
+    check(
+      w.matchMedia('(prefers-color-scheme: dark)').matches,
+      'Global dark mode disabled before collection',
+    );
     result.collection = await checkCollection();
+    // Test the independent Neo override only after the strict cross-tab collection.
+    Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0);
+    await until(
+      () => !w.matchMedia('(prefers-color-scheme: dark)').matches && darkWorkbench(),
+      'Explicit dark workbench on a light host',
+    );
+    checks.push('forced global dark collection and independent Neo override');
     const secondRoot = root();
     tabs.close(secondTab);
     await until(
