@@ -18,7 +18,7 @@ import { migrateBindingPreferences } from './input/binding-preferences';
 import { createMainWindowController } from './main/controller';
 import { Tutor } from './main/tutor';
 import { t } from './i18n';
-import { zoteroLocale } from './platform/zotero-app';
+import { unregisterZoteroMenu, zoteroLocale } from './platform/zotero-app';
 import { ReaderController } from './reader/controller';
 import { moduleStartupFlags } from './platform/module-startup';
 import { registerNativeUIResources } from './platform/native-ui';
@@ -86,7 +86,13 @@ class ZoteroNeoAddon implements ZoteroNeoController {
 
   constructor(preferences: ZoteroPreferenceStore) {
     this.#preferences = preferences;
-    const commands = createEcosystemCommands(preferences, this.#logger);
+    const commands = createEcosystemCommands(
+      preferences,
+      this.#logger,
+      (owner, surface, event) =>
+        surface === 'bases.workspace' &&
+        this.#main.handleTabHistoryKey(owner, event, 'zoterobases'),
+    );
     this.#commands = commands;
     this.#modules = new BuiltinModuleRuntime(
       this.#preferences,
@@ -152,7 +158,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     this.#visuals = new VisualLibrary(
       () => t('visuals.menu', neoCommandLanguage(this.#preferences, zoteroLocale())),
       this.#host.jump,
-      (owner, event) => main.handleGalleryHistoryKey(owner, event),
+      (owner, event) => main.handleTabHistoryKey(owner, event, 'neo-visuals'),
     );
     this.api = {
       openSettings: (owner) => !!this.#context && this.#main.openSettings(owner),
@@ -263,7 +269,7 @@ class ZoteroNeoAddon implements ZoteroNeoController {
     failure.run(() => this.#commands.dispose());
     const menu = this.#tutorMenu;
     this.#tutorMenu = false;
-    if (menu) failure.run(() => Zotero.MenuManager.unregisterMenu(menu));
+    if (menu) failure.run(() => unregisterZoteroMenu(menu));
     failure.run(() => this.#batch.destroy());
     failure.run(() => this.#visuals.destroy());
     failure.run(() => this.#tutor.close());

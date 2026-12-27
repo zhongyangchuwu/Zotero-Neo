@@ -60,7 +60,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 - `document-analysis/native.ts`、`document-analysis/table-rules.ts`、`platform/paper-quick.ts`、`reader/local-layout.ts`、`toolkit/pdf-source.ts`
 - `modules/reader-navigation/`：`caption-targets.ts`、`navigation.ts`、`outline-presentation.ts`
 - `modules/reader-selection/`：`body-selection.ts`、`body-text.ts`、`paragraph-mapping.ts`、`structured-text.ts`
-- `toolkit/reader/`：`annotation-targets.ts`、`links.ts`、`reference-contracts.ts`、`references.ts`
+- `toolkit/reader/`：`annotation-targets.ts`、`links.ts`
 
 评测工具 `tools/capture-document-quality.mjs` 也直接导入上游源码。
 
@@ -78,14 +78,14 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 ### 托管固定模型资产
 
-默认下载使用已固定修订的公开 ONNX 权重和 ORT WASM，插件只在用户点击后下载并校验。也可托管同字节的单个 `.bin`，用于镜像或本地导入。用 `v4.3.0` 对应的已验证 ONNX 权重运行：
+用户点击「下载并安装」后，插件默认从 GitHub 下载一个固定版本的 `.bin` 模型包并校验。模型包包含 ONNX 权重和 ORT WASM，也可用于离线导入。用 `v4.3.0` 对应的已验证 ONNX 权重生成发布附件：
 
 ```bash
 npm run model:pack -- /path/to/model.onnx build/zotero-neo-model-4.3.0.bin
 sha256sum build/zotero-neo-model-4.3.0.bin
 ```
 
-脚本只拼接固定权重与归档内的 ORT WASM，拒绝不匹配的输入。包大小为 `32527728` 字节，SHA-256 为 `663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7`。将它一次性上传到独立的 `model-v4.3.0` Release，或 Hugging Face 仓库的固定 revision；把公开 HTTPS 下载地址填入 Zotero Neo 设置。这个模型标签不以 `v` 开头，不触发插件发版；插件小版本无须重复上传模型。
+脚本只拼接固定权重与归档内的 ORT WASM，拒绝不匹配的输入。包大小为 `32527728` 字节，SHA-256 为 `663a2d3cf9b037416c7d35fe9124e282e7592119e49f1243b8a776ee5bfcaad7`。将 `zotero-neo-model-4.3.0.bin` 上传到独立的公开 [model-v4.3.0 Release](https://github.com/zhongyangchuwu/Zotero-Neo/releases/tag/model-v4.3.0)。这个标签不以 `v` 开头，不触发插件发版；插件小版本无须重复上传模型。镜像必须提供相同字节，可在 Zotero Neo 设置里填写完整模型包地址或镜像前缀。
 
 ### 文档站
 
@@ -274,7 +274,8 @@ Workspace 按 MainWindow 拥有标签页来源、确认与 Reader/Note 的 Show 
 | 批注选择、过滤与 popup | `src/toolkit/reader/annotations.ts` | 适配 Reader 私有操作；条目写入继续使用公开 Zotero API。 |
 | 可见批注模型与几何 | `src/toolkit/reader/annotation-targets.ts` | 只接纳当前过滤视图中、具有支持锚点且与 viewport 相交的原生批注；隐藏、已过滤、屏外及不支持的目标不进入候选。 |
 | marks 几何与旧存储 | `src/toolkit/reader/marks.ts` | 提供宿主存储/几何；父条目或附件的存储策略由 `ReaderMarks` 决定。 |
-| 文档质量评测的引用提取 | `src/toolkit/reader/references.ts`、`reference-contracts.ts`、`structured-document.ts` | `tools/capture-document-quality.mjs` 读取原生引文与参考文献，按 PDF 字节身份验证结构化文档数据。保留评测入口，不在 Neo 中注册引用面板、菜单或工具栏按钮；图表导航也不请求全文 SDT。 |
+
+全篇引文与书目快照由 Zotero Refs 提供。`tools/capture-document-quality.mjs` 的原生评测通过 [Host v1](ECOSYSTEM_SPEC.md) 获取 `refs.document@1`，按附件所在库和 key 读取快照并核对 PDF 字节身份。图表导航不请求全文 SDT。
 
 分类工作流由 `src/modules/collections/` 拥有。Main/Reader 在发起 Surface 提供自己的目标解析器；模块固定来源、库与条目身份，并负责确认、草稿和工作流权限，不直接读取 Main session。`src/operations/collections.ts`、`item-collections.ts` 接收明确条目和分类 ID，在写入前重新验证身份、库与可编辑性。模块内的 Picker provider 只提供同库候选和直接成员覆盖率，不选择操作目标或写入数据。组合根提供精确交互代次与释放句柄；原生对话框返回后也必须重查当前性。
 

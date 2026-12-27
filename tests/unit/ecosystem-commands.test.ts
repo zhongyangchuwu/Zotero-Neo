@@ -117,6 +117,27 @@ describe('ecosystem command handover', () => {
     ).toBe(false);
   });
 
+  it('routes unclaimed tab history only while the workspace explicitly delegates it', () => {
+    const window = owner();
+    const context = { window, surface: workspace };
+    const traverse = vi.fn(() => true);
+    const commands = createEcosystemCommands(undefined, undefined, traverse);
+    const forward = () => key('i', { ctrlKey: true });
+    commands.registerCommand(commandsDefinition());
+    expect(commands.dispatchKey(forward(), context)).toBe(false);
+    const release = commands.attachCommandSurface(workspace, window);
+    expect(commands.dispatchKey(key('k', { ctrlKey: true }), context)).toBe(true);
+    expect(commands.dispatchKey(key('i', { ctrlKey: true, isComposing: true }), context)).toBe(
+      false,
+    );
+    expect(traverse).not.toHaveBeenCalled();
+    expect(commands.dispatchKey(forward(), context)).toBe(true);
+    release();
+    expect(commands.dispatchKey(forward(), context)).toBe(false);
+    expect(traverse).toHaveBeenCalledOnce();
+    commands.dispose();
+  });
+
   it('does not take local edits, native selects, Escape or IME, and never claims an unavailable command', () => {
     const commands = createEcosystemCommands();
     const window = owner();

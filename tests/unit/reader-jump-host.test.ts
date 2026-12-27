@@ -378,6 +378,42 @@ describe('ReaderJumpHostAdapter capture', () => {
 });
 
 describe('ReaderJumpHostAdapter restore', () => {
+  it('keeps a centered crop as one history stop across sidebar reflow and restores it without following a link', async () => {
+    const fixture = createFixture();
+    addItem(fixture, 42);
+    const primary = createPdfView({ pageIndex: 4, top: 560, left: -7 });
+    addReader(fixture, 42, 'reader', { primary });
+    const viewer = primary.pdfWindow.PDFViewerApplication!.pdfViewer!;
+    const container = { clientWidth: 1260, scrollWidth: 1260 };
+    Object.assign(viewer, {
+      container,
+      scrollPageIntoView({ pageNumber, destArray }: { pageNumber: number; destArray: number[] }) {
+        Object.assign(primary.location, { pageNumber, left: -9, top: destArray[3] });
+      },
+    });
+    const history = new NavigationHistoryState();
+    const capture = () => fixture.adapter.captureJumpLocation('reader')!;
+    const crop = capture();
+    history.append({ kind: 'tab', tabID: 'gallery' }, crop);
+    primary.location.left = -9;
+    Object.assign(container, { clientWidth: 1060, scrollWidth: 1060 });
+    const afterSidebar = capture();
+    Object.assign(primary.location, { pageNumber: 12, top: 575 });
+    history.append(afterSidebar, capture());
+    expect(history.locations).toHaveLength(3);
+    const restored = await fixture.adapter.restoreJumpLocation(
+      fixture.ownerWindow,
+      crop,
+      () => true,
+      () => {},
+    );
+    expect(restored).toBe('reader');
+    expect(primary.location).toEqual({ pageNumber: 5, top: 560, left: -9 });
+    expect(primary.navigate).not.toHaveBeenCalled();
+    container.scrollWidth = 1600;
+    expect(capture().position?.left).toBe(-9);
+  });
+
   it.each([
     ['primary', true],
     ['secondary', false],
@@ -1083,6 +1119,34 @@ describe('ecosystem jump bus', () => {
     expect(view.location.pageNumber).toBe(6);
     expect(await pending).toEqual({ kind: 'cancelled', recorded: false });
     expect(state.locations).toEqual([]);
+  });
+
+  it('records the restored reading point, not the placeholder viewport on a newly opened PDF', async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture();
+    const { state, session, history } = createHistory(fixture);
+    addItem(fixture, 42);
+    fixture.tabs.push({ id: 'workspace', type: 'zoterobases' });
+    fixture.setSelectedID('workspace');
+    const view = createPdfView({ pageIndex: 0, top: 0, left: 0 });
+    const initialized = Promise.withResolvers<boolean>();
+    Reflect.set(view.view, 'initializedPromise', initialized.promise);
+    fixture.setOpenHandler(async () => addReader(fixture, 42, 'target', { primary: view }).reader);
+    const opening = history.navigate(fixture.ownerWindow, session, {
+      sourceWindow: fixture.ownerWindow,
+      source: 'bases.open-pdf',
+      target: { libraryID: 1, itemID: 42 },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(state.locations).toEqual([]);
+    Object.assign(view.location, { pageNumber: 4, top: 475 });
+    initialized.resolve(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await opening).toMatchObject({ kind: 'completed', recorded: true });
+    expect(state.locations).toMatchObject([
+      { tabID: 'workspace' },
+      { tabID: 'target', position: { pageIndex: 3, top: 475 } },
+    ]);
   });
 
   it('records the settled PDF viewport only when the requested crop is visible', async () => {

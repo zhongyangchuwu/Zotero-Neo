@@ -16,30 +16,6 @@ function hasBlocks(reader: RecordValue | null): reader is StructuredReader {
   );
 }
 
-/** Full native analysis is requested explicitly; stale results never advance to later SDK stages. */
-export async function structuredDocumentData(
-  itemID: number | undefined,
-  isCurrent: () => boolean,
-): Promise<{
-  readonly metadata: unknown;
-  readonly catalog: unknown;
-  readonly blocks: readonly unknown[];
-} | null> {
-  const reader = await structuredReader(itemID, isCurrent);
-  if (
-    !reader ||
-    !isCurrent() ||
-    typeof reader.getMetadata !== 'function' ||
-    typeof reader.getCatalog !== 'function'
-  )
-    return null;
-  const metadata: unknown = await reader.getMetadata();
-  if (!isCurrent()) return null;
-  const catalog: unknown = await reader.getCatalog();
-  const blocks = await readBlocks(reader, isCurrent);
-  return blocks && isCurrent() ? { metadata, catalog, blocks } : null;
-}
-
 async function structuredReader(
   itemID: number | undefined,
   isCurrent: () => boolean,

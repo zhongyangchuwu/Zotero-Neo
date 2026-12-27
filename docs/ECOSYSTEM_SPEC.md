@@ -10,6 +10,8 @@
 - `getCapability(id, version)` 精确返回上述描述符或 `undefined`。`onCapabilityChange(id, listener)` 不重放旧事件，返回退订函数。`listener({ kind, capability })` 收到 `ready` 时已可查询，收到 `retired` 时该实例已撤销。跨 `await` 后重新核对实例，不复用已退休的接口。
 - Neo 发布 `figures.index@1`、`reader.selection@1` 后才通知宿主就绪；停用时移除入口，清空能力表，再通知退休。`Zotero.Neo.reader` 与 `host.reader` 共用同一实例；旧 `zotero-neo-reader-api-changed` 通知保留。Bases 在宿主存在时发布 `bases.workspace@1`，其 `api.open({ window?, mode? })` 与 `Zotero.ZoteroBases.api.open` 相同。只有宿主缺失时才探测旧接口，不能用旧全局绕过版本不匹配或能力退休。
 
+Refs 在宿主存在时发布 `refs.document@1`。`api.getDocument({ libraryID, key })` 异步返回已打开 PDF 附件的离线书目和正文引文快照，`key` 必须是附件 key。找不到对应 Reader 或文档已失效时拒绝请求。快照只含数据，不包含 Reader、DOM 或可写入的文库对象。
+
 `ZoteroItemRef = { libraryID: number; key: string }`。使用本机文库的正整数 ID 和八位大写字母或数字组成的条目 key。两个库的同名 key 是两个目标。不要传群组 ID、DOI、路径或从当前焦点推断文库。
 
 ```js
@@ -31,6 +33,7 @@ if (figures) {
 - 第三方界面用 `attachCommandSurface(surface, window)` 显式接入，销毁时释放。先处理局部事件，再调用 `dispatchKey(event, { window, surface })`。返回 `true` 表示宿主已消费，不能二次执行。Neo 不从主窗口接管 `zoterobases` 标签页；`Escape`、输入法组合、编辑控件、原生 `select`、菜单和弹层先由局部界面处理。
 - `isBindingClaimed(commandId, window?)` 只报告活跃界面上真正可用、无冲突的绑定。插件应传自己的窗口，并在 `onHandoverChange(listener)` 回调里重新查询。没有租约就走插件原快捷键；解绑、释放注册、窗口销毁或 Neo 停用后恢复。两个订阅接口都返回释放函数。
 - `extensions.zotero-neo.bindings.leader` 默认 `<Space>`。在设置的「快捷键 → 前导键」修改；只接受一个有效键，排除数字、Escape、Tab、Shift+Tab 和 Backspace。原绑定 schema 不变，已有显式物理键不随前导键迁移。`extensions.zotero-neo.commands.bindings` 保存 JSON，如 `{"bases.open":"<leader>ob","bases.commands":null}`；`null` 解除外部绑定，不删除命令。内置绑定保留优先权，外部显式覆盖优先于默认值，同优先级冲突由后注册者取得。
+- Refs 在 `reader` 注册 `refs.toggle-list`、`refs.jump-bibliography`、`refs.jump-back` 和 `refs.jump-forward`，默认键依次为 `Alt+R`、`Alt+B`、`Alt+Left`、`Alt+Right`。在 Neo 中使用 `Ctrl+O` / `Ctrl+I` 回溯全局历史；独立模式保留自己的前后位置。
 
 ## 3. 统一跳转
 
@@ -48,6 +51,8 @@ const result = await host.jump.navigate({
 
 窗口的 `NavigationCoordinator` 捕获来源，串行执行并核验条目、标签和视口。真实位移只提交一次；`unchanged`、`unavailable`、`failed`、`cancelled`、`stale` 不入栈。以返回值的 `kind` 和 `recorded` 判定，不自行补写历史。`Ctrl+O` 后退、`Ctrl+I` 前进，恢复原分屏位置。Gallery 用 `neo.gallery` 和图框调用同一总线。
 
+Bases 从工作区标签页打开内置 PDF 阅读器时以 `bases.open-pdf` 提交附件身份。返回表格后，仅当 `bases.workspace` 主动调用 `dispatchKey` 且没有局部命令命中，才按当前全局历史键位继续往返。外部阅读器和新窗口由 Zotero 处理。
+
 ## 4. Reader 槽位与样式
 
 以下方法均位于 `host.reader`，注册后返回释放函数。注册属于本次插件生命周期，视图资源只属于对应文档，不能跨文档保存 DOM 或 PDF 私有对象。
@@ -55,11 +60,14 @@ const result = await host.jump.navigate({
 - `getSelection()` 返回 `{ text, itemID, pageLabel, position }` 或 `null`。`registerSelectionAction({ id, label, isAvailable?, run })` 沿用现有选区动作注册表和返回值约定。
 - `registerSidebarSection({ id, title, mount })` 在每个普通 Reader 的原生侧栏创建独立折叠区。`mount({ reader, window, root })` 同步挂载，可返回清理函数。分屏不重复挂载；文档替换、Reader 关闭或注销时先清理再移除容器。Tutor 不挂载。
 - `registerOverlayOwner({ id, priority, owns })` 不得自行包装 `_getSelectableOverlay`。宿主每个 PDF 呈现只包一层。仅当指针命中原生内部链接时，按有限数值 `priority` 从高到低、同值按 ID 字典序，依次调用 `owns({ reader, window, pageIndex, x, y })`。首个同步返回 `true` 的 owner 屏蔽该处原生链接；抛错或未命中继续。内置 `neo.figures` 优先级为 0。其他链接照常处理，最后一个 owner 释放后恢复原方法。
-- CSS 限定在自己的挂载根内，新增公共类分别使用 `.neo-*`、`.zb-*`、`.zr-*`；禁止覆盖宿主或其他插件的全局选择器。`src/toolkit/reader/references.ts`、`reference-contracts.ts` 及测试暂留 Neo，下一步迁入独立的 `Zotero-Refs`。
+- Refs 用 `refs.list` 挂载书目侧栏，用优先级 −10 的 `refs.citation` 声明引文热区。离线书目解析和测试由独立仓库 `Zotero-Refs` 维护。
+- CSS 限定在自己的挂载根内，新增公共类分别使用 `.neo-*`、`.zb-*`、`.zr-*`；禁止覆盖宿主或其他插件的全局选择器。
 
 ## 5. 包、偏好、目录与更新
 
 Manifest v2 的 `applications.zotero` 和 `browser_specific_settings.gecko` 必须给出相同 ID、兼容范围 `11.0` 至 `11.*` 和 `update_url`。Neo 沿用 `zotero-neo@zotero-neo`，Bases 沿用 `zotero-bases@zhongyangchuwu.github.io`。偏好使用 `extensions.zotero-<slug>.*`，插件私有数据放在 Profile 的 `zotero-<slug>/` 下，例如 `zotero-neo/paper-workbench/`、`zotero-neo/models/`、`zotero-bases/page-cache-v1/`。旧版缩略图首次使用时迁移，不移动用户文件。
+
+Refs 的 ID 为 `zotero-refs@zhongyangchuwu.github.io`，更新清单与 Bases 采用相同的托管方式。配置使用 `extensions.zotero-refs.*`，可重建的书目快照和持久设置分别放在 `zotero-refs/cache/` 与 `zotero-refs/state/`，仅真正卸载时清理缓存。
 
 | 新版本 | `updates.json` | `updates-beta.json` |
 | --- | --- | --- |

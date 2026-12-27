@@ -6,6 +6,41 @@ import { withPaperBatch } from '../../src/platform/paper-engine';
 vi.mock('../../src/platform/paper-engine', () => ({ withPaperBatch: vi.fn() }));
 vi.mock('../../src/platform/paper-model', () => ({ paperModelInstalled: async () => true }));
 
+it('evicts cached batch menu items in every window without touching other plugins', () => {
+  const windows = [window, { document: document.implementation.createHTMLDocument() }];
+  const batch = new PaperBatch((key) => key);
+  const own = 'neo\\@test-neo-paper-batch-item';
+  const sibling = `${own}-other`;
+  vi.stubGlobal('Zotero', {
+    getMainWindows: () => windows,
+    MenuManager: {
+      registerMenu: ({ menuID }: { menuID: string }) => `neo\\@test-${menuID}`,
+      unregisterMenu: () => true,
+    },
+  });
+  const menus = windows.map(({ document }) => {
+    const menu = document.createElement('div');
+    for (const key of [own, sibling]) {
+      const item = document.createElement('menuitem');
+      item.classList.add('zotero-custom-menu-item', key);
+      menu.append(item);
+    }
+    document.body.append(menu);
+    return menu;
+  });
+  try {
+    batch.register('neo@test');
+    batch.destroy();
+    for (const menu of menus) {
+      expect(menu.childElementCount).toBe(1);
+      expect(menu.firstElementChild?.classList.contains(sibling)).toBe(true);
+    }
+  } finally {
+    for (const menu of menus) menu.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('removes the closed owner’s footer and does not admit another batch while local IO drains', async () => {
   const waitingForPath = Promise.withResolvers<void>();
   const path = Promise.withResolvers<false>();
@@ -36,6 +71,7 @@ it('removes the closed owner’s footer and does not admit another batch while l
   vi.stubGlobal('Components', { utils: { waiveXrays: (value: object) => value } });
   vi.stubGlobal('IOUtils', {});
   vi.stubGlobal('Zotero', {
+    getMainWindows: () => [window],
     MenuManager: {
       registerMenu: (options: Menu) => {
         menu.set(options.menuID, options);

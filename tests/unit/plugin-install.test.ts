@@ -8,7 +8,11 @@ import {
   uninstallMainPlugin,
   updateMainPlugin,
 } from '../../src/toolkit/main/plugins';
-import { safeExtensionHTTPSURL } from '../../src/modules/extensions/sources';
+import { installExtension } from '../../src/modules/extensions/operations';
+import {
+  resolveExtensionCandidates,
+  safeExtensionHTTPSURL,
+} from '../../src/modules/extensions/sources';
 
 const id = 'zoteropdftranslate@euclpts.com';
 const neoId = 'zotero-neo@zotero-neo';
@@ -128,6 +132,41 @@ describe('native plugin installation', () => {
       expect(request.confirm).not.toHaveBeenCalled();
       expect(native.cancel).toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ['zotero-bases@zhongyangchuwu.github.io', '0.1.0-beta.1'],
+    ['zotero-refs@zhongyangchuwu.github.io', '0.1.0-beta.2'],
+  ])('blocks a substituted Refs package (%s, %s) before execution', async (addonID, version) => {
+    const repo = 'zhongyangchuwu/Zotero-Refs';
+    const name = 'zotero-refs-0.1.0-beta.1.xpi';
+    const source = `https://github.com/${repo}/releases/download/v0.1.0-beta.1/${name}`;
+    const native = nativeInstall(addonID);
+    native.addon.version = version;
+    native.sourceURI.spec = source;
+    host(native);
+    vi.stubGlobal('fetch', async () =>
+      Response.json([
+        {
+          tag_name: 'v0.1.0-beta.1',
+          draft: false,
+          prerelease: true,
+          published_at: '2026-12-27T00:00:00Z',
+          assets: [{ name, state: 'uploaded', browser_download_url: source }],
+        },
+      ]),
+    );
+    const { signal } = new AbortController();
+    const [candidate] = await resolveExtensionCandidates(repo, signal, true);
+    await expect(
+      installExtension(candidate, {
+        signal,
+        isCurrent: () => true,
+        progress: vi.fn(),
+        registerCancel: vi.fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'identity' });
+    expect(native.executed).toBe(false);
   });
 
   it('confirms parsed version and source before allowing install, and honors rejection', async () => {

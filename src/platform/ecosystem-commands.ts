@@ -109,6 +109,7 @@ function readOverrides(raw: string): Readonly<Record<string, unknown>> {
 export function createEcosystemCommands(
   preferences?: PreferenceStore,
   logger?: Logger,
+  dispatchTabHistory?: (owner: Window, surface: string, event: KeyboardEvent) => boolean,
 ): EcosystemCommands {
   const registrations: Registration[] = [];
   const byId = new Map<string, Registration[]>();
@@ -414,7 +415,8 @@ export function createEcosystemCommands(
           tokenPrefix(tokens, shortcut.tokens),
         );
       }
-      if (!match || !liveOwner(window) || owned?.get(surface) !== attached) return false;
+      if (!liveOwner(window) || owned?.get(surface) !== attached) return false;
+      if (!match) return !native && !!dispatchTabHistory?.(window, surface, event);
       if (tokens.length === match.shortcut.tokens.length) {
         event.preventDefault();
         event.stopPropagation();

@@ -581,6 +581,47 @@ describe('configurable plugin manager contexts', () => {
     panel.close();
   });
 
+  it.each([
+    { version: '1.1.0-beta.2', updateURL: undefined },
+    { version: '1.1.0', updateURL: 'https://example.test/updates-beta.json' },
+  ])('discovers Refs from the running Neo Beta channel ($version)', async (channel) => {
+    const { neo } = installManagerHost();
+    Object.assign(neo, channel);
+    const repo = 'zhongyangchuwu/Zotero-Refs';
+    const name = 'zotero-refs-0.1.0-beta.1.xpi';
+    const url = `https://github.com/${repo}/releases/download/v0.1.0-beta.1/${name}`;
+    const fetch = vi.fn(async () =>
+      Response.json([
+        {
+          tag_name: 'v0.1.0-beta.1',
+          published_at: '2026-12-27T00:00:00Z',
+          draft: false,
+          prerelease: true,
+          assets: [{ name, state: 'uploaded', browser_download_url: url }],
+        },
+      ]),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const { panel } = createPanelFixture();
+    panel.open();
+    await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+    panel.handleKey(pickerKey('i', panel.state.overlay));
+    panel.state.sourceInput!.value = repo;
+    panel.handleKey(pickerKey('Enter', panel.state.sourceInput));
+    await vi.waitFor(() =>
+      expect(panel.state.inline).toMatchObject({
+        kind: 'install',
+        candidate: { name, url, expectedID: 'zotero-refs@zhongyangchuwu.github.io' },
+      }),
+    );
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/repos/zhongyangchuwu/zotero-refs/releases?per_page=100',
+      expect.objectContaining({ credentials: 'omit' }),
+    );
+    expect(installExtension).not.toHaveBeenCalled();
+    panel.close();
+  });
+
   it('chooses a GitHub release asset with arrows and confirms the exact source before native installation', async () => {
     installManagerHost();
     const origin = 'https://github.com/example/addon/releases/download/v2.1';

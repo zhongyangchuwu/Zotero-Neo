@@ -41,7 +41,7 @@ import {
   ZOTERO_NEO_PLUGIN_ID,
   type InstalledPlugin,
 } from './host';
-type SourceEditor = { readonly kind: 'source' };
+type SourceEditor = { readonly kind: 'source'; readonly includePrereleases?: boolean };
 type ExtensionPanelInline =
   | SourceEditor
   | {
@@ -88,6 +88,7 @@ class PanelState {
   notice = '';
   report: string[] = [];
   plugins: InstalledPlugin[] = [];
+  betaChannel = false;
   #matches?: InstalledPlugin[];
   selected = 0;
   query = '';
@@ -402,6 +403,10 @@ export class PluginManagerPanel {
         return this.openPluginResource(state, command.kind, command.kind === 'settings');
       case 'stop':
         return this.stopOperation(state);
+      case 'prereleases':
+        if (state.inline?.kind === 'source' && !state.busy)
+          this.setInline(state, { kind: 'source', includePrereleases: command.checked }, false);
+        return;
       case 'inline-submit':
         return this.submitInline(state);
       case 'inline-dismiss':
@@ -478,6 +483,7 @@ export class PluginManagerPanel {
       if (!current()) return;
       const plugins = await installedPlugins();
       if (!current()) return;
+      state.betaChannel = !!plugins.find(({ id }) => id === ZOTERO_NEO_PLUGIN_ID)?.betaChannel;
       state.setResults(plugins, state.query, true);
     } catch (error) {
       if (!current()) return;
@@ -633,7 +639,9 @@ export class PluginManagerPanel {
       );
       if (!transport.isCurrent()) break;
       try {
-        const result = this.recordRestart(await updateExtension(plugin, transport));
+        const result = this.recordRestart(
+          await updateExtension(plugin, transport, state.betaChannel),
+        );
         if (!state.owns(operation)) return;
         if (!tally) {
           if (typeof result === 'object' && result)
@@ -731,10 +739,11 @@ export class PluginManagerPanel {
       if (!current()) return;
       switch (request.kind) {
         case 'lookup': {
+          const includePrereleases = request.editor.includePrereleases ?? state.betaChannel;
           const candidates =
             typeof request.source === 'string'
-              ? await resolveExtensionCandidates(request.source, signal)
-              : [await resolveCuratedExtension(request.source, signal)];
+              ? await resolveExtensionCandidates(request.source, signal, includePrereleases)
+              : [await resolveCuratedExtension(request.source, signal, includePrereleases)];
           if (!current()) return;
           if (candidates.length) {
             state.notice = '';
@@ -1006,6 +1015,7 @@ export class PluginManagerPanel {
       inlineModel = {
         kind: inline.kind,
         resolving: state.busy,
+        includePrereleases: inline.includePrereleases ?? state.betaChannel,
         curated: CURATED_OPTIONS[language === 'zh-CN' ? 1 : 0],
       };
     } else if (inline?.kind === 'choose') {

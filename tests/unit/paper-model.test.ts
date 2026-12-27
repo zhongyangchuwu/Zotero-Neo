@@ -13,8 +13,9 @@ import {
   savePaperModelSources,
 } from '../../src/platform/paper-model';
 
-vi.mock('../../src/core/paper-model-assets.json', async () => {
-  // Vitest hoists this factory ahead of the file's static imports.
+vi.mock('../../src/core/paper-model-assets.json', async (importOriginal) => {
+  const { default: assets } = await importOriginal<{ default: typeof manifest }>();
+  // Exercise the declared URLs with small, independently hashed response fixtures.
   const { createHash } = await import('node:crypto');
   const pin = (bytes: number[]) => ({
     bytes: bytes.length,
@@ -22,10 +23,10 @@ vi.mock('../../src/core/paper-model-assets.json', async () => {
   });
   return {
     default: {
-      version: '4.3.0',
-      model: { ...pin([1, 2, 3]), url: 'https://weights.example/onnx' },
-      wasm: { ...pin([4, 5]), url: 'https://runtime.example/wasm' },
-      pack: pin([1, 2, 3, 4, 5]),
+      ...assets,
+      model: { ...assets.model, ...pin([1, 2, 3]) },
+      wasm: { ...assets.wasm, ...pin([4, 5]) },
+      pack: { ...assets.pack, ...pin([1, 2, 3, 4, 5]) },
     },
   };
 });
@@ -38,6 +39,8 @@ const ROOT = '/profile/zotero-neo';
 const DIRECTORY = `${ROOT}/models`;
 const DESTINATION = `${DIRECTORY}/v4.3.0.bin`;
 const STAGE = `${DESTINATION}.part`;
+const DEFAULT_PACK =
+  'https://github.com/zhongyangchuwu/Zotero-Neo/releases/download/model-v4.3.0/zotero-neo-model-4.3.0.bin';
 const DOWNLOAD = 'http://127.0.0.1:12000/model';
 const HTTPS_PACK = 'https://release.example/pack';
 const LOCAL_PACK = '/downloads/model.bin';
@@ -346,47 +349,59 @@ describe('Paper Workbench precision asset manager', () => {
     await expect(checkPaperModel(host.owner)).resolves.toMatchObject({ state: 'invalid' });
   });
 
-  it('creates a flat verified pack from the two default sources only on demand', async () => {
+  it('downloads the pinned release pack in one request and installs only after verification', async () => {
     const host = fakeHost();
-    const prefix = 'https://mirror.example/fetch';
-    const modelURL = `${prefix}/${manifest.model.url}`;
-    const wasmURL = `${prefix}/${manifest.wasm.url}`;
-    host.routes.set(modelURL, { chunks: [MODEL.subarray(0, 1), MODEL.subarray(1)] });
-    host.routes.set(wasmURL, { chunks: [WASM] });
-    const progress: number[] = [];
+    host.routes.set(DEFAULT_PACK, { chunks: [PACK.subarray(0, 1), PACK.subarray(1)] });
+    const progress: number[][] = [];
     await expect(
       downloadPaperModel(
         host.owner,
-        { url: '', proxy: prefix },
-        (bytes) => {
-          progress.push(bytes);
+        { url: '', proxy: '' },
+        (bytes, total) => {
+          progress.push([bytes, total]);
           expect(host.files.has(DESTINATION)).toBe(false);
         },
         new AbortController().signal,
       ),
     ).resolves.toMatchObject({ state: 'ready' });
-    expect(progress).toEqual([0, 1, 3, 5]);
-    expect(host.requests).toEqual([modelURL, wasmURL]);
+    expect(progress).toEqual([
+      [0, 5],
+      [1, 5],
+      [5, 5],
+    ]);
+    expect(host.requests).toEqual([DEFAULT_PACK]);
     expect(host.files.get(DESTINATION)).toEqual(PACK);
     expect(host.files.has(STAGE)).toBe(false);
+  });
+
+  it.each([
+    ['', 'https://mirror.example/fetch/', `https://mirror.example/fetch/${DEFAULT_PACK}`],
+    [HTTPS_PACK, '', HTTPS_PACK],
+    [HTTPS_PACK, 'https://mirror.example/fetch/', `https://mirror.example/fetch/${HTTPS_PACK}`],
+  ])('uses the saved source %s and mirror %s', async (url, proxy, request) => {
+    const host = fakeHost();
+    savePaperModelSources({ url, proxy });
+    expect(host.requests).toEqual([]);
+    host.routes.set(request, { chunks: [PACK] });
+    await expect(
+      downloadPaperModel(host.owner, readPaperModelSources(), noop, new AbortController().signal),
+    ).resolves.toMatchObject({ state: 'ready' });
+    expect(host.requests).toEqual([request]);
+    expect(host.files.get(DESTINATION)).toEqual(PACK);
   });
 
   it('preserves a verified install when the downloaded bytes are wrong or oversized', async () => {
     const host = fakeHost();
     host.putPack();
     const install = () =>
-      downloadPaperModel(
-        host.owner,
-        { url: DOWNLOAD, proxy: '' },
-        noop,
-        new AbortController().signal,
-      );
+      downloadPaperModel(host.owner, { url: '', proxy: '' }, noop, new AbortController().signal);
     for (const chunks of [[INVALID], [PACK, Uint8Array.of(9)], [MODEL]]) {
-      host.routes.set(DOWNLOAD, { chunks });
+      host.routes.set(DEFAULT_PACK, { chunks });
       await expect(install()).rejects.toMatchObject({ code: 'invalid' });
       expect(host.files.get(DESTINATION)).toEqual(PACK);
       expect(host.files.has(STAGE)).toBe(false);
     }
+    expect(host.requests).toEqual([DEFAULT_PACK, DEFAULT_PACK, DEFAULT_PACK]);
   });
 
   it('does not send a request to unsafe URLs or redirect destinations', async () => {

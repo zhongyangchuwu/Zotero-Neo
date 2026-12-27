@@ -759,19 +759,23 @@ class MainWindowController implements MainWindowControllerApi {
     return this.#navigationExecutor.navigate(session.window, session, request);
   }
 
-  handleGalleryHistoryKey(window: Window, event: KeyboardEvent): void {
+  handleTabHistoryKey(
+    window: Window,
+    event: KeyboardEvent,
+    tabType: 'neo-visuals' | 'zoterobases',
+  ): boolean {
     const session = this.session(window);
     if (
       !session ||
-      selectedMainTabType(window) !== 'neo-visuals' ||
+      selectedMainTabType(window) !== tabType ||
       event.defaultPrevented ||
       compositionOwnsKey(event, false) ||
       nativeCommandWidgetOwnsKey(asElement(event.target)) ||
       nativeCommandWidgetOwnsKey(window.document.activeElement)
     )
-      return;
+      return false;
     const key = keyString(event);
-    if (!key) return;
+    if (!key) return false;
     const node = this.sessionBindings(session).node('main-normal', [key]);
     if (
       !node?.children &&
@@ -780,7 +784,9 @@ class MainWindowController implements MainWindowControllerApi {
       event.preventDefault();
       event.stopPropagation();
       this.runWindowCommand(session, 'main', node.action, 0);
+      return true;
     }
+    return false;
   }
 
   private launchZoteroBases(

@@ -123,7 +123,15 @@ function parseNativePosition(value: unknown): NativePdfPosition | null {
   return { pageIndex, top, left };
 }
 
-function parseViewerPosition(location: PdfViewerRuntime['_location']): NativePdfPosition | null {
+// A centered PDF has a negative left margin in PDF units. Opening a
+// sidebar changes that margin without any horizontal movement.
+function horizontalAnchor(left: number, viewer: PdfViewerRuntime | undefined): number {
+  const box = viewer?.container;
+  return left < 0 && box && box.clientWidth > 0 && box.scrollWidth <= box.clientWidth ? 0 : left;
+}
+
+function parseViewerPosition(viewer: PdfViewerRuntime | undefined): NativePdfPosition | null {
+  const location = viewer?._location;
   if (
     !location ||
     !Number.isInteger(location.pageNumber) ||
@@ -132,7 +140,11 @@ function parseViewerPosition(location: PdfViewerRuntime['_location']): NativePdf
     !Number.isFinite(location.left)
   )
     return null;
-  return { pageIndex: location.pageNumber - 1, top: location.top, left: location.left };
+  return {
+    pageIndex: location.pageNumber - 1,
+    top: location.top,
+    left: horizontalAnchor(location.left, viewer),
+  };
 }
 
 function pdfCoordinatesMatch(actual: NativePdfPosition, jump: PdfJump): boolean {
@@ -282,8 +294,7 @@ export class ReaderJumpHostAdapter {
     const viewer = pdfWindow?.PDFViewerApplication?.pdfViewer;
     viewer?.update?.();
     const position =
-      parseViewerPosition(viewer?._location) ??
-      parseNativePosition(view._history?._currentLocation);
+      parseViewerPosition(viewer) ?? parseNativePosition(view._history?._currentLocation);
     return position ? { ...position, primary } : null;
   }
 
@@ -310,10 +321,14 @@ export class ReaderJumpHostAdapter {
       const position = parseNativePosition(location);
       if (!position) return null;
       const identity = this.#identityLocation(tabID, itemID);
-      const primary = this.#viewPrimary(reader, viewHandle as ReaderViewRuntime);
-      return identity && primary !== null
-        ? { ...identity, position: { ...position, primary } }
-        : null;
+      const view = viewHandle as ReaderViewRuntime;
+      const primary = this.#viewPrimary(reader, view);
+      if (!identity || primary === null) return null;
+      const viewer = (view._iframeWindow as PdfWindow | undefined)?.PDFViewerApplication?.pdfViewer;
+      return {
+        ...identity,
+        position: { ...position, left: horizontalAnchor(position.left, viewer), primary },
+      };
     } catch {
       return null;
     }
@@ -377,7 +392,28 @@ export class ReaderJumpHostAdapter {
             deadline,
             Promise.resolve(reader.focus?.()).then(() => true),
           );
-          return focused ? this.#captureReader(reader, tabID, itemID) : null;
+          if (!focused) return null;
+          // A newly opened Reader can receive focus before PDF.js restores
+          // the saved page. A tab-only receipt would lose the opening point.
+          const view = this.#activeView(reader);
+          const initialized = view?.initializedPromise;
+          const exact = () => current() && this.#activeView(reader) === view;
+          if (
+            initialized &&
+            !(await this.#wait(
+              exact,
+              deadline,
+              Promise.resolve(initialized).then((ready) => ready !== false),
+            ))
+          )
+            return null;
+          if (!view || !(view._iframeWindow as PdfWindow | undefined)?.PDFViewerApplication)
+            return this.#captureReader(reader, tabID, itemID);
+          return this.#wait(exact, deadline, () => {
+            if (view._scrolling) return null;
+            const location = this.#captureReader(reader, tabID, itemID, view);
+            return location?.position ? location : null;
+          });
         }
         const position = await this.#navigateView(
           reader,
@@ -551,27 +587,44 @@ export class ReaderJumpHostAdapter {
     const crop = rect
       ? nativeObjectIdentity(cloneInto({ position: { pageIndex, rects: [rect] } }, window))
       : undefined;
-    const destination =
-      crop ??
-      cloneInto(
-        left === undefined && top === undefined
-          ? { pageIndex }
-          : ({ dest: [pageIndex, { name: 'XYZ' }, left ?? null, top ?? null, null] } as const),
+    if (beforeNavigate && viewer.scrollPageIntoView && left !== undefined && top !== undefined) {
+      // A history restore isn't a PDF link. goToDestination installs a
+      // delayed focus handler that can scroll back over the next traversal.
+      const options = cloneInto(
+        {
+          pageNumber: pageIndex + 1,
+          destArray: [pageIndex, { name: 'XYZ' }, left, top, null] as const,
+          allowNegativeOffset: true,
+        },
         window,
       );
-    // This operation already owns the single coordinator receipt.
-    const options = cloneInto(
-      crop ? { skipHistory: true, behavior: 'instant' as const } : { skipHistory: true },
-      window,
-    );
-    const navigate = view.navigate;
-    if (!navigate || !exact()) return null;
-    const navigation = Promise.resolve(navigate.call(view, destination, options)).then(() => true);
-    if (!(await this.#wait(exact, deadline, navigation))) return null;
+      if (!exact()) return null;
+      viewer.scrollPageIntoView(options);
+    } else {
+      const destination =
+        crop ??
+        cloneInto(
+          left === undefined && top === undefined
+            ? { pageIndex }
+            : ({ dest: [pageIndex, { name: 'XYZ' }, left ?? null, top ?? null, null] } as const),
+          window,
+        );
+      // This operation already owns the single coordinator receipt.
+      const options = cloneInto(
+        crop ? { skipHistory: true, behavior: 'instant' as const } : { skipHistory: true },
+        window,
+      );
+      const navigate = view.navigate;
+      if (!navigate || !exact()) return null;
+      const navigation = Promise.resolve(navigate.call(view, destination, options)).then(
+        () => true,
+      );
+      if (!(await this.#wait(exact, deadline, navigation))) return null;
+    }
     const arrived = () => {
       if (view._scrolling) return null;
       viewer.update?.();
-      const actual = parseViewerPosition(viewer._location);
+      const actual = parseViewerPosition(viewer);
       return actual && atPdfDestination(actual, jump, viewer, view, crop?.position) ? actual : null;
     };
     if (!(await this.#wait(exact, deadline, arrived)) || !exact()) return null;

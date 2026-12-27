@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CURATED_EXTENSIONS,
+  resolveCuratedExtension,
   resolveExtensionCandidates,
 } from '../../src/modules/extensions/sources';
 
@@ -194,7 +195,119 @@ describe('extension source resolution', () => {
     await rejected;
   });
 
-  it('retains Zotero Bases as the only built-in install recommendation', () => {
-    expect(CURATED_EXTENSIONS.map(({ label }) => label)).toEqual(['Zotero Bases']);
+  describe('curated GitHub releases', () => {
+    const repo = 'zhongyangchuwu/Zotero-Refs';
+    const releases = `https://api.github.com/repos/${repo.toLowerCase()}/releases`;
+    const refs = CURATED_EXTENSIONS.find(({ label }) => label === 'Zotero Refs')!;
+    const signal = new AbortController().signal;
+    const published = (version: string, day: number, names = [`zotero-refs-${version}.xpi`]) => ({
+      tag_name: `v${version}`,
+      published_at: `2026-12-${day}T00:00:00Z`,
+      draft: false,
+      prerelease: version.includes('-'),
+      assets: names.map((name) => ({
+        ...asset(name, `https://github.com/${repo}/releases/download/v${version}/${name}`),
+        digest,
+      })),
+    });
+    const beta = published('0.1.0-beta.1', 21);
+    const stable = published('0.1.0', 22);
+    const newer = published('0.2.0-beta.1', 23);
+    const draft = { ...published('0.3.0-beta.1', 24), draft: true };
+
+    it('finds Refs on its first pre-release after /latest returns 404 and ignores drafts', async () => {
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(Response.json([draft, beta]));
+      vi.stubGlobal('fetch', fetch);
+      await expect(resolveCuratedExtension(refs, signal)).resolves.toMatchObject({
+        name: 'zotero-refs-0.1.0-beta.1.xpi',
+        expectedID: 'zotero-refs@zhongyangchuwu.github.io',
+        expectedVersion: '0.1.0-beta.1',
+        hash: digest.toLowerCase(),
+        url: beta.assets[0].browser_download_url,
+      });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        `${releases}/latest`,
+        `${releases}?per_page=100`,
+      ]);
+    });
+
+    it('prefers Stable even after a stale 404, but opts in to the latest published Beta', async () => {
+      const list = [draft, beta, newer, stable];
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(stable))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(Response.json(list))
+        .mockResolvedValueOnce(Response.json(list));
+      vi.stubGlobal('fetch', fetch);
+      await expect(resolveCuratedExtension(refs, signal)).resolves.toMatchObject({
+        name: 'zotero-refs-0.1.0.xpi',
+      });
+      await expect(resolve(repo)).resolves.toMatchObject([{ expectedVersion: '0.1.0' }]);
+      await expect(resolveExtensionCandidates(repo, signal, true)).resolves.toMatchObject([
+        { expectedVersion: '0.2.0-beta.1', expectedID: refs.expectedID },
+      ]);
+    });
+
+    it('keeps a Beta client on the Beta feed when the newest release is stable', async () => {
+      const channels = published('0.1.0', 22, [
+        'zotero-refs.xpi',
+        'zotero-refs-0.1.0.xpi',
+        'zotero-refs-0.1.0-beta-channel.xpi',
+      ]);
+      vi.stubGlobal('fetch', async () => Response.json([beta, channels]));
+      await expect(resolveCuratedExtension(refs, signal, true)).resolves.toMatchObject({
+        name: 'zotero-refs-0.1.0-beta-channel.xpi',
+        expectedVersion: '0.1.0',
+      });
+    });
+
+    it.each([
+      ['zotero-refs.xpi'],
+      ['zotero-refs-0.1.0-beta.2.xpi'],
+      ['zotero-bases-0.1.0-beta.1.xpi'],
+    ])('does not substitute %s for the exact tagged Refs Beta package', async (name) => {
+      vi.stubGlobal('fetch', async () => Response.json([published('0.1.0-beta.1', 21, [name])]));
+      await expect(resolveCuratedExtension(refs, signal, true)).rejects.toMatchObject({
+        code: 'release-assets',
+      });
+    });
+
+    it('rejects a list with no published release and never retries a rate limit as a 404', async () => {
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json([draft, { ...beta, published_at: null }]))
+        .mockResolvedValueOnce(new Response(null, { status: 429 }));
+      vi.stubGlobal('fetch', fetch);
+      await expect(resolveCuratedExtension(refs, signal, true)).rejects.toMatchObject({
+        code: 'release-missing',
+      });
+      await expect(resolve(repo)).rejects.toMatchObject({ code: 'release-rate-limit' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('pins the versioned Bases Beta instead of a stable alias or unrelated asset', async () => {
+      const name = 'zotero-bases-0.7.0-beta.1.xpi';
+      const root = 'https://github.com/zhongyangchuwu/Zotero-Bases/releases/download/v0.7.0-beta.1';
+      vi.stubGlobal('fetch', async () =>
+        Response.json([
+          {
+            ...beta,
+            tag_name: 'v0.7.0-beta.1',
+            assets: ['zotero-bases.xpi', name].map((file) => asset(file, `${root}/${file}`)),
+          },
+        ]),
+      );
+      const bases = CURATED_EXTENSIONS.find(({ label }) => label === 'Zotero Bases')!;
+      await expect(resolveCuratedExtension(bases, signal, true)).resolves.toMatchObject({
+        name,
+        url: `${root}/${name}`,
+        expectedID: 'zotero-bases@zhongyangchuwu.github.io',
+        expectedVersion: '0.7.0-beta.1',
+      });
+    });
   });
 });

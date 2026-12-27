@@ -15,6 +15,7 @@ import { loadCatalog, watchVisualIndex } from './visual-catalog';
 import { equationServices } from './visual-equation';
 import { exportPlan } from './visual-output';
 import { VisualRenderer } from './visual-renderer';
+import { unregisterZoteroMenu } from './zotero-app';
 
 const CONTENT = 'chrome://zotero-neo-ui/content/visual-library';
 const LAYOUT = 'comparisons.json';
@@ -446,7 +447,7 @@ export class VisualLibrary {
     const menu = this.#menu;
     this.#menu = false;
     try {
-      if (menu) Zotero.MenuManager.unregisterMenu(menu);
+      if (menu) unregisterZoteroMenu(menu);
     } finally {
       this.close();
     }

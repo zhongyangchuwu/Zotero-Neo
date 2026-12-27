@@ -99,7 +99,11 @@ export interface ReaderControllerApi extends ReaderSelectionApi {
 
 export interface MainWindowControllerApi extends ReaderMainOperations {
   navigateEcosystem(request: EcosystemJumpRequest): Promise<NavigationResult>;
-  handleGalleryHistoryKey(window: Window, event: KeyboardEvent): void;
+  handleTabHistoryKey(
+    window: Window,
+    event: KeyboardEvent,
+    tabType: 'neo-visuals' | 'zoterobases',
+  ): boolean;
   openSettings(owner?: Window | null): boolean;
   addWindow(window: MainWindow): void;
   firstWindow(): MainWindow | undefined;
