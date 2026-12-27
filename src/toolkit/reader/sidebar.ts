@@ -93,6 +93,13 @@ export function readerSidebarPaneForTarget(
     return null;
   return document.getElementById(`${pane}View`)?.contains(target) ? pane : null;
 }
+
+/** Insert independent sections beside Zotero's panes, never into a pane's managed content. */
+export function readerSidebarSectionAnchor(window: Window): HTMLElement | null {
+  const content = window.document.getElementById('sidebarContent');
+  return content?.isConnected && content.parentElement?.id === 'sidebarContainer' ? content : null;
+}
+
 export function readerSidebarTargetHidden(target: Element): boolean {
   return !!target.closest('.viewWrapper.hidden');
 }

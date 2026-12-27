@@ -3,35 +3,87 @@ import { readGeometryPage, readQuickGeometry, type PdfExtractionSource } from '.
 import type { ReaderRuntime } from './contracts';
 import { readerIsClosed, readerOwnerWindow } from './host';
 import { currentReaderPresentation, readerPresentationView } from './presentation';
-import type { NativePdfWindow, NativeReaderRuntime } from './private-types';
+import type {
+  NativePdfWindow,
+  NativeReaderRuntime,
+  NativeReaderViewRuntime,
+} from './private-types';
 
 export function readerPointerAvailable(window: Window): boolean {
   return currentReaderPresentation(window)?._tool?.type === 'pointer';
 }
 
-/** A PDF internal link under a figure number would otherwise open a second popup
- * and navigate on pointer-up, before the workbench sees the click. */
-export function leaseFigureLinks(
+type OverlayHit = (pageIndex: number, x: number, y: number) => boolean;
+type LinkOwner = { readonly window: Window; readonly owns: OverlayHit };
+interface LinkFilter {
+  owner: LinkOwner | null;
+  readonly restore: () => void;
+}
+const linkFilters = new WeakMap<NativeReaderViewRuntime, LinkFilter>();
+
+/** Own only the displayed presentation's internal pointer link lookup. */
+export function leaseReaderInternalLinks(
   window: Window,
-  owns: (page: number, x: number, y: number) => boolean,
-): () => void {
+  owns: OverlayHit,
+): (() => void) | undefined {
   const view = currentReaderPresentation(window);
-  const original = view?._getSelectableOverlay;
-  if (!view || !original) throw new Error('Reader link handling unavailable');
-  const own = Object.hasOwn(view, '_getSelectableOverlay');
-  const filter: typeof original = (position) => {
-    const link = original.call(view, position);
-    if (position && link?.type === 'internal-link' && view._tool?.type === 'pointer') {
-      const point = position.rects[0];
-      if (point && owns(position.pageIndex, point[0], point[1])) return undefined;
+  if (!view) return;
+  const owner = { window, owns };
+  let filter = linkFilters.get(view);
+  if (!filter) {
+    const original = view._getSelectableOverlay;
+    if (typeof original !== 'function') return;
+    const own = Object.hasOwn(view, '_getSelectableOverlay');
+    const entry: LinkFilter = {
+      owner,
+      restore: () => {
+        if (isDeadObject(view) || view._getSelectableOverlay !== wrapped) return;
+        if (own) view._getSelectableOverlay = original;
+        else delete view._getSelectableOverlay;
+      },
+    };
+    const wrapped: typeof original = function (this: NativeReaderViewRuntime, position) {
+      const link = original.call(this, position);
+      const active = entry.owner;
+      if (!active || !position || link?.type !== 'internal-link' || view._tool?.type !== 'pointer')
+        return link;
+      const { pageIndex, rects } = position;
+      const point = rects?.[0];
+      if (
+        point &&
+        Number.isInteger(pageIndex) &&
+        pageIndex >= 0 &&
+        Number.isFinite(point[0]) &&
+        Number.isFinite(point[1]) &&
+        currentReaderPresentation(active.window) === view &&
+        active.owns(pageIndex, point[0], point[1]) &&
+        entry.owner === active &&
+        currentReaderPresentation(active.window) === view
+      )
+        return undefined;
+      return link;
+    };
+    filter = entry;
+    linkFilters.set(view, entry);
+    try {
+      view._getSelectableOverlay = wrapped;
+    } catch (error) {
+      linkFilters.delete(view);
+      entry.owner = null;
+      try {
+        entry.restore();
+      } finally {
+        throw error;
+      }
     }
-    return link;
-  };
-  view._getSelectableOverlay = filter;
+  }
+  const entry = filter;
+  entry.owner = owner;
   return () => {
-    if (isDeadObject(view) || view._getSelectableOverlay !== filter) return;
-    if (own) view._getSelectableOverlay = original;
-    else delete view._getSelectableOverlay;
+    if (entry.owner !== owner) return;
+    entry.owner = null;
+    linkFilters.delete(view);
+    entry.restore();
   };
 }
 

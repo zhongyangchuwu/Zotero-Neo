@@ -32,6 +32,10 @@ export interface KeybindingsPageModel {
     readonly action: ActionId;
     readonly text: string;
   } | null;
+  readonly leader: {
+    readonly value: string;
+    readonly error: string;
+  };
   readonly guide: {
     readonly enabled: boolean;
     readonly delayMs: number;
@@ -51,6 +55,7 @@ export type KeybindingsPageCommand =
       readonly action: ActionId;
     }
   | ({ readonly type: 'delete-row'; readonly previous: string } & BindingEditTarget)
+  | { readonly type: 'leader'; readonly value: string }
   | { readonly type: 'guide-enabled'; readonly value: boolean }
   | {
       readonly type: 'guide-number';

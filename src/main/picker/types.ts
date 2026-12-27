@@ -48,6 +48,8 @@ export interface PickerOpenOptions {
   readonly confirmMany?: PickerConfirmMany;
   readonly closeBeforeConfirm?: boolean;
   readonly source: PickerProvider;
+  /** Reload the same source without replacing the invocation or its current query. */
+  readonly observeSource?: (listener: () => void) => () => void;
   readonly onClose?: (reason: PickerCloseReason) => void;
 }
 

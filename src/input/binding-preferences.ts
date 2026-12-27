@@ -3,10 +3,17 @@ import {
   BINDING_SCHEMA_VERSION,
   BINDING_VERSION_KEY,
   BINDINGS_PREFERENCE_KEY,
+  DEFAULT_LEADER,
+  LEADER_PREFERENCE_KEY,
   type PreferenceReader,
   type PreferenceWriter,
 } from '../core/preferences';
-import { encodeBindingOverrides, migrateBindingOverrides, resolveBindings } from './bindings';
+import {
+  encodeBindingOverrides,
+  migrateBindingOverrides,
+  normalizeLeader,
+  resolveBindings,
+} from './bindings';
 
 function writeOverrides(preferences: PreferenceWriter, raw: string): void {
   preferences.set(BINDINGS_PREFERENCE_KEY, raw);
@@ -47,9 +54,16 @@ export function saveBindings(preferences: PreferenceWriter, bindings: BindingSna
   if (version > BINDING_SCHEMA_VERSION) throw new Error('Unsupported binding schema');
   // A settings reset can remove both keys while the editor remains open.
   if (version < BINDING_SCHEMA_VERSION) migrateBindingPreferences(preferences);
-  writeOverrides(preferences, encodeBindingOverrides(bindings));
+  writeOverrides(preferences, encodeBindingOverrides(bindings, configuredLeader(preferences)));
+}
+
+export function configuredLeader(preferences: PreferenceReader): string {
+  return normalizeLeader(preferences.get(LEADER_PREFERENCE_KEY, DEFAULT_LEADER));
 }
 
 export function bindingsFromPreferences(preferences: PreferenceReader): BindingSnapshot {
-  return resolveBindings(preferences.get(BINDINGS_PREFERENCE_KEY, ''));
+  return resolveBindings(
+    preferences.get(BINDINGS_PREFERENCE_KEY, ''),
+    configuredLeader(preferences),
+  );
 }

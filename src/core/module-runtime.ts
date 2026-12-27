@@ -266,7 +266,9 @@ export class BuiltinModuleScope<Kind extends ModuleHostKind> {
       this.#available(mode, action, owner),
     );
     const filtered =
-      entries.length === bindings.entries.length ? bindings : new BindingSnapshot(entries);
+      entries.length === bindings.entries.length
+        ? bindings
+        : new BindingSnapshot(entries, bindings.leader);
     this.#bindingCache = { source: bindings, revision, filtered, owner };
     return filtered;
   }

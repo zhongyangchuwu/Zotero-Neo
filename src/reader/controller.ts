@@ -5,10 +5,16 @@ import type {
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
 } from '../core/contracts';
+import type { EcosystemCommands } from '../core/ecosystem-commands';
+import type {
+  ReaderOverlayOwnerDefinition,
+  ReaderSidebarSectionDefinition,
+} from '../core/ecosystem-reader';
 import type { ReaderJumpLocation } from '../core/navigation';
 import { CleanupFailure, CleanupScope } from '../core/cleanup';
 import { reportDiagnosticError } from '../core/logging';
-import { DEFAULT_BINDING_SNAPSHOT, resolveBindings } from '../input/bindings';
+import { DEFAULT_BINDING_SNAPSHOT } from '../input/bindings';
+import { bindingsFromPreferences } from '../input/binding-preferences';
 import { ReaderSelectionActionRegistry } from '../modules/reader-selection/registry';
 import { isDeadObject } from '../platform/cross-compartment';
 import {
@@ -25,6 +31,8 @@ import {
   unregisterReaderEvent,
   type ReaderEventListener,
 } from '../toolkit';
+import { ReaderOverlayBroker } from './overlay-broker';
+import { ReaderSidebarSections } from './sidebar-sections';
 import { ReaderSession } from './session';
 import type { ReaderRuntime } from './types';
 import {
@@ -53,10 +61,16 @@ export class ReaderController implements ReaderControllerApi {
     ready: boolean;
   } | null = null;
   readonly #selectionActions = new ReaderSelectionActionRegistry();
+  #overlays: ReaderOverlayBroker;
+  #sidebarSections: ReaderSidebarSections;
+  readonly #commands?: EcosystemCommands;
   #selectionOwner: ReaderSession | null = null;
 
-  constructor(dependencies: ReaderControllerDependencies) {
+  constructor(dependencies: ReaderControllerDependencies, commands?: EcosystemCommands) {
     this.#dependencies = dependencies;
+    this.#commands = commands;
+    this.#overlays = new ReaderOverlayBroker(dependencies.logger);
+    this.#sidebarSections = new ReaderSidebarSections(dependencies.logger);
   }
 
   start(pluginId: string): void {
@@ -159,7 +173,15 @@ export class ReaderController implements ReaderControllerApi {
     const tutors = [...this.#tutors.values()];
     this.#tutors.clear();
     const failure = new CleanupFailure();
+    const { logger } = this.#dependencies;
+    const overlays = this.#overlays;
+    const sidebarSections = this.#sidebarSections;
+    // A section disposer may start a successor while old native views are retiring.
+    this.#overlays = new ReaderOverlayBroker(logger);
+    this.#sidebarSections = new ReaderSidebarSections(logger);
     registration?.scope.dispose();
+    failure.run(() => overlays.clear());
+    failure.run(() => sidebarSections.clear());
     for (const entry of readers) {
       if (entry instanceof ReaderSession) failure.run(() => entry.dispose());
       else clearTimeout(entry.timer);
@@ -234,6 +256,14 @@ export class ReaderController implements ReaderControllerApi {
     return this.#selectionActions.register(action);
   }
 
+  registerSidebarSection(definition: ReaderSidebarSectionDefinition): () => void {
+    return this.#sidebarSections.register(definition);
+  }
+
+  registerOverlayOwner(definition: ReaderOverlayOwnerDefinition): () => void {
+    return this.#overlays.register(definition);
+  }
+
   #onSelectionPopup(event: ReaderEventRuntime): void {
     const params = event.params;
     const reader = event.reader;
@@ -298,12 +328,15 @@ export class ReaderController implements ReaderControllerApi {
           host: this.#dependencies,
           reader,
           firstPdfWindow: pdfWindow,
-          bindings: () => resolveBindings(this.#dependencies.preferences.get('bindings', '')),
+          bindings: () => bindingsFromPreferences(this.#dependencies.preferences),
           release: () => {
             if (this.#selectionOwner === provisional) this.#selectionOwner = null;
             if (this.#readers.get(instanceID) === provisional) this.#readers.delete(instanceID);
           },
           jumpHost: this.#jumpHost,
+          commands: this.#commands,
+          overlays: this.#overlays,
+          sidebarSections: this.#sidebarSections,
           selection: {
             registered: (context, isCurrent) =>
               this.#selectionActions.available(context, isCurrent),

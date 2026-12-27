@@ -49,9 +49,11 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 1. 同步 `manifest.json`、`package.json` 和 `package-lock.json` 的版本，在 `CHANGELOG.md` 写对应版本说明。扩展 ID 不变，只声明实际支持的 Zotero 版本。
 2. 合并前通过 PR CI，并用确切的 `zotero-neo.xpi` 在隔离配置测试安装和升级。以 SHA-256 确认 CI 包和验收包相同。合并不会自动发版。
-3. 在已核验的 `main` 提交上推送 `v<版本>` 标签。`.github/workflows/release.yml` 从该标签构建单包，上传 `zotero-neo.xpi` 和 `SHA256SUMS.txt`，下载回验后才更新清单。同版本的不同字节会被拒绝；不要移动已发布标签或覆盖其资产。
+3. 发版时由维护者在已核验的 `main` 提交上推送 `v<版本>` 标签。`.github/workflows/release.yml` 构建并回验各通道资产和校验和后才更新清单。同版本的不同字节会被拒绝；不要移动已发布标签或覆盖其资产。
 
-正式版使用 `https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Neo/main/updates.json`；`-beta.N`、`-rc.N` 使用同路径的 `updates-beta.json`，并标记 GitHub 预发布。两份文件由公开仓库的 raw 路径直接托管，不用启用 Pages。新 Beta/RC 只更新 Beta 清单，正式版同时更新两份。Beta 用户升级到正式 XPI 后就跟随 Stable；要重新加入 Beta，手动安装更新的预发布版。
+`X.Y.Z-beta.N` 和 `X.Y.Z-rc.N` 只更新 `updates-beta.json`。`X.Y.Z` 同时生成两种包：`updates.json` 指向正式包，`updates-beta.json` 指向同版本的 `-beta-channel.xpi`。后者包内的 `update_url` 仍指向 Beta 清单，用户升级后不会退出 Beta。两个清单都由仓库 `main` 的 raw 路径托管，不需要 Pages。
+
+本地运行 `node tools/dry-run-release.mjs build/channel-check`，目标目录须不存在。分别检查 `1.1.0-beta.2` 和 `1.1.0` 的归档、更新地址与清单；不创建标签，不上传资产。
 
 工作流的发布 job 需要仓库允许 GitHub Actions 写 Releases 和 `main` 上的更新清单。如果分支保护禁止机器人写入，先为发布身份开通相应权限；发布成功但清单未成功时，先修复权限再重跑该标签的工作流，不重打标签。远端在线升级应使用另一个保留旧版的隔离配置复验。
 
@@ -289,6 +291,8 @@ Bootstrap chrome 与 Zotero content 之间传递对象时，必须克隆到接�
 Bootstrap 将诊断写入 profile 下的 `zotero-neo-startup.log`，并通过 `Zotero.debug()` 报告运行时消息。`npm run dev:status` 显示日志路径。
 
 ## Reader 选择 API
+
+新插件从 [Neo 生态协议 v1](ECOSYSTEM_SPEC.md) 的 `host.reader` 注册选择动作、侧栏和链接命中规则。下列兼容 API 与它共用同一实例。
 
 `Zotero.Neo.reader.getSelection()` 返回当前 `ReaderSelectionContext` 或 `null`；`Zotero.Neo.reader.registerSelectionAction(action)` 注册扩展动作并返回 disposer。API 由 `src/addon.ts` 公开、`src/core/contracts.ts` 定义类型；`src/modules/reader-selection/` 负责选择上下文和动作运行时，`registry.ts` 的定义随应用存活，关闭一个 Reader 后仍保留。disposer 只删除自己的注册，同 ID 的后继注册受保护；选择模块退休后，旧上下文和回调均不可用。集成方继续使用原接口，Reader session 和 PDF.js 私有对象留在内部。
 

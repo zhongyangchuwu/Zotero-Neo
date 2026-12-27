@@ -1,10 +1,12 @@
 import type { PreferenceStore } from '../core/preference-store';
 import {
   BINDINGS_PREFERENCE_KEY,
+  DEFAULT_LEADER,
   KEY_GUIDE_DELAY_PREFERENCE_KEY,
   KEY_GUIDE_ENABLED_PREFERENCE_KEY,
   KEY_GUIDE_FONT_SIZE_PREFERENCE_KEY,
   KEY_GUIDE_NUMBER_SPECS,
+  LEADER_PREFERENCE_KEY,
   keyGuideConfig,
   normalizeKeyGuideNumber,
 } from '../core/preferences';
@@ -12,7 +14,7 @@ import { bindingsFromPreferences, saveBindings } from '../input/binding-preferen
 import { ACTION_LABELS } from '../input/action-labels';
 import { isContextAction, type ActionId } from '../core/actions';
 import { inspectShortcut, type BindingEditTarget } from '../input/binding-editor';
-import { DEFAULT_BINDING_SNAPSHOT, bindingEntry } from '../input/bindings';
+import { bindingEntry, defaultBindingsForLeader, parseLeader } from '../input/bindings';
 import {
   BINDING_CONTEXTS,
   BindingSnapshot,
@@ -86,6 +88,10 @@ const MESSAGES = [
   'Conflicts with “{action}”.',
   'Shares a shortcut prefix with: {shortcuts}.',
   'Native key is reserved by Zotero or text editing.',
+  'Leader key',
+  'Sets the prefix for default command shortcuts, such as <Space> or ;.',
+  'Enter one key, such as <Space>, ;, or <C-Space>.',
+  'Could not update the leader key.',
   'Prefix Guide',
   'Show valid continuations while a multi-key command prefix is pending.',
   'Show Prefix Guide',
@@ -105,6 +111,7 @@ export class SettingsKeybindings {
   #writingBindings = false;
   #notice: KeybindingsPageModel['notice'] = null;
   #guideError = '';
+  #leaderError = '';
   #disposed = false;
 
   constructor(preferences: PreferenceStore, language: SettingsLanguage, changed: () => void) {
@@ -134,6 +141,14 @@ export class SettingsKeybindings {
         this.#publish();
       }),
     );
+    this.#cleanups.push(
+      preferences.observe(LEADER_PREFERENCE_KEY, () => {
+        this.#leaderError = '';
+        this.#edit = null;
+        this.#notice = null;
+        this.#publish();
+      }),
+    );
   }
 
   #publish(): void {
@@ -145,6 +160,7 @@ export class SettingsKeybindings {
     const guide = keyGuideConfig(this.#preferences);
     return {
       labels: this.#labels,
+      leader: { value: bindings.leader, error: this.#leaderError },
       contexts: BINDING_CONTEXTS.map((value) => ({ value, label: contextLabel(value, language) })),
       groups: ACTION_GROUPS.map((value) => ({ value, label: groupLabel(value, language) })),
       catalog: shortcutCatalog(bindings, language),
@@ -206,6 +222,21 @@ export class SettingsKeybindings {
   }
   dispatch(command: KeybindingsPageCommand): void {
     if (this.#disposed || !command || typeof command !== 'object') return;
+    if (command.type === 'leader') {
+      const value = command.value === '' ? DEFAULT_LEADER : parseLeader(command.value);
+      if (value === null) {
+        this.#leaderError = this.#labels['Enter one key, such as <Space>, ;, or <C-Space>.'];
+      } else {
+        try {
+          this.#preferences.set(LEADER_PREFERENCE_KEY, value);
+          this.#leaderError = '';
+        } catch {
+          this.#leaderError = this.#labels['Could not update the leader key.'];
+        }
+      }
+      this.#publish();
+      return;
+    }
     if (command.type === 'guide-enabled' || command.type === 'guide-number') {
       let key: string;
       let value: boolean | number;
@@ -269,7 +300,10 @@ export class SettingsKeybindings {
         const bindings = bindingsFromPreferences(this.#preferences);
         if (!currentTarget(bindings, command)) return;
         const key = `${command.context}:${command.previous}`;
-        const next = new BindingSnapshot(bindings.entries.filter((entry) => entry.key !== key));
+        const next = new BindingSnapshot(
+          bindings.entries.filter((entry) => entry.key !== key),
+          bindings.leader,
+        );
         this.#saveAction(next, command);
         return;
       }
@@ -302,7 +336,7 @@ export class SettingsKeybindings {
     const previousKey = previous === null ? null : `${mode}:${previous}`;
     const next = bindings.entries.filter((entry) => entry.key !== key && entry.key !== previousKey);
     next.push(bindingEntry({ key, mode, sequence, tokens }, action));
-    const error = this.#writeBindings(new BindingSnapshot(next));
+    const error = this.#writeBindings(new BindingSnapshot(next, bindings.leader));
     if (this.#edit !== edit) return;
     if (error) edit.error = error;
     else this.#edit = null;
@@ -316,8 +350,8 @@ export class SettingsKeybindings {
     const forAction = (entry: BindingEntry) => entry.mode === context && entry.action === action;
     const defaults =
       command.type === 'reset-action'
-        ? DEFAULT_BINDING_SNAPSHOT.entries
-            .filter(forAction)
+        ? defaultBindingsForLeader(bindings.leader)
+            .entries.filter(forAction)
             .sort((left, right) => left.sequence.localeCompare(right.sequence))
         : [];
     const occupied = new Set<string>();
@@ -331,7 +365,7 @@ export class SettingsKeybindings {
     if (!defaults.length || available.length) {
       const entries = bindings.entries.filter((entry) => !forAction(entry));
       entries.push(...available);
-      next = new BindingSnapshot(entries);
+      next = new BindingSnapshot(entries, bindings.leader);
     }
     this.#saveAction(
       next,

@@ -4,6 +4,7 @@ import type {
   ReaderSelectionActionDefinition,
   ReaderSelectionContext,
 } from '../core/contracts';
+import type { EcosystemCommandContext, EcosystemCommands } from '../core/ecosystem-commands';
 import type { ReaderJumpLocation } from '../core/navigation';
 import { reportDiagnosticError } from '../core/logging';
 import { sameNavigationLocation } from '../navigation/history';
@@ -27,7 +28,12 @@ import {
 } from '../core/preferences';
 import { copyToClipboard } from '../platform/clipboard';
 import { cloneInto, isDeadObject, listenToNativeEvent } from '../platform/cross-compartment';
-import { asElement, asKeyboardEvent, isEditableElement } from '../platform/dom';
+import {
+  asElement,
+  asKeyboardEvent,
+  isEditableElement,
+  nativeCommandWidgetOwnsKey,
+} from '../platform/dom';
 import { mountNativeReactView } from '../platform/native-ui';
 import { zoteroLocale } from '../platform/zotero-app';
 import { zoteroItem } from '../platform/zotero-items';
@@ -73,7 +79,9 @@ import {
   type ReaderWorkspaceModule,
 } from '../modules/workspace/reader';
 import { ReaderNativeInput } from './native-input';
+import { ReaderOverlayBroker, type ReaderOverlayPresentation } from './overlay-broker';
 import { PaperWorkbench } from './paper-workbench';
+import type { ReaderSidebarLifetime, ReaderSidebarSections } from './sidebar-sections';
 import {
   leaseNativeBodySelection,
   normalizeAnnotationText,
@@ -141,9 +149,27 @@ interface SessionDependencies {
 
 type ReaderSessionDependencies = SessionDependencies &
   (
-    | { readonly selection?: SessionSelectionBridge; readonly tutor?: never }
-    | { readonly selection?: never; readonly tutor: { readonly save: TutorSave } }
+    | {
+        readonly selection?: SessionSelectionBridge;
+        readonly overlays?: ReaderOverlayBroker;
+        readonly sidebarSections?: ReaderSidebarSections;
+        readonly commands?: EcosystemCommands;
+        readonly tutor?: never;
+      }
+    | {
+        readonly selection?: never;
+        readonly overlays?: never;
+        readonly sidebarSections?: never;
+        readonly commands?: never;
+        readonly tutor: { readonly save: TutorSave };
+      }
   );
+
+interface ReaderViewSlots {
+  readonly scope: CleanupScope;
+  readonly commandContext?: Omit<EcosystemCommandContext, 'count'>;
+  overlay?: ReaderOverlayPresentation;
+}
 
 function canFilterReaderBody(reader: ReaderRuntime): boolean {
   return reader.tabID ? readerTabIsActive(reader) : !readerIsClosed(reader);
@@ -182,6 +208,8 @@ export class ReaderSession {
   readonly #jumpHistoryBridge: ReaderJumpHistoryBridge;
   readonly #viewLifecycle: ReaderViewLifecycle;
   readonly #paper?: PaperWorkbench;
+  readonly #viewSlots = new Map<Window, ReaderViewSlots>();
+  #sidebarSlots?: ReaderSidebarLifetime;
   #navigationModule: ReaderNavigationModule | null = null;
   readonly #startNavigation: () => void;
   readonly #navigationHost: ReaderNavigationHost;
@@ -208,6 +236,9 @@ export class ReaderSession {
     this.#ownerWindow = readerOwnerWindow(reader) ?? null;
     this.#tabID = reader.tabID;
     const { logger, preferences } = host;
+    const overlayBroker =
+      dependencies.overlays ??
+      (!tutor && this.#ownerWindow && reader.itemID ? new ReaderOverlayBroker(logger) : undefined);
     const debug = (message: string) => logger.debug(message);
     const language = () => this.keyGuideLanguage();
     const showStatus = (message: string, duration?: number) => this.showStatus(message, duration);
@@ -244,6 +275,11 @@ export class ReaderSession {
           (message) => {
             logger.diagnostic(message);
             this.showStatus(message);
+          },
+          (window, owns) => {
+            const overlay = this.#viewSlots.get(window)?.overlay;
+            if (!overlay) throw new Error('Reader view retired');
+            return overlay.registerFigures(owns);
           },
         );
       }
@@ -478,7 +514,39 @@ export class ReaderSession {
         isCurrent: () => this.isCurrent(),
         onKeyDown: (event, pdfWindow) => this.handleKeyDown(event, pdfWindow),
         onKeyUp: (event) => this.handleKeyUp(event),
-        onReady: (window) => this.#paper?.track(window),
+        onReady: (window) => {
+          const view = this.#viewLifecycle.capture(window);
+          if (!view || (!overlayBroker && !dependencies.commands)) return;
+          const scope = new CleanupScope();
+          const slots: ReaderViewSlots = {
+            scope,
+            commandContext: dependencies.commands ? { window, surface: 'reader' } : undefined,
+          };
+          this.#viewSlots.set(window, slots);
+          if (overlayBroker) {
+            const overlay = overlayBroker.attach(reader, window, view.current);
+            slots.overlay = overlay;
+            scope.add(() => overlay.dispose());
+          }
+          if (dependencies.commands && !scope.disposed)
+            scope.add(
+              dependencies.commands.attachOwnedSurface('reader', window, () =>
+                view.current() &&
+                canFilterReaderBody(reader) &&
+                !this.#nativeInput.ownsInput &&
+                !this.#selection?.actions.ownsView(window) &&
+                !this.#selection?.flash.ownsView(window) &&
+                !this.#hints?.targets.ownsView(window)
+                  ? {
+                      bindings: this.availableBindings(),
+                      mode: readerBindingMode(this.mode),
+                      prefix: this.input.keyBuffer,
+                    }
+                  : null,
+              ),
+            );
+          if (!scope.disposed) this.#paper?.track(window);
+        },
         onPointerDown: (pdfWindow, event) => {
           this.#annotations?.cancelCommentFocus();
           const selection = this.#selection;
@@ -494,6 +562,8 @@ export class ReaderSession {
           this.#interactionRevision += 1;
           this.#hints?.targets.close(undefined, 'interaction');
           this.resetInput();
+          const commandContext = this.#viewSlots.get(pdfWindow)?.commandContext;
+          if (commandContext) dependencies.commands?.resetSurface(commandContext);
           this.#navigationModule?.sidebar.deactivate();
         },
         onBlur: (pdfWindow, event) => {
@@ -545,6 +615,9 @@ export class ReaderSession {
           const selection = this.#selection;
           const failure = new CleanupFailure();
           failure.run(() => this.#paper?.release(pdfWindow));
+          const slots = this.#viewSlots.get(pdfWindow);
+          this.#viewSlots.delete(pdfWindow);
+          slots?.scope.dispose(failure);
           failure.run(() => this.cancelPendingChord());
           failure.run(() => selection?.releaseView(pdfWindow));
           failure.run(() => this.#hints?.targets.close(pdfWindow));
@@ -561,6 +634,7 @@ export class ReaderSession {
           this.#hostKeyBridge.sync();
           this.#jumpHistoryBridge.sync();
           this.#paper?.sync(canFilterReaderBody(reader));
+          this.#sidebarSlots?.sync();
         },
       });
       this.#scope.add(() => this.input.dispose());
@@ -743,6 +817,11 @@ export class ReaderSession {
       if (this.#scope.disposed) return indicator.remove();
       this.state.indicator = indicator;
       this.#scope.add(this.themeRoot(indicator));
+    }
+    const sidebar = this.#dependencies.sidebarSections?.attach(reader, () => this.isCurrent());
+    if (sidebar) {
+      this.#sidebarSlots = sidebar;
+      this.#scope.add(sidebar.dispose);
     }
     this.#viewLifecycle.start();
     this.activateInteraction();
@@ -949,10 +1028,17 @@ export class ReaderSession {
     sidebarTarget = readerSidebarContainsTarget(this.#dependencies.reader, event.target),
   ): void {
     if (!this.isCurrent()) return;
-    if (asElement(event.target)?.closest?.('#neo-paper-workbench')) return;
+    const commands = this.#dependencies.commands;
+    const commandContext = this.#viewSlots.get(pdfWindow)?.commandContext;
+    const target = asElement(event.target);
+    if (target?.closest?.('#neo-paper-workbench, .neo-reader-sections')) {
+      if (commandContext) commands?.resetSurface(commandContext);
+      return;
+    }
     this.#annotations?.cancelCommentFocus();
     const sidebar = this.#navigationModule?.sidebar;
     if (!this.#nativeInput.ownsInput && sidebarTarget) {
+      if (commandContext) commands?.resetSurface(commandContext);
       this.resetInput();
       sidebar?.handleKey(event);
       return;
@@ -963,21 +1049,35 @@ export class ReaderSession {
     // Palette-owned busy/IME keys do not retire the action whose result is still pending.
     const selection = this.#selection;
     const actions = selection?.actions;
-    if (!this.#nativeInput.ownsInput && actions?.isOpen && actions.handleKey(event, pdfWindow))
+    if (!this.#nativeInput.ownsInput && actions?.isOpen && actions.handleKey(event, pdfWindow)) {
+      if (commandContext) commands?.resetSurface(commandContext);
       return;
+    }
     // Capture before retiring the invocation. A modifier alone is not yet the Back command.
     const captionJumpPending = this.#navigationModule?.captionJumpPending;
     const key = keyString(event);
     if (captionJumpPending && !key) return;
     this.#interactionRevision += 1;
-    if (this.#nativeInput.handleKey(event, pdfWindow)) return;
+    if (this.#nativeInput.handleKey(event, pdfWindow)) {
+      if (commandContext) commands?.resetSurface(commandContext);
+      return;
+    }
     const flash = selection?.flash;
-    if (flash?.isOpen && flash.handleKey(event, pdfWindow)) return;
-    if (this.#hints?.targets.handleKey(event, pdfWindow)) return;
-    if (isEditableElement(asElement(event.target))) {
+    if (
+      (flash?.isOpen && flash.handleKey(event, pdfWindow)) ||
+      this.#hints?.targets.handleKey(event, pdfWindow)
+    ) {
+      if (commandContext) commands?.resetSurface(commandContext);
+      return;
+    }
+    if (nativeCommandWidgetOwnsKey(target)) {
+      if (commandContext) commands?.resetSurface(commandContext);
       return this.resetInput();
     }
-    if (compositionOwnsKey(event, false)) return;
+    if (compositionOwnsKey(event, false)) {
+      if (commandContext) commands?.resetSurface(commandContext);
+      return;
+    }
     if (!key) return;
     this.input.sync();
     const mode = readerBindingMode(this.#surfaceMode);
@@ -989,6 +1089,7 @@ export class ReaderSession {
     const mark = this.markChord(key, bindings);
     const navigation = this.#navigationModule;
     if (mark && navigation) {
+      if (commandContext) commands?.resetSurface(commandContext);
       consume();
       if (this.#dependencies.tutor) {
         this.input.reset();
@@ -1016,11 +1117,24 @@ export class ReaderSession {
       return;
     }
     if (this.#navigationModule?.smooth.isRepeat(event)) {
+      if (commandContext) commands?.resetSurface(commandContext);
       this.input.replace(this.input.keyBuffer, this.input.countBuffer);
       consume();
       return;
     }
     const hadCount = this.input.countBuffer !== '';
+    if (
+      commandContext &&
+      commands?.dispatchKey(
+        event,
+        commandContext,
+        hadCount ? Number(this.input.countBuffer) : undefined,
+      )
+    ) {
+      event.stopImmediatePropagation();
+      this.resetInput();
+      return;
+    }
     const result = this.input.press(
       event,
       key,
@@ -1164,6 +1278,8 @@ export class ReaderSession {
         ),
         bindings: this.availableBindings(),
         language: this.keyGuideLanguage(),
+        commandWindow: pdfWindow,
+        isCurrent,
         actionsTagsTarget: {
           itemIDs: readerActionsTagsItemIDs(this.reader),
           isCurrent,
@@ -1310,6 +1426,11 @@ export class ReaderSession {
     if (mode !== 'visual') {
       this.clearNativeSelection();
       selection?.range.leave();
+    }
+    const commands = this.#dependencies.commands;
+    if (commands) {
+      for (const { commandContext } of this.#viewSlots.values())
+        if (commandContext) commands.resetSurface(commandContext);
     }
     this.resetInput();
   }

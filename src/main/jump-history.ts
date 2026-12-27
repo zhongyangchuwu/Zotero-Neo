@@ -1,5 +1,6 @@
 import { showItemInLibrary, type ShowInLibraryHost } from '../operations/show-in-library';
 import type { MainWindow, ReaderControllerApi } from '../core/contracts';
+import type { EcosystemJumpRequest } from '../core/ecosystem-jump';
 import { reportDiagnosticError, type Logger } from '../core/logging';
 import { NavigationCoordinator } from '../navigation/coordinator';
 import { sameStrings } from '../navigation/history';
@@ -11,12 +12,14 @@ import type {
   NavigationOperation,
   NavigationOutcome,
   NavigationPort,
+  NavigationResult,
   TraversalAction,
 } from '../core/navigation';
 import type { MainPanel, MainWindowSession } from './session';
 import {
   currentMainItemCursorRef,
   mainLibrarySelected,
+  mainLibrarySelection,
   captureMainLibrary,
   focusMainItemsImmediately,
   mainReaderForTab,
@@ -32,6 +35,7 @@ import {
   selectedMainTabInfo,
   waitForMainLibrary,
 } from '../toolkit/main';
+import { ReaderJumpHostAdapter, resolveEcosystemJumpItem } from '../toolkit/reader';
 import type { MainNavigation } from './navigation';
 import type { MainViewFilterState } from '../toolkit/main';
 
@@ -55,6 +59,7 @@ export class MainNavigationExecutor {
   readonly #navigation: MainNavigation;
   readonly #viewActions: MainViewOperations;
   readonly #reader: Pick<ReaderControllerApi, 'captureJumpLocation' | 'restoreJumpLocation'>;
+  readonly #ecosystemReader = new ReaderJumpHostAdapter();
   readonly #isSessionCurrent: (window: MainWindow, session: MainWindowSession) => boolean;
   readonly #hasLocalOverlay: (session: MainWindowSession) => boolean;
   readonly #scopeMotionSources = new WeakMap<
@@ -130,6 +135,100 @@ export class MainNavigationExecutor {
       }
     }
     return execution;
+  }
+
+  async navigate(
+    window: MainWindow,
+    session: MainWindowSession,
+    request: EcosystemJumpRequest,
+  ): Promise<NavigationResult> {
+    const { signal, source, openInNewTab } = request;
+    if (signal?.aborted) return { kind: 'cancelled', recorded: false };
+    if (!this.#isSessionCurrent(request.sourceWindow, session))
+      return { kind: 'unavailable', recorded: false };
+    const target = { ...request.target };
+    const { attachmentKey, itemID, libraryID, pageIndex, left, top, rect } = target;
+    if (
+      typeof source !== 'string' ||
+      !/^[\w-]+(?:\.[\w-]+)+$/u.test(source) ||
+      !Number.isSafeInteger(libraryID) ||
+      libraryID < 1 ||
+      (itemID !== undefined && (!Number.isSafeInteger(itemID) || itemID < 1)) ||
+      (attachmentKey !== undefined && (typeof attachmentKey !== 'string' || !attachmentKey)) ||
+      (itemID === undefined && attachmentKey === undefined) ||
+      (pageIndex !== undefined && (!Number.isSafeInteger(pageIndex) || pageIndex < 0)) ||
+      (top !== undefined && !Number.isFinite(top)) ||
+      (left !== undefined && !Number.isFinite(left)) ||
+      (pageIndex === undefined &&
+        (top !== undefined || left !== undefined || rect !== undefined)) ||
+      (rect !== undefined &&
+        (!Array.isArray(rect) ||
+          rect.length !== 4 ||
+          !Number.isFinite(rect[0]) ||
+          !Number.isFinite(rect[1]) ||
+          !Number.isFinite(rect[2]) ||
+          !Number.isFinite(rect[3]) ||
+          rect[2] <= rect[0] ||
+          rect[3] <= rect[1] ||
+          top !== undefined ||
+          left !== undefined))
+    )
+      return { kind: 'unavailable', recorded: false };
+    if (rect) target.rect = [rect[0], rect[1], rect[2], rect[3]];
+    let origin: NavigationLocation | null;
+    const execution = this.execute(
+      window,
+      session,
+      { kind: 'ecosystem-jump', source, isCurrent: () => !signal?.aborted },
+      {
+        dispatch: 'serial-navigation',
+        capture: () => (origin = this.captureSafely(window, session)),
+        start: async (attempt) => {
+          const sourceTabID = origin?.tabID;
+          if (!sourceTabID || selectedMainTabID(window) !== sourceTabID)
+            return { kind: 'unavailable' };
+          const item = await resolveEcosystemJumpItem(target);
+          if (!attempt.isCurrent() || selectedMainTabID(window) !== sourceTabID)
+            return { kind: 'stale' };
+          if (!item) return { kind: 'unavailable' };
+
+          let destination: NavigationLocation | null;
+          if (item.attachment) {
+            destination = await this.#ecosystemReader.navigateJump(
+              window,
+              item.itemID,
+              target,
+              openInNewTab === true,
+              attempt.isCurrent,
+            );
+          } else {
+            if (pageIndex !== undefined || openInNewTab) return { kind: 'unavailable' };
+            const host = mainLibrarySelection(window, attempt.isCurrent);
+            if (!(await host?.selectItem?.(item.itemID))) return { kind: 'unavailable' };
+            if (!attempt.isCurrent()) return { kind: 'stale' };
+            destination = this.captureSafely(window, session, 'items');
+            if (
+              destination?.kind !== 'library' ||
+              destination.cursor?.libraryID !== libraryID ||
+              destination.cursor.itemID !== item.itemID
+            )
+              return { kind: 'unavailable' };
+            if (!this.#navigation.focusPanel(window, session, 'items'))
+              return { kind: 'unavailable' };
+            focusMainItemsImmediately(window);
+          }
+          if (!attempt.isCurrent()) return { kind: 'stale' };
+          if (!destination || selectedMainTabID(window) !== destination.tabID)
+            return { kind: 'unavailable' };
+          if (destination.tabID !== sourceTabID) this.#navigation.afterTabSwitch(window);
+          return { kind: 'completed', evidence: 'settled-change', destination };
+        },
+      },
+    );
+    const result = await execution.result;
+    return result.kind === 'stale' && signal?.aborted
+      ? { kind: 'cancelled', recorded: false }
+      : result;
   }
 
   port(window: MainWindow, session: MainWindowSession): NavigationPort {

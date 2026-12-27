@@ -7,7 +7,11 @@ import type {
   ReaderJumpLocation,
   ReaderJumpPosition,
 } from '../../core/navigation';
-import { cloneIntoWithFunctions, nativeObjectIdentity } from '../../platform/cross-compartment';
+import {
+  cloneIntoWithFunctions,
+  isDeadObject,
+  nativeObjectIdentity,
+} from '../../platform/cross-compartment';
 import type { ReaderJumpHostAdapter } from './jump-host';
 import type { ReaderRuntime, ReaderViewRuntime as ReaderViewHandle } from './contracts';
 import type {
@@ -1117,7 +1121,14 @@ export class ReaderJumpHistoryBridge {
         return result;
       };
       const restore = () => {
-        if (!ownsSlot()) return;
+        // Restore any readable slot, even if the Reader has retired. A
+        // removed split can already have destroyed its PDF.js compartment.
+        try {
+          if (!ownsSlot()) return;
+        } catch (error) {
+          if (isDeadObject(target)) return;
+          throw error;
+        }
         const slot = Reflect.getOwnPropertyDescriptor(target, key);
         if (slot?.set && slot.set === originalSlot?.set) Reflect.set(target, key, original);
         else if (originalSlot) Reflect.defineProperty(target, key, originalSlot);

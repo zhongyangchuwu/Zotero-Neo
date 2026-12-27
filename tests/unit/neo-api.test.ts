@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAddon, type ZoteroNeoController, type ZoteroNeoPublicApi } from '../../src/addon';
-import type { NeoApiNamespace } from '../../src/core/neo-api';
+import type { FiguresIndexApi, NeoApiNamespace } from '../../src/core/neo-api';
+import { NEO_HOST_CHANGED } from '../../src/core/ecosystem-capabilities';
 import release from '../../src/core/paper-engine-release.json';
 import { withPaperBatch } from '../../src/platform/paper-engine';
 import { paperProfileFiles } from '../../src/platform/paper-profile-files';
@@ -153,7 +154,13 @@ async function setup(gate?: Promise<void>) {
   vi.stubGlobal('Zotero', host);
   vi.stubGlobal('Components', { utils: { waiveXrays: (value: object) => value } });
   vi.stubGlobal('Services', {
-    prefs: { getIntPref: () => 100, getPrefType: () => 0 },
+    uuid: { generateUUID: () => crypto.randomUUID() },
+    prefs: {
+      getIntPref: () => 100,
+      getPrefType: () => 0,
+      addObserver: vi.fn(),
+      removeObserver: vi.fn(),
+    },
     obs: { notifyObservers: notify },
   });
   vi.stubGlobal('IOUtils', {
@@ -321,6 +328,102 @@ it('admits only eligible PDFs without confirmation, upgrades old indexes and kee
     [SECOND]: { ...noIndex, indexed: true, engineVersion: CURRENT, figureCount: 1 },
   });
   expect(files.get(overrideFile)).toEqual(overrides);
+});
+
+it('resolves equal keys in nonfocused libraries without falling back to the active library', async () => {
+  const { host, lookup, api, scanned, drained } = await setup();
+  const capability = host.ZoteroNeo!.host.getCapability('figures.index', 1)!;
+  const figures = capability.api as FiguresIndexApi;
+  const owner = libraryWindow(1, 2);
+  const group = { libraryID: 2, key: FIRST };
+  const personal = { libraryID: 1, key: FIRST };
+  const items = [group, personal, group, { libraryID: 2, key: SECOND }];
+  const compare = vi.spyOn(VisualLibrary.prototype, 'openComparison').mockResolvedValue(undefined);
+  await figures.openComparison({ items, groupName: 'A', window: owner });
+  expect(compare).toHaveBeenCalledWith(owner, [8, 2], 'A');
+  expect(lookup.mock.calls).toEqual([
+    [2, FIRST],
+    [1, FIRST],
+    [2, SECOND],
+  ]);
+  await expect(figures.enqueueBatchIndex({ items, window: owner })).resolves.toEqual({
+    queued: 2,
+    skipped: 2,
+  });
+  await drained.promise;
+  expect(scanned.map(({ docHash }) => docHash)).toEqual([hash(8), hash(2)]);
+  await api.openComparison({ items: [group] });
+  expect(compare).toHaveBeenLastCalledWith(host.getMainWindow(), [8], undefined);
+  await expect(figures.openComparison({ items: [{ libraryID: 0, key: FIRST }] })).rejects.toThrow(
+    'Invalid Zotero item reference',
+  );
+  await expect(Reflect.apply(figures.openComparison, null, [{ keys: [FIRST] }])).rejects.toThrow(
+    'either items or keys',
+  );
+  expect(compare).toHaveBeenCalledTimes(2);
+});
+
+it('publishes both shells once per generation and retires every capability before notifying', async () => {
+  const { addon, host, notify, start } = await setup();
+  const ecosystem = host.ZoteroNeo!.host;
+  const figures = ecosystem.getCapability('figures.index', 1)!;
+  expect(ecosystem.version).toBe(1);
+  expect(figures.providerId).toBe('neo-test@zotero.org');
+  expect(ecosystem.getCapability('figures.index', 2)).toBeUndefined();
+  expect(host.Neo!.reader).toBe(ecosystem.reader);
+  await addon.init({
+    id: figures.providerId,
+    rootURI: 'file:///Neo/',
+    version: '1',
+    mayClaimInitialLibraryFocus: false,
+  });
+  expect(host.ZoteroNeo!.host).toBe(ecosystem);
+  expect(notify.mock.calls.filter(([, topic]) => topic === NEO_HOST_CHANGED)).toEqual([
+    [Services.obs, NEO_HOST_CHANGED, 'ready'],
+  ]);
+  const observations: unknown[] = [];
+  for (const id of ['reader.selection', 'figures.index', 'external.slot']) {
+    ecosystem.onCapabilityChange(id, ({ kind, capability }) =>
+      observations.push([
+        kind,
+        capability.id,
+        !!ecosystem.getCapability(id, 1),
+        !!host.ZoteroNeo,
+        !!host.Neo,
+      ]),
+    );
+  }
+  ecosystem.registerCapability({
+    id: 'external.slot',
+    version: 1,
+    providerId: 'external',
+    instanceId: 'instance',
+    api: {},
+  });
+  addon.shutdown();
+  controllers.delete(addon);
+  expect(observations).toEqual([
+    ['ready', 'external.slot', true, true, true],
+    ['retired', 'figures.index', false, false, false],
+    ['retired', 'reader.selection', false, false, false],
+    ['retired', 'external.slot', false, false, false],
+  ]);
+  expect(notify).toHaveBeenCalledWith(Services.obs, NEO_HOST_CHANGED, 'retired');
+  expect(() =>
+    ecosystem.reader.registerOverlayOwner({
+      id: 'external.test',
+      priority: 10,
+      owns: () => true,
+    }),
+  ).toThrow('inactive');
+  expect(() => ecosystem.onCapabilityChange('figures.index', () => {})).toThrow('inactive');
+  await expect((figures.api as FiguresIndexApi).openComparison({ items: [] })).rejects.toThrow(
+    'inactive',
+  );
+  await start();
+  expect(host.ZoteroNeo!.host.getCapability('figures.index', 1)?.instanceId).not.toBe(
+    figures.instanceId,
+  );
 });
 
 it('opens comparison in the exact requested window, binds copied PDFs, and awaits the workbench', async () => {

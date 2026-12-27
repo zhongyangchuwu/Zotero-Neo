@@ -28,6 +28,7 @@ const model: KeybindingsPageModel = {
   unavailable: [],
   edit: null,
   notice: null,
+  leader: { value: '<Space>', error: '' },
   guide: { enabled: true, delayMs: 300, fontSizePx: 14, error: '' },
 };
 const draft = {

@@ -2,6 +2,7 @@ import { ACTION_LABELS } from './action-labels';
 import type { KeyGuideLanguage } from '../core/key-guide';
 import type { BindingContext, BindingNode, BindingSnapshot, KeyToken } from '../core/binding-types';
 import { DEFAULT_PREFIX_BINDINGS } from './bindings';
+import { DEFAULT_LEADER } from '../core/preferences';
 import { serializeBindingToken, serializeBindingTokens } from './key-sequence';
 
 export interface KeyGuideEntry {
@@ -66,8 +67,14 @@ export function guideEntries(
         savedPrefix ??= serializeBindingTokens(prefix);
         const sequence = `${savedPrefix}${serializeBindingToken(key)}`;
         const bindingKey = `${mode}:${sequence}` as keyof typeof DEFAULT_PREFIX_BINDINGS;
+        const leaderKey = (
+          sequence.startsWith(bindings.leader)
+            ? `${mode}:${DEFAULT_LEADER}${sequence.slice(bindings.leader.length)}`
+            : bindingKey
+        ) as keyof typeof DEFAULT_PREFIX_BINDINGS;
         const label =
           DEFAULT_PREFIX_BINDINGS[bindingKey]?.label[language] ??
+          DEFAULT_PREFIX_BINDINGS[leaderKey]?.label[language] ??
           (language === 'en' ? `Prefix ${sequence}` : `前缀 ${sequence}`);
         return Object.freeze({ key, label, isGroup: true });
       }),

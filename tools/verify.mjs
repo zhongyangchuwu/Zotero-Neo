@@ -1,6 +1,10 @@
 import { spawnSync } from 'node:child_process';
 
 const node = process.execPath;
+const buildArgs = process.argv.slice(2);
+if (buildArgs.length && (buildArgs.length !== 3 || buildArgs[0] !== '--release')) {
+  throw new Error('Usage: node tools/verify.mjs [--release <version> <new output directory>]');
+}
 
 const npmRunner = process.env.npm_execpath
   ? [node, [process.env.npm_execpath, 'run']]
@@ -24,8 +28,8 @@ const commands = [
   [node, ['tools/check-regressions.mjs', 'build/contracts.json']],
   [node, ['tools/mutate.mjs', 'wrong-remap', 'lost-observer', 'wrong-record']],
   [node, ['tools/benchmark.mjs', '--smoke']],
-  [npmRunner[0], [...npmRunner[1], 'build']],
-  [node, ['tools/check-package.mjs']],
+  [node, ['tools/build.mjs', ...buildArgs]],
+  ...(buildArgs.length ? [] : [[node, ['tools/check-package.mjs']]]),
 ];
 
 for (const [command, args] of commands) {

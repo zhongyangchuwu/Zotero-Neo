@@ -294,6 +294,12 @@ export class FuzzyPicker {
       }, 30);
       cleanup.add(() => window.clearTimeout(timer));
       this.trace(`picker mounted scope=${scope}`);
+      if (options.observeSource)
+        cleanup.add(
+          options.observeSource(() => {
+            if (current()) void this.loadSource(picker);
+          }),
+        );
       await this.loadSource(picker);
     } catch (error) {
       this.failure(`picker open scope=${scope}`, error);

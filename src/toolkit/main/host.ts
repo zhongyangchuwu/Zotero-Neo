@@ -801,12 +801,16 @@ export function mainLibraryTreesAvailable(window: MainWindow): boolean {
 }
 
 /** Operation capabilities capture the owning pane, never expose it to callers. */
-export function mainLibrarySelection(window: MainWindow): ShowInLibraryHost | undefined {
+export function mainLibrarySelection(
+  window: MainWindow,
+  isCurrent: () => boolean = () => true,
+): ShowInLibraryHost | undefined {
   const view = mainLibraryView(window);
   if (!view) return undefined;
   const tabID = view.tabID;
   const sourceTabID = selectedMainTabID(window);
-  const current = captureMainLibrary(window);
+  const ownsView = captureMainLibrary(window);
+  const current = () => isCurrent() && ownsView();
   return {
     selectItem: async (itemID) => {
       if (!current() || selectedMainTabID(window) !== sourceTabID) return false;

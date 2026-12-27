@@ -83,6 +83,7 @@ export type NavigationIntent = (
   | RoutedActionIntent
   | ActionIntent<Exclude<ActionId, RoutedActionIntent['action'] | TraversalAction>>
   | EventIntent
+  | Readonly<{ kind: 'ecosystem-jump'; source: string }>
 ) & {
   /** Invocation/view ownership, independent of the window's history epoch. */
   readonly isCurrent?: () => boolean;

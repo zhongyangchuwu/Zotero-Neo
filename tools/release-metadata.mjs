@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -7,21 +8,26 @@ import { openZip } from './zip.mjs';
 
 export const root = resolve(import.meta.dirname, '..');
 export const xpiName = 'zotero-neo.xpi';
+export const checksumName = 'SHA256SUMS.txt';
 export const stableFeed = 'updates.json';
 export const betaFeed = 'updates-beta.json';
+const betaChannelXpiName = 'zotero-neo-beta-channel.xpi';
 const versionPattern =
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(beta|rc)\.(0|[1-9][0-9]*))?$/;
 
 function parseVersion(version) {
   const match = typeof version === 'string' && version.match(versionPattern);
-  if (!match) throw new Error('expected X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N');
+  if (!match || match[0] !== version) throw new Error('expected X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N');
   const [, major, minor, patch, stage, sequence] = match;
+  const numbers = [major, minor, patch, sequence ?? '0'].map(Number);
+  if (numbers.some((value) => value > 0x7fffffff))
+    throw new Error('version component out of range: expected X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N');
   return [
-    BigInt(major),
-    BigInt(minor),
-    BigInt(patch),
-    stage === 'beta' ? 0n : stage === 'rc' ? 1n : 2n,
-    BigInt(sequence ?? '0'),
+    numbers[0],
+    numbers[1],
+    numbers[2],
+    stage === 'beta' ? 0 : stage === 'rc' ? 1 : 2,
+    numbers[3],
   ];
 }
 
@@ -31,16 +37,18 @@ function homepageRepository(homepage) {
   return match[1];
 }
 
-function channel(version) {
-  return parseVersion(version)[3] === 2n ? stableFeed : betaFeed;
+function releaseTargets(repository, prerelease) {
+  const target = (feed, asset) => ({
+    feed,
+    asset,
+    updateUrl: `https://raw.githubusercontent.com/${repository}/main/${feed}`,
+  });
+  const beta = target(betaFeed, prerelease ? xpiName : betaChannelXpiName);
+  return prerelease ? [beta] : [target(stableFeed, xpiName), beta];
 }
 
-function feedUrl(repository, feed) {
-  return `https://raw.githubusercontent.com/${repository}/main/${feed}`;
-}
-
-export function buildManifest(source) {
-  const url = feedUrl(homepageRepository(source.homepage_url), channel(source.version));
+export function buildManifest(source, target) {
+  const { updateUrl: url } = target ?? manifestIdentity(`v${source.version}`, source).targets[0];
   return {
     ...source,
     browser_specific_settings: {
@@ -85,7 +93,7 @@ function hasCompatibility(app) {
 
 export function manifestIdentity(tag, source, expectedRepository) {
   const version = source.version;
-  const feed = channel(version);
+  const prerelease = parseVersion(version)[3] !== 2;
   if (tag !== `v${version}`)
     throw new Error(`tag ${tag} does not match manifest version ${version}`);
   const repository = homepageRepository(source.homepage_url);
@@ -98,18 +106,20 @@ export function manifestIdentity(tag, source, expectedRepository) {
     typeof gecko?.id !== 'string' ||
     !gecko.id ||
     gecko.id !== zotero?.id ||
-    !hasCompatibility(zotero)
+    !hasCompatibility(zotero) ||
+    gecko.strict_min_version !== zotero.strict_min_version ||
+    gecko.strict_max_version !== zotero.strict_max_version
   ) {
     throw new Error('manifest extension IDs or Zotero compatibility are missing or inconsistent');
   }
   return {
     tag,
     version,
-    feed,
+    prerelease,
     repository,
     addonId: gecko.id,
     homepage: source.homepage_url,
-    updateUrl: feedUrl(repository, feed),
+    targets: releaseTargets(repository, prerelease),
     compatibility: {
       strict_min_version: zotero.strict_min_version,
       strict_max_version: zotero.strict_max_version,
@@ -117,11 +127,11 @@ export function manifestIdentity(tag, source, expectedRepository) {
   };
 }
 
-export function requireManifestIdentity(identity, packaged) {
+export function requireManifestIdentity(identity, packaged, target = identity.targets[0]) {
   if (
     !isDeepStrictEqual(identity, manifestIdentity(identity.tag, packaged, identity.repository)) ||
-    packaged.browser_specific_settings.gecko.update_url !== identity.updateUrl ||
-    packaged.applications.zotero.update_url !== identity.updateUrl
+    packaged.browser_specific_settings.gecko.update_url !== target.updateUrl ||
+    packaged.applications.zotero.update_url !== target.updateUrl
   ) {
     throw new Error(
       'packaged manifest identity, compatibility or update URLs differ from tagged source',
@@ -129,22 +139,33 @@ export function requireManifestIdentity(identity, packaged) {
   }
 }
 
-export function readPackagedManifest(archive) {
+export function readReleaseArtifact(identity, target, archive) {
   command('unzip', ['-t', archive]);
-  return JSON.parse(openZip(archive).read('manifest.json').toString('utf8'));
+  const bytes = readFileSync(archive);
+  const packaged = JSON.parse(openZip(bytes).read('manifest.json').toString('utf8'));
+  requireManifestIdentity(identity, packaged, target);
+  return { bytes, entry: releaseEntry(identity, target, sha256(bytes)) };
 }
 
-function releaseLink(homepage, version) {
-  return `${homepage}/releases/download/v${version}/${xpiName}`;
+function releaseLink(homepage, version, asset = xpiName) {
+  return `${homepage}/releases/download/v${version}/${asset}`;
 }
 
-export function releaseEntry(identity, digest) {
+function releaseEntry(identity, target, digest) {
   return {
     version: identity.version,
-    update_link: releaseLink(identity.homepage, identity.version),
+    update_link: releaseLink(identity.homepage, identity.version, target.asset),
     update_hash: `sha256:${digest}`,
     applications: { zotero: identity.compatibility },
   };
+}
+
+export function releaseChecksums(identity, entries) {
+  return identity.targets
+    .map(
+      ({ asset, feed }) => `${entries.get(feed).update_hash.slice('sha256:'.length)}  ${asset}\n`,
+    )
+    .join('');
 }
 
 function compareVersions(left, right) {
@@ -163,10 +184,18 @@ export function mergeRelease(feed, path, identity, entry) {
   let found = false;
   for (const [index, existing] of entries.entries()) {
     const version = parseVersion(existing?.version);
+    const stable = version[3] === 2;
+    // Older Stable versions used the same asset in both feeds.
+    const validLink =
+      existing.update_link === releaseLink(identity.homepage, existing.version) ||
+      (path === betaFeed &&
+        stable &&
+        existing.update_link ===
+          releaseLink(identity.homepage, existing.version, betaChannelXpiName));
     if (
-      (path === stableFeed && version[3] !== 2n) ||
+      (path === stableFeed && !stable) ||
       (previousVersion && compareVersions(previousVersion, version) <= 0) ||
-      existing.update_link !== releaseLink(identity.homepage, existing.version) ||
+      !validLink ||
       !hasCompatibility(existing.applications?.zotero) ||
       (existing.update_hash !== undefined && !/^sha256:[0-9a-f]{64}$/.test(existing.update_hash))
     ) {

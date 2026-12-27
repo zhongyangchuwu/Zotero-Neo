@@ -15,6 +15,13 @@ export function isEditableElement(element: Element | null): boolean {
   );
 }
 
+export function nativeCommandWidgetOwnsKey(element: Element | null): boolean {
+  return (
+    isEditableElement(element) ||
+    !!element?.closest?.('select, menulist, menupopup, [role="menu"], [popover]:popover-open')
+  );
+}
+
 /** Narrows a registered keyboard listener event without using the unavailable global constructor. */
 export function asKeyboardEvent(event: Event): KeyboardEvent | null {
   return 'key' in event && typeof event.key === 'string' ? (event as KeyboardEvent) : null;
